@@ -60,8 +60,7 @@ func TestChat(t *testing.T) {
 
 	// A profile change is the result, complete, with what it clears as its
 	// empty value (§3.3.2), and goes to the others as new (§3.3.3).
-	empty := ""
-	you, err := bob.Me(ctx, apron.MeParams{Name: apron.To(empty)})
+	you, err := bob.Me(ctx, apron.MeParams{Name: apron.To("")})
 	if err != nil || you.UserID != bobUser.UserID || !slices.Equal(you.Cleared, []string{"name"}) {
 		t.Fatalf("me: %+v %v", you, err)
 	}
@@ -119,7 +118,7 @@ func TestEcho(t *testing.T) {
 		}
 		for _, c := range []*aprontest.Client{ada, bob} {
 			m, err := aprontest.Expect(ctx, c, func(m apron.Message) bool { return m.From.UserID == "echo" })
-			if err != nil || m.Body.Text != "Ada said: "+body.Text || m.ReplyTo.MessageID == 0 || m.ReplyTo.MessageID != asked.MessageID {
+			if err != nil || m.Body.Text != "Ada said: "+body.Text || m.ReplyTo.MessageID != asked.MessageID {
 				t.Fatalf("the bot's reply %+v: %v", m, err)
 			}
 		}
