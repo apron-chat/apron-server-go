@@ -31,7 +31,7 @@ type Chat struct {
 	// Server.Broadcast and a filter, which walks every connection.
 	MemberLists bool
 	// RawHistory, if set, has the backend keep each logged record encoded
-	// too, and answer history with them as they are (HistoryResult.Raw),
+	// too, and answer history with them as they are (server.SendRawHistory),
 	// as a backend that stores its log encoded does.
 	RawHistory bool
 	// ReserveHistory, if set, has the backend answer history in a place
@@ -208,14 +208,17 @@ func (c *Chat) History(_ context.Context, _ *server.Conn, p apron.HistoryParams,
 	}
 	// Page picks the window of the bare log, and its records are the raw
 	// ones of that window.
-	result := server.Page(server.Log{Records: c.bare, Lower: c.lower, Latest: c.clock.Last()}, p, 100)
-	result.Raw = apron.RawRecords{Messages: []jsontext.Value{}}
+	page := server.Page(server.Log{Records: c.bare, Lower: c.lower, Latest: c.clock.Last()}, p, 100)
+	result := server.RawHistory{
+		FirstLogID: page.FirstLogID, LastLogID: page.LastLogID, More: page.More,
+		LatestLogID: page.LatestLogID, HistoryLogID: page.HistoryLogID,
+	}
 	if result.FirstLogID != 0 {
 		start, _ := slices.BinarySearchFunc(c.bare, result.FirstLogID, func(r apron.Record, id apron.LogID) int { return cmp.Compare(r.LogID, id) })
 		end, _ := slices.BinarySearchFunc(c.bare, result.LastLogID, func(r apron.Record, id apron.LogID) int { return cmp.Compare(r.LogID, id) })
-		result.Raw.Messages = c.raw[start : end+1]
+		result.Messages = c.raw[start : end+1]
 	}
-	return reply.Send(result)
+	return server.SendRawHistory(reply, result)
 }
 
 // Me renames the user, and tells the room.

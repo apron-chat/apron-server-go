@@ -237,8 +237,7 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 	records := 0
 	for after <= h {
 		from, gap := after, false
-		// Raw: the records are written as they arrived, never decoded.
-		for page, err := range e.conn.HistoryPagesRaw(ctx, apron.HistoryParams{RoomID: v.RoomID, After: apron.At(from), Before: apron.At(h), Limit: e.pageSize}) {
+		for page, err := range e.conn.HistoryPages(ctx, apron.HistoryParams{RoomID: v.RoomID, After: apron.At(from), Before: apron.At(h), Limit: e.pageSize}) {
 			e.requests++
 			if err != nil {
 				return records, fmt.Errorf("reading the history of %s: %s", v.RoomID, describe(err))
@@ -253,7 +252,7 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 			if err := w.WriteHistory(page); err != nil {
 				return records, err
 			}
-			records += len(page.Raw.Rooms) + len(page.Raw.Messages) + len(page.Raw.Reactions) + len(page.Raw.Memberships)
+			records += len(page.Rooms) + len(page.Messages) + len(page.Reactions) + len(page.Memberships)
 			after = page.LastLogID + 1
 			if err := e.pace(ctx); err != nil {
 				return records, err

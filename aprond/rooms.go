@@ -733,7 +733,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 		latest = created - 1
 	}
 	// The log of no rooms has no history: its history_log_id is null.
-	result := apron.HistoryResult{More: more, LatestLogID: apron.LogID(latest)}
+	result := server.RawHistory{More: more, LatestLogID: apron.LogID(latest)}
 	if len(rooms) > 0 {
 		result.HistoryLogID = apron.LogID(created)
 	}
@@ -747,13 +747,13 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	for _, record := range matching {
 		switch record.Kind {
 		case roomlog.KindRoom:
-			result.Raw.Rooms = append(result.Raw.Rooms, record.Raw)
+			result.Rooms = append(result.Rooms, record.Raw)
 		case roomlog.KindMessage:
-			result.Raw.Messages = append(result.Raw.Messages, record.Raw)
+			result.Messages = append(result.Messages, record.Raw)
 		case roomlog.KindReactions:
-			result.Raw.Reactions = append(result.Raw.Reactions, record.Raw)
+			result.Reactions = append(result.Reactions, record.Raw)
 		case roomlog.KindMembership:
-			result.Raw.Memberships = append(result.Raw.Memberships, record.Raw)
+			result.Memberships = append(result.Memberships, record.Raw)
 		}
 	}
 	// A record's Raw is replaced, never modified (roomlog): the page's
@@ -762,7 +762,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	_ = reply.Reserve()
 	s.mu.RUnlock()
 	locked = false
-	_ = reply.Send(result)
+	_ = server.SendRawHistory(reply, result)
 	return nil
 }
 

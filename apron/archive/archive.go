@@ -173,27 +173,9 @@ func (w *Writer) Write(p Part) error {
 	return w.line(p)
 }
 
-// WriteHistory writes a history result's records as one part: its Raw
-// records as they are, when it has them (client.Conn.HistoryPagesRaw), and
-// else its decoded ones.
+// WriteHistory writes a history result's records as one part.
 func (w *Writer) WriteHistory(h apron.HistoryResult) error {
-	if h.Raw.IsZero() {
-		return w.Write(HistoryPart(h))
-	}
-	raw := rawPart{Rooms: h.Raw.Rooms, Messages: h.Raw.Messages, Reactions: h.Raw.Reactions, Memberships: h.Raw.Memberships}
-	if len(raw.Rooms)+len(raw.Messages)+len(raw.Reactions)+len(raw.Memberships) == 0 {
-		return nil
-	}
-	return w.line(&raw)
-}
-
-// rawPart is the part of a history result's records raw, as a Part of
-// them decoded encodes.
-type rawPart struct {
-	Rooms       []jsontext.Value `json:"rooms,omitempty"`
-	Messages    []jsontext.Value `json:"messages,omitempty"`
-	Reactions   []jsontext.Value `json:"reactions,omitempty"`
-	Memberships []jsontext.Value `json:"memberships,omitempty"`
+	return w.Write(HistoryPart(h))
 }
 
 // WriteLine writes a line of an archive as it is, such as a part another

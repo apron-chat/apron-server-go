@@ -31,7 +31,7 @@ func rawVsTyped(t *testing.T, kind roomlog.Kind, raw jsontext.Value) (typed []by
 	return typed
 }
 
-// History sends records as the log keeps them (apron.RawRecords), which
+// History sends records as the log keeps them (server.RawHistory), which
 // must be what their typed encoding is but for the order of their
 // members: so for each record a server stored (testdata/stored-log.jsonl),
 // the raw bytes and the typed encoding are equal as JSON.
