@@ -52,17 +52,17 @@ type Pending interface {
 	Err() error
 }
 
-// Identity returns who the connection is signed in as, and whether it is.
-// The user is shared with the connection, never changed once set: the
+// Identity returns who the connection is signed in as, or the zero User
+// before it signs in, as UserID's "" tells. The user is shared with the connection, never changed once set: the
 // caller reads it, and changes a Clone of it (apron.User.Clone). Every
 // connection type's Identity, Local's, client.Conn's, bot.Conn's, and
 // bot.Bot's, follows this rule, which a test binary checks (package
 // sharecheck).
-func (c *Conn) Identity() (apron.User, bool) {
+func (c *Conn) Identity() apron.User {
 	if user := c.user.Load(); user != nil {
-		return *user, true
+		return *user
 	}
-	return apron.User{}, false
+	return apron.User{}
 }
 
 // UserID returns the connection's user_id, or "" before it signs in.

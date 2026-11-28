@@ -63,7 +63,7 @@ func TestSharedValuesChecked(t *testing.T) {
 	if _, err := ada.Me(ctx, apron.MeParams{Ext: apron.Ext{"x": jsontext.Value(`{"a":1}`)}}); err != nil {
 		t.Fatal(err)
 	}
-	u, _ := ada.Identity()
+	u := ada.Identity()
 	if len(u.Ext["x"]) == 0 {
 		t.Fatalf("identity %+v has no ext", u)
 	}

@@ -132,7 +132,7 @@ func (c *Chat) Message(_ context.Context, conn *server.Conn, p apron.MessagePara
 	}
 	id := c.clock.Next()
 	// The sender as its connection keeps it, which is only read.
-	from, _ := conn.Identity()
+	from := conn.Identity()
 	frame, err := apron.Encode(apron.Message{
 		MessageID: id, LogID: id, RoomID: room, From: from, Body: p.Body, ReplyTo: p.ReplyTo,
 	})
@@ -154,7 +154,7 @@ func (c *Chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// ApplyMe changes a copy of the identity.
-	old, _ := conn.Identity()
+	old := conn.Identity()
 	you := server.ApplyMe(old, p)
 	you.Name = strings.TrimSpace(you.Name)
 	c.Server.PublishUser(server.UserChange{Old: old, New: you, Except: conn}, nil)
@@ -171,7 +171,7 @@ func (c *Chat) nick(_ context.Context, call *commands.Call) error {
 	defer c.mu.Unlock()
 	// The new identity shares the old's roles and ext, which neither
 	// changes.
-	old, _ := call.Conn.Identity()
+	old := call.Conn.Identity()
 	you := old
 	you.Name = call.Args
 	c.Server.PublishUser(server.UserChange{Old: old, New: you}, nil)

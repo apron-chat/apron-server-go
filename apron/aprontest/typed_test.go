@@ -25,7 +25,7 @@ func newTypedChat() *typedChat {
 func (c *typedChat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	old, _ := conn.Identity()
+	old := conn.Identity()
 	cur := server.ApplyMe(old, p)
 	c.server.PublishUser(server.UserChange{Old: old, New: cur, Except: conn}, nil)
 	return reply.Send(cur.Complete(old))
@@ -132,6 +132,6 @@ func TestTyped(t *testing.T) {
 
 // identity is a connection's identity, its user once signed in.
 func identity(c *server.Conn) apron.User {
-	u, _ := c.Identity()
+	u := c.Identity()
 	return u
 }

@@ -241,8 +241,8 @@ func (s *Server) openLocal(ctx context.Context, c *Conn, asked apron.User) error
 			return fail(err)
 		}
 	}
-	user, signedIn := c.Identity()
-	if !signedIn || !apron.ValidID(user.UserID) {
+	user := c.Identity()
+	if !apron.ValidID(user.UserID) {
 		return fail(errors.New("apron: OnConnect left a Local connection without a user"))
 	}
 	info := s.complete(s.backend.Hello(ctx, c))
@@ -277,10 +277,10 @@ func (s *Server) openLocal(ctx context.Context, c *Conn, asked apron.User) error
 // Conn is the connection, for the backend.
 func (l *Local) Conn() *Conn { return l.c }
 
-// Identity is who the connection is signed in as, shared (Conn.Identity),
-// and whether it is: the user it asked for, or the one OnConnect made it,
-// or since, such as by a rename.
-func (l *Local) Identity() (apron.User, bool) { return l.c.Identity() }
+// Identity is who the connection is signed in as, shared (Conn.Identity):
+// the user it asked for, or the one OnConnect made it, or since, such as
+// by a rename. A Local connection is signed in from the start.
+func (l *Local) Identity() apron.User { return l.c.Identity() }
 
 // UserID is the connection's user_id, "" when it is not signed in.
 func (l *Local) UserID() string { return l.c.UserID() }

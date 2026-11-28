@@ -22,7 +22,7 @@ import (
 
 // identity is a connection's identity, its user once signed in.
 func identity(c *server.Conn) apron.User {
-	u, _ := c.Identity()
+	u := c.Identity()
 	return u
 }
 
@@ -309,7 +309,7 @@ func TestCloseWhileReopening(t *testing.T) {
 		}
 		done := make(chan struct{})
 		go func() {
-			identityOf(b)
+			b.Identity()
 			b.Close()
 			close(done)
 		}()
@@ -374,7 +374,7 @@ func TestUserFromBackend(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { echo.Close() })
-		if u := identityOf(echo); u.UserID != "b1" || u.Name != "echo" || echo.UserID() != "b1" {
+		if u := echo.Identity(); u.UserID != "b1" || u.Name != "echo" || echo.UserID() != "b1" {
 			t.Fatalf("User %+v, UserID %s", u, echo.UserID())
 		}
 		if got := <-you; got != "b1 echo" {
@@ -495,10 +495,4 @@ func TestRequestsFromHandler(t *testing.T) {
 	case <-timeout(t).Done():
 		t.Fatal("the handler's requests got no results")
 	}
-}
-
-// identityOf is who c is signed in as, the zero User when it is not.
-func identityOf(c interface{ Identity() (apron.User, bool) }) apron.User {
-	u, _ := c.Identity()
-	return u
 }

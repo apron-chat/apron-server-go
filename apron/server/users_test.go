@@ -16,7 +16,7 @@ import (
 
 // userOf is a connection's identity, or nil before it signs in.
 func userOf(c *server.Conn) *apron.User {
-	if u, ok := c.Identity(); ok {
+	if u := c.Identity(); u.UserID != "" {
 		return &u
 	}
 	return nil
@@ -296,12 +296,12 @@ func TestPublishUserTo(t *testing.T) {
 	}
 	for _, v := range []viewer{ada, ada2} {
 		v.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","name":"Ada L."}}}`)
-		if got := identityOf(v.l); got.Name != "Ada L." {
+		if got := v.l.Identity(); got.Name != "Ada L." {
 			t.Errorf("identity %+v", got)
 		}
 	}
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","name":"Ada L."}}}`)
-	if got := identityOf(ada3.l); got.Name != "Ada" {
+	if got := ada3.l.Identity(); got.Name != "Ada" {
 		t.Errorf("Except's identity %+v", got)
 	}
 	if s.PublishUserTo(server.UserChange{Old: renamed, New: renamed}, server.Audience{Own: conns(ada), Others: conns(bob)}) {
@@ -325,19 +325,19 @@ func TestIdentity(t *testing.T) {
 	ada := apron.User{UserID: "ada", Name: "Ada", Roles: []string{"admin"}}
 	v := openViewer(t, s, ada)
 	c := v.l.Conn()
-	before, ok := c.Identity()
-	if !ok || !reflect.DeepEqual(before, ada) {
-		t.Fatalf("Identity %+v, %v", before, ok)
+	before := c.Identity()
+	if !reflect.DeepEqual(before, ada) {
+		t.Fatalf("Identity %+v", before)
 	}
-	if allocs := testing.AllocsPerRun(100, func() { _, _ = c.Identity() }); allocs != 0 {
+	if allocs := testing.AllocsPerRun(100, func() { _ = c.Identity() }); allocs != 0 {
 		t.Errorf("Identity allocates %v times", allocs)
 	}
 	c.SetUser(apron.User{UserID: "ada", Name: "Ada L."})
-	if after, _ := c.Identity(); after.Name != "Ada L." || before.Name != "Ada" || before.Roles[0] != "admin" {
+	if after := c.Identity(); after.Name != "Ada L." || before.Name != "Ada" || before.Roles[0] != "admin" {
 		t.Errorf("after SetUser: %+v, before %+v", after, before)
 	}
 	c.SignOut()
-	if u, ok := c.Identity(); ok || u.UserID != "" {
-		t.Errorf("signed out: %+v, %v", u, ok)
+	if u := c.Identity(); !reflect.DeepEqual(u, apron.User{}) || c.UserID() != "" {
+		t.Errorf("signed out: %+v", u)
 	}
 }

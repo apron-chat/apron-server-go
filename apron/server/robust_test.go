@@ -226,17 +226,11 @@ func TestUserCopies(t *testing.T) {
 	}
 	defer l.Close()
 	roles[0] = "changed"
-	u := identityOf(l).Clone()
+	u := l.Identity().Clone()
 	u.Roles[0] = "mutated"
 	u.Ext["x"][5] = '2'
 	again := userOf(l.Conn())
 	if again.Roles[0] != "op" || string(again.Ext["x"]) != `{"y":1}` {
 		t.Fatalf("the connection's user changed: %+v", again)
 	}
-}
-
-// identityOf is who c is signed in as, the zero User when it is not.
-func identityOf(c interface{ Identity() (apron.User, bool) }) apron.User {
-	u, _ := c.Identity()
-	return u
 }

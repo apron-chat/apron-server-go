@@ -16,7 +16,7 @@ func TestEcho(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer echo.Close()
-	if u, _ := echo.Identity(); u.UserID != "echo" {
+	if u := echo.Identity(); u.UserID != "echo" {
 		t.Fatalf("signed in as %+v", u)
 	}
 

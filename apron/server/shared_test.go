@@ -110,7 +110,7 @@ func TestSharedValuesChecked(t *testing.T) {
 		caught := catchShared(t)
 		s, l := open(t, nil)
 		handle(s, func(r *server.Request, reply server.Reply[any]) error {
-			u, _ := r.Conn().Identity()
+			u := r.Conn().Identity()
 			u.Roles[0] = "owner"
 			return nil
 		})
@@ -123,7 +123,7 @@ func TestSharedValuesChecked(t *testing.T) {
 	t.Run("identity as the connection ends", func(t *testing.T) {
 		caught := catchShared(t)
 		_, l := open(t, nil)
-		u, _ := l.Identity()
+		u := l.Identity()
 		u.Ext["x"][1] = ' '
 		l.Close()
 		waitFor(t, func() bool { return len(caught()) > 0 })
@@ -134,7 +134,7 @@ func TestSharedValuesChecked(t *testing.T) {
 		caught := catchShared(t)
 		s, l := open(t, nil)
 		handle(s, func(r *server.Request, reply server.Reply[any]) error {
-			u, _ := r.Conn().Identity()
+			u := r.Conn().Identity()
 			u = u.Clone()
 			u.Roles[0] = "owner"
 			u.Ext["x"][1] = ' '

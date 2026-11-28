@@ -864,15 +864,15 @@ func (c *Conn) UserID() string {
 	return c.user.UserID
 }
 
-// Identity is who the connection is signed in as, and whether it is: the
-// auth result's you, as the user notifications to the connection
+// Identity is who the connection is signed in as, the zero User before it
+// signs in, as UserID's "" tells: the auth result's you, as the user notifications to the connection
 // (§3.3.3) and me results have changed it since; once the connection has
 // ended, who it was. It is shared, and read only, as
 // server.Conn.Identity's is.
-func (c *Conn) Identity() (apron.User, bool) {
+func (c *Conn) Identity() apron.User {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.user, c.user.UserID != ""
+	return c.user
 }
 
 // Done is closed once the connection has ended, with Err set.

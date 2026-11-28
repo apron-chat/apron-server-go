@@ -29,8 +29,8 @@ func TestBotConn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if signedInAs(conn).UserID != "helper" {
-		t.Fatalf("Conn signed in as %q", signedInAs(conn).UserID)
+	if conn.Identity().UserID != "helper" {
+		t.Fatalf("Conn signed in as %q", conn.Identity().UserID)
 	}
 	posted, err := callAs[apron.MessageResult](ctx, conn, "message", apron.MessageParams{
 		RoomID: "general",
@@ -108,10 +108,4 @@ func TestMessageOfAndApron(t *testing.T) {
 	if made.MessageID != 12 || made.Body.IsZero() || made.Body.Text != "hand made" || made.Body.Format != apron.Markdown {
 		t.Fatalf("Apron of a Message without Body = %#v", made)
 	}
-}
-
-// signedInAs is who c is signed in as, the zero User when it is not.
-func signedInAs(c interface{ Identity() (apron.User, bool) }) apron.User {
-	u, _ := c.Identity()
-	return u
 }

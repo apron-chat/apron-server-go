@@ -37,7 +37,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("remote-bot: %v", err)
 	}
-	u, _ := echo.Identity()
+	u := echo.Identity()
 	log.Printf("remote-bot: signed in as %s (@%s)", u.Name, u.UserID)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

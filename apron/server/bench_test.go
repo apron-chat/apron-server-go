@@ -503,7 +503,7 @@ func BenchmarkConnUser(b *testing.B) {
 	c := l.Conn()
 	b.Run("identity", func(b *testing.B) {
 		for b.Loop() {
-			_, _ = c.Identity()
+			_ = c.Identity()
 		}
 	})
 }
