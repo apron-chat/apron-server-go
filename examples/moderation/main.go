@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
@@ -76,11 +77,12 @@ func moderates(u aprond.User) bool {
 	return u.HasRole(aprond.RoleModerator) || u.HasRole(aprond.RoleAdmin)
 }
 
-// notePost records when each member posted in each room, for slow mode.
+// notePost records when each member posted in each room, for slow mode:
+// a log_id is the time it was logged (§2.1).
 func (m *Moderation) notePost(_ context.Context, e aprond.Event) {
 	if message, ok := aprond.DecodeMessage(e); ok && message.New() {
 		m.mu.Lock()
-		m.posted[message.RoomID+"\x00"+message.From.UserID] = time.Now()
+		m.posted[message.RoomID+"\x00"+message.From.UserID] = apron.LogID(message.LogID).Time()
 		m.mu.Unlock()
 	}
 }
