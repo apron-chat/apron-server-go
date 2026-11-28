@@ -205,7 +205,7 @@ func TestRetentionPasses(t *testing.T) {
 	}
 	defer s.Shutdown(context.Background())
 	first := s.RetentionStatus()
-	if !first.On || first.Passes != 1 || first.Records != 10 || first.Backlog == 0 {
+	if !first.Enabled || first.Passes != 1 || first.Records != 10 || first.Backlog == 0 {
 		t.Fatalf("after the first pass: %+v", first)
 	}
 	deadline := time.Now().Add(10 * time.Second)

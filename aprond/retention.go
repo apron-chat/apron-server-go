@@ -78,9 +78,9 @@ func nextPass(backlog int) time.Duration {
 // RetentionStatus is what history retention did (Server.RetentionStatus),
 // as aprond's --debug-addr shows it in expvar, aprond.retention.
 type RetentionStatus struct {
-	// On reports whether the server retains history (Config.HistoryRecords,
+	// Enabled reports whether the server retains history (Config.HistoryRecords,
 	// Config.HistoryMaxAge).
-	On bool `json:"on"`
+	Enabled bool `json:"enabled"`
 	// Floor is where history without room_id starts once a part of a
 	// room's was discarded, 0 before.
 	Floor int64 `json:"floor"`
@@ -103,7 +103,7 @@ func (s *Server) RetentionStatus() RetentionStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	status := s.retention
-	status.On, status.Floor = s.retaining(), s.logFloor
+	status.Enabled, status.Floor = s.retaining(), s.logFloor
 	return status
 }
 
