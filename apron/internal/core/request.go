@@ -103,14 +103,16 @@ func parseAny(payload []byte) (Request, *ParseError) {
 
 // Fingerprint identifies a request for deduplication (§1.2): a hash of its
 // method and params, whatever the order of their object keys, and however
-// their strings and numbers are written, as RFC 8785 canonicalizes them.
+// their strings and numbers are written, as RFC 8785 canonicalizes them,
+// but for integers, which are kept exact rather than read as float64, so
+// that two past 2^53 that a float64 cannot tell apart are told apart.
 func Fingerprint(method string, params jsontext.Value) [32]byte {
 	// One buffer holds the method, a NUL, and the params, canonicalized
 	// in place.
 	buf := make([]byte, 0, len(method)+1+len(params))
 	buf = append(append(buf, method...), 0)
 	canonical := jsontext.Value(append(buf[len(buf):], params...))
-	if canonical.Canonicalize() != nil {
+	if canonical.Canonicalize(jsontext.CanonicalizeRawInts(false)) != nil {
 		canonical = append(canonical[:0], params...)
 	}
 	return sha256.Sum256(append(buf, canonical...))

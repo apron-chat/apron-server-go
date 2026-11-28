@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -51,5 +52,15 @@ func TestWriteTimeout(t *testing.T) {
 	}
 	if err := c.Err(); !errors.Is(err, apron.ErrClosed) {
 		t.Fatalf("after a stuck write: %v", err)
+	}
+}
+
+// A carried member that is empty clears the kept one, however it is
+// spaced; any other replaces it.
+func TestMergeUnknown(t *testing.T) {
+	kept := jsontext.Value(`{"a":1,"b":[1],"c":{"x":1},"d":"x"}`)
+	got := mergeUnknown(kept, jsontext.Value(`{"a":2,"b":[ ],"c":{ },"d":""}`))
+	if string(got) != `{"a":2}` {
+		t.Errorf("merged %s", got)
 	}
 }

@@ -54,6 +54,14 @@ func TestFingerprint(t *testing.T) {
 		`{"room_id":"general","body":{"text":"é","mentions":["a"]},"n":100}`,
 		`{ "body" : { "mentions" : [ "a" ], "text" : "é" }, "n": 1e2, "room_id": "general" }`,
 	}
+	big := []string{`{"n":9007199254740992}`, `{"n":9007199254740993}`, `{"n":12345678901234567891}`}
+	for i, a := range big {
+		for _, b := range big[i+1:] {
+			if Fingerprint("message", []byte(a)) == Fingerprint("message", []byte(b)) {
+				t.Errorf("%s has the fingerprint of %s", a, b)
+			}
+		}
+	}
 	for _, params := range same[1:] {
 		if Fingerprint("message", []byte(params)) != Fingerprint("message", []byte(same[0])) {
 			t.Errorf("%s has another fingerprint than %s", params, same[0])
@@ -63,6 +71,8 @@ func TestFingerprint(t *testing.T) {
 		{"message", `{"room_id":"general","body":{"text":"e","mentions":["a"]},"n":100}`},
 		{"message", `{"room_id":"general","body":{"text":"é","mentions":["a"]},"n":101}`},
 		{"command", same[0]},
+		// Integers past 2^53, which a float64 cannot tell apart.
+		{"message", `{"room_id":"general","body":{"text":"é","mentions":["a"]},"n":9007199254740993}`},
 	} {
 		if Fingerprint(other.method, []byte(other.params)) == Fingerprint("message", []byte(same[0])) {
 			t.Errorf("%s %s has the fingerprint of message %s", other.method, other.params, same[0])

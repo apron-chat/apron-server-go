@@ -521,8 +521,11 @@ type MethodCall struct {
 	Params jsontext.Value
 }
 
-// decodeOptions match JSON names to Go fields ignoring case, as
-// encoding/json does, for the values extensions decode.
+// decodeOptions match JSON names to Go fields as encoding/json/v2's
+// MatchCaseInsensitiveNames does, for the values extensions decode: ignoring
+// case, and also underscores and hyphens, so that room_id, RoomID, roomid
+// and ROOM-ID all fill a field named room_id. (encoding/json v1 ignored case
+// only.)
 var decodeOptions = json.MatchCaseInsensitiveNames(true)
 
 // Decode decodes the params into a struct, as with encoding/json, or

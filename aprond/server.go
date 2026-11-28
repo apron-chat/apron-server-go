@@ -74,7 +74,9 @@ func notification(method string, params any) jsontext.Value {
 func rawNotification(method string, params jsontext.Value) jsontext.Value {
 	payload := make([]byte, 0, len(method)+len(params)+24)
 	payload = append(payload, `{"method":`...)
-	payload = strconv.AppendQuote(payload, method)
+	// A method is the server's own, valid UTF-8, so AppendQuote's error,
+	// which only reports invalid UTF-8 it replaced, cannot occur.
+	payload, _ = jsontext.AppendQuote(payload, method)
 	payload = append(payload, `,"params":`...)
 	payload = append(payload, params...)
 	return append(payload, '}')

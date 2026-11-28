@@ -57,7 +57,7 @@ func (id LogID) MarshalJSON() ([]byte, error) {
 	case id > MaxLogID:
 		return nil, errors.New("apron: a log_id is below 2^53: " + id.String())
 	}
-	return strconv.AppendQuote(nil, id.String()), nil
+	return jsontext.AppendQuote(nil, id.String())
 }
 
 // MarshalJSONTo writes the log_id as MarshalJSON does, without allocating:

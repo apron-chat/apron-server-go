@@ -524,7 +524,10 @@ func mergeUnknown(kept, carried jsontext.Value) jsontext.Value {
 		members = map[string]jsontext.Value{}
 	}
 	for name, value := range write {
-		switch string(value) {
+		// An empty value clears the member, however it was spaced.
+		empty := slices.Clone(value)
+		_ = empty.Compact()
+		switch string(empty) {
 		case `""`, `[]`, `{}`:
 			delete(members, name)
 		default:
