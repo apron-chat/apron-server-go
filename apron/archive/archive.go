@@ -274,19 +274,29 @@ func (r *Reader) Next() (Part, error) {
 		if err != nil {
 			return Part{}, err
 		}
-		var arrays map[string]jsontext.Value
+		// Each array raw, so that one record that is not valid is skipped
+		// alone, rather than the line.
+		var arrays struct {
+			Joined      jsontext.Value `json:"joined"`
+			NotJoined   jsontext.Value `json:"not_joined"`
+			Users       jsontext.Value `json:"users"`
+			Rooms       jsontext.Value `json:"rooms"`
+			Messages    jsontext.Value `json:"messages"`
+			Reactions   jsontext.Value `json:"reactions"`
+			Memberships jsontext.Value `json:"memberships"`
+		}
 		if json.Unmarshal(line, &arrays) != nil {
 			r.skipped++
 			continue
 		}
 		var p Part
-		decode(r, arrays["joined"], &p.Joined, validView)
-		decode(r, arrays["not_joined"], &p.NotJoined, validView)
-		decode(r, arrays["users"], &p.Users, func(u *apron.User, _ jsontext.Value) bool { return apron.ValidID(u.UserID) })
-		decode(r, arrays["rooms"], &p.Rooms, func(room *apron.Room, _ jsontext.Value) bool { return apron.ValidID(room.RoomID) })
-		decode(r, arrays["messages"], &p.Messages, validMessage)
-		decode(r, arrays["reactions"], &p.Reactions, validReactions)
-		decode(r, arrays["memberships"], &p.Memberships, validMembership)
+		decode(r, arrays.Joined, &p.Joined, validView)
+		decode(r, arrays.NotJoined, &p.NotJoined, validView)
+		decode(r, arrays.Users, &p.Users, func(u *apron.User, _ jsontext.Value) bool { return apron.ValidID(u.UserID) })
+		decode(r, arrays.Rooms, &p.Rooms, func(room *apron.Room, _ jsontext.Value) bool { return apron.ValidID(room.RoomID) })
+		decode(r, arrays.Messages, &p.Messages, validMessage)
+		decode(r, arrays.Reactions, &p.Reactions, validReactions)
+		decode(r, arrays.Memberships, &p.Memberships, validMembership)
 		return p, nil
 	}
 }
@@ -302,27 +312,13 @@ func decode[T any](r *Reader, array jsontext.Value, list *[]T, valid func(*T, js
 	if array == nil {
 		return
 	}
-	if array.Kind() != '[' {
+	var records []jsontext.Value
+	if array.Kind() != '[' || json.Unmarshal(array, &records) != nil {
 		r.skipped++
 		return
 	}
-	// The records are read in place, one at a time, rather than copied
-	// out of the array first (a decoder of a bytes.Buffer reads it where
-	// it is); the array is valid JSON, a member of a line that decoded.
-	dec := jsontext.NewDecoder(bytes.NewBuffer(array))
-	if _, err := dec.ReadToken(); err != nil {
-		r.skipped++
-		return
-	}
-	// The list grows once, by the records the array has: counting them
-	// costs less than growing it as they are decoded.
-	*list = slices.Grow(*list, count(array))
-	for dec.PeekKind() != ']' {
-		raw, err := dec.ReadValue()
-		if err != nil {
-			r.skipped++
-			return
-		}
+	*list = slices.Grow(*list, len(records))
+	for _, raw := range records {
 		// Each record is decoded in its place in the list, which it
 		// leaves when it is not valid.
 		var zero T
@@ -333,23 +329,6 @@ func decode[T any](r *Reader, array jsontext.Value, list *[]T, valid func(*T, js
 			r.skipped++
 		}
 	}
-}
-
-// count returns how many values a JSON array has, or 0 for one that is
-// not valid.
-func count(array jsontext.Value) int {
-	dec := jsontext.NewDecoder(bytes.NewBuffer(array))
-	if _, err := dec.ReadToken(); err != nil {
-		return 0
-	}
-	n := 0
-	for dec.PeekKind() != ']' {
-		if dec.SkipValue() != nil {
-			return 0
-		}
-		n++
-	}
-	return n
 }
 
 // validView checks a listed room, and keeps a history_log_id of null,
