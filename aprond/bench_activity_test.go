@@ -58,10 +58,11 @@ func BenchmarkActivityReadStorm(b *testing.B) {
 func BenchmarkActivityTypingStorm(b *testing.B) {
 	const n = 200
 	bs, poster, recipients := bigRoom(b, Config{OutgoingQueue: 4096}, n)
-	_ = bs
 	delivered := countFrames(`{"method":"activity"`, append(recipients, poster)...)
-	// Every member types in turn, each within its limit on changes.
+	// Every member types in turn, without the limit on changes, which
+	// would drop some at a large b.N.
 	typers := recipients
+	bs.unlimit(typers...)
 	params := map[string]any{"room_id": defaultRoomID, "typing": 5}
 	runtime.GC()
 	b.ReportAllocs()
@@ -82,16 +83,14 @@ func BenchmarkActivityTypingStorm(b *testing.B) {
 func BenchmarkStatusFlap(b *testing.B) {
 	for _, n := range []int{100, 1000} {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
-			_, poster, recipients := bigRoom(b, Config{OutgoingQueue: 4096}, n)
-			// Every member flaps in turn, each within its limit on status
-			// changes.
+			bs, poster, recipients := bigRoom(b, Config{OutgoingQueue: 4096}, n)
+			// Every member flaps in turn, without the limits on status
+			// changes, so that every change is published at once.
 			flappers := append(recipients, poster)
 			for _, f := range flappers {
 				f.t.replies = make(chan []byte, 64)
 			}
-			if b.N > len(flappers)*statusRequestBurst/2 {
-				b.Skipf("b.N %d is beyond the members' limits on status changes", b.N)
-			}
+			bs.unlimit(flappers...)
 			statuses := []string{"dnd", "online"}
 			runtime.GC()
 			b.ReportAllocs()
@@ -118,9 +117,7 @@ func BenchmarkStatusFlapBystanders(b *testing.B) {
 				flappers[i] = bs.resume(token, true)
 				flappers[i].call(b, "room_leave", map[string]any{"room_id": defaultRoomID})
 			}
-			if b.N > len(flappers)*statusRequestBurst/2 {
-				b.Skipf("b.N %d is beyond the members' limits on status changes", b.N)
-			}
+			bs.unlimit(flappers...)
 			statuses := []string{"dnd", "online"}
 			runtime.GC()
 			b.ReportAllocs()

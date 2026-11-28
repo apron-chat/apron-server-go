@@ -168,14 +168,16 @@ func BenchmarkRoomJoinLeave(b *testing.B) {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
 			st := &countingStore{Store: store.NewMemory()}
 			bs, poster, _ := bigRoom(b, Config{Store: st, OutgoingQueue: 4096}, n)
-			// Churners are separate members, each joining and leaving at
-			// most within the limit on changes.
+			// Churners are separate members, each joining and leaving
+			// without the limit on changes, which would refuse some at a
+			// large b.N.
 			churners := make([]*benchClient, 32)
 			for i := range churners {
 				_, token := bs.member(n + 1 + i)
 				churners[i] = bs.resume(token, true)
 				churners[i].call(b, "room_leave", map[string]any{"room_id": defaultRoomID})
 			}
+			bs.unlimit(churners...)
 			_ = poster
 			if err := bs.s.Sync(bs.ctx); err != nil {
 				b.Fatal(err)

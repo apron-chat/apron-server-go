@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/presence"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
@@ -166,6 +168,22 @@ func (bs *benchServer) member(n int, rooms ...string) (string, string) {
 		bs.tb.Fatal(err)
 	}
 	return id, token
+}
+
+// unlimit lifts the limits on the clients' users' changes (actions) and
+// status requests and announcements, which a benchmark of them would run
+// into at a large b.N: what it measures is what each change costs at any
+// b.N, not the limit, which would refuse or drop some of them.
+func (bs *benchServer) unlimit(clients ...*benchClient) {
+	s := bs.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range clients {
+		u := s.users.Get(c.userID)
+		u.actions = rate.NewLimiter(rate.Inf, 1)
+		u.Presence.SetRequestLimit(rate.NewLimiter(rate.Inf, 1))
+		u.Presence.SetPublishLimit(rate.NewLimiter(rate.Inf, 1))
+	}
 }
 
 // quietMembers makes n invisible accounts, as member makes each, but in
