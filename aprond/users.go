@@ -78,7 +78,7 @@ type userState struct {
 	shownFrame shownFrame
 
 	// shown and profiled are the user's shown object and complete one
-	// encoded (shownRaw, profileRaw), with what each was made of, which
+	// encoded (shownEncoded, profileEncoded), with what each was made of, which
 	// a listing under a read lock checks against the user as it is now
 	// before it sends one: replaced, never changed.
 	shown    atomic.Pointer[encodedShown]
@@ -89,19 +89,20 @@ type userState struct {
 type encodedShown struct {
 	status string
 	seen   int64
-	raw    jsontext.Value
+	user   server.EncodedUser
 }
 
-// shownRaw is shownObject encoded, kept while the status and seen it was
-// made of are the user's: for a listing's members (RoomView.MembersRaw).
-func (u *userState) shownRaw() jsontext.Value {
+// shownEncoded is shownObject encoded, kept while the status and seen it
+// was made of are the user's: for a listing's members
+// (server.RoomListMembers).
+func (u *userState) shownEncoded() server.EncodedUser {
 	status, seen := u.Presence.Status, u.Presence.Seen
 	if e := u.shown.Load(); e != nil && e.status == status && e.seen == seen {
-		return e.raw
+		return e.user
 	}
-	raw := encodeJSON(u.shownObject())
-	u.shown.Store(&encodedShown{status, seen, raw})
-	return raw
+	encoded, _ := server.EncodeUser(u.shownObject())
+	u.shown.Store(&encodedShown{status, seen, encoded})
+	return encoded
 }
 
 // encodedProfile is a user's complete object encoded, with what it was
@@ -112,21 +113,21 @@ type encodedProfile struct {
 	roles                []string
 	ext                  apron.Ext
 	account              bool
-	raw                  jsontext.Value
+	user                 server.EncodedUser
 }
 
-// profileRaw is profile encoded, kept while what it was made of is the
+// profileEncoded is profile encoded, kept while what it was made of is the
 // user's: its name, avatar, shown status and seen, roles, ext, and whether
 // it is an account's.
-func (u *userState) profileRaw() jsontext.Value {
+func (u *userState) profileEncoded() server.EncodedUser {
 	status, seen, account := u.Presence.Status, u.Presence.Seen, u.Account()
 	if e := u.profiled.Load(); e != nil && e.name == u.Name && e.avatar == u.Avatar && e.status == status && e.seen == seen &&
 		e.account == account && slices.Equal(e.roles, u.roles) && maps.EqualFunc(e.ext, u.Ext, func(a, b jsontext.Value) bool { return string(a) == string(b) }) {
-		return e.raw
+		return e.user
 	}
-	raw := encodeJSON(u.profile())
-	u.profiled.Store(&encodedProfile{u.Name, u.Avatar, status, seen, slices.Clone(u.roles), maps.Clone(u.Ext), account, raw})
-	return raw
+	encoded, _ := server.EncodeUser(u.profile())
+	u.profiled.Store(&encodedProfile{u.Name, u.Avatar, status, seen, slices.Clone(u.roles), maps.Clone(u.Ext), account, encoded})
+	return encoded
 }
 
 // shownFrame is a statusFrame rendered for a shown status and seen.

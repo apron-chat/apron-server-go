@@ -277,6 +277,7 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 				list, _ = parseRoomList(r)
 			}
 			p.check = func(result *apron.RoomListResult) (any, error) { return normalizeRoomList(list, *result), nil }
+			p.roomList = &list
 		}
 	case *Reply[apron.AuthResult]:
 		if r.Method == "auth" {

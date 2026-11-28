@@ -163,10 +163,13 @@ uses the forms meant for its shape:
 - **Big results outside your lock.** `Reply.Reserve` fixes a reply's place
   in the connection's queue under the lock; the result is encoded and sent
   after it, in the same order as `Send` would have kept.
-- **Stored records, sent as stored.** `HistoryResult.Raw`, `RoomView.Raw`,
-  `RoomView.MembersRaw`, and `RoomListResult.UsersRaw` send what a backend
-  keeps encoded, such as its log's records or its users' objects, without
-  decoding and encoding them again.
+- **Stored records, sent as stored.** `server.SendRawHistory` sends a page
+  of a log a backend keeps encoded (`server.RawHistory`), and
+  `server.SendRoomList` a room_list whose members' objects it keeps encoded
+  (`server.EncodedUser`), without decoding and encoding them again. The
+  protocol types have no raw fields: what a client decodes is what it gets.
+  A room record is cheaper sent typed, from an `apron.Room` kept while it is
+  the same, than raw, which its encoder had to parse again.
 - **Users who share rooms.** `PublishUserTo` tells only the connections a
   backend names of a user's change; `PublishUser`'s filter visits every
   connection.

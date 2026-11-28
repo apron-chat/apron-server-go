@@ -89,19 +89,18 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 // roomViewOfLocked is a room's current record with its delivery fields
 // (§4.2): its log head, and the inclusive lower bound of retained history.
 // The Go server retains every record, so history always starts at the
-// room's creation record. The record is the room's, encoded as an
-// apron.Room, kept while it is the same (rooms.Room.EncodedRecord), and
-// sent as it is (RoomView.Raw); it is never changed, so the view may be
-// encoded after s.mu is released.
+// room's creation record. The record is the room's as an apron.Room, kept
+// while it is the same (rooms.Room.CachedRecord); it is never changed, so
+// the view may be encoded after s.mu is released.
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
-	return apron.RoomView{Raw: r.EncodedRecord(encodeRoom), LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: apron.At(created)}
+	return apron.RoomView{Room: r.CachedRecord(roomOf), LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: apron.At(created)}
 }
 
-// encodeRoom encodes a room record as an apron.Room, which keeps any
-// member it has no field for (Unknown), so that it encodes as the record.
-func encodeRoom(record roomlog.RoomRecord) jsontext.Value {
-	return encodeJSON(decodeRecord[apron.Room](encodeJSON(record)))
+// roomOf is a room record as an apron.Room, which keeps any member it has
+// no field for (Unknown), so that it encodes as the record.
+func roomOf(record roomlog.RoomRecord) apron.Room {
+	return decodeRecord[apron.Room](encodeJSON(record))
 }
 
 // decodeRecord decodes a logged record, which the server encoded, as the
@@ -235,29 +234,49 @@ func (s *Server) joinLocked(u *userState, r *roomState) bool {
 // in `users`, and the memberships that joined the user, if any (§4.2.3).
 func (s *Server) joinedUpdateLocked(r *roomState, memberships ...apron.Membership) jsontext.Value {
 	view := s.roomViewOfLocked(r)
-	listed := s.addMembersLocked(&view, r)
-	return encodeNotification(apron.RoomUpdate{Joined: []apron.RoomView{view}, Users: profiles(listed), Memberships: memberships})
+	members, listed := s.membersLocked(&view, r)
+	return encodeNotification(joinedUpdate{
+		Joined: []encodedRoomView{{RoomView: view, Members: members}}, Users: profiles(listed), Memberships: memberships,
+	})
 }
 
-// addMembersLocked adds a room's members to its view as bare user
-// objects, ordered by user_id, and returns them. Each carries the shown
+// joinedUpdate is a room_update whose joined room's members are encoded,
+// each kept while the user is the same (userState.shownEncoded).
+type joinedUpdate struct {
+	Joined      []encodedRoomView   `json:"joined"`
+	Memberships []apron.Membership  `json:"memberships,omitempty"`
+	Users       []apron.CurrentUser `json:"users,omitempty"`
+}
+
+// Method makes a joinedUpdate a Notification.
+func (joinedUpdate) Method() string { return "room_update" }
+
+// encodedRoomView is a RoomView with its members encoded, in place of its
+// own Members.
+type encodedRoomView struct {
+	apron.RoomView
+	Members []server.EncodedUser `json:"members"`
+}
+
+// membersLocked returns a room's members as bare user objects encoded,
+// ordered by user_id, for its view, and the members. Each carries the shown
 // status, offline and "" included, and seen with offline, as every current
 // user object a listing carries does (§4.5.2); their complete objects go
 // in `users`. A room with more than Config.MaxListedMembers lists only its
 // most recently active members and adds member_count, the total (§4.2.1).
-func (s *Server) addMembersLocked(view *apron.RoomView, r *roomState) map[string]*userState {
+func (s *Server) membersLocked(view *apron.RoomView, r *roomState) ([]server.EncodedUser, map[string]*userState) {
 	ids, truncated := r.ListedMemberIDs(s.config.MaxListedMembers)
 	if truncated {
 		view.MemberCount = r.MemberCount()
 	}
 	listed := make(map[string]*userState, len(ids))
-	view.MembersRaw = make([]jsontext.Value, len(ids))
+	members := make([]server.EncodedUser, len(ids))
 	for i, id := range ids {
 		member := r.Member(id)
 		listed[id] = member
-		view.MembersRaw[i] = member.shownRaw()
+		members[i] = member.shownEncoded()
 	}
-	return listed
+	return members, listed
 }
 
 // leaveLocked removes u from r (§4.2.2): the room's other members receive
@@ -511,26 +530,32 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 	}, func(id string) int64 { return u.LeftAt[id] })
 
 	users := make(map[string]*userState)
-	views := func(rooms []*roomState) []apron.RoomView {
+	var members server.RoomListMembers
+	views := func(rooms []*roomState, listed *[][]server.EncodedUser) []apron.RoomView {
 		views := make([]apron.RoomView, len(rooms))
+		if withMembers {
+			*listed = make([][]server.EncodedUser, len(rooms))
+		}
 		for i, r := range rooms {
 			view := s.roomViewOfLocked(r)
 			switch {
 			case withMembers && hasUser:
-				view.MembersRaw = []jsontext.Value{}
+				(*listed)[i] = []server.EncodedUser{}
 				if m := r.Member(onlyUser); m != nil {
-					view.MembersRaw = append(view.MembersRaw, m.shownRaw())
+					(*listed)[i] = append((*listed)[i], m.shownEncoded())
 					users[onlyUser] = m
 				}
 			case withMembers:
-				maps.Copy(users, s.addMembersLocked(&view, r))
+				var ofRoom map[string]*userState
+				(*listed)[i], ofRoom = s.membersLocked(&view, r)
+				maps.Copy(users, ofRoom)
 			}
 			views[i] = view
 		}
 		return views
 	}
 	// srv sends the arrays the filter asks for, empty too, and no others.
-	result := apron.RoomListResult{Joined: views(joined), NotJoined: views(others)}
+	result := apron.RoomListResult{Joined: views(joined, &members.Joined), NotJoined: views(others, &members.NotJoined)}
 	if hasSince && wantJoined {
 		result.Since = true
 		result.Left = make([]apron.RoomRef, len(left))
@@ -539,7 +564,7 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 		}
 	}
 	if withMembers {
-		result.UsersRaw = profilesRaw(users)
+		members.Users = profilesEncoded(users)
 	}
 	var cursors []apron.Frame
 	for _, r := range slices.Concat(joined, others) {
@@ -551,7 +576,7 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 	_ = reply.Reserve()
 	s.mu.RUnlock()
 	locked = false
-	_ = reply.Send(result, cursors...)
+	_ = server.SendRoomList(reply, result, members, cursors...)
 	return nil
 }
 
@@ -565,12 +590,13 @@ func profiles(users map[string]*userState) []apron.CurrentUser {
 	return list
 }
 
-// profilesRaw is profiles encoded, each kept while the user is the same
-// (userState.profileRaw), for a room_list's users (RoomListResult.UsersRaw).
-func profilesRaw(users map[string]*userState) []jsontext.Value {
-	list := make([]jsontext.Value, 0, len(users))
+// profilesEncoded is profiles encoded, each kept while the user is the
+// same (userState.profileEncoded), for a room_list's users
+// (server.RoomListMembers).
+func profilesEncoded(users map[string]*userState) []server.EncodedUser {
+	list := make([]server.EncodedUser, 0, len(users))
 	for _, id := range slices.Sorted(maps.Keys(users)) {
-		list = append(list, users[id].profileRaw())
+		list = append(list, users[id].profileEncoded())
 	}
 	return list
 }

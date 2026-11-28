@@ -30,6 +30,9 @@ type Reply[T any] struct {
 	// apply runs as the result is queued, under the request's lock, such
 	// as the sign-in of an auth result.
 	apply func(*T)
+	// roomList is a room_list's params, which SendRoomList normalizes its
+	// result for.
+	roomList *apron.RoomListParams
 }
 
 // Send sends the request's result now, followed by then with nothing
