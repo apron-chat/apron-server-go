@@ -14,6 +14,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
+	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
 
 // Errors of a Local connection.
@@ -41,7 +42,9 @@ type LocalOptions struct {
 	// OnFrame, if set, gets each frame sent to the connection but the
 	// replies to Call, which go to Call, in order, on a goroutine of the
 	// connection's own: the server frame first, then notifications and
-	// connection errors. Without it, they are dropped.
+	// connection errors. Without it, they are dropped. A frame is shared
+	// with every connection it was sent to, read only: OnFrame changes a
+	// copy, which a test binary checks (package sharecheck).
 	//
 	// OnFrame may Call, and wait for the reply: a reply goes straight to
 	// its Call, never through OnFrame's queue, so it is not held up by
@@ -165,12 +168,17 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 	s.serving.Add(1)
 	s.mu.Unlock()
 
-	if options.OnFrame != nil {
+	if onFrame := options.OnFrame; onFrame != nil {
 		s.serving.Go(func() {
+			if sharecheck.Enabled() {
+				var log sharecheck.Log
+				onFrame = l.checkedOnFrame(onFrame, &log)
+				defer log.Check()
+			}
 			for {
 				select {
 				case frame := <-l.frames:
-					options.OnFrame(frame)
+					onFrame(frame)
 				case <-l.closed:
 					// What was queued before the end, such as an error
 					// about the connection, is still OnFrame's, but for
@@ -178,7 +186,7 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 					for !errors.Is(l.Err(), ErrFellBehind) {
 						select {
 						case frame := <-l.frames:
-							options.OnFrame(frame)
+							onFrame(frame)
 							continue
 						default:
 						}

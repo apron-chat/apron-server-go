@@ -17,7 +17,7 @@ import (
 // normalizes it, before it makes it the user's. The result shares nothing
 // with old.
 func ApplyMe(old apron.User, p apron.MeParams) apron.User {
-	u := cloneUser(old)
+	u := old.Clone()
 	p.Name.Apply(&u.Name)
 	p.Avatar.Apply(&u.Avatar)
 	if p.Ext != nil {
@@ -189,7 +189,7 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 	if othersChanged && err == nil {
 		update := userFrame{New: &theirs}
 		if old.UserID != "" && old.UserID != cur.UserID {
-			old := cloneUser(oldShown)
+			old := oldShown.Clone()
 			update.Old = &old
 		}
 		p.others, err = apron.Encode(update)

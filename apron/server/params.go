@@ -102,8 +102,9 @@ func (f *Fields) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 // Fields returns the request's params, by name, as they were decoded once
 // when the frame was read: the escape hatch for a param no Decoder method
 // reads. They are shared, parts of the frame as it arrived: a handler
-// reads them, and does not change them, and one that keeps a value past
-// the request, which keeps the whole frame, keeps a copy.
+// reads them, and does not change them, which a test binary checks
+// (package sharecheck), and one that keeps a value past the request,
+// which keeps the whole frame, keeps a copy.
 func (r *Request) Fields() Fields { return r.fields }
 
 // Params returns the request's params object as it was sent, {} when it

@@ -500,6 +500,7 @@ func (s *Server) disconnected(c *Conn) {
 	if disconnect := s.config.OnDisconnect; disconnect != nil {
 		disconnect(c)
 	}
+	checkIdentity(c.user.Load(), true)
 }
 
 // complete fills in what Server owns of a server frame: the protocol

@@ -64,6 +64,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
+	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
 
 // Errors that end a connection, which its Err then wraps.
@@ -102,7 +103,9 @@ type options struct {
 // connection's own, from the server frame on: notifications, such as new
 // messages (§3.5), and errors about the connection as a whole (§1.1), but
 // not the pongs to the Conn's own pings. f may be called before Dial
-// returns. A nil f is no option.
+// returns. A nil f is no option. A frame is read only, as the values its
+// Head reads are parts of it, which a test binary checks (package
+// sharecheck): f changes a copy.
 //
 // f may make calls on the connection and wait for their replies, which
 // never wait behind the frames f has yet to take. Those wait for f to
@@ -156,13 +159,17 @@ type Conn struct {
 	writeTimer    *time.Timer
 	writeDeadline atomic.Int64
 
-	mu     sync.Mutex
-	hello  apron.ServerInfo
-	user   apron.User
-	calls  map[string]*pending
-	failed *apron.Error // the latest error about the connection as a whole
-	err    error        // why the connection ended, wrapping apron.ErrClosed
-	reason error        // why it ended, as it was told
+	mu    sync.Mutex
+	hello apron.ServerInfo
+	// user is who the connection is signed in as, shared (Identity), each
+	// replaced, never changed; userPrint is, in a test binary, its print
+	// as it was set (package sharecheck).
+	user      apron.User
+	userPrint sharecheck.Print
+	calls     map[string]*pending
+	failed    *apron.Error // the latest error about the connection as a whole
+	err       error        // why the connection ended, wrapping apron.ErrClosed
+	reason    error        // why it ended, as it was told
 }
 
 // pending is a request waiting for its reply.
@@ -372,7 +379,7 @@ func (c *Conn) receive(payload []byte) {
 		var update apron.UserUpdate
 		if json.Unmarshal(f.Params, &update) == nil && update.You.UserID != "" {
 			c.mu.Lock()
-			c.user = merge(c.user, update.You)
+			c.setUserLocked(merge(c.user, update.You))
 			c.mu.Unlock()
 		}
 	case f.Method == "" && !f.HasID && f.Error != nil:
@@ -405,7 +412,7 @@ func (c *Conn) answer(id string, result jsontext.Value, e *apron.Error) {
 			You apron.CurrentUser `json:"you"`
 		}
 		if json.Unmarshal(result, &you) == nil && you.You.UserID != "" {
-			c.user = you.You.User
+			c.setUserLocked(you.You.User)
 		}
 	}
 	c.mu.Unlock()
@@ -417,6 +424,12 @@ func (c *Conn) answer(id string, result jsontext.Value, e *apron.Error) {
 // deliver hands the frames to OnFrame, in order, until the connection
 // ends and those that arrived before have been handed too.
 func (c *Conn) deliver(onFrame func(apron.Frame)) {
+	if sharecheck.Enabled() {
+		var log sharecheck.Log
+		onFrame = c.checkedOnFrame(onFrame, &log)
+		defer c.checkIdentity()
+		defer log.Check()
+	}
 	for {
 		var frame apron.Frame
 		select {
@@ -432,6 +445,47 @@ func (c *Conn) deliver(onFrame func(apron.Frame)) {
 			return
 		}
 		onFrame(frame)
+	}
+}
+
+// setUserLocked replaces the connection's user, with c.mu held, and
+// checks, in a test binary, the one it replaces.
+func (c *Conn) setUserLocked(u apron.User) {
+	if sharecheck.Enabled() {
+		sharecheck.Check(c.userPrint, sharecheck.User(c.user), identityShared, identityCopy)
+		c.userPrint = sharecheck.User(u)
+	}
+	c.user = u
+}
+
+// What package sharecheck's checks name, and how to copy it.
+const (
+	identityShared = "a connection's identity (Conn.Identity), its Roles, Ext, or Unknown,"
+	identityCopy   = "apron.User.Clone"
+	frameShared    = "a frame given to OnFrame, or a FrameHead value read from it,"
+	frameCopy      = "slices.Clone"
+)
+
+// checkIdentity checks, in a test binary, that the connection's user is
+// as it was set.
+func (c *Conn) checkIdentity() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sharecheck.Check(c.userPrint, sharecheck.User(c.user), identityShared, identityCopy)
+}
+
+// checkedOnFrame returns onFrame, which checks, in a test binary, that
+// each frame is as it was given, and the connection's user as it was set,
+// when onFrame returns; the frames are kept in log, to be checked again
+// once the connection ends.
+func (c *Conn) checkedOnFrame(onFrame func(apron.Frame), log *sharecheck.Log) func(apron.Frame) {
+	return func(frame apron.Frame) {
+		was := sharecheck.Bytes(frame)
+		onFrame(frame)
+		if sharecheck.Check(was, sharecheck.Bytes(frame), frameShared, frameCopy) {
+			log.Add(frame, was, frameShared, frameCopy)
+		}
+		c.checkIdentity()
 	}
 }
 

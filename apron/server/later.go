@@ -118,6 +118,7 @@ func (r *Request) abandon() {
 // request answered later is no longer abandoned when its connection ends,
 // and its deduplication entry is finished.
 func (r *Request) settleLocked() {
+	r.checkAnsweredLocked()
 	l := r.later
 	if l == nil {
 		return

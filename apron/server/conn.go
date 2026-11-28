@@ -56,7 +56,8 @@ type Pending interface {
 // The user is shared with the connection, never changed once set: the
 // caller reads it, and changes a Clone of it (apron.User.Clone). Every
 // connection type's Identity, Local's, client.Conn's, bot.Conn's, and
-// bot.Bot's, follows this rule.
+// bot.Bot's, follows this rule, which a test binary checks (package
+// sharecheck).
 func (c *Conn) Identity() (apron.User, bool) {
 	if user := c.user.Load(); user != nil {
 		return *user, true
@@ -77,8 +78,8 @@ func (c *Conn) UserID() string {
 // a user notification (§3.3.3), but for a Local connection's identity
 // changed in OnConnect, which the Server tells it of (Server.Local).
 func (c *Conn) SetUser(u apron.User) {
-	u = cloneUser(u)
-	c.user.Store(&u)
+	u = u.Clone()
+	c.setUser(&u)
 }
 
 // SignOut leaves the connection without an identity: its requests are
@@ -86,7 +87,7 @@ func (c *Conn) SetUser(u apron.User) {
 // (SetDedupScope).
 func (c *Conn) SignOut() {
 	c.mu.Lock()
-	c.user.Store(nil)
+	c.setUser(nil)
 	c.scope = ""
 	c.mu.Unlock()
 }

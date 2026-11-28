@@ -15,6 +15,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 	"github.com/apron-chat/apron-server-go/apron/internal/testhook"
+	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
 
 // MaxRequestIDBytes bounds a request id: ids are any string (§2.4), but
@@ -293,6 +294,11 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte) {
 	parsed, failed := core.ParseRequest(payload)
 	fields := Fields{parsed.Fields}
 	r := &Request{Method: parsed.Method, ID: parsed.ID, params: parsed.Params, fields: fields, c: c, notification: !parsed.HasID, hasID: parsed.HasID}
+	if sharecheck.Enabled() {
+		// Deferred first, to run last, after a panic is recovered: a
+		// change it finds panics, out of the request.
+		defer r.checkShared(payload, sharecheck.Bytes(payload))
+	}
 	defer s.recoverFrame(r)
 	if failed != nil {
 		// An error about a frame that has no id omits it (§1.1).

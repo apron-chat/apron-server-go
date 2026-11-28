@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/apron-chat/apron-server-go/apron/internal/testhook"
+	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
 
 func init() {
@@ -34,5 +35,9 @@ func detachedRequest(method string, params jsontext.Value, rec testhook.Recorder
 	if err != nil {
 		return nil, errors.New("apron: params must be a JSON object")
 	}
-	return &Request{Method: method, params: params, fields: fields, hasID: true, rec: rec}, nil
+	r := &Request{Method: method, params: params, fields: fields, hasID: true, rec: rec}
+	if sharecheck.Enabled() {
+		answering.Store(r, printed{params, sharecheck.Bytes(params)})
+	}
+	return r, nil
 }

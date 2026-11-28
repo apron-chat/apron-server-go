@@ -80,11 +80,12 @@ type User struct {
 }
 
 // Clone returns a copy of u that shares nothing with it: its Roles, Ext,
-// and Unknown copied. Identity methods (server.Conn.Identity and the
-// others) return a user that shares them; a caller that changes one
-// changes a Clone.
+// and Unknown copied, Roles without room to grow, so that appending to the
+// Roles of a copy of the clone copies them again. Identity methods
+// (server.Conn.Identity and the others) return a user that shares them; a
+// caller that changes one changes a Clone.
 func (u User) Clone() User {
-	u.Roles = slices.Clone(u.Roles)
+	u.Roles = slices.Clip(slices.Clone(u.Roles))
 	u.Ext = u.Ext.clone()
 	u.Unknown = core.CloneRaw(u.Unknown)
 	return u
@@ -289,7 +290,9 @@ type Frame []byte
 // FrameHead is what a frame says of itself (§1.1): its method, "" for a
 // reply, and its id, params, result, and error, raw, each nil when the
 // frame has none, and "null" when it is null. The values are parts of the
-// frame, not copies: they are valid while it is, and are not changed.
+// frame, not copies: they are valid while it is, and are not changed, as
+// the frame is not, which a test binary checks of a frame given to
+// OnFrame (package apron/sharecheck).
 type FrameHead struct {
 	Method                    string
 	ID, Params, Result, Error jsontext.Value
