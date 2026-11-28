@@ -180,12 +180,12 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 	p := publication{change: change, youChanged: youChanged}
 	var err error
 	if youChanged {
-		p.you, err = apron.Encode(apron.UserUpdate{You: yours})
+		p.you, err = apron.Encode(userFrame{You: &yours})
 	}
 	if othersChanged && err == nil {
-		update := apron.UserUpdate{New: theirs}
+		update := userFrame{New: &theirs}
 		if old.UserID != "" && old.UserID != cur.UserID {
-			update.Old = apron.CurrentUser{User: cloneUser(oldShown)}
+			update.Old = &apron.CurrentUser{User: cloneUser(oldShown)}
 		}
 		p.others, err = apron.Encode(update)
 	}
@@ -195,6 +195,18 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 	}
 	return p, true
 }
+
+// userFrame is a user notification as an apron.UserUpdate encodes it, of
+// the objects it carries rather than copies of them: what the Server
+// encodes of every user change.
+type userFrame struct {
+	You *apron.CurrentUser `json:"you,omitzero"`
+	New *apron.CurrentUser `json:"new,omitzero"`
+	Old *apron.CurrentUser `json:"old,omitzero"`
+}
+
+// Method makes a userFrame a Notification.
+func (userFrame) Method() string { return "user" }
 
 // own reports whether c is one of the user's own connections: signed in
 // as New's user_id or Old's, and not Except, which is sent nothing.
