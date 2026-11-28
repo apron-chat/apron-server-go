@@ -51,6 +51,7 @@ encoding/json/v2
 encoding/pem
 errors
 expvar
+flag
 fmt
 github.com/BurntSushi/toml
 github.com/BurntSushi/toml/internal
@@ -121,6 +122,7 @@ golang.org/x/time/rate
 hash
 hash/adler32
 hash/crc32
+hash/maphash
 html
 html/template
 image
