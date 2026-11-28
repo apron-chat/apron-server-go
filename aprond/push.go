@@ -327,18 +327,18 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 		return
 	}
 	seq := p.Sending(unread)
-	problem := "push:" + pushHost(p.URL)
+	fault := FaultCode("push:" + pushHost(p.URL))
 	done := func(status int) {
 		accepted := status >= 200 && status < 300
 		gone := status == http.StatusNotFound || status == http.StatusGone
-		// A host that answers 5xx, or nothing, for a while is a problem.
+		// A host that answers 5xx, or nothing, for a while is a fault.
 		switch {
 		case status == 0:
-			s.problems.set(problem, "push endpoints at the host do not answer", pushGrace)
+			s.faults.set(fault, "push endpoints at the host do not answer", pushGrace)
 		case status >= 500:
-			s.problems.set(problem, fmt.Sprintf("push endpoints at the host answer %d", status), pushGrace)
+			s.faults.set(fault, fmt.Sprintf("push endpoints at the host answer %d", status), pushGrace)
 		case accepted:
-			s.problems.clear(problem)
+			s.faults.clear(fault)
 		}
 		s.mu.Lock()
 		defer s.unlock()

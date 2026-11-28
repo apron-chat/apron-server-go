@@ -50,7 +50,7 @@ func (r *Registrar) OnHistory(fn func(ctx context.Context, floors map[string]int
 	s.floorWatchers = append(s.floorWatchers, w)
 	s.mu.Unlock()
 	w.signal()
-	problem := "follower:" + r.name + ".OnHistory"
+	fault := FaultCode("follower:" + r.name + ".OnHistory")
 	h.Go(func(ctx context.Context) {
 		delay := time.Second
 		for {
@@ -75,7 +75,7 @@ func (r *Registrar) OnHistory(fn func(ctx context.Context, floors map[string]int
 			s.mu.RUnlock()
 			if err := fn(ctx, floors); err != nil {
 				h.logger.Error("handling history floors failed; retrying", "rooms", len(floors), "error", err, "retry_in", delay)
-				s.problems.set(problem, fmt.Sprintf("OnHistory retries the floors of %d rooms: %v", len(floors), err), followerGrace)
+				s.faults.set(fault, fmt.Sprintf("OnHistory retries the floors of %d rooms: %v", len(floors), err), followerGrace)
 				w.done(rooms)
 				select {
 				case <-time.After(delay):
@@ -87,7 +87,7 @@ func (r *Registrar) OnHistory(fn func(ctx context.Context, floors map[string]int
 				continue
 			}
 			if delay > time.Second {
-				s.problems.clear(problem)
+				s.faults.clear(fault)
 			}
 			delay = time.Second
 			w.done(nil)

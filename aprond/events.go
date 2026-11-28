@@ -153,7 +153,7 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 	}
 	h, s := r.Host, r.s
 	position := s.followers.add(fmt.Sprintf("extension %s's %s", r.name, what), after)
-	problem := "follower:" + r.name + "." + what
+	fault := FaultCode("follower:" + r.name + "." + what)
 	h.Go(func(ctx context.Context) {
 		cursor := after
 		warned := false
@@ -185,7 +185,7 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 					err := deliver(ctx, e)
 					if err == nil {
 						if delay > time.Second {
-							s.problems.clear(problem)
+							s.faults.clear(fault)
 						}
 						break
 					}
@@ -194,7 +194,7 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 						break
 					}
 					h.logger.Error("handling an event failed; retrying", "log_id", e.LogID, "error", err, "retry_in", delay)
-					s.problems.set(problem, fmt.Sprintf("%s retries the event at log_id %d: %v", what, e.LogID, err), followerGrace)
+					s.faults.set(fault, fmt.Sprintf("%s retries the event at log_id %d: %v", what, e.LogID, err), followerGrace)
 					select {
 					case <-time.After(delay):
 					case <-ctx.Done():

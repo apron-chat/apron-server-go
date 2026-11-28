@@ -338,14 +338,17 @@ of format 1. Servers from before format versions read no version, so a
 change they would misread is to be avoided as long as they may open the
 store.
 
-What persists as wrong with the server is listed by `Server.Problems`, and
-by `--debug-addr` in expvar as `aprond.problems`: the store failing (at
-once), an extension's follower of the log or its `OnHistory` retrying what
-fails (after a minute), and the push endpoints of a host answering 5xx, or
-nothing (after a minute). Each has a code, such as `store`,
-`follower:search.OnEventFrom`, or `push:fcm.googleapis.com`, says what its
-latest failure said, and since when; it is logged once as it begins, and
-once as it is resolved.
+What persists as wrong with the server is listed in `Server.Health`, as
+its faults, and by `--debug-addr` in expvar as `aprond.health`: the store
+failing (at once), an extension's follower of the log or its `OnHistory`
+retrying what fails (after a minute), and the push endpoints of a host
+answering 5xx, or nothing (after a minute). Each has a code, such as
+`store`, `follower:search.OnEventFrom`, or `push:fcm.googleapis.com`, says
+what its latest failure said, and since when; it is logged once as it
+begins, and once as it is resolved. Health is about health alone: what the
+server measures, such as its history retention, is reported apart
+(`RetentionStatus`), so that a check that asks for health often takes no
+lock but the faults' own.
 
 ## Connections and liveness
 
