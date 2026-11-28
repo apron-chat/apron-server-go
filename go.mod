@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/apron-chat/apron-server-go/apron v0.0.0-20261128224304-e1d4e4edede1
+	github.com/apron-chat/apron-server-go/apron v0.0.0-20261128234151-8a967784f04a
 	github.com/coder/websocket v1.8.15
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-jose/go-jose/v4 v4.1.9
