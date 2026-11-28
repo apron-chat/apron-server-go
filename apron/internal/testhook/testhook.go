@@ -1,7 +1,7 @@
 // Package testhook lets package aprontest make requests that are on no
 // connection, and see what their handlers send, and read what a Server
-// keeps for deduplication, without package apron/server exporting what
-// only tests need. Package apron/server sets its functions as it is
+// keeps for deduplication, and see what package sharecheck catches,
+// without package apron/server exporting what only tests need. Package apron/server sets its functions as it is
 // initialized; it cannot import aprontest, nor aprontest its internals, so
 // the requests are passed as any.
 package testhook
@@ -32,4 +32,7 @@ var (
 	// deduplication: of how many users, how many requests, and what they
 	// cost.
 	DedupUsage func(server any) (users, requests, bytes int)
+	// SharedChanged, if set, gets what package sharecheck would panic
+	// with, for a test that changes a shared value on purpose.
+	SharedChanged func(msg string)
 )
