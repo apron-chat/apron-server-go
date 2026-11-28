@@ -530,6 +530,16 @@ type MethodCall struct {
 // only.)
 var decodeOptions = json.MatchCaseInsensitiveNames(true)
 
+// Fields are the params' members, by name: a param of its own is read
+// with Get, such as call.Fields().Get("q"), or with a Decoder of them,
+// which checks each as the server checks its own (server.Fields.Decoder);
+// Decode decodes them all into a struct. A params object that is not one,
+// which a request never has, has no fields.
+func (m *MethodCall) Fields() server.Fields {
+	fields, _ := server.ParseFields(m.Params)
+	return fields
+}
+
 // Decode decodes the params into a struct, as with encoding/json, or
 // returns a CodeInvalidParams error.
 func (m *MethodCall) Decode(into any) error {

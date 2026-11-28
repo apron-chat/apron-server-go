@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -824,5 +825,16 @@ func TestBodyNumbersExact(t *testing.T) {
 	}
 	if got := string(commandBody.Unknown); got != `{"x":{`+numbers+`}}` {
 		t.Fatalf("CommandCall.Body.Unknown = %s", got)
+	}
+}
+
+// A method reads one param of its call with Fields.
+func TestMethodCallFields(t *testing.T) {
+	call := MethodCall{Params: jsontext.Value(`{"q":"cats","n":12345678901234567891}`)}
+	if q, ok := call.Fields().Get("q"); !ok || string(q) != `"cats"` {
+		t.Errorf("q = %s, %v", q, ok)
+	}
+	if d := call.Fields().Decoder(); d.String("q", server.Required) != "cats" || d.Err() != nil {
+		t.Errorf("decoded q: %v", d.Err())
 	}
 }
