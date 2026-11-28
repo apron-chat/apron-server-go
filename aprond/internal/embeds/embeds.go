@@ -50,7 +50,7 @@ type Embed struct {
 	Finished bool
 	// Owned holds the server fields restored on every save: an upload's url
 	// and og, live text's url, a finished terminal's output.
-	Owned map[string]any
+	Owned Object
 	// Path is the file holding a finished upload's content, Size its
 	// length, ContentType its type, and Seq its place among the finished
 	// uploads, across restarts.
@@ -215,17 +215,17 @@ type stored struct {
 	AvatarFor string `json:"avatar_for,omitzero"`
 	EmojiFor  string `json:"emoji_for,omitzero"`
 	// ServerAvatarBy is who sent a /server avatar upload.
-	ServerAvatarBy string         `json:"server_avatar_by,omitzero"`
-	BaseURL        string         `json:"base_url"`
-	Secret         string         `json:"secret"`
-	Title          string         `json:"title,omitzero"`
-	Alt            string         `json:"alt,omitzero"`
-	Finished       bool           `json:"finished,omitzero"`
-	Owned          map[string]any `json:"owned,omitzero"`
-	File           string         `json:"file,omitzero"`
-	Size           int64          `json:"size,omitzero"`
-	ContentType    string         `json:"content_type,omitzero"`
-	Seq            int64          `json:"seq,omitzero"`
+	ServerAvatarBy string `json:"server_avatar_by,omitzero"`
+	BaseURL        string `json:"base_url"`
+	Secret         string `json:"secret"`
+	Title          string `json:"title,omitzero"`
+	Alt            string `json:"alt,omitzero"`
+	Finished       bool   `json:"finished,omitzero"`
+	Owned          Object `json:"owned,omitzero"`
+	File           string `json:"file,omitzero"`
+	Size           int64  `json:"size,omitzero"`
+	ContentType    string `json:"content_type,omitzero"`
+	Seq            int64  `json:"seq,omitzero"`
 }
 
 // Entries returns the store entries of the embeds added, changed, or

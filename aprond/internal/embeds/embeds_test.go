@@ -40,7 +40,8 @@ func TestTable(t *testing.T) {
 	// Finished uploads are held oldest first, but custom emoji are apart.
 	for i, h := range []*hosted{upload, avatar, emoji} {
 		h.Finished, h.Size, h.Seq, h.Path = true, int64(10*(i+1)), int64(i+1), "/uploads/"+h.ID+".upload"
-		h.Owned = map[string]any{"url": "https://chat.example/files/" + h.ID}
+		h.Owned = Object{}
+		h.Owned.Set("url", "https://chat.example/files/"+h.ID)
 		table.Hold(h)
 	}
 	table.Hold(upload) // again: unchanged

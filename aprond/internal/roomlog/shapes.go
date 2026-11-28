@@ -1,12 +1,8 @@
 package roomlog
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"slices"
-	"strings"
-	"sync"
 
 	"github.com/apron-chat/apron-server-go/apron"
 )
@@ -158,86 +154,25 @@ func (m *Message) Mentions() []string {
 
 // Body is a message body (§3.5) as a snapshot holds it: a apron.Body, which
 // keeps a member the sender left out out, one it sent empty empty, and
-// those it has no field for (Unknown). Its members encode in the order of
-// their names, Unknown's among them, as the maps the server kept bodies in
-// did.
+// those it has no field for (Unknown), with its embeds as they were sent.
+// It encodes canonically: its members sorted by name, an embed's and an
+// unknown member's too at any depth, as the maps the server kept bodies in
+// did, but with every number as it was sent, never read as a float64.
 type Body struct{ apron.Body }
 
-// MarshalJSONTo writes the body's members, sorted by name: those
-// apron.Body writes, read back as they are and written again in order,
-// without a map of them.
-func (b Body) MarshalJSONTo(enc *jsontext.Encoder) error {
-	raw, err := json.Marshal(b.Body)
+// canonical are the options a body is canonicalized with: RFC 8785, but
+// for numbers, which keep their digits.
+var canonical = []jsontext.Options{jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)}
+
+// MarshalJSONTo writes the body's members, sorted by name at every depth.
+func (b *Body) MarshalJSONTo(enc *jsontext.Encoder) error {
+	raw, err := json.Marshal(&b.Body)
 	if err != nil {
 		return err
 	}
-	r := bodyReaders.Get().(*bodyReader)
-	defer bodyReaders.Put(r)
-	members, err := r.members(raw)
-	if err != nil {
+	value := jsontext.Value(raw)
+	if err := value.Canonicalize(canonical...); err != nil {
 		return err
 	}
-	slices.SortFunc(members, func(a, b bodyMember) int { return strings.Compare(a.name, b.name) })
-	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
-		return err
-	}
-	for _, m := range members {
-		if err := enc.WriteToken(jsontext.String(m.name)); err != nil {
-			return err
-		}
-		if err := enc.WriteValue(m.value); err != nil {
-			return err
-		}
-	}
-	return enc.WriteToken(jsontext.EndObject)
-}
-
-// bodyMember is a member of an encoded body: its name, and its value as
-// encoded.
-type bodyMember struct {
-	name  string
-	value jsontext.Value
-}
-
-// bodyReader reads the members of an encoded body; bodyReaders keeps them
-// for reuse, as every message snapshot encodes a body.
-type bodyReader struct {
-	in   bytes.Reader
-	dec  *jsontext.Decoder
-	list []bodyMember
-}
-
-var bodyReaders = sync.Pool{New: func() any {
-	r := new(bodyReader)
-	r.dec = jsontext.NewDecoder(&r.in)
-	return r
-}}
-
-// members returns the members of the object raw, in order, their values
-// slices of raw. They are valid until the next call.
-func (r *bodyReader) members(raw []byte) ([]bodyMember, error) {
-	r.in.Reset(raw)
-	r.dec.Reset(&r.in)
-	r.list = r.list[:0]
-	if _, err := r.dec.ReadToken(); err != nil {
-		return nil, err
-	}
-	for r.dec.PeekKind() == '"' {
-		token, err := r.dec.ReadToken()
-		if err != nil {
-			return nil, err
-		}
-		name := token.String()
-		start := r.dec.InputOffset()
-		if _, err := r.dec.ReadValue(); err != nil {
-			return nil, err
-		}
-		// The value follows the name's colon, and any space around it.
-		value := bytes.TrimLeft(raw[start:r.dec.InputOffset()], ": \t\r\n")
-		r.list = append(r.list, bodyMember{name: name, value: value})
-	}
-	if _, err := r.dec.ReadToken(); err != nil {
-		return nil, err
-	}
-	return r.list, nil
+	return enc.WriteValue(value)
 }

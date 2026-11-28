@@ -66,7 +66,15 @@ func encodeResult(value any) ([]byte, error) { return apron.Marshal(value) }
 
 // notification renders a frame once, for sending to many connections.
 func notification(method string, params any) jsontext.Value {
-	return encodeJSON(map[string]any{"method": method, "params": params})
+	return encodeJSON(&notificationFrame{Method: method, Params: params})
+}
+
+// notificationFrame is a notification (§1.1), its members in the order of
+// their names, as a map of them encodes, without what encoding a map
+// costs.
+type notificationFrame struct {
+	Method string `json:"method"`
+	Params any    `json:"params"`
 }
 
 // rawNotification renders a frame around params that are already JSON, as

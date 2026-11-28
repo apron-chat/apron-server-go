@@ -65,6 +65,76 @@ func (b *Body) IsZero() bool {
 	return b == nil || b.Text == "" && b.Format == "" && b.Mentions == nil && b.Embeds == nil && b.Unknown == nil && b.sent == 0
 }
 
+// The names of a Body's members, as Has, Omit, and Include take them.
+const (
+	BodyText     = "text"
+	BodyFormat   = "format"
+	BodyMentions = "mentions"
+	BodyEmbeds   = "embeds"
+)
+
+// bodyField is the field of a member's name, 0 for a name Body has no
+// field for.
+func bodyField(name string) bodyFields {
+	switch name {
+	case BodyText:
+		return bodyText
+	case BodyFormat:
+		return bodyFormat
+	case BodyMentions:
+		return bodyMentions
+	case BodyEmbeds:
+		return bodyEmbeds
+	}
+	return 0
+}
+
+// Has reports whether b encodes the member name (BodyText, BodyFormat,
+// BodyMentions, or BodyEmbeds): one it was decoded with, one not empty,
+// or text, which a Body built in Go always sends.
+func (b *Body) Has(name string) bool {
+	switch bodyField(name) {
+	case bodyText:
+		return b.Text != "" || b.sent&bodyText != 0 || b.sent&bodyDecoded == 0
+	case bodyFormat:
+		return b.Format != "" || b.sent&bodyFormat != 0
+	case bodyMentions:
+		return len(b.Mentions) > 0 || b.sent&bodyMentions != 0
+	case bodyEmbeds:
+		return len(b.Embeds) > 0 || b.sent&bodyEmbeds != 0
+	}
+	return false
+}
+
+// Omit leaves the members names out of b, as a body decoded without them:
+// each field is set to its zero, and is not sent.
+func (b *Body) Omit(names ...string) {
+	b.sent |= bodyDecoded
+	for _, name := range names {
+		switch f := bodyField(name); f {
+		case bodyText:
+			b.Text = ""
+		case bodyFormat:
+			b.Format = ""
+		case bodyMentions:
+			b.Mentions = nil
+		case bodyEmbeds:
+			b.Embeds = nil
+		default:
+			continue
+		}
+		b.sent &^= bodyField(name)
+	}
+}
+
+// Include sends the members names of b, empty too, as a body decoded with
+// them.
+func (b *Body) Include(names ...string) {
+	for _, name := range names {
+		b.sent |= bodyField(name)
+	}
+}
+
 // Formats of a Body.
 const (
 	Plain    = "plain"

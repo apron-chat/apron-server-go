@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -104,36 +103,42 @@ func (e *embedState) fileURL() string {
 // embed gets a write URL, listed in written. Senders' og is dropped: the
 // server only describes media it hosts. A message has at most one append
 // embed (§4.8.5).
-func (s *Server) resolveEmbedsLocked(c *client, messageID string, current *roomlog.Message, body map[string]any) ([]any, []apron.EmbedWrite, *Error) {
-	submitted, _ := body["embeds"].([]any)
-	previous := make(map[string]map[string]any)
+func (s *Server) resolveEmbedsLocked(c *client, messageID string, current *roomlog.Message, body *apron.Body) ([]jsontext.Value, []apron.EmbedWrite, *Error) {
+	previous := make(map[string]embedObject)
 	if current != nil && current.Body != nil {
 		for _, raw := range current.Body.Embeds {
-			var embed map[string]any
-			if json.Unmarshal(raw, &embed) == nil {
-				if id, ok := embed["embed_id"].(string); ok {
-					previous[id] = embed
-				}
+			embed := decodeEmbed(raw)
+			if id, ok := embed.Str("embed_id"); ok {
+				previous[id] = embed
 			}
 		}
 	}
+	// package apron/server checked that each embed is an object with a
+	// kind (apron.ParseBody).
+	submitted := make([]embedObject, len(body.Embeds))
+	for i, raw := range body.Embeds {
+		submitted[i] = decodeEmbed(raw)
+	}
 	kept := make(map[string]bool)
 	appends := 0
-	for i, value := range submitted {
-		embed := value.(map[string]any)
+	for i, embed := range submitted {
 		raw, has := embed["embed_id"]
 		if !has {
-			if embed["kind"] == kindAppend {
+			if embed.Text("kind") == kindAppend {
 				appends++
 			}
 			continue
 		}
-		id, _ := raw.(string)
+		id, _ := embed.Str("embed_id")
 		if previous[id] == nil || kept[id] {
-			return nil, nil, invalidParams("body.embeds[%d]: unknown embed_id %v", i, raw)
+			shown := string(raw)
+			if raw.Kind() == '"' {
+				shown = id
+			}
+			return nil, nil, invalidParams("body.embeds[%d]: unknown embed_id %s", i, shown)
 		}
 		kept[id] = true
-		if previous[id]["kind"] == kindAppend {
+		if previous[id].Text("kind") == kindAppend {
 			appends++
 		}
 	}
@@ -141,11 +146,11 @@ func (s *Server) resolveEmbedsLocked(c *client, messageID string, current *rooml
 		return nil, nil, invalidParams("A message has at most one append embed")
 	}
 
-	embeds := make([]any, 0, len(submitted))
+	embeds := make([]jsontext.Value, 0, len(submitted))
 	var written []apron.EmbedWrite
-	for _, value := range submitted {
-		embed := cloneObject(value.(map[string]any))
-		if id, has := embed["embed_id"].(string); has {
+	for _, embed := range submitted {
+		// The submitted object is this request's own, decoded for it.
+		if id, has := embed.Str("embed_id"); has {
 			embed["kind"] = previous[id]["kind"]
 			delete(embed, "og")
 			delete(embed, "write_url")
@@ -154,38 +159,37 @@ func (s *Server) resolveEmbedsLocked(c *client, messageID string, current *rooml
 				delete(embed, "output")
 				if e.Kind == kindTerminal && e.Owned != nil {
 					// A renamed terminal's og follows its title.
-					if title, _ := embed["title"].(string); title != e.Title {
+					if title := embed.Text("title"); title != e.Title {
 						e.Title = title
-						e.Owned["og"] = e.terminalOG()
+						e.Owned.Set("og", e.terminalOG())
 						s.embeds.Touch(id)
 					}
 				}
-				maps.Copy(embed, cloneObject(e.Owned))
+				maps.Copy(embed, e.Owned)
 			}
-			embeds = append(embeds, embed)
+			embeds = append(embeds, embed.Encode())
 			continue
 		}
-		kind := embed["kind"].(string)
+		kind := embed.Text("kind")
 		id := s.embeds.NewID()
-		alt := ogImageAlt(embed["og"])
+		alt := ogImageAlt(embed.Object("og"))
 		delete(embed, "og")
 		delete(embed, "write_url")
-		embed["embed_id"] = id
+		embed.Set("embed_id", id)
 		if kind == "upload" || liveKind(kind) {
 			delete(embed, "url")
 			delete(embed, "output")
 			e := s.newWriteLocked(c, id, kind, messageID)
 			e.Alt = alt
-			e.Title, _ = embed["title"].(string)
+			e.Title = embed.Text("title")
 			if liveKind(kind) {
-				text, _ := body["text"].(string)
-				s.startLiveLocked(e, text)
+				s.startLiveLocked(e, body.Text)
 				// A terminal's og, which says what it is (§4.8.1).
-				maps.Copy(embed, cloneObject(e.Owned))
+				maps.Copy(embed, e.Owned)
 			}
 			written = append(written, e.write())
 		}
-		embeds = append(embeds, embed)
+		embeds = append(embeds, embed.Encode())
 	}
 	return embeds, written, nil
 }
@@ -206,24 +210,16 @@ func (e *embedState) writeResult() apron.CommandResult {
 	return apron.CommandResult{Embeds: []apron.EmbedWrite{e.write()}}
 }
 
-func asList(value any) []any {
-	list, _ := value.([]any)
-	return list
-}
-
-func ogImageAlt(og any) string {
-	if og, ok := og.(map[string]any); ok {
-		if image, ok := og["image"].(map[string]any); ok {
-			alt, _ := image["alt"].(string)
-			if len(alt) > maxAltBytes {
-				// Alt text describes an image in a sentence or two; the
-				// server keeps it, and the emoji catalog serves it to all.
-				alt = string(livetext.WholeRunes([]byte(alt[:maxAltBytes])))
-			}
-			return alt
-		}
+// ogImageAlt is the alt text of an og's image, if any, cut to
+// maxAltBytes.
+func ogImageAlt(og embedObject) string {
+	alt := og.Object("image").Text("alt")
+	if len(alt) > maxAltBytes {
+		// Alt text describes an image in a sentence or two; the server
+		// keeps it, and the emoji catalog serves it to all.
+		alt = string(livetext.WholeRunes([]byte(alt[:maxAltBytes])))
 	}
-	return ""
+	return alt
 }
 
 // maxAltBytes bounds the alt text the server keeps for an upload's image.
@@ -256,14 +252,16 @@ func (s *Server) newWriteLocked(c *client, id, kind, messageID string) *embedSta
 // releaseEmbedsLocked deletes the hosted content of embeds a save removed
 // from the current snapshot (§4.8.2); a nil body, as for a tombstone,
 // removes every embed.
-func (s *Server) releaseEmbedsLocked(current *roomlog.Message, body map[string]any) {
+func (s *Server) releaseEmbedsLocked(current *roomlog.Message, body *apron.Body) {
 	if current == nil || current.Body == nil {
 		return
 	}
 	remaining := make(map[string]bool)
-	for _, value := range asList(body["embeds"]) {
-		if id, ok := value.(map[string]any)["embed_id"].(string); ok {
-			remaining[id] = true
+	if body != nil {
+		for _, raw := range body.Embeds {
+			if id := embedOf(raw).EmbedID; id != "" {
+				remaining[id] = true
+			}
 		}
 	}
 	for _, raw := range current.Body.Embeds {
@@ -271,20 +269,6 @@ func (s *Server) releaseEmbedsLocked(current *roomlog.Message, body map[string]a
 			s.removeEmbedLocked(id)
 		}
 	}
-}
-
-// embedRef is what the server reads of an embed object in a snapshot.
-type embedRef struct {
-	EmbedID string `json:"embed_id"`
-	Kind    string `json:"kind"`
-}
-
-// embedOf reads an embed object of a snapshot's body, zero for one that is
-// no object.
-func embedOf(raw jsontext.Value) embedRef {
-	var ref embedRef
-	_ = json.Unmarshal(raw, &ref)
-	return ref
 }
 
 // removeEmbedLocked forgets a hosted embed and its content, invalidating its
@@ -395,7 +379,7 @@ func (s *Server) failWriteLocked(e *embedState) {
 // object, or removes it when update is nil; the other embeds stay as they
 // are. It reports whether the embed was present. A body left without
 // embeds has no embeds member, as one sent without.
-func replaceEmbed(body *roomlog.Body, id string, update func(map[string]any)) bool {
+func replaceEmbed(body *roomlog.Body, id string, update func(embedObject)) bool {
 	for i, raw := range body.Embeds {
 		if embedOf(raw).EmbedID != id {
 			continue
@@ -404,16 +388,13 @@ func replaceEmbed(body *roomlog.Body, id string, update func(map[string]any)) bo
 		if update == nil {
 			embeds = slices.Delete(embeds, i, i+1)
 		} else {
-			var embed map[string]any
-			_ = json.Unmarshal(raw, &embed)
+			embed := decodeEmbed(raw)
 			update(embed)
-			embeds[i] = encodeJSON(embed)
+			embeds[i] = embed.Encode()
 		}
 		body.Embeds = embeds
 		if len(embeds) == 0 {
-			object := bodyObject(&body.Body)
-			delete(object, "embeds")
-			*body = *storedBody(object)
+			body.Omit(apron.BodyEmbeds)
 		}
 		return true
 	}
@@ -527,7 +508,7 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 	if err == nil && e.image() && !uploads.ValidImage(contentType, file) {
 		err = errNotAvatar
 	}
-	var og map[string]any
+	var og *uploads.OG
 	if err == nil {
 		e.ContentType = contentType
 		og = uploads.Describe(e.fileURL(), e.ContentType, e.Title, e.Alt, file)
@@ -610,9 +591,10 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 	s.embeds.Hold(e)
 	e.Seq = s.embeds.NextSeq()
 	s.embeds.Touch(e.ID)
-	e.Owned = map[string]any{"url": e.fileURL()}
+	e.Owned = embeds.Object{}
+	e.Owned.Set("url", e.fileURL())
 	if og != nil {
-		e.Owned["og"] = og
+		e.Owned.Set("og", og)
 	}
 	if u := e.avatarFor; u != nil {
 		if s.users.Get(u.id) == u {
@@ -630,8 +612,8 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 		s.setServerAvatarLocked(e)
 	} else if m := s.rooms.Message(e.MessageID); m != nil {
 		s.republishLocked(m, func(body *roomlog.Body) bool {
-			return replaceEmbed(body, e.ID, func(embed map[string]any) {
-				maps.Copy(embed, cloneObject(e.Owned))
+			return replaceEmbed(body, e.ID, func(embed embedObject) {
+				maps.Copy(embed, e.Owned)
 			})
 		})
 	}

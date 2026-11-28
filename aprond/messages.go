@@ -1,7 +1,7 @@
 package aprond
 
 import (
-	"encoding/json/v2"
+	"encoding/json/jsontext"
 	"slices"
 	"time"
 
@@ -48,14 +48,6 @@ func (m *messageState) info() *messageInfo {
 	return m.cached
 }
 
-// storedBody is a body the server edited as a JSON object (bodyObject), as
-// a snapshot holds it.
-func storedBody(body map[string]any) *roomlog.Body {
-	stored := new(roomlog.Body)
-	_ = json.Unmarshal(encodeJSON(body), stored)
-	return stored
-}
-
 // saveMessage creates a message (no message_id) or saves an existing one
 // (§4.4): every client field is replaced by the submitted state. Without
 // room_id the message goes to the default room (§3.5). A save naming a
@@ -82,7 +74,10 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	}
 	// package apron/server refuses a deletion without message_id.
 	deleted := p.Deleted
-	var body map[string]any
+	// body is the request's own, kept as typed values throughout, so that
+	// what the server does not read, numbers too, is saved as it was sent;
+	// nil for a deletion.
+	var body *apron.Body
 	if !deleted {
 		if p.Body == nil {
 			return apron.Missing("body")
@@ -90,14 +85,14 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if err := messages.CheckBody(p.Body); err != nil {
 			return err
 		}
-		body = bodyObject(p.Body)
+		body = p.Body
 	}
 	extWrite := p.Ext
 	// The extensions' filters see what is saved, outside s.mu, and may
 	// change it or refuse it (Registrar.FilterMessage).
 	sharedFiltered := false
 	if !deleted {
-		draft := &Draft{RoomID: roomID, Body: body, ext: extWrite}
+		draft := &Draft{RoomID: roomID, Body: *body, ext: extWrite}
 		if replacing {
 			draft.MessageID = messageID
 		}
@@ -107,7 +102,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if err := s.filterMessage(c, draft); err != nil {
 			return err
 		}
-		body, extWrite = draft.Body, draft.ext
+		body, extWrite = &draft.Body, draft.ext
 		sharedFiltered = draft.shared
 	}
 
@@ -177,7 +172,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		previous = current.Current()
 	}
 	if editor {
-		body = sharedTextBody(previous, body)
+		shared := sharedTextBody(previous, *body)
+		body = &shared
 		// The rest of the body is the sender's: the whole stays a body that
 		// its sender can send back in one frame (ReadLimit).
 		if encodedSize(body) > int(s.config.ReadLimit) {
@@ -210,7 +206,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 	}
 	if !replacing {
-		if text, _ := body["text"].(string); text == "" && len(asList(body["embeds"])) == 0 {
+		if body.Empty() {
 			return invalidParams("A new message needs text or embeds")
 		}
 		if err := s.admitPostLocked(u); err != nil {
@@ -228,24 +224,22 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// An editor's save keeps the embeds as they are stored: it starts no
 	// upload or live text, and releases none (ext:editors).
 	if body != nil && !editor {
-		var embeds []any
+		var embeds []jsontext.Value
 		var err *Error
 		embeds, written, err = s.resolveEmbedsLocked(c, messageID, previous, body)
 		if err != nil {
 			return err
 		}
 		// body was decoded for this request, so it is the snapshot's own.
-		if len(embeds) > 0 {
-			body["embeds"] = embeds
-		} else {
-			delete(body, "embeds")
+		if body.Embeds = embeds; len(embeds) == 0 {
+			body.Omit(apron.BodyEmbeds)
 		}
 	}
 	s.releaseEmbedsLocked(previous, body)
 
 	snapshot := &roomlog.Message{MessageID: messageID, LogID: formatID(logID), RoomID: roomID, From: from, Deleted: deleted, Ext: ext}
 	if !deleted {
-		snapshot.Body = storedBody(body)
+		snapshot.Body = &roomlog.Body{Body: *body}
 	}
 	if hasReply {
 		snapshot.ReplyTo = &roomlog.Ref{MessageID: replyID}
@@ -364,17 +358,6 @@ func admitActionLocked(u *userState) *Error {
 		return RetryAfter("Too many changes; slow down", delay)
 	}
 	return nil
-}
-
-// mentions returns a message body's body.mentions (§3.5).
-func mentions(body map[string]any) []string {
-	var ids []string
-	for _, value := range asList(body["mentions"]) {
-		if id, ok := value.(string); ok {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // react replaces the caller's complete reaction set on one message

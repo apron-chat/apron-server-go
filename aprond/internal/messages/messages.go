@@ -51,17 +51,18 @@ func CheckBody(body *apron.Body) *apron.Error {
 }
 
 // CheckRaw checks a body that did not come from a client's request, such
-// as one an extension's filter rewrote: as package apron/server checks a client's
-// (apron.ParseBody), then as CheckBody does.
-func CheckRaw(raw jsontext.Value) *apron.Error {
+// as one an extension's filter rewrote: as package apron/server checks a
+// client's (apron.ParseBody), then as CheckBody does. It returns the body
+// read.
+func CheckRaw(raw jsontext.Value) (apron.Body, *apron.Error) {
 	body, err := apron.ParseBody(raw)
 	if err != nil {
 		if e, ok := errors.AsType[*apron.Error](err); ok {
-			return e
+			return apron.Body{}, e
 		}
-		return apron.InvalidParams(err.Error())
+		return apron.Body{}, apron.InvalidParams(err.Error())
 	}
-	return CheckBody(&body)
+	return body, CheckBody(&body)
 }
 
 // CheckExt checks a message's ext, merged, against MaxExtBytes: one over

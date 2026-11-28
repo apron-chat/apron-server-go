@@ -354,13 +354,9 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 // text is shortened, and then body is dropped, from keeps only user_id, and
 // reply_to goes, in turn.
 func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
-	message := map[string]any{
-		"message_id": snapshot.MessageID,
-		"room_id":    snapshot.RoomID,
-		"from":       snapshot.From,
-	}
+	message := pushMessage{MessageID: snapshot.MessageID, RoomID: snapshot.RoomID, From: snapshot.From}
 	if replyID := snapshot.ReplyID(); replyID != "" {
-		message["reply_to"] = map[string]any{"message_id": replyID}
+		message.ReplyTo = &roomlog.Ref{MessageID: replyID}
 	}
 	text, mentioned := "", snapshot.Mentions()
 	if snapshot.Body != nil {
@@ -369,27 +365,16 @@ func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
 	if utf8.RuneCountInString(text) > maxPushTextRunes {
 		text = string([]rune(text)[:maxPushTextRunes-1]) + "…"
 	}
-	envelope := map[string]any{"unread": unread, "message": message}
-	if pushID != "" {
-		envelope["push_id"] = pushID
-	}
+	envelope := pushEnvelope{Unread: unread, Message: &message, PushID: pushID}
 	setBody := func(text string, mentioned []string) {
-		body := map[string]any{}
-		if text != "" {
-			body["text"] = text
+		if len(mentioned) == 0 {
+			mentioned = nil // so that a body of neither is left out
 		}
-		if len(mentioned) > 0 {
-			body["mentions"] = mentioned
-		}
-		if len(body) > 0 {
-			message["body"] = body
-		} else {
-			delete(message, "body")
-		}
+		message.Body = pushBody{Text: text, Mentions: mentioned}
 	}
 	var payload []byte
 	fits := func() bool {
-		payload = encodeJSON(envelope)
+		payload = encodeJSON(&envelope)
 		return len(payload) <= maxPushPayloadBytes
 	}
 	setBody(text, mentioned)
@@ -419,14 +404,39 @@ func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
 	}
 	for _, cut := range []func(){
 		func() { setBody("", nil) },
-		func() { message["from"] = map[string]any{"user_id": snapshot.From.UserID} },
-		func() { delete(message, "reply_to") },
+		func() { message.From = roomlog.Author{UserID: snapshot.From.UserID} },
+		func() { message.ReplyTo = nil },
 	} {
 		if cut(); fits() {
 			break
 		}
 	}
 	return payload
+}
+
+// pushEnvelope is a push payload (§4.9), its members in the order of
+// their names.
+type pushEnvelope struct {
+	Message *pushMessage `json:"message"`
+	PushID  string       `json:"push_id,omitzero"`
+	Unread  int          `json:"unread"`
+}
+
+// pushMessage is the message of a push payload: a message record without
+// log_id, format, embeds, or ext, its members in the order of their names.
+type pushMessage struct {
+	Body      pushBody       `json:"body,omitzero"`
+	From      roomlog.Author `json:"from"`
+	MessageID string         `json:"message_id"`
+	ReplyTo   *roomlog.Ref   `json:"reply_to,omitzero"`
+	RoomID    string         `json:"room_id"`
+}
+
+// pushBody is a push payload's body: its text and mentions, each left out
+// when empty, and the body too when both are.
+type pushBody struct {
+	Mentions []string `json:"mentions,omitempty"`
+	Text     string   `json:"text,omitzero"`
 }
 
 // pushedMembersLocked yields the members of r with push registrations: from

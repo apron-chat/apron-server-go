@@ -246,7 +246,9 @@ func TestArrivingUploadsAreBounded(t *testing.T) {
 
 func TestImageAltIsBounded(t *testing.T) {
 	alt := strings.Repeat("é", maxAltBytes)
-	got := ogImageAlt(map[string]any{"image": map[string]any{"alt": alt}})
+	og := embedObject{}
+	og.Set("image", map[string]string{"alt": alt})
+	got := ogImageAlt(og)
 	if len(got) > maxAltBytes || !strings.HasPrefix(alt, got) || len(got) < maxAltBytes-1 {
 		t.Fatalf("alt cut to %d bytes", len(got))
 	}

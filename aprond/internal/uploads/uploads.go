@@ -186,30 +186,45 @@ func ImageType(contentType string) bool {
 	return false
 }
 
+// OG is the og the server sets on a finished upload (§4.8.4). Its
+// members encode in the order of their names, as the maps the server kept
+// them in did.
+type OG struct {
+	Audio *Media `json:"audio,omitzero"`
+	Image *Media `json:"image,omitzero"`
+	Title string `json:"title,omitzero"`
+	Video *Media `json:"video,omitzero"`
+}
+
+// Media is an og's image, video, or audio: where it is served, its type,
+// and for an image its size, when known, and alt text.
+type Media struct {
+	Alt    string `json:"alt,omitzero"`
+	Height int    `json:"height,omitzero"`
+	Type   string `json:"type"`
+	URL    string `json:"url"`
+	Width  int    `json:"width,omitzero"`
+}
+
 // Describe builds the og the server sets on a finished upload (§4.8.4),
 // served at url: image for a preview, with alt, or video or audio to play,
-// with title. Other files have none, so clients show a file card.
-func Describe(url, contentType, title, alt string, file *os.File) map[string]any {
-	media := map[string]any{"url": url, "type": contentType}
-	og := map[string]any{}
+// with title. Other files have none, nil, so clients show a file card.
+func Describe(url, contentType, title, alt string, file *os.File) *OG {
+	media := &Media{URL: url, Type: contentType}
+	og := &OG{Title: title}
 	switch {
 	case ImageType(contentType):
 		if config, _, err := image.DecodeConfig(io.NewSectionReader(file, 0, 1<<30)); err == nil {
-			media["width"], media["height"] = config.Width, config.Height
+			media.Width, media.Height = config.Width, config.Height
 		}
-		if alt != "" {
-			media["alt"] = alt
-		}
-		og["image"] = media
+		media.Alt = alt
+		og.Image = media
 	case strings.HasPrefix(contentType, "video/"):
-		og["video"] = media
+		og.Video = media
 	case strings.HasPrefix(contentType, "audio/"):
-		og["audio"] = media
+		og.Audio = media
 	default:
 		return nil
-	}
-	if title != "" {
-		og["title"] = title
 	}
 	return og
 }

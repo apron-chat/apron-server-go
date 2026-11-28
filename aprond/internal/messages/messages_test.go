@@ -53,7 +53,8 @@ func TestCheckRaw(t *testing.T) {
 		`[]`:                      apron.CodeInvalidParams,
 		many:                      apron.CodeDenied,
 	} {
-		if got := code(CheckRaw(jsontext.Value(raw))); got != want {
+		if _, err := CheckRaw(jsontext.Value(raw)); code(err) != want {
+			got := code(err)
 			t.Errorf("CheckRaw(%.40s) = %d, want %d", raw, got, want)
 		}
 	}

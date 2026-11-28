@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
 
@@ -20,9 +21,9 @@ func TestDecodeMessageBody(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s is not a message", raw)
 		}
-		var want map[string]any
+		var want apron.Body
 		if snapshot := roomlog.DecodeMessage([]byte(raw)); snapshot.Body != nil {
-			want = bodyObject(&snapshot.Body.Body)
+			want = snapshot.Body.Body
 		}
 		if !reflect.DeepEqual(m.Body(), want) {
 			t.Errorf("%s: Body %#v, want %#v", raw, m.Body(), want)

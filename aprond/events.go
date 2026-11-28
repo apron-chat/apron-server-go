@@ -323,17 +323,15 @@ type Message struct {
 	body jsontext.Value
 }
 
-// Body is the whole body decoded, those of its members that Message has
-// no field for too, nil for a tombstone or a Message made without one: a
-// new map each time, which the caller may change. Most code reads Text,
+// Body is the whole body decoded, the zero Body for a tombstone or a
+// Message made without one: a new one each time, which the caller may
+// change, with its embeds and the members package apron has no field for
+// (Body.Unknown) as they were sent, numbers exactly. Most code reads Text,
 // Format, and Mentions, which need no decoding.
-func (m Message) Body() map[string]any {
-	if m.body == nil {
-		return nil
-	}
-	var body map[string]any
-	if json.Unmarshal(m.body, &body) != nil {
-		return nil
+func (m Message) Body() apron.Body {
+	var body apron.Body
+	if m.body != nil && json.Unmarshal(m.body, &body) != nil {
+		return apron.Body{}
 	}
 	return body
 }

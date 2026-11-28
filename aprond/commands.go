@@ -46,7 +46,7 @@ type serverCommands struct {
 // sending the frames it causes; it returns its result, which the caller
 // sends after them (§1). args is the command line after the command's
 // name, and replyTo the command's reply_to, if any.
-type coreRun func(s *Server, c *client, r *roomState, body map[string]any, args, replyTo string) (apron.CommandResult, *Error)
+type coreRun func(s *Server, c *client, r *roomState, body *apron.Body, args, replyTo string) (apron.CommandResult, *Error)
 
 // clientOf is the client of a command's connection.
 func clientOf(wc *server.Conn) (*client, *Error) {
@@ -293,14 +293,13 @@ func (s *Server) command(c *client, p apron.CommandParams, reply server.Reply[ap
 	if err := messages.CheckBody(&p.Body); err != nil {
 		return err
 	}
-	body := bodyObject(&p.Body)
 	// The name ends at the first whitespace, a line break too, as in
 	// "/embed-append\n# Plan". Names are case-sensitive (ext:command_list):
 	// /Kick is not /kick. A line that is no command is the Router's to
 	// refuse.
 	if _, _, ok := commands.Parse(p.Body.Text); ok {
-		for i, value := range asList(body["embeds"]) {
-			if kind := value.(map[string]any)["kind"]; liveKind(kind) {
+		for i, raw := range p.Body.Embeds {
+			if kind := embedOf(raw).Kind; liveKind(kind) {
 				return invalidParams("body.embeds[%d]: a command takes no %s embed; use /embed-%s", i, kind, kind)
 			}
 		}
@@ -339,7 +338,7 @@ func (s *Server) checkCommand(c *client, call *commands.Call) *Error {
 	}
 	replyID := replyIDOf(*p)
 	if call.Name == "embed-append" {
-		draft := &Draft{RoomID: roomID, Body: map[string]any{"text": call.Args, "format": "markdown"}, ReplyTo: replyID}
+		draft := &Draft{RoomID: roomID, Body: apron.Body{Text: call.Args, Format: apron.Markdown}, ReplyTo: replyID}
 		if err := s.filterMessage(c, draft); err != nil {
 			return err
 		}
@@ -384,7 +383,7 @@ func (s *Server) runCoreCommand(c *client, call *commands.Call, run coreRun) *Er
 	case r == nil:
 		return invalidParams("Unknown room %q", call.Params.RoomID)
 	}
-	result, err := run(s, c, r, bodyObject(&call.Params.Body), call.Args, replyID)
+	result, err := run(s, c, r, &call.Params.Body, call.Args, replyID)
 	if err != nil {
 		return err
 	}
@@ -452,9 +451,8 @@ func (s *Server) listCommands(c *client, r *server.Request, reply server.Reply[a
 // avatarCommand takes exactly one upload embed, whose file becomes the
 // sender's avatar when its write finishes (§4.8.6). The result carries the
 // write URL.
-func (s *Server) avatarCommand(c *client, _ *roomState, body map[string]any, _, _ string) (apron.CommandResult, *Error) {
-	embeds := asList(body["embeds"])
-	if len(embeds) != 1 || embeds[0].(map[string]any)["kind"] != "upload" {
+func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ string) (apron.CommandResult, *Error) {
+	if _, ok := soleUpload(body); !ok {
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")
 	}
 	if err := s.admitPostLocked(c.user); err != nil {
@@ -472,9 +470,9 @@ const maxKickReasonRunes = 200
 // (§4.2.2), the target room_update left, and the remaining members a ~room
 // notice with the reason. Only the room's creator and admins or moderators
 // may kick.
-func (s *Server) kickCommand(c *client, r *roomState, body map[string]any, args, _ string) (apron.CommandResult, *Error) {
+func (s *Server) kickCommand(c *client, r *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	u := c.user
-	targets := mentions(body)
+	targets := body.Mentions
 	if len(targets) != 1 {
 		return apron.CommandResult{}, invalidParams("Usage: /kick @user [<reason>], mentioning exactly one user")
 	}

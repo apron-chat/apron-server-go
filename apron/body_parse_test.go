@@ -232,3 +232,29 @@ func TestMessageBodyValue(t *testing.T) {
 		t.Error("an empty body is not Empty")
 	}
 }
+
+// Omit leaves a member out as a body decoded without it, and Include
+// sends one empty too; Has tells which a body sends.
+func TestBodyMembers(t *testing.T) {
+	var b Body
+	if err := json.Unmarshal([]byte(`{"text":"hi","mentions":[],"embeds":[{"kind":"x"}]}`), &b); err != nil {
+		t.Fatal(err)
+	}
+	if !b.Has(BodyText) || !b.Has(BodyMentions) || !b.Has(BodyEmbeds) || b.Has(BodyFormat) {
+		t.Fatalf("Has of %#v", b)
+	}
+	b.Omit(BodyEmbeds, BodyText)
+	b.Include(BodyFormat)
+	if got, _ := json.Marshal(&b); string(got) != `{"format":"","mentions":[]}` || b.Has(BodyText) || b.Embeds != nil {
+		t.Fatalf("after Omit and Include: %s", got)
+	}
+	// A body built in Go sends its text until it is omitted.
+	built := Body{}
+	if !built.Has(BodyText) {
+		t.Fatal("a built body does not send its text")
+	}
+	built.Omit(BodyText)
+	if got, _ := json.Marshal(&built); string(got) != `{}` || built.IsZero() {
+		t.Fatalf("a built body without text: %s", got)
+	}
+}

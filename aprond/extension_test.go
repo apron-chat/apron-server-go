@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -12,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -303,14 +307,15 @@ func TestExtensionFilter(t *testing.T) {
 			case strings.Contains(d.Text(), "spam"):
 				return Denied("No spam, " + d.From.ID)
 			case strings.Contains(d.Text(), "break the body"):
-				d.Body["text"] = func() {}
+				// An embed that is not JSON cannot be encoded.
+				d.Body.Embeds = []jsontext.Value{jsontext.Value("{")}
 				return nil
 			case strings.Contains(d.Text(), "html"):
 				// What a filter makes is checked as a client's body is.
-				d.Body["format"] = "html"
+				d.Body.Format = "html"
 				return nil
 			case strings.Contains(d.Text(), "mention all"):
-				d.Body["mentions"] = slices.Repeat([]any{"ada"}, messages.MaxMentions+1)
+				d.Body.Mentions = slices.Repeat([]string{"ada"}, messages.MaxMentions+1)
 				return nil
 			case strings.Contains(d.Text(), "tag"):
 				if err := d.SetExt(map[string]any{"checked": true}); err != nil {
@@ -761,5 +766,63 @@ func TestBotPostErrorsAreTheServers(t *testing.T) {
 		if want == nil || got == nil || got.Error() != want.Error() {
 			t.Errorf("Post(%q, ReplyTo(%q)) = %v, want %v", test.roomID, test.replyTo, got, want)
 		}
+	}
+}
+
+// A body's numbers are saved and sent as they were written, integers past
+// 2^53 too, through the filters and a command's CommandCall.Body: no step
+// reads them as a float64.
+func TestBodyNumbersExact(t *testing.T) {
+	var commandBody apron.Body
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"numbers", func(r *Registrar) error {
+		r.FilterMessage(func(_ context.Context, d *Draft) error {
+			d.SetText(d.Text() + "!")
+			return nil
+		})
+		r.Command(Command{Name: "count", Usage: "/count", Run: func(_ context.Context, call *CommandCall) (map[string]any, error) {
+			commandBody = call.Body
+			return nil, nil
+		}})
+		return nil
+	}}))
+	c := dialTestClient(t, httpServer)
+	numbers := `"big":12345678901234567891,"e":1e2,"f":1.0,"seq":9007199254740993`
+	request := `{"method":"message","id":"m1","params":{"room_id":"general","body":{"text":"n","x":{` + numbers + `},"embeds":[{"kind":"link","url":"https://example.com/",` + numbers + `}]}}}`
+	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	defer cancel()
+	if err := c.ws.Write(ctx, websocket.MessageText, []byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, payload, err := c.ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(payload, []byte(`{"method":"message"`)) {
+			continue
+		}
+		// Each twice: in the embed, and in the unknown member x.
+		for _, number := range strings.Split(numbers, ",") {
+			if bytes.Count(payload, []byte(number)) != 2 || !bytes.Contains(payload, []byte(`"text":"n!"`)) {
+				t.Fatalf("message sent as %s", payload)
+			}
+		}
+		break
+	}
+	command := `{"method":"command","id":"c1","params":{"room_id":"general","body":{"text":"/count","x":{` + numbers + `}}}}`
+	if err := c.ws.Write(ctx, websocket.MessageText, []byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, payload, err := c.ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.HasPrefix(payload, []byte(`{"id":"c1"`)) {
+			break
+		}
+	}
+	if got := string(commandBody.Unknown); got != `{"x":{`+numbers+`}}` {
+		t.Fatalf("CommandCall.Body.Unknown = %s", got)
 	}
 }

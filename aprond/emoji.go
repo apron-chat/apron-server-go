@@ -13,6 +13,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/emoji"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
+	"github.com/apron-chat/apron-server-go/aprond/internal/uploads"
 )
 
 // Custom emoji (ext:emoji in apron's EXTENSIONS.md): images users add with
@@ -136,14 +137,13 @@ func (s *Server) emojiFullMessage() string {
 // setEmojiLocked makes a finished /emoji add upload its key's image,
 // deleting the upload it replaces, and sends every connection the new
 // server frame.
-func (s *Server) setEmojiLocked(e *embedState, og map[string]any) {
+func (s *Server) setEmojiLocked(e *embedState, og *uploads.OG) {
 	if previous := s.emoji.Get(e.EmojiKey); previous != nil && previous.Image != e {
 		s.removeEmbedLocked(previous.Image.ID)
 	}
 	entry := &customEmoji{Image: e, By: e.emojiBy}
-	if image, ok := og["image"].(map[string]any); ok {
-		entry.Width, _ = image["width"].(int)
-		entry.Height, _ = image["height"].(int)
+	if og != nil && og.Image != nil {
+		entry.Width, entry.Height = og.Image.Width, og.Image.Height
 	}
 	s.emoji.Set(e.EmojiKey, entry)
 	s.emojiChangedLocked()
@@ -234,7 +234,7 @@ func (s *Server) handleEmoji(w http.ResponseWriter, r *http.Request) {
 // upload's write finishes, which checks the catalog again
 // (refuseEmojiLocked). A connection not offered ext:emoji, whose image
 // URLs clients would refuse, may not add one.
-func (s *Server) emojiCommand(c *client, _ *roomState, body map[string]any, args, _ string) (apron.CommandResult, *Error) {
+func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	u := c.user
 	action, key := cutWord(args)
 	if !emojiKeyPattern.MatchString(key) || len(key) > messages.MaxEmojiBytes {
@@ -244,8 +244,8 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body map[string]any, args
 	// The form's word matches exactly, as command names do.
 	switch action {
 	case "add":
-		embeds := asList(body["embeds"])
-		if len(embeds) != 1 || embeds[0].(map[string]any)["kind"] != "upload" {
+		upload, ok := soleUpload(body)
+		if !ok {
 			return apron.CommandResult{}, invalidParams("/emoji add takes exactly one upload embed: attach an image")
 		}
 		if s.emojiExt(c.baseURL) == nil {
@@ -267,7 +267,7 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body map[string]any, args
 		}
 		e := s.newWriteLocked(c, s.embeds.NewID(), "upload", "")
 		e.EmojiKey, e.emojiBy = key, u.id
-		e.Alt = ogImageAlt(embeds[0].(map[string]any)["og"])
+		e.Alt = ogImageAlt(upload.Object("og"))
 		return e.writeResult(), nil
 	case "remove":
 		if !u.hasRole("admin") {

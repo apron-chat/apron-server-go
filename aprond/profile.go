@@ -140,14 +140,14 @@ const serverUsage = "Usage: /server to show the server's title, description, and
 // may use it. A change sends every connection a new server frame: at once
 // for the title, the description, and a cleared avatar, and when the
 // upload's write finishes for a new avatar.
-func (s *Server) serverCommand(c *client, r *roomState, body map[string]any, args, _ string) (apron.CommandResult, *Error) {
+func (s *Server) serverCommand(c *client, r *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	if !c.user.hasRole("admin") {
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can see and change the server's title, description, and avatar"}
 	}
 	field, value := cutWord(args)
 	// The form's word matches exactly, as command names do: /server Title
 	// is not /server title.
-	embeds := asList(body["embeds"])
+	embeds := body.Embeds
 	if len(embeds) > 0 && field != "avatar" {
 		return apron.CommandResult{}, invalidParams("Only /server avatar takes an attachment")
 	}
@@ -182,7 +182,7 @@ func (s *Server) serverCommand(c *client, r *roomState, body map[string]any, arg
 			}
 			break
 		}
-		if len(embeds) != 1 || embeds[0].(map[string]any)["kind"] != "upload" {
+		if _, ok := soleUpload(body); !ok {
 			return apron.CommandResult{}, invalidParams("/server avatar takes exactly one upload embed: attach an image")
 		}
 		if !clientsLoad(c.baseURL) {

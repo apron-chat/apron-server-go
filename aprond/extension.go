@@ -313,8 +313,10 @@ type CommandCall struct {
 	ReplyTo string
 	// Mentions are the user_ids the command line mentions (§3.5.5).
 	Mentions []string
-	// Body is a copy of the command's message body.
-	Body map[string]any
+	// Body is a copy of the command's message body, as the request sent
+	// it: its embeds and the members package apron has no field for kept
+	// as they arrived, numbers exactly.
+	Body apron.Body
 
 	call *commands.Call
 }
@@ -498,7 +500,7 @@ func commandResult(name string, result map[string]any) (apron.CommandResult, err
 // commandCall is the run of an extension's command as aprond sees it, in
 // the room the Router's Before checked, unless it has gone since.
 func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Error) {
-	body := bodyObject(&call.Params.Body)
+	body := cloneBody(call.Params.Body)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	r := s.visibleRoomLocked(c.user, call.Params.RoomID)
@@ -507,7 +509,7 @@ func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Err
 	}
 	return &CommandCall{
 		User: userViewOf(c.user), Room: s.roomViewLocked(r), Args: call.Rest(), ReplyTo: replyIDOf(call.Params),
-		Mentions: mentions(body), Body: cloneObject(body), call: call,
+		Mentions: slices.Clone(body.Mentions), Body: body, call: call,
 	}, nil
 }
 
@@ -639,10 +641,12 @@ type Draft struct {
 	// RoomID is the room the message is saved to, MessageID the message an
 	// edit saves, and ReplyTo the message it replies to.
 	RoomID, MessageID, ReplyTo string
-	// Body is the message's body (§3.5), which a filter may change. The
-	// server checks it again after the filters: one that is no longer a
-	// valid body refuses the message.
-	Body map[string]any
+	// Body is the message's body (§3.5), which a filter may change: the
+	// request's own, its embeds and the members package apron has no field
+	// for as they arrived, numbers exactly. The server checks it again
+	// after the filters: one that is no longer a valid body refuses the
+	// message.
+	Body apron.Body
 
 	// ext is what the request writes to the message's ext (§4.12), and
 	// filter the extension whose filter runs.
@@ -654,17 +658,12 @@ type Draft struct {
 }
 
 // Text is the body's text.
-func (d *Draft) Text() string {
-	text, _ := d.Body["text"].(string)
-	return text
-}
+func (d *Draft) Text() string { return d.Body.Text }
 
-// SetText replaces the body's text.
+// SetText replaces the body's text, which the body then sends, "" too.
 func (d *Draft) SetText(text string) {
-	if d.Body == nil {
-		d.Body = make(map[string]any)
-	}
-	d.Body["text"] = text
+	d.Body.Text = text
+	d.Body.Include(apron.BodyText)
 }
 
 // Ext is what the request writes to the message's ext under name (§4.12),
@@ -757,13 +756,18 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 			return filter.host.protocolError(err)
 		}
 	}
-	encoded, err := apron.Marshal(d.Body)
-	var body map[string]any
-	if err != nil || json.Unmarshal(encoded, &body) != nil || body == nil {
+	// What the filters left is checked as a client's body is, by
+	// encoding it and reading it again, which also leaves it as one read.
+	encoded, err := apron.Marshal(&d.Body)
+	if err != nil {
 		return internalError()
 	}
+	body, e := messages.CheckRaw(encoded)
+	if e != nil {
+		return e
+	}
 	d.Body = body
-	return messages.CheckRaw(encoded)
+	return nil
 }
 
 // User is a user as extensions see it: a copy, which does not change.

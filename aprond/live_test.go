@@ -919,7 +919,7 @@ func TestReplaceEmbed(t *testing.T) {
 	if replaceEmbed(body, "embed_9", nil) {
 		t.Fatal("replaced an embed the body does not have")
 	}
-	if !replaceEmbed(body, "embed_2", func(embed map[string]any) { embed["url"] = "https://chat.example/live/embed_2/s" }) {
+	if !replaceEmbed(body, "embed_2", func(embed embedObject) { embed.Set("url", "https://chat.example/live/embed_2/s") }) {
 		t.Fatal("embed_2 was not replaced")
 	}
 	if got, want := string(encodeJSON(body)), `{"embeds":[{"embed_id":"embed_1","kind":"upload","n":12345678901234567890},{"embed_id":"embed_2","kind":"append","url":"https://chat.example/live/embed_2/s"}],"text":"hi"}`; got != want {

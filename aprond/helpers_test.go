@@ -743,3 +743,9 @@ func postEmbeds(t *testing.T, c *testClient, id string, params map[string]any) m
 	result["snapshot"] = notificationParams(t, before[0], "message")
 	return result
 }
+
+// asList is a decoded JSON array, nil for any other value.
+func asList(value any) []any {
+	list, _ := value.([]any)
+	return list
+}
