@@ -212,8 +212,8 @@ type weatherExtension struct {
 	settings struct {
 		Key   string   `long:"key" description:"The weather service's key"`
 		Hosts []string `long:"host" default:"a.example" description:"Hosts to ask"`
-		Days  int      `long:"days" default:"3" description:"Days to forecast; 0 is today only"`
-		Hours *int     `long:"hours" default:"12" description:"Hours to forecast; 0 is none"`
+		Days  int      `long:"days" default:"3" description:"Days to forecast"`
+		Hours int      `long:"hours" default:"12" description:"Hours to forecast, at most; -1 is no limit"`
 	}
 }
 
@@ -288,14 +288,13 @@ func TestExtensionDefaultsWithoutMain(t *testing.T) {
 		t.Fatalf("hosts emptied in the config file = %#v", emptied.settings.Hosts)
 	}
 
-	// A setting with a default is its default when zero in Go, but for a
-	// pointer to zero.
-	zero := 0
+	// A setting with a default is its default when zero in Go; one that
+	// says none says so with a value of its own.
 	inGo := &weatherExtension{}
-	inGo.settings.Hours = &zero
+	inGo.settings.Hours = aprond.Unlimited
 	open(inGo)
-	if inGo.settings.Days != 3 || *inGo.settings.Hours != 0 {
-		t.Fatalf("days %d, hours %d in Go", inGo.settings.Days, *inGo.settings.Hours)
+	if inGo.settings.Days != 3 || inGo.settings.Hours != aprond.Unlimited {
+		t.Fatalf("days %d, hours %d in Go", inGo.settings.Days, inGo.settings.Hours)
 	}
 
 	bad := &badDefault{}
@@ -306,17 +305,19 @@ func TestExtensionDefaultsWithoutMain(t *testing.T) {
 	}
 }
 
-// Main keeps a setting given as zero, on the command line or in the config
-// file, and sets those it is not given to their defaults.
-func TestExtensionZeroSettings(t *testing.T) {
+// A setting given as zero, on the command line or in the config file,
+// means its default, as one it is not given and one set to zero in Go do;
+// one that says none says so with a value of its own.
+func TestExtensionZeroSettingsAreDefaults(t *testing.T) {
 	for _, test := range []struct {
 		args        []string
 		config      string
 		days, hours int
 	}{
 		{days: 3, hours: 12},
-		{args: []string{"--weather.days", "0", "--weather.hours", "0"}, days: 0, hours: 0},
-		{config: "[weather]\ndays = 0\nhours = 0\n", days: 0, hours: 0},
+		{args: []string{"--weather.days", "0", "--weather.hours", "0"}, days: 3, hours: 12},
+		{config: "[weather]\ndays = 0\nhours = 0\n", days: 3, hours: 12},
+		{args: []string{"--weather.hours=-1"}, days: 3, hours: aprond.Unlimited},
 		{args: []string{"--weather.days", "5"}, config: "[weather]\nhours = 1\n", days: 5, hours: 1},
 	} {
 		weather := &weatherExtension{}
@@ -334,7 +335,6 @@ func TestExtensionZeroSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		markParsed(targets)
 		config := aprond.DefaultConfig()
 		config.Extensions = []aprond.Extension{weather}
 		server, err := aprond.Open(config)
@@ -344,9 +344,9 @@ func TestExtensionZeroSettings(t *testing.T) {
 		if err := server.Shutdown(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if weather.settings.Days != test.days || *weather.settings.Hours != test.hours {
+		if weather.settings.Days != test.days || weather.settings.Hours != test.hours {
 			t.Errorf("%q and %q: days %d, hours %d, want %d and %d", test.args, test.config,
-				weather.settings.Days, *weather.settings.Hours, test.days, test.hours)
+				weather.settings.Days, weather.settings.Hours, test.days, test.hours)
 		}
 	}
 }

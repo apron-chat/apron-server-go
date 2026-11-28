@@ -40,12 +40,13 @@ import (
 //
 // An extension with settings has a method Flags() any that returns a
 // pointer to them: a struct of options tagged as aproncmd reads them
-// (aproncmd.Configurable), such as `long:"days" default:"3"`. aproncmd sets
-// each from the command line or the config file, zero too, or else to its
-// default; when a program or a test sets them in Go, Open gives each that
-// is zero its default. So a setting whose zero is a choice of its own,
-// such as a limit where 0 means none, is a pointer, *int, which only nil
-// leaves to the default.
+// (aproncmd.Configurable), such as `long:"days" default:"3"`. Settings are
+// plain values, whose zero is their default: aproncmd sets them from the
+// command line and the config file, and Open gives each that is zero its
+// default, however it was set, so that settings set in Go, as a program
+// or a test does, mean what the same flags mean. A setting that must say
+// none or zero of its own takes a value that says so, such as Unlimited
+// for a limit; a pointer setting is an error.
 type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
@@ -60,6 +61,10 @@ var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // reservedExtensionNames are the extensions the server implements itself.
 var reservedExtensionNames = []string{"emoji", "settings", accountExt}
+
+// Unlimited is the value of an extension's limit setting that means no
+// limit, where its zero means its default (Extension).
+const Unlimited = -1
 
 // Roles the server gives meaning to (§3.3.4). Config.Roles grants them, and
 // so may external sign-in; extensions may define others.

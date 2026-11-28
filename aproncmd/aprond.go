@@ -26,7 +26,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/internal/settings"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -138,22 +137,20 @@ type Options struct {
 // and from the config file's table of its name, [weather] api-key = "...",
 // before it starts the server, and so before the extension's Init.
 //
-// Main sets every setting before Init: as given on the command line or in
-// the config file, zero too, as --weather.timeout 0, or else to its
-// default. A list emptied in the config file stays empty.
+// Main sets every setting before Init, as given on the command line or in
+// the config file, or else to its default. A list emptied in the config
+// file stays empty.
 //
-// The defaults apply without Main too: aprond.Open sets each setting that
-// is zero and has a default tag to its default, so that an extension
-// opened by a program or a test of its own, with the settings it sets in
-// Go, finds the others' defaults in Init, as with Main. There a zero
-// setting with a default means its default, as Go cannot tell zero from
-// unset. A setting whose zero is a choice of its own also in Go, such as a
-// limit where 0 means none, is a pointer, nil when unset:
+// Settings are plain values, whose zero is their default, however they are
+// set: aprond.Open sets each that is zero and has a default tag to its
+// default, given as zero (--weather.timeout 0) or set to zero in Go by a
+// program or a test of its own, which so finds the same defaults in Init
+// as with Main. A setting that must say none or zero of its own takes a
+// value that says so, such as aprond.Unlimited for a limit:
 //
-//	Limit *int `long:"limit" default:"100" description:"Most posts an hour; 0 is no limit"`
+//	Limit int `long:"limit" default:"100" description:"Most posts an hour; -1 is no limit"`
 //
-// which Main sets as any other, and which Open sets to the default only
-// while nil, so that a program's &zero stays zero.
+// A pointer setting is an error.
 type Configurable interface {
 	aprond.Extension
 	Flags() any
@@ -187,7 +184,6 @@ func Main(extensions ...aprond.Extension) {
 			os.Exit(1)
 		}
 	}
-	markParsed(targets)
 	if options.PrintConfig {
 		if err := printConfig(os.Stdout, parser); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -221,15 +217,6 @@ func addExtensionFlags(parser *flags.Parser, extensions []aprond.Extension) ([]c
 		targets = append(targets, configTarget{namespace: extension.Name(), options: data})
 	}
 	return targets, nil
-}
-
-// markParsed tells aprond.Open that the extensions' settings are parsed:
-// every one is set, to its default when the command line and the config
-// file left it out, so that Open keeps one given as zero.
-func markParsed(targets []configTarget) {
-	for _, target := range targets {
-		settings.Parsed(target.options)
-	}
 }
 
 // ServerConfig converts parsed runner options into a server configuration, using

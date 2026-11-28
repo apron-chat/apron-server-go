@@ -7,37 +7,25 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sync"
 
 	flags "github.com/jessevdk/go-flags"
 )
 
-// parsed holds the settings that Parsed was told of, as keys.
-var parsed sync.Map
-
-// Parsed records that settings, a pointer to a struct, were parsed, as
-// aproncmd parses flags and its config file: every option is set, to its
-// default when it was not given, so that ApplyDefaults leaves them as they
-// are, and an option given as zero stays zero. A process parses its
-// settings once, so what it records is kept for as long as it runs.
-func Parsed(settings any) {
-	parsed.Store(settings, true)
-}
-
 // ApplyDefaults sets each option of settings, a pointer to a struct, that
 // is zero and has a default tag to its default, as go-flags converts it,
-// and leaves every other option as it is, as it leaves settings that were
-// Parsed. Options are the fields with a long or short name, in settings or
-// in the structs it nests, as go-flags finds them. An option whose zero is
-// a value of its own is a pointer, which is zero while nil: a pointer to
-// zero is kept.
+// and leaves every other option as it is. Options are the fields with a
+// long or short name, in settings or in the structs it nests, as go-flags
+// finds them. They are plain values, whose zero is their default, however
+// they were set, in Go, as flags, or in a config file: an option that is a
+// pointer is an error, and one that must say none or zero of its own takes
+// a value that says so, such as aprond.Unlimited.
 func ApplyDefaults(settings any) error {
 	target := reflect.ValueOf(settings)
 	if target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("settings are a %T, not a pointer to a struct", settings)
 	}
-	if _, ok := parsed.Load(settings); ok {
-		return nil
+	if err := plainOptions(target.Elem().Type()); err != nil {
+		return err
 	}
 	// go-flags sets every option it is not given to its default, so it
 	// parses no arguments into a zero copy, whose defaults are then
@@ -50,6 +38,25 @@ func ApplyDefaults(settings any) error {
 		}
 	}
 	copyDefaults(target.Elem(), defaults.Elem())
+	return nil
+}
+
+// plainOptions reports an option of t that is a pointer.
+func plainOptions(t reflect.Type) error {
+	for i := range t.NumField() {
+		field := t.Field(i)
+		switch {
+		case !field.IsExported():
+		case field.Tag.Get("long") != "" || field.Tag.Get("short") != "":
+			if field.Type.Kind() == reflect.Pointer {
+				return fmt.Errorf("the setting %s is a %s: settings are plain values, whose zero is their default, and one that must say none takes a value that says so", field.Name, field.Type)
+			}
+		case field.Type.Kind() == reflect.Struct:
+			if err := plainOptions(field.Type); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
