@@ -15,6 +15,13 @@ var JSONOptions = json.JoinOptions(
 	json.Deterministic(true),
 )
 
+// Decoding takes encoding/json/v2's defaults, everywhere: a frame or a
+// record is I-JSON (RFC 7493), with no duplicate names and valid UTF-8,
+// its names matched as they are spelled, and members a type has no field
+// for ignored, or kept in its embedded Unknown. A stored type whose names
+// once were spelled otherwise matches them with case:ignore on its fields,
+// rather than with options at each call.
+
 // Marshal encodes value with JSONOptions.
 func Marshal(value any) ([]byte, error) { return json.Marshal(value, JSONOptions) }
 

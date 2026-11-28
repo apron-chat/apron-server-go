@@ -149,12 +149,12 @@ func (t *Table[U]) schedule(key Key, token *Token[U]) {
 
 // stored is a service token as the store keeps it.
 type stored struct {
-	ID      string    `json:"id"`
-	User    string    `json:"user"`
-	Name    string    `json:"name,omitzero"`
-	Created time.Time `json:"created"`
-	Expires time.Time `json:"expires"`
-	Manage  bool      `json:"manage,omitzero"`
+	ID      string    `json:"id,case:ignore"`
+	User    string    `json:"user,case:ignore"`
+	Name    string    `json:"name,omitzero,case:ignore"`
+	Created time.Time `json:"created,case:ignore"`
+	Expires time.Time `json:"expires,case:ignore"`
+	Manage  bool      `json:"manage,omitzero,case:ignore"`
 }
 
 // Entries returns the store entries of the tokens added, changed, or
@@ -197,7 +197,7 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 			continue
 		}
 		var s stored
-		if err := json.Unmarshal(raw, &s, json.MatchCaseInsensitiveNames(true)); err != nil {
+		if err := json.Unmarshal(raw, &s); err != nil {
 			return fmt.Errorf("stored service token %s: %w", id, err)
 		}
 		key := Key(decoded)

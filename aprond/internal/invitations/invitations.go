@@ -47,21 +47,21 @@ type Key = [32]byte
 // it.
 type Invitation struct {
 	// ID names the invitation, to revoke it; it is not its token.
-	ID string `json:"id"`
+	ID string `json:"id,case:ignore"`
 	// By names who made it: an extension, or "" for the program that
 	// embeds the server.
-	By      string    `json:"by,omitzero"`
-	Created time.Time `json:"created"`
-	Expires time.Time `json:"expires"`
+	By      string    `json:"by,omitzero,case:ignore"`
+	Created time.Time `json:"created,case:ignore"`
+	Expires time.Time `json:"expires,case:ignore"`
 	// Name and UserID are what the account is named and asks for, unless
 	// the sign-in asks for others.
-	Name   string `json:"name,omitzero"`
-	UserID string `json:"user_id,omitzero"`
+	Name   string `json:"name,omitzero,case:ignore"`
+	UserID string `json:"user_id,omitzero,case:ignore"`
 	// Rooms are joined after the default room, and Roles granted.
-	Rooms []string `json:"rooms,omitzero"`
-	Roles []string `json:"roles,omitzero"`
+	Rooms []string `json:"rooms,omitzero,case:ignore"`
+	Roles []string `json:"roles,omitzero,case:ignore"`
 	// Data is left with the account, as JSON.
-	Data jsontext.Value `json:"data,omitzero"`
+	Data jsontext.Value `json:"data,omitzero,case:ignore"`
 }
 
 // Enrollment is what an invitation left with the account it made, kept
@@ -207,7 +207,7 @@ func (t *Table) Restore(entries map[string]jsontext.Value, now time.Time) error 
 			continue
 		}
 		var inv Invitation
-		if err := json.Unmarshal(raw, &inv, json.MatchCaseInsensitiveNames(true)); err != nil {
+		if err := json.Unmarshal(raw, &inv); err != nil {
 			return fmt.Errorf("stored invitation %s: %w", id, err)
 		}
 		key := Key(decoded)
