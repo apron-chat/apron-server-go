@@ -142,6 +142,7 @@ func (s *Server) unreadLocked(u *userState, now time.Time) int {
 // roomID is empty, after something that may change it, and schedules a
 // badge push.
 func (s *Server) unreadChangedLocked(u *userState, roomID string) {
+	s.mustHoldLock()
 	if roomID == "" {
 		u.unread = nil
 	} else {

@@ -293,6 +293,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 // move the previous one too. It reports whether the snapshot moved the
 // message.
 func (s *Server) commitSnapshotLocked(m *messageState, snapshot *roomlog.Message, logID int64) bool {
+	s.mustHoldLock()
 	record, rooms, moved := s.rooms.Snapshot(m.Message, snapshot, logID)
 	m.cached = nil
 	s.deliverLocked(rawNotification("message", record.Raw), rooms...)

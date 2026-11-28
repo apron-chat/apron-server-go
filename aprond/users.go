@@ -292,6 +292,7 @@ func (s *Server) switchUserLocked(c *client, reply server.Reply[apron.AuthResult
 // (a passkey registration or an email addition), so this server has no
 // user_id change to announce with `old`.
 func (s *Server) attachLocked(c *client, user *userState) {
+	s.mustHoldLock()
 	previous := c.user
 	if previous == user {
 		return
@@ -326,6 +327,7 @@ func (s *Server) attachLocked(c *client, user *userState) {
 
 // detachLocked forgets a closed connection, retiring its guest identity.
 func (s *Server) detachLocked(c *client) {
+	s.mustHoldLock()
 	user := c.user
 	if user == nil {
 		return
@@ -345,6 +347,7 @@ func (s *Server) detachLocked(c *client) {
 // (§4.2.2). Its user_id is never reissued, so its records stay consistent
 // (§3.3).
 func (s *Server) retireLocked(u *userState) {
+	s.mustHoldLock()
 	u.retired = true
 	rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
 		return cmp.Compare(a.Log().Created(), b.Log().Created())

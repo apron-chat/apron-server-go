@@ -273,6 +273,7 @@ func (s *Server) releaseEmbedsLocked(current *roomlog.Message, body *apron.Body)
 // removeEmbedLocked forgets a hosted embed and its content, invalidating its
 // write, file, and live text URLs.
 func (s *Server) removeEmbedLocked(id string) {
+	s.mustHoldLock()
 	e := s.embeds.Remove(id)
 	if e == nil {
 		return

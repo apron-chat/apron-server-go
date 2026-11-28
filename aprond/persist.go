@@ -107,6 +107,7 @@ func userID(u *userState) string { return u.id }
 // with the fences waiting for it. Once the writer is stopped, the batch is
 // dropped (durable.Writer.Queue), but the changes are still taken.
 func (s *Server) flushLocked() {
+	s.mustHoldLock()
 	// A large room's entry, which lists every member, lags behind what
 	// changes with each message for a moment (rooms.EntryDelay), unless a
 	// fence waits for every change so far, or the store is closing.

@@ -132,6 +132,7 @@ func (s *Server) RetentionStatus() RetentionStatus {
 // the records and messages that went, and every entry that lagged
 // behind them.
 func (s *Server) retainLocked(now time.Time) int {
+	s.mustHoldLock()
 	if !s.retaining() {
 		return 0
 	}

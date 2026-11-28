@@ -305,6 +305,7 @@ func connectionClosing() *Error {
 // allowed (consents.go), and its writes that have not finished end
 // (endWritesLocked).
 func (s *Server) signOutLocked(u *userState) {
+	s.mustHoldLock()
 	s.endWritesLocked(u, nil)
 	s.forgetConsentsLocked(u)
 	s.revokeServicesOfLocked(u)

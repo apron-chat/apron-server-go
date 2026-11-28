@@ -159,6 +159,7 @@ func admitStatusLocked(u *userState) *Error {
 // announces what changed. A scoped mute's room is visible to u, unless
 // the update clears a mute u has.
 func (s *Server) applyStatusLocked(c *client, u *userState, update statusUpdate) {
+	s.mustHoldLock()
 	if idle := update.idle.Attention == apron.Unattended; update.idle.Attention != apron.AttentionUnchanged && c.idle != idle {
 		c.idle = idle
 		s.announceStatusLocked(u)

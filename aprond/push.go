@@ -64,6 +64,7 @@ var pushIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // user left without registrations has no unread counts kept, nor badge
 // push pending (push.Table.Remove).
 func (s *Server) removePushLocked(p *pushRegistration) {
+	s.mustHoldLock()
 	if !s.pushes.Remove(p) || s.pushes.Count(p.User) > 0 {
 		return
 	}
@@ -242,6 +243,7 @@ func (s *Server) sweepPushes() {
 // payload with its push_id and the user's unread count, with the most
 // urgent Urgency of the scopes that select it.
 func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message) {
+	s.mustHoldLock()
 	// Transient notices, which have no message_id, are never pushed (§4.9).
 	if s.config.DisablePush || s.pushes.Len() == 0 || snapshot.Deleted || snapshot.MessageID == "" {
 		return

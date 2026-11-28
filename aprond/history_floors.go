@@ -169,6 +169,7 @@ func (w *floorWatcher) busy() <-chan struct{} {
 // floorsMovedLocked tells the OnHistory registrations that the floors of
 // rooms moved. Called holding s.mu.
 func (s *Server) floorsMovedLocked(rooms []string) {
+	s.mustHoldLock()
 	if len(rooms) == 0 {
 		return
 	}
