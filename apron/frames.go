@@ -79,8 +79,11 @@ type User struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// clone returns a copy of u that shares nothing with it.
-func (u User) clone() User {
+// Clone returns a copy of u that shares nothing with it: its Roles, Ext,
+// and Unknown copied. Identity methods (server.Conn.Identity and the
+// others) return a user that shares them; a caller that changes one
+// changes a Clone.
+func (u User) Clone() User {
 	u.Roles = slices.Clone(u.Roles)
 	u.Ext = u.Ext.clone()
 	u.Unknown = core.CloneRaw(u.Unknown)

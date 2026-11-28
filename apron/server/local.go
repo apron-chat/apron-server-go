@@ -269,19 +269,13 @@ func (s *Server) openLocal(ctx context.Context, c *Conn, asked apron.User) error
 // Conn is the connection, for the backend.
 func (l *Local) Conn() *Conn { return l.c }
 
-// Identity is who the connection is signed in as (Conn.Identity), without
-// a copy, and whether it is: a bot.Conn's.
+// Identity is who the connection is signed in as, shared (Conn.Identity),
+// and whether it is: the user it asked for, or the one OnConnect made it,
+// or since, such as by a rename.
 func (l *Local) Identity() (apron.User, bool) { return l.c.Identity() }
 
-// User is who the connection is signed in as, a copy (Conn.Identity): the
-// user it asked for, or the one OnConnect made it, or since, such as by a
-// rename; the zero User once the backend signed it out.
-func (l *Local) User() apron.User {
-	if u, ok := l.c.Identity(); ok {
-		return cloneUser(u)
-	}
-	return apron.User{}
-}
+// UserID is the connection's user_id, "" when it is not signed in.
+func (l *Local) UserID() string { return l.c.UserID() }
 
 // Done is closed when the connection ends, once Err has the reason.
 func (l *Local) Done() <-chan struct{} { return l.closed }

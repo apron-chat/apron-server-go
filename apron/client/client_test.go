@@ -297,7 +297,7 @@ func TestRequests(t *testing.T) {
 	if hello := ada.Hello(); hello.Apron != apron.Version || hello.Title != "Test" {
 		t.Fatalf("hello %+v", hello)
 	}
-	if u := ada.User(); u.UserID != "ada" || u.Name != "Ada" {
+	if u := identityOf(ada); u.UserID != "ada" || u.Name != "Ada" {
 		t.Fatalf("user %+v", u)
 	}
 	// OnFrame gets the server frame first.
@@ -332,7 +332,7 @@ func TestRequests(t *testing.T) {
 	// Another connection gets the message too, through its own OnFrame.
 	others := make(frames, 64)
 	guest := dial(t, url, apron.AuthParams{Scheme: "guest", Name: "Bob"}, others.option())
-	if u := guest.User(); u.UserID != "guest_1" || u.Name != "Bob" {
+	if u := identityOf(guest); u.UserID != "guest_1" || u.Name != "Bob" {
 		t.Fatalf("guest %+v", u)
 	}
 	if _, err := ada.Post(ctx, text("bob?")); err != nil {
@@ -354,8 +354,8 @@ func TestUser(t *testing.T) {
 
 	avatar := "https://example.com/ada.png"
 	you, err := ada.Me(ctx, apron.MeParams{Avatar: apron.To(avatar)})
-	if err != nil || you.Avatar != avatar || ada.User().Avatar != avatar || ada.User().Name != "Ada" {
-		t.Fatalf("me: %+v %v; user %+v", you, err, ada.User())
+	if err != nil || you.Avatar != avatar || identityOf(ada).Avatar != avatar || identityOf(ada).Name != "Ada" {
+		t.Fatalf("me: %+v %v; user %+v", you, err, identityOf(ada))
 	}
 	// A change the server makes is a patch, which merges.
 	if _, err := ada.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/rename Ada L"}}); err != nil {
@@ -365,14 +365,14 @@ func TestUser(t *testing.T) {
 	if update.You.Avatar != "" {
 		t.Fatalf("patch %+v carries the avatar", update.You)
 	}
-	if u := ada.User(); u.Name != "Ada L" || u.Avatar != avatar {
+	if u := identityOf(ada); u.Name != "Ada L" || u.Avatar != avatar {
 		t.Fatalf("user after the rename %+v", u)
 	}
 	empty := ""
 	if _, err := ada.Me(ctx, apron.MeParams{Avatar: apron.To(empty)}); err != nil {
 		t.Fatal(err)
 	}
-	if u := ada.User(); u.Name != "Ada L" || u.Avatar != "" {
+	if u := identityOf(ada); u.Name != "Ada L" || u.Avatar != "" {
 		t.Fatalf("user after clearing the avatar %+v", u)
 	}
 }
@@ -440,7 +440,7 @@ func TestClose(t *testing.T) {
 	if err := conn.Close(); !errors.Is(err, apron.ErrClosed) {
 		t.Fatalf("second close: %v", err)
 	}
-	if conn.User().UserID == "" {
+	if identityOf(conn).UserID == "" {
 		t.Fatal("no user once closed")
 	}
 }
@@ -508,7 +508,7 @@ func TestCallFromOnFrame(t *testing.T) {
 		var m struct {
 			Params apron.Message `json:"params"`
 		}
-		if json.Unmarshal(frame, &m) != nil || m.Params.Body.IsZero() || m.Params.From.UserID == echo.User().UserID {
+		if json.Unmarshal(frame, &m) != nil || m.Params.Body.IsZero() || m.Params.From.UserID == identityOf(echo).UserID {
 			return
 		}
 		_, err := echo.Post(ctx, text("echo: "+m.Params.Body.Text))
@@ -635,8 +635,8 @@ func TestBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer echo.Close()
-	if echo.User().Name != "echo" {
-		t.Fatalf("bot user %+v", echo.User())
+	if identityOf(echo).Name != "echo" {
+		t.Fatalf("bot user %+v", identityOf(echo))
 	}
 	got := make(frames, 64)
 	ada := dial(t, url, apron.AuthParams{Scheme: "token", Token: "ada"}, got.option())
@@ -648,4 +648,10 @@ func TestBot(t *testing.T) {
 	if reply.Body.Text != "You said: echo: hi" || reply.ReplyTo.MessageID == 0 || reply.ReplyTo.MessageID != sent.MessageID {
 		t.Fatalf("reply %+v", reply)
 	}
+}
+
+// identityOf is who c is signed in as, the zero User when it is not.
+func identityOf(c interface{ Identity() (apron.User, bool) }) apron.User {
+	u, _ := c.Identity()
+	return u
 }

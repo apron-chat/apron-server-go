@@ -215,8 +215,8 @@ func TestMaxConnectionsFirst(t *testing.T) {
 	}
 }
 
-// SetUser, and Local.User, copy the user, roles and ext included; Identity
-// is what SetUser kept.
+// SetUser copies the user, roles and ext included, and a Clone of what
+// Identity returns shares nothing with the connection's.
 func TestUserCopies(t *testing.T) {
 	s := wired(&backend{}, server.Config{})
 	roles := []string{"op"}
@@ -226,11 +226,17 @@ func TestUserCopies(t *testing.T) {
 	}
 	defer l.Close()
 	roles[0] = "changed"
-	u := l.User()
+	u := identityOf(l).Clone()
 	u.Roles[0] = "mutated"
 	u.Ext["x"][5] = '2'
 	again := userOf(l.Conn())
 	if again.Roles[0] != "op" || string(again.Ext["x"]) != `{"y":1}` {
 		t.Fatalf("the connection's user changed: %+v", again)
 	}
+}
+
+// identityOf is who c is signed in as, the zero User when it is not.
+func identityOf(c interface{ Identity() (apron.User, bool) }) apron.User {
+	u, _ := c.Identity()
+	return u
 }

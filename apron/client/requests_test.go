@@ -24,7 +24,7 @@ func TestConnectThenAuth(t *testing.T) {
 	if hello := conn.Hello(); !hello.Offers("token") || hello.Offers("email") {
 		t.Fatalf("hello %+v", hello)
 	}
-	if u := conn.User(); u.UserID != "" {
+	if u := identityOf(conn); u.UserID != "" {
 		t.Fatalf("user before auth %+v", u)
 	}
 	if _, err := conn.Post(ctx, text("hi")); !errors.Is(err, apron.ErrDenied) {
@@ -35,8 +35,8 @@ func TestConnectThenAuth(t *testing.T) {
 		t.Fatalf("bad token: %v", err)
 	}
 	result, err := conn.Auth(ctx, apron.AuthParams{Scheme: "token", Token: "ada"})
-	if err != nil || result.You.UserID == "" || result.You.UserID != "ada" || conn.User().UserID != "ada" {
-		t.Fatalf("auth: %+v, %v; user %+v", result, err, conn.User())
+	if err != nil || result.You.UserID == "" || result.You.UserID != "ada" || identityOf(conn).UserID != "ada" {
+		t.Fatalf("auth: %+v, %v; user %+v", result, err, identityOf(conn))
 	}
 	if _, err := conn.Post(ctx, text("hi")); err != nil {
 		t.Fatal(err)

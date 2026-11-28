@@ -52,12 +52,11 @@ type Pending interface {
 	Err() error
 }
 
-// Identity returns the connection's identity as the connection keeps it,
-// without copying it, and whether it is signed in, for a handler that
-// reads it, such as a message's sender, on every request. The identity is never changed once set (SetUser keeps a
-// copy of its own), but its Roles, Ext, and Unknown are shared with the
-// connection's: the caller does not change them, and copies them first
-// to change them.
+// Identity returns who the connection is signed in as, and whether it is.
+// The user is shared with the connection, never changed once set: the
+// caller reads it, and changes a Clone of it (apron.User.Clone). Every
+// connection type's Identity, Local's, client.Conn's, bot.Conn's, and
+// bot.Bot's, follows this rule.
 func (c *Conn) Identity() (apron.User, bool) {
 	if user := c.user.Load(); user != nil {
 		return *user, true

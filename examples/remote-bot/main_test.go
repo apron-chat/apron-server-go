@@ -17,7 +17,7 @@ func TestEcho(t *testing.T) {
 	}
 	defer echo.Close()
 	if echo.UserID() != "echo" {
-		t.Fatalf("signed in as %+v", echo.User())
+		t.Fatalf("signed in as %+v", identityOf(echo))
 	}
 
 	ada := server.Guest("Ada")
@@ -37,4 +37,10 @@ func TestEcho(t *testing.T) {
 			t.Fatalf("reply %q", reply.Text)
 		}
 	}
+}
+
+// identityOf is who c is signed in as, the zero User when it is not.
+func identityOf(c interface{ Identity() (apron.User, bool) }) apron.User {
+	u, _ := c.Identity()
+	return u
 }

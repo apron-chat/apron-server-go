@@ -37,7 +37,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("remote-bot: %v", err)
 	}
-	log.Printf("remote-bot: signed in as %s (@%s)", echo.User().Name, echo.UserID())
+	log.Printf("remote-bot: signed in as %s (@%s)", displayName(echo), echo.UserID())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	<-ctx.Done()
@@ -56,4 +56,10 @@ func start(url string, auth apron.AuthParams) (*bot.Bot, error) {
 			}
 		},
 	})
+}
+
+// displayName is the bot's display name.
+func displayName(b *bot.Bot) string {
+	u, _ := b.Identity()
+	return u.Name
 }

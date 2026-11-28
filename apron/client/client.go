@@ -803,19 +803,18 @@ func (c *Conn) Hello() apron.ServerInfo {
 	return c.hello
 }
 
-// User is who the connection is signed in as: the auth result's you, as
-// the user notifications to the connection (§3.3.3) and me results have
-// changed it since. Once the connection has ended, it is who it was.
-func (c *Conn) User() apron.User {
+// UserID is the connection's user_id, "" before it signs in.
+func (c *Conn) UserID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.user
+	return c.user.UserID
 }
 
-// Identity is who the connection is signed in as, as User is, and whether
-// it is, once it has a user_id: a bot.Conn's. Its Roles, Ext, and Unknown
-// are the connection's, replaced, never changed, as the connection learns
-// who it is.
+// Identity is who the connection is signed in as, and whether it is: the
+// auth result's you, as the user notifications to the connection
+// (§3.3.3) and me results have changed it since; once the connection has
+// ended, who it was. It is shared, and read only, as
+// server.Conn.Identity's is.
 func (c *Conn) Identity() (apron.User, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -61,10 +61,12 @@ type Conn interface {
 	// apron.ErrClosed, or tells why it ended.
 	Call(ctx context.Context, method string, params any) (jsontext.Value, error)
 	// Identity is who the connection is signed in as: the user it asked
-	// for, or the one the server made it, such as by a rename since, as
-	// the connection keeps it, without a copy, and whether it is signed
-	// in. Its Roles, Ext, and Unknown are shared, and not changed.
+	// for, or the one the server made it, such as by a rename since, and
+	// whether it is signed in. It is shared, and read only, as
+	// server.Conn.Identity's is.
 	Identity() (apron.User, bool)
+	// UserID is the connection's user_id, "" before it signs in.
+	UserID() string
 	// Done is closed once the connection has ended.
 	Done() <-chan struct{}
 	// Close ends the connection.
@@ -173,24 +175,27 @@ func Start(dial Dialer, options Options) (*Bot, error) {
 	return b, nil
 }
 
-// User is who the bot is: its connection's user (Conn.Identity), which
-// the server may have made another than the Dialer asked for as it
-// opened, such as one with a user_id of its own, or the name normalized,
-// and which a rename changes. It is not copied: its Roles, Ext, and
-// Unknown are the connection's, and are not changed.
-func (b *Bot) User() apron.User {
+// Identity is who the bot is, and whether it is signed in: its
+// connection's user (Conn.Identity), which the server may have made
+// another than the Dialer asked for as it opened, such as one with a
+// user_id of its own, or the name normalized, and which a rename changes.
+// It is shared, and read only, as server.Conn.Identity's is: Clone it to
+// change it.
+func (b *Bot) Identity() (apron.User, bool) {
 	b.mu.Lock()
 	conn := b.conn
 	b.mu.Unlock()
 	if conn == nil {
-		return apron.User{}
+		return apron.User{}, false
 	}
-	u, _ := conn.Identity()
-	return u
+	return conn.Identity()
 }
 
-// UserID is the bot's user_id, its User's.
-func (b *Bot) UserID() string { return b.User().UserID }
+// UserID is the bot's user_id, its Identity's.
+func (b *Bot) UserID() string {
+	u, _ := b.Identity()
+	return u.UserID
+}
 
 // Conn returns the bot's connection, opened again if it has ended. Once
 // the Bot is closed, its error is apron.ErrClosed.
@@ -337,7 +342,7 @@ func (b *Bot) Mentioned(m apron.Message) bool {
 // one from a client that sends no mentions, as a gateway's SSH or IRC
 // users do. Not an edit, a deletion, or a notice.
 func (b *Bot) Addressed(m apron.Message) bool {
-	self := b.User()
+	self, _ := b.Identity()
 	return fresh(m, self.UserID) && (slices.Contains(m.Body.Mentions, self.UserID) ||
 		Addresses(m.Body.Text, self.Name) || Addresses(m.Body.Text, self.UserID))
 }

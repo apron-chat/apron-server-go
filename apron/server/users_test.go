@@ -296,12 +296,12 @@ func TestPublishUserTo(t *testing.T) {
 	}
 	for _, v := range []viewer{ada, ada2} {
 		v.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","name":"Ada L."}}}`)
-		if got := v.l.User(); got.Name != "Ada L." {
+		if got := identityOf(v.l); got.Name != "Ada L." {
 			t.Errorf("identity %+v", got)
 		}
 	}
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","name":"Ada L."}}}`)
-	if got := ada3.l.User(); got.Name != "Ada" {
+	if got := identityOf(ada3.l); got.Name != "Ada" {
 		t.Errorf("Except's identity %+v", got)
 	}
 	if s.PublishUserTo(server.UserChange{Old: renamed, New: renamed}, conns(ada), conns(bob)) {

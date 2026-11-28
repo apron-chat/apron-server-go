@@ -200,7 +200,7 @@ func patchField[T comparable](name string, cur, old T, patch *CurrentUser, to *T
 // a client keeps nothing of the user yet.
 func (u User) Patch(old User) (CurrentUser, bool) {
 	if old.UserID != u.UserID {
-		return CurrentUser{User: u.clone()}, true
+		return CurrentUser{User: u.Clone()}, true
 	}
 	patch := CurrentUser{UserID: u.UserID}
 	changed := false
