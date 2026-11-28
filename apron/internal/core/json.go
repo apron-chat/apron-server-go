@@ -43,6 +43,12 @@ type (
 		Method string  `json:"method"`
 		Params any     `json:"params,omitzero"`
 	}
+	// ResultFrame is a reply with a result not yet encoded, which encodes
+	// as the ReplyFrame of it encoded does.
+	ResultFrame struct {
+		ID     *string `json:"id,omitzero"`
+		Result any     `json:"result"`
+	}
 	// ReplyFrame is a reply (§1.1): Error, or Result, and the ID of the
 	// request it answers, which an error about a frame that has none
 	// leaves out.

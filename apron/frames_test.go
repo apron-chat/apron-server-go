@@ -101,7 +101,7 @@ func TestEncode(t *testing.T) {
 			t.Errorf("Encode(%T) = %s, %v; want %s", c.n, frame, err, c.want)
 		}
 	}
-	if _, err := apron.Encode(nil); err == nil {
+	if _, err := apron.Encode[apron.Notification](nil); err == nil {
 		t.Error("Encode(nil) succeeded")
 	}
 	// Marshal encodes as frames are: keys sorted, a nil slice as [] and a

@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/apron-chat/apron-server-go/apron"
 )
@@ -47,7 +48,14 @@ func (p Reply[T]) Send(result T, then ...apron.Frame) error {
 	if p.r == nil {
 		return errors.New("apron: Send on a zero Reply")
 	}
-	value := func() (any, error) { return result, nil }
+	// By its address: what the reply encodes is then encoded where it is,
+	// rather than boxed and copied.
+	value := func() (any, error) { return &result, nil }
+	if reflect.TypeFor[T]().Kind() == reflect.Interface {
+		// Boxed already, as a Reply[any]'s result is: its address would be
+		// copied through again.
+		value = func() (any, error) { return any(result), nil }
+	}
 	if p.check != nil {
 		value = func() (any, error) { return p.check(&result) }
 	}
@@ -55,7 +63,7 @@ func (p Reply[T]) Send(result T, then ...apron.Frame) error {
 	if p.apply != nil && p.r.c != nil {
 		apply = func() { p.apply(&result) }
 	}
-	return p.r.send(result, value, apply, then)
+	return p.r.send(func() any { return result }, value, apply, then)
 }
 
 // Later marks the request as answered after the handler returns, by Send
@@ -157,7 +165,7 @@ func (p *Reply[T]) init(r *Request) { *p = replyFor[T](r, nil) }
 // send queues the reply to r: the value it renders, followed by then. apply
 // runs as it is queued. sent is the result as the handler gave it, which a
 // request on no connection records.
-func (r *Request) send(sent any, value func() (any, error), apply func(), then []apron.Frame) error {
+func (r *Request) send(sent func() any, value func() (any, error), apply func(), then []apron.Frame) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.replied {
@@ -179,10 +187,10 @@ func (r *Request) send(sent any, value func() (any, error), apply func(), then [
 	defer r.settleLocked()
 	if r.rec != nil {
 		if e != nil {
-			r.rec.Record(sent, nil, e, nil)
+			r.rec.Record(sent(), nil, e, nil)
 			return e
 		}
-		r.rec.Record(sent, encoded, nil, framesOf(then))
+		r.rec.Record(sent(), encoded, nil, framesOf(then))
 		return nil
 	}
 	switch {

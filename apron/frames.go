@@ -3,6 +3,7 @@ package apron
 import (
 	"encoding/json/jsontext"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode"
@@ -294,11 +295,33 @@ type Notification interface {
 
 // Encode renders a notification frame, such as to broadcast it
 // (server.Server.Broadcast) without encoding it for every connection.
-func Encode(n Notification) (Frame, error) {
-	if n == nil {
-		return nil, errors.New("apron: encoding a nil notification")
+//
+// Encode takes the notification by its type, so that it is encoded where
+// it is, by its address, rather than boxed and copied: one of a static
+// type allocates a copy of itself once, and only the frame else.
+func Encode[N Notification](n N) (Frame, error) {
+	if reflect.TypeFor[N]().Kind() == reflect.Interface {
+		// Boxed already, by a caller that has only a Notification.
+		if any(n) == nil {
+			return nil, errors.New("apron: encoding a nil notification")
+		}
+		return encodeRaw(n.Method(), n)
 	}
-	return encodeRaw(n.Method(), n)
+	return encodeAt(n)
+}
+
+// encodeAt encodes n as the params of its frame, by its address: a
+// function of its own, so that only its copy of n escapes, and Encode's
+// does not on the path that boxes.
+func encodeAt[N Notification](n N) (Frame, error) {
+	return marshal(&frameOf[N]{Method: n.Method(), Params: &n})
+}
+
+// frameOf is a notification frame of params of type N (§1.1), as a
+// core.NotificationFrame of them encodes.
+type frameOf[N any] struct {
+	Method string `json:"method"`
+	Params *N     `json:"params"`
 }
 
 // encodeRaw renders a notification frame of any method and params.

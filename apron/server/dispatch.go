@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -109,7 +110,7 @@ func (r *Request) Conn() *Conn { return r.c }
 // object, {} for nil, and reports whether it was queued: a duplicate's
 // outcome, or the {} of a handler that returned without sending.
 func (r *Request) reply(result any) bool {
-	return r.send(result, func() (any, error) { return result, nil }, nil, nil) == nil
+	return r.send(func() any { return result }, func() (any, error) { return result, nil }, nil, nil) == nil
 }
 
 // failed reports whether the request's reply is an error.
@@ -138,9 +139,16 @@ func (r *Request) encodeReply(result any, e *apron.Error) (frame apron.Frame, en
 		switch v := result.(type) {
 		case jsontext.Value:
 			encoded = v
+		case *jsontext.Value:
+			encoded = *v
 		case nil:
 			encoded, canonical = jsontext.Value("{}"), true
 		default:
+			// The result is encoded within its frame, in one buffer, and
+			// is the frame's part between "result": and the closing }.
+			if frame, encoded, ok := r.resultFrameOf(v); ok {
+				return frame, encoded, nil
+			}
 			raw, err := core.Marshal(v)
 			if err == nil && string(raw) == "null" {
 				raw = []byte("{}") // A typed nil, such as a nil map.
@@ -178,6 +186,39 @@ func (r *Request) encodeReply(result any, e *apron.Error) (frame apron.Frame, en
 	}
 	return payload, encoded, e
 }
+
+// resultFrameOf encodes the reply of a result that is not yet encoded,
+// result and frame at once, as Marshal encodes a ReplyFrame of it, and
+// returns the frame and the result, its part. It reports false for a result
+// that is not an object, or that does not encode, which encodeReply then
+// tells apart.
+func (r *Request) resultFrameOf(result any) (apron.Frame, jsontext.Value, bool) {
+	// From a pool, as encoding/json/v2 keeps what it is given (an any).
+	reply := resultFrames.Get().(*core.ResultFrame)
+	defer func() {
+		*reply = core.ResultFrame{}
+		resultFrames.Put(reply)
+	}()
+	reply.Result = result
+	var buf [80]byte
+	prefix := append(buf[:0], '{')
+	if r.hasID {
+		var err error
+		if prefix, err = jsontext.AppendQuote(append(prefix, `"id":`...), r.ID); err != nil {
+			return nil, nil, false
+		}
+		prefix = append(prefix, ',')
+		reply.ID = &r.ID
+	}
+	prefix = append(prefix, `"result":`...)
+	frame, err := core.Marshal(reply)
+	if err != nil || !bytes.HasPrefix(frame, prefix) || frame[len(prefix)] != '{' {
+		return nil, nil, false
+	}
+	return frame, jsontext.Value(frame[len(prefix) : len(frame)-1 : len(frame)-1]), true
+}
+
+var resultFrames = sync.Pool{New: func() any { return new(core.ResultFrame) }}
 
 // resultFrame writes the reply of a result as Marshal writes it, as
 // encoding a ReplyFrame of it does: {"id":...,"result":...}, the members in
