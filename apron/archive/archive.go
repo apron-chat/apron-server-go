@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
 
 // Version is the archive version this package reads and writes.
@@ -129,7 +130,9 @@ func momentMember(u apron.CurrentUser) apron.CurrentUser {
 
 // Writer writes an archive: its header, then its parts, a line each.
 type Writer struct {
-	w io.Writer
+	// enc writes each line, a value and its newline, to the archive's
+	// writer, as frames are encoded (apron.Marshal).
+	enc *jsontext.Encoder
 }
 
 // NewWriter writes h as an archive's header to w, and returns a Writer
@@ -142,7 +145,7 @@ func NewWriter(w io.Writer, h Header) (*Writer, error) {
 	if h.You.UserID != "" {
 		h.You = moment(h.You)
 	}
-	aw := &Writer{w}
+	aw := &Writer{jsontext.NewEncoder(w, core.JSONOptions)}
 	return aw, aw.line(h)
 }
 
@@ -173,14 +176,9 @@ func (w *Writer) Write(p Part) error {
 // WriteHistory writes a history result's records as one part.
 func (w *Writer) WriteHistory(h apron.HistoryResult) error { return w.Write(HistoryPart(h)) }
 
-func (w *Writer) line(v any) error {
-	raw, err := apron.Marshal(v)
-	if err != nil {
-		return err
-	}
-	_, err = w.w.Write(append(raw, '\n'))
-	return err
-}
+// line writes v as one line. An error part of the way leaves a torn line,
+// which readers skip (§1).
+func (w *Writer) line(v any) error { return json.MarshalEncode(w.enc, v) }
 
 // Reader reads an archive's parts, after its header.
 type Reader struct {
