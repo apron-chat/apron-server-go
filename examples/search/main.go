@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -38,6 +37,9 @@ type Search struct {
 	mu       sync.RWMutex
 	messages map[string]aprond.Message  // by message_id, the latest snapshot
 	postings map[string]map[string]bool // by token, the message_ids that have it
+	// floors are the rooms' history_log_ids once history retention moved
+	// them (OnHistory): what history no longer has is not indexed.
+	floors map[string]int64
 }
 
 func (*Search) Name() string { return "search" }
@@ -46,6 +48,7 @@ func (s *Search) Init(r *aprond.Registrar) error {
 	s.host = r.Host
 	s.messages = make(map[string]aprond.Message)
 	s.postings = make(map[string]map[string]bool)
+	s.floors = make(map[string]int64)
 	r.OnEventFrom(0, func(_ context.Context, e aprond.Event) error {
 		if m, ok := aprond.DecodeMessage(e); ok {
 			s.index(m)
@@ -54,17 +57,9 @@ func (s *Search) Init(r *aprond.Registrar) error {
 	})
 	// A server that retains only part of its history discards the rest:
 	// the index lets go of what history no longer has.
-	r.Host.Go(func(ctx context.Context) {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				s.prune()
-			}
-		}
+	r.OnHistory(func(_ context.Context, floors map[string]int64) error {
+		s.prune(floors)
+		return nil
 	})
 	r.Method("search.query", s.query)
 	r.Command(aprond.Command{
@@ -95,7 +90,9 @@ func (s *Search) index(m aprond.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forgetLocked(m.ID)
-	if m.Deleted || strings.HasPrefix(m.From.UserID, "~") {
+	// An event is not ordered with the floors: one of history that went
+	// may come after them.
+	if m.Deleted || strings.HasPrefix(m.From.UserID, "~") || m.LogID < s.floors[m.RoomID] {
 		return
 	}
 	s.messages[m.ID] = m
@@ -122,24 +119,16 @@ func (s *Search) forgetLocked(id string) {
 	delete(s.messages, id)
 }
 
-// retained reports whether history still has the message: its room's
-// history_log_id is not past its latest snapshot (Host.HistoryLogID).
-func (s *Search) retained(m aprond.Message, floors map[string]int64) bool {
-	floor, seen := floors[m.RoomID]
-	if !seen {
-		floor, _ = s.host.HistoryLogID(m.RoomID)
-		floors[m.RoomID] = floor
-	}
-	return m.LogID >= floor
-}
-
-// prune lets go of the messages history no longer has.
-func (s *Search) prune() {
-	floors := make(map[string]int64)
+// prune lets go of the messages history no longer has: those before their
+// room's floor.
+func (s *Search) prune(floors map[string]int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for room, floor := range floors {
+		s.floors[room] = max(s.floors[room], floor)
+	}
 	for id, m := range s.messages {
-		if !s.retained(m, floors) {
+		if m.LogID < s.floors[m.RoomID] {
 			s.forgetLocked(id)
 		}
 	}
@@ -172,14 +161,9 @@ func (s *Search) search(u aprond.User, query, roomID string, limit int) []aprond
 	}
 	s.mu.RUnlock()
 	slices.SortFunc(hits, func(a, b aprond.Message) int { return cmp.Compare(b.LogID, a.LogID) })
-	// Only rooms the person may see: a private room's messages never show;
-	// nor those history no longer has, which prune has not let go of yet.
+	// Only rooms the person may see: a private room's messages never show.
 	visible := make(map[string]bool)
-	floors := make(map[string]int64)
 	hits = slices.DeleteFunc(hits, func(m aprond.Message) bool {
-		if !s.retained(m, floors) {
-			return true
-		}
 		ok, seen := visible[m.RoomID]
 		if !seen {
 			ok = s.host.Visible(u, m.RoomID)
@@ -253,11 +237,10 @@ func (s *Search) archiveRoom(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	floor, _ := s.host.HistoryLogID(room.ID)
 	s.mu.RLock()
 	var messages []aprond.Message
 	for _, m := range s.messages {
-		if m.RoomID == room.ID && m.LogID >= floor {
+		if m.RoomID == room.ID {
 			messages = append(messages, m)
 		}
 	}

@@ -120,6 +120,7 @@ func (s *Server) retainLocked(now time.Time) int {
 	start := time.Now()
 	writing := s.writingFloorsLocked()
 	var discarded []*roomlog.Record
+	var moved []string
 	budget, backlog := passBudget, 0
 	for _, r := range s.rooms.All() {
 		log := r.Log()
@@ -149,7 +150,10 @@ func (s *Server) retainLocked(now time.Time) int {
 			due = budget
 		}
 		budget -= due
-		discarded = append(discarded, s.rooms.Retain(r, before)...)
+		if part := s.rooms.Retain(r, before); len(part) > 0 {
+			discarded = append(discarded, part...)
+			moved = append(moved, r.ID())
+		}
 	}
 	s.retention.Backlog = backlog
 	if len(discarded) == 0 {
@@ -165,6 +169,7 @@ func (s *Server) retainLocked(now time.Time) int {
 		}
 	}
 	s.logFloor = s.logFloorLocked()
+	s.floorsMovedLocked(moved)
 	// The unread counts kept counted discarded messages: they are counted
 	// again from what is retained.
 	for id := range s.pushes.UserIDs() {

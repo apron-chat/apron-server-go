@@ -261,7 +261,8 @@ func (f *followers) behind(logID int64) (*follower, <-chan struct{}) {
 // settle waits until every follower of the log has handled every event
 // logged before it returns: those logged when it is called, and those
 // logged meanwhile, such as by a follower's bot as it handled one, until
-// the log is quiet. A follower that is retrying an event holds it up; what
+// the log is quiet; and until every OnHistory registration was called
+// with the floors that moved. A follower that is retrying an event holds it up; what
 // a follower does on goroutines of its own, it does not wait for.
 func (s *Server) settle(ctx context.Context) error {
 	last := func() int64 {
@@ -270,6 +271,10 @@ func (s *Server) settle(ctx context.Context) error {
 		return s.log.Last()
 	}
 	for target := last(); ; {
+		// The calls of OnHistory due, which may log records too.
+		if _, err := s.settleFloors(ctx); err != nil {
+			return err
+		}
 		for {
 			position, changed := s.followers.behind(target)
 			if position == nil {
@@ -285,7 +290,9 @@ func (s *Server) settle(ctx context.Context) error {
 			}
 		}
 		now := last()
-		if now == target {
+		if waited, err := s.settleFloors(ctx); err != nil {
+			return err
+		} else if now == target && !waited {
 			return nil
 		}
 		target = now

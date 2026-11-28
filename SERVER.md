@@ -467,9 +467,13 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
   get the records that are left: one that starts from 0, such as
   `examples/search`, rebuilds from them, and a `Follow` behind what was
   discarded logs a warning once and goes on from what is left.
-  `Host.HistoryLogID` is a room's `history_log_id`, from which an extension
-  that keeps messages of its own lets go of older ones, as
-  `examples/search` does with its index, once a minute and as it searches.
+  An extension that keeps messages of its own lets go of older ones with
+  `Registrar.OnHistory`, which is called with the rooms whose
+  `history_log_id` moved, each at its latest, on a goroutine of its own,
+  as `examples/search` does with its index; it is not ordered with the
+  followers, so an event before its room's floor that comes after it is
+  ignored. `Host.HistoryLogID` reads a room's `history_log_id` at any
+  time.
 - **The store.** Discarded records' and messages' entries are deleted in
   the sweep's batch, with the rooms' new `history_log_id`s (kept in each
   room's entry as `retained_id`) and every entry that lagged behind its

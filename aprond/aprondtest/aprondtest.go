@@ -221,11 +221,20 @@ func (s *Server) Member(userID string, roles ...string) *Client {
 	return c
 }
 
+// RetainHistory runs history retention now (aprond.Config.HistoryRecords,
+// HistoryMaxAge), as the server does as it starts and once a minute, until
+// nothing more is due; then Settle waits for the extensions' OnHistory
+// calls it makes due.
+func (s *Server) RetainHistory() {
+	testhook.Retain(s.Server)
+}
+
 // Settle waits until each of the extensions' followers of the log
 // (aprond.Registrar.OnEvent, OnEventFrom, and Follow) has handled every
 // event logged before Settle returns: those logged as it is called, and
 // those logged meanwhile, such as a bot's reply that a follower posted as
-// it handled an event, until the log is quiet. It fails the test when they
+// it handled an event, until the log is quiet; and for the calls due of
+// their OnHistory (aprond.Registrar.OnHistory). It fails the test when they
 // do not within ten seconds, as when a follower retries an event that
 // fails. What a follower does on a goroutine of its own (aprond.Host.Go),
 // such as a reply that it streams, Settle does not wait for: wait for its

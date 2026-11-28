@@ -88,3 +88,30 @@ func TestNoArchiveWithoutGuests(t *testing.T) {
 		t.Fatalf("archive on a server without guests = %d, want 404", response.StatusCode)
 	}
 }
+
+// On a server that retains history, the index lets go of what retention
+// discards (OnHistory).
+func TestSearchRetained(t *testing.T) {
+	config := aprond.DefaultConfig()
+	config.HistoryRecords = 3
+	server := aprondtest.Serve(t, config, &Search{})
+	ada := server.Guest("Ada")
+	if _, err := ada.Post("general", "the deploy that goes"); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := ada.Post("general", "more"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.Settle()
+	var result struct{ Results []any }
+	if err := ada.Call("search.query", map[string]any{"q": "deploy"}, &result); err != nil || len(result.Results) != 1 {
+		t.Fatalf("before retention: %d results, %v", len(result.Results), err)
+	}
+	server.RetainHistory()
+	server.Settle()
+	if err := ada.Call("search.query", map[string]any{"q": "deploy"}, &result); err != nil || len(result.Results) != 0 {
+		t.Fatalf("after retention: %d results, %v", len(result.Results), err)
+	}
+}

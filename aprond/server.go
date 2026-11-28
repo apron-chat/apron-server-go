@@ -271,6 +271,8 @@ type Server struct {
 	extensionWork sync.WaitGroup
 	// followers are the event followers' places in the log (events.go).
 	followers followers
+	// floorWatchers are the OnHistory registrations (history_floors.go).
+	floorWatchers []*floorWatcher
 	// allowlist is who may sign in, once an extension restricts sign-in
 	// (allowlist.go); nil lets in anyone.
 	allowlist *allowlist
