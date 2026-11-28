@@ -74,7 +74,7 @@ func (h *Host) LastLogID() int64 {
 }
 
 // OnEvent calls fn with each record logged from now on, in order, on one
-// goroutine of its own. fn delays the events after it, not the server; a
+// goroutine of its own, never two calls at once. fn delays the events after it, not the server; a
 // slow fn falls behind and catches up. Events logged before a restart are
 // not sent again: an extension that must see every event uses Follow.
 //

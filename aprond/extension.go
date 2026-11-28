@@ -80,6 +80,22 @@ const (
 
 // Host is an extension's handle on its server, valid for as long as the
 // server runs.
+//
+// A Host method that takes a context returns once its change is stored
+// (Sync), such as Invite, SetScope, and RevokeInvitation, as do a Bot's
+// IssueToken, RotateToken, and RevokeToken; one that does not applies its
+// change at once, and the store has it by the next Sync, such as
+// Store().Put, RoomNotice, and Advertise. A Bot's or a Session's requests,
+// such as Post and Join, which take a context of the request's, return
+// with the server's answer, as a client's requests do: the change is
+// made, and stored in the background.
+//
+// Each callback an extension registers runs either in the path of the
+// request it is for, which waits for it, with a context canceled when the
+// request's connection closes (Command, Method, FilterMessage, Handle,
+// ExternalSignIn), or on a goroutine of its own, which never runs two of
+// its calls at once, with a context canceled at Shutdown (OnEvent,
+// OnEventFrom, Follow, OnHistory, Host.Go).
 type Host struct {
 	s      *Server
 	name   string
@@ -342,7 +358,8 @@ func (c *CommandCall) UsageError(detail string) *Error {
 
 var commandNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// Command adds a command.
+// Command adds a command. Its forms' Run run in the path of the command's
+// request.
 func (r *Registrar) Command(command Command) {
 	r.register("a command", func() error {
 		if !commandNamePattern.MatchString(command.Name) {
@@ -561,7 +578,8 @@ func (m *MethodCall) Decode(into any) error {
 // refused as an internal error.
 type MethodFunc func(ctx context.Context, call *MethodCall) (any, error)
 
-// Method adds a request method for signed-in users. Its name starts with
+// Method adds a request method for signed-in users, whose fn runs in the
+// path of each request. Its name starts with
 // the extension's name and a dot, such as "search.query", so that
 // extensions never take each other's or the protocol's methods. Clients
 // learn of it from the extension's capability (Advertise).
@@ -631,7 +649,8 @@ type route struct {
 }
 
 // Handle serves handler at pattern, as http.ServeMux patterns go, beside the
-// server's own routes, such as "/sso/callback" or "POST /hooks/github". A
+// server's own routes, such as "/sso/callback" or "POST /hooks/github",
+// in the path of each HTTP request, as an http.Handler runs. A
 // pattern that conflicts with another, the server's included, fails Open.
 func (r *Registrar) Handle(pattern string, handler http.Handler) {
 	r.register("a route", func() error {
@@ -717,7 +736,8 @@ type extensionFilter struct {
 // messages to rooms their authors may see. The server checks the message
 // after them, so a message a filter passes may still be refused: a filter
 // that counts messages counts them from OnEvent instead. The sender waits
-// for filters, so they need to be quick.
+// for filters, which run in the path of the save's request, so they need
+// to be quick.
 //
 // What filters do not see: the text that live text (§4.8.3) appends, a
 // terminal's output and title, uploads, reactions, room titles, and

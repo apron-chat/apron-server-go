@@ -548,6 +548,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 // Shutdown tells active WebSockets to retry later, closes them, ends live
 // text, and waits for the connection handlers to finish.
+//
+// It shuts the server down in this order: it stops taking connections and
+// cancels the extensions' context (Host.Context), which ends their
+// followers of the log (OnEvent, OnEventFrom, Follow), their OnHistory, and
+// what Host.Go runs; it closes the connections, after what is queued for
+// them; it waits for push deliveries, the sign-in schemes' work, and
+// history retention's sweep; then it waits for the extensions' goroutines
+// to return, which may still keep values (Host.Store) as they stop; and
+// only then it writes the last changes and closes the store.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.closed {
