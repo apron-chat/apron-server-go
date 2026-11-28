@@ -5,8 +5,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"maps"
 	"slices"
+	"sync"
 
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
@@ -30,158 +30,112 @@ type CurrentUser struct {
 }
 
 // userFields are the JSON names of User's fields that a current object may
-// clear, in User's order, with their empty values.
-var userFields = []struct{ name, empty string }{
-	{"name", `""`}, {"avatar", `""`}, {"roles", `[]`}, {"status", `""`}, {"seen", `""`}, {"ext", `{}`},
+// clear, in User's order.
+var userFields = []string{"name", "avatar", "roles", "status", "seen", "ext"}
+
+// currentUserJSON is a CurrentUser as JSON: User's members, each clearable
+// one sent when it is not empty, or as its empty value when cleared.
+type currentUserJSON struct {
+	UserID  string         `json:"user_id"`
+	Name    *string        `json:"name,omitzero"`
+	Avatar  *string        `json:"avatar,omitzero"`
+	Roles   *[]string      `json:"roles,omitzero"`
+	Status  *string        `json:"status,omitzero"`
+	Seen    *string        `json:"seen,omitzero"`
+	Ext     *Ext           `json:"ext,omitzero"`
+	Unknown jsontext.Value `json:",embed"`
 }
 
-// MarshalJSONTo writes u as one object: User's fields, then each cleared
-// field as its empty value.
-func (u CurrentUser) MarshalJSONTo(enc *jsontext.Encoder) error {
-	// Written token by token, as encoding the User, with each cleared
-	// field left out, then each as its empty value, did, without what that
-	// allocated: a room's members are hundreds of these.
-	user := u.User
-	for _, name := range u.Cleared {
-		switch name {
-		case "user_id":
-			return errors.New("apron: a current user object cannot clear user_id")
-		case "name":
-			user.Name = ""
-		case "avatar":
-			user.Avatar = ""
-		case "roles":
-			user.Roles = nil
-		case "status":
-			user.Status = ""
-		case "seen":
-			user.Seen = ""
-		case "ext":
-			user.Ext = nil
-		}
+// MarshalJSONTo writes u as one object: User's fields, each cleared one as
+// its empty value.
+func (u *CurrentUser) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if slices.Contains(u.Cleared, "user_id") {
+		return errors.New("apron: a current user object cannot clear user_id")
 	}
-	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
-		return err
+	// From a pool, as a room's members are hundreds of these, and
+	// encoding/json/v2 keeps what it is given (an any).
+	out := currentUserJSONs.Get().(*currentUserJSON)
+	defer func() {
+		*out = currentUserJSON{}
+		currentUserJSONs.Put(out)
+	}()
+	*out = currentUserJSON{UserID: u.UserID, Unknown: u.Unknown}
+	out.Name, out.Avatar = u.member(&u.Name, "name"), u.member(&u.Avatar, "avatar")
+	out.Status, out.Seen = u.member(&u.Status, "status"), u.member(&u.Seen, "seen")
+	switch {
+	case slices.Contains(u.Cleared, "roles"):
+		out.Roles = &cleared.roles
+	case len(u.Roles) > 0:
+		out.Roles = &u.Roles
 	}
-	if err := writeUserMembers(enc, &user); err != nil {
-		return err
+	switch {
+	case slices.Contains(u.Cleared, "ext"):
+		out.Ext = &cleared.ext
+	case len(u.Ext) > 0:
+		out.Ext = &u.Ext
 	}
-	for _, name := range u.Cleared {
-		empty := `""`
-		if i := slices.IndexFunc(userFields, func(f struct{ name, empty string }) bool { return f.name == name }); i >= 0 {
-			empty = userFields[i].empty
-		}
-		if err := enc.WriteToken(jsontext.String(name)); err != nil {
-			return err
-		}
-		if err := enc.WriteValue(jsontext.Value(empty)); err != nil {
-			return err
-		}
-	}
-	return enc.WriteToken(jsontext.EndObject)
+	return json.MarshalEncode(enc, out)
 }
 
-// writeUserMembers writes the members of a user object as encoding a User
-// does: user_id, each other field that is not empty, then the members it
-// has no field for (Unknown).
-func writeUserMembers(enc *jsontext.Encoder, u *User) error {
-	member := func(name, value string) error {
-		if err := enc.WriteToken(jsontext.String(name)); err != nil {
-			return err
-		}
-		return enc.WriteToken(jsontext.String(value))
-	}
-	if err := member("user_id", u.UserID); err != nil {
-		return err
-	}
-	for _, f := range []struct{ name, value string }{{"name", u.Name}, {"avatar", u.Avatar}} {
-		if f.value != "" {
-			if err := member(f.name, f.value); err != nil {
-				return err
-			}
-		}
-	}
-	if len(u.Roles) > 0 {
-		if err := enc.WriteToken(jsontext.String("roles")); err != nil {
-			return err
-		}
-		if err := enc.WriteToken(jsontext.BeginArray); err != nil {
-			return err
-		}
-		for _, role := range u.Roles {
-			if err := enc.WriteToken(jsontext.String(role)); err != nil {
-				return err
-			}
-		}
-		if err := enc.WriteToken(jsontext.EndArray); err != nil {
-			return err
-		}
-	}
-	for _, f := range []struct{ name, value string }{{"status", u.Status}, {"seen", u.Seen}} {
-		if f.value != "" {
-			if err := member(f.name, f.value); err != nil {
-				return err
-			}
-		}
-	}
-	if len(u.Ext) > 0 {
-		if err := enc.WriteToken(jsontext.String("ext")); err != nil {
-			return err
-		}
-		if err := enc.WriteToken(jsontext.BeginObject); err != nil {
-			return err
-		}
-		// In the order of their keys, as Marshal writes a map.
-		for _, key := range slices.Sorted(maps.Keys(u.Ext)) {
-			if err := enc.WriteToken(jsontext.String(key)); err != nil {
-				return err
-			}
-			if err := enc.WriteValue(u.Ext[key]); err != nil {
-				return err
-			}
-		}
-		if err := enc.WriteToken(jsontext.EndObject); err != nil {
-			return err
-		}
-	}
-	if len(u.Unknown) > 0 && u.Unknown.Kind() != 'n' {
-		members, ok := core.Members(u.Unknown)
-		if !ok {
-			return errors.New("apron: a user's Unknown is not a JSON object")
-		}
-		for _, m := range members {
-			if err := enc.WriteToken(jsontext.String(m.Name)); err != nil {
-				return err
-			}
-			if err := enc.WriteValue(m.Value); err != nil {
-				return err
-			}
-		}
+// cleared are the empty values a cleared field is sent as, shared, as
+// encoding only reads them.
+var cleared = struct {
+	str   string
+	roles []string
+	ext   Ext
+}{roles: []string{}, ext: Ext{}}
+
+var currentUserJSONs = sync.Pool{New: func() any { return new(currentUserJSON) }}
+
+// member is what u sends of its string field value, named name: "" when
+// it is cleared, the value when it is not empty, and nothing otherwise.
+func (u *CurrentUser) member(value *string, name string) *string {
+	switch {
+	case slices.Contains(u.Cleared, name):
+		return &cleared.str
+	case *value != "":
+		return value
 	}
 	return nil
+}
+
+// currentUserIn is a CurrentUser as it decodes: its clearable members raw,
+// to tell one carried empty from one left out.
+type currentUserIn struct {
+	UserID  string         `json:"user_id"`
+	Name    jsontext.Value `json:"name"`
+	Avatar  jsontext.Value `json:"avatar"`
+	Roles   jsontext.Value `json:"roles"`
+	Status  jsontext.Value `json:"status"`
+	Seen    jsontext.Value `json:"seen"`
+	Ext     jsontext.Value `json:"ext"`
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // UnmarshalJSONFrom reads a current user object, noting in Cleared each of
 // User's fields it carries as an empty value.
 func (u *CurrentUser) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	raw, err := dec.ReadValue()
-	if err != nil {
+	var in currentUserIn
+	if err := json.UnmarshalDecode(dec, &in); err != nil {
 		return err
 	}
-	var user User
-	if err := json.Unmarshal(raw, &user, dec.Options()); err != nil {
-		return err
-	}
-	var fields map[string]jsontext.Value
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	*u = CurrentUser{User: user}
-	for _, field := range userFields {
-		if value, ok := fields[field.name]; ok {
-			if value = slices.Clone(value); value.Compact() == nil && emptyJSON(value) {
-				u.Cleared = append(u.Cleared, field.name)
-			}
+	*u = CurrentUser{User: User{UserID: in.UserID, Unknown: in.Unknown}}
+	for _, f := range [...]struct {
+		name string
+		raw  jsontext.Value
+		into any
+	}{
+		{"name", in.Name, &u.Name}, {"avatar", in.Avatar, &u.Avatar}, {"roles", in.Roles, &u.Roles},
+		{"status", in.Status, &u.Status}, {"seen", in.Seen, &u.Seen}, {"ext", in.Ext, &u.Ext},
+	} {
+		if f.raw == nil {
+			continue
+		}
+		if err := json.Unmarshal(f.raw, f.into, dec.Options()); err != nil {
+			return err
+		}
+		if f.raw.Compact() == nil && emptyJSON(f.raw) {
+			u.Cleared = append(u.Cleared, f.name)
 		}
 	}
 	return nil
@@ -266,7 +220,7 @@ func (u User) Complete(old User) CurrentUser {
 
 // fieldIndex is the place of a field among userFields.
 func fieldIndex(name string) int {
-	return slices.IndexFunc(userFields, func(f struct{ name, empty string }) bool { return f.name == name })
+	return slices.Index(userFields, name)
 }
 
 // emptyOf is the empty value of a kept ext value's kind, which clears it:

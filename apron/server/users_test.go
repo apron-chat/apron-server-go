@@ -222,7 +222,7 @@ func TestApplyMeAndComplete(t *testing.T) {
 		t.Fatalf("Complete: %+v", complete)
 	}
 	raw, err := apron.Marshal(complete)
-	if err != nil || string(raw) != `{"user_id":"ada","name":"Ada L","status":"online","ext":{"irc":{"nick":"ada_"},"lang":"en"},"avatar":"","roles":[]}` {
+	if err != nil || string(raw) != `{"user_id":"ada","name":"Ada L","avatar":"","roles":[],"status":"online","ext":{"irc":{"nick":"ada_"},"lang":"en"}}` {
 		t.Fatalf("Complete encodes as %s %v", raw, err)
 	}
 	if other := cur.Complete(apron.User{UserID: "bob", Avatar: "x"}); len(other.Cleared) != 0 {

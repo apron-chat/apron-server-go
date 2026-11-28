@@ -156,7 +156,7 @@ func TestPatch(t *testing.T) {
 		t.Fatal("no change")
 	}
 	out, _ := json.Marshal(patch, json.Deterministic(true))
-	if want := `{"user_id":"ada","name":"Ada L","ext":{"irc":{},"tz":"Europe/Oslo"},"roles":[],"status":""}`; string(out) != want {
+	if want := `{"user_id":"ada","name":"Ada L","roles":[],"status":"","ext":{"irc":{},"tz":"Europe/Oslo"}}`; string(out) != want {
 		t.Fatalf("patch = %s, want %s", out, want)
 	}
 	// Another user, or none: all of it.
