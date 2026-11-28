@@ -266,14 +266,14 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	if inv == nil || inv.ID != invitationID {
 		return &Error{Code: CodeDenied, Message: "This invitation is invalid, used, or expired"}
 	}
-	id, err := identityOf(scheme, proof)
+	id, err := s.identityOf(scheme, proof)
 	if err != nil {
 		return err
 	}
 	if s.users.ByIdentity(id) != nil {
 		return &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to an account"}
 	}
-	record, err := commit(proof)
+	record, err := s.commit(proof)
 	if err != nil {
 		return err
 	}

@@ -159,7 +159,7 @@ func addPush(app *Server, u *userState, p pushRegistration) *pushRegistration {
 
 // pushEntries are the store entries of registrations.
 func pushEntries(registrations ...*pushRegistration) []store.Entry {
-	table := push.NewTable(nil)
+	table := push.NewTable(nil, nil)
 	for _, p := range registrations {
 		table.Add(p)
 	}

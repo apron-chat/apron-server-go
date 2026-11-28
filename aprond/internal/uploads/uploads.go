@@ -46,23 +46,25 @@ type Dir struct {
 	// arriving counts the bytes written by uploads whose bodies are
 	// arriving, or not yet recorded (Release).
 	arriving atomic.Int64
+	// logger logs what cannot be stored.
+	logger *slog.Logger
 }
 
 // Open prepares the upload directory: dir, or a new temporary one when dir
 // is empty. Bodies arriving at once may hold at most limit bytes.
-func Open(dir string, limit int64) *Dir {
-	d := &Dir{limit: limit}
+func Open(dir string, limit int64, logger *slog.Logger) *Dir {
+	d := &Dir{limit: limit, logger: logger}
 	if dir == "" {
 		temp, err := os.MkdirTemp("", "aprond-uploads-")
 		if err != nil {
-			slog.Error("cannot create a temporary upload directory", "error", err)
+			logger.Error("cannot create a temporary upload directory", "error", err)
 			return d
 		}
 		d.path, d.temp = temp, true
 		return d
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		slog.Error("cannot create the upload directory", "dir", dir, "error", err)
+		logger.Error("cannot create the upload directory", "dir", dir, "error", err)
 	}
 	d.path = dir
 	return d
@@ -106,10 +108,10 @@ func (d *Dir) Receive(w http.ResponseWriter, r *http.Request, limit int64) (*os.
 	}
 	file, err := os.CreateTemp(d.path, "*"+Suffix)
 	if err != nil {
-		slog.Error("cannot store upload", "error", err)
+		d.logger.Error("cannot store upload", "error", err)
 		return nil, 0, ErrStore
 	}
-	written := arrivingWriter{file: file, arriving: &d.arriving, limit: d.limit}
+	written := arrivingWriter{file: file, arriving: &d.arriving, limit: d.limit, logger: d.logger}
 	size, err := io.Copy(written, http.MaxBytesReader(w, r.Body, limit))
 	return file, size, err
 }
@@ -124,6 +126,7 @@ type arrivingWriter struct {
 	file     *os.File
 	arriving *atomic.Int64
 	limit    int64
+	logger   *slog.Logger
 }
 
 func (w arrivingWriter) Write(p []byte) (int, error) {
@@ -135,7 +138,7 @@ func (w arrivingWriter) Write(p []byte) (int, error) {
 	w.arriving.Add(int64(n - len(p)))
 	if err != nil {
 		// Writing the file is the server's failure, such as a full disk.
-		slog.Error("cannot store upload", "error", err)
+		w.logger.Error("cannot store upload", "error", err)
 		return n, ErrStore
 	}
 	return n, nil

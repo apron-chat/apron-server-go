@@ -207,13 +207,19 @@ type Table struct {
 	// dirty are the keys added or removed since Entries last took them.
 	dirty  map[string]struct{}
 	badges badges
+	// logger logs what cannot be stored.
+	logger *slog.Logger
 }
 
 // NewTable returns an empty table, which calls due, from the timer's
 // goroutine, when a badge push it scheduled (ScheduleBadge) is due.
-func NewTable(due func(userID string, b *PendingBadge)) *Table {
+func NewTable(logger *slog.Logger, due func(userID string, b *PendingBadge)) *Table {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Table{
-		byKey: make(map[string]*Registration), byUser: make(map[string]map[string]*Registration), dirty: make(map[string]struct{}),
+		logger: logger,
+		byKey:  make(map[string]*Registration), byUser: make(map[string]map[string]*Registration), dirty: make(map[string]struct{}),
 		badges: badges{delay: BadgeDelay, pending: make(map[string]*PendingBadge), due: due},
 	}
 }
@@ -337,7 +343,7 @@ func (t *Table) Entries() []store.Entry {
 			}
 			value, err := apron.Marshal(s)
 			if err != nil {
-				slog.Error("cannot encode state for the store", "kind", EntryKind, "id", key, "error", err)
+				t.logger.Error("cannot encode state for the store", "kind", EntryKind, "id", key, "error", err)
 				continue
 			}
 			entry.Value = value

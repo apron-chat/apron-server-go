@@ -74,6 +74,7 @@ func (f *Fence) Wait(ctx context.Context) error {
 // Writer applies batches to a store in order on a goroutine of its own.
 type Writer struct {
 	store   store.Store
+	logger  *slog.Logger
 	onError func(error)
 	// failedErr is wrapped by Err, and by the errors fences report, once
 	// the store failed to apply a batch.
@@ -92,12 +93,13 @@ type Writer struct {
 	err atomic.Pointer[error]
 }
 
-// Start starts a writer to st. onError, if set, is called once, on a
-// goroutine of its own, with the store's first failure, wrapping
-// failedErr; closedErr is what fences report once the writer is stopped.
-func Start(st store.Store, onError func(error), failedErr, closedErr error) *Writer {
+// Start starts a writer to st, which logs its failure with logger.
+// onError, if set, is called once, on a goroutine of its own, with the
+// store's first failure, wrapping failedErr; closedErr is what fences
+// report once the writer is stopped.
+func Start(st store.Store, logger *slog.Logger, onError func(error), failedErr, closedErr error) *Writer {
 	w := &Writer{
-		store: st, onError: onError, failedErr: failedErr, closedErr: closedErr,
+		store: st, logger: logger, onError: onError, failedErr: failedErr, closedErr: closedErr,
 		batches: make(chan batch, queueLength),
 		done:    make(chan struct{}),
 	}
@@ -171,7 +173,7 @@ func (w *Writer) run() {
 			if applyErr := w.store.Apply(b.entries); applyErr != nil {
 				err = fmt.Errorf("%w: %w", w.failedErr, applyErr)
 				w.err.Store(&err)
-				slog.Error("cannot write to the store; the server writes nothing more", "error", applyErr)
+				w.logger.Error("cannot write to the store; the server writes nothing more", "error", applyErr)
 				if w.onError != nil {
 					// On its own goroutine, so that it may shut the server
 					// down, which waits for this writer.

@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -19,7 +20,7 @@ func BenchmarkWriterBacklog(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer st.Close()
-	w := Start(st, nil, errFailed, errClosed)
+	w := Start(st, slog.Default(), nil, errFailed, errClosed)
 	defer w.Stop()
 	value := []byte(`{"kind":1,"raw":{"body":{"text":"hello"},"log_id":"1","message_id":"1","room_id":"general"},"rooms":["general"]}`)
 	b.ReportAllocs()

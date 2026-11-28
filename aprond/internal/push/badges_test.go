@@ -13,7 +13,7 @@ func TestBadges(t *testing.T) {
 	var mu sync.Mutex
 	due := make(chan *PendingBadge, 4)
 	var table *Table
-	table = NewTable(func(userID string, b *PendingBadge) {
+	table = NewTable(nil, func(userID string, b *PendingBadge) {
 		mu.Lock()
 		defer mu.Unlock()
 		if userID == "ada" && table.TakeBadge(userID, b) {

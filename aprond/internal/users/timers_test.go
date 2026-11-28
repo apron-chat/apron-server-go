@@ -1,6 +1,7 @@
 package users
 
 import (
+	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -16,7 +17,7 @@ func TestMuteTimers(t *testing.T) {
 	var mu sync.Mutex
 	ended := make(chan string, 4)
 	var table *Table[*testUser]
-	table = NewTable(Timers[*testUser]{MuteEnded: func(u *testUser, roomID string, until time.Time) {
+	table = NewTable(slog.Default(), Timers[*testUser]{MuteEnded: func(u *testUser, roomID string, until time.Time) {
 		mu.Lock()
 		defer mu.Unlock()
 		if table.EndMute(u, roomID, until) {
@@ -70,7 +71,7 @@ func TestStatusHold(t *testing.T) {
 		var mu sync.Mutex
 		due := make(chan bool, 1)
 		var table *Table[*testUser]
-		table = NewTable(Timers[*testUser]{StatusDue: func(u *testUser) {
+		table = NewTable(slog.Default(), Timers[*testUser]{StatusDue: func(u *testUser) {
 			mu.Lock()
 			defer mu.Unlock()
 			due <- table.ReleaseStatus(u)

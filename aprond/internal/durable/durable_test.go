@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"sync"
 	"testing"
@@ -40,7 +41,7 @@ func entry(id string) []store.Entry {
 
 func TestFencesWaitForEarlierBatches(t *testing.T) {
 	st := store.NewMemory()
-	w := Start(st, nil, errFailed, errClosed)
+	w := Start(st, slog.Default(), nil, errFailed, errClosed)
 	w.Queue(entry("a"))
 	f := w.Fence()
 	w.Queue(entry("b"))
@@ -69,7 +70,7 @@ func TestFencesWaitForEarlierBatches(t *testing.T) {
 func TestFailureIsFinal(t *testing.T) {
 	st := &failing{failAt: 2}
 	reported := make(chan error, 1)
-	w := Start(st, func(err error) { reported <- err }, errFailed, errClosed)
+	w := Start(st, slog.Default(), func(err error) { reported <- err }, errFailed, errClosed)
 	f := w.Fence()
 	w.Queue(entry("a"))
 	if err := f.Wait(context.Background()); err != nil {
@@ -110,7 +111,7 @@ func (b *blocking) Apply(batch []store.Entry) error {
 // their fences are released after it.
 func TestWaitingBatchesMerge(t *testing.T) {
 	st := &blocking{started: make(chan struct{}), release: make(chan struct{})}
-	w := Start(st, nil, errFailed, errClosed)
+	w := Start(st, slog.Default(), nil, errFailed, errClosed)
 	defer w.Stop()
 	w.Queue(entry("a"))
 	<-st.started

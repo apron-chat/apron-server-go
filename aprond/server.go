@@ -301,10 +301,14 @@ type Server struct {
 // a zero setting means its default, however it was set (see Extension).
 func Open(config Config) (*Server, error) {
 	config = config.withDefaults()
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	fail := func(err error) (*Server, error) {
 		if config.Store != nil {
 			if closeErr := config.Store.Close(); closeErr != nil {
-				slog.Error("cannot close the store", "error", closeErr)
+				logger.Error("cannot close the store", "error", closeErr)
 			}
 		}
 		return nil, err
@@ -341,14 +345,12 @@ func Open(config Config) (*Server, error) {
 		commands:   coreCommands(),
 		advertised: make(map[string]jsontext.Value),
 		extData:    kv.New(),
-		logger:     config.Logger,
+		logger:     logger,
 	}
 	s.services = services.New(s.serviceExpired)
-	s.pushes = push.NewTable(s.badgeDue)
-	s.users = users.NewTable(users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
-	if s.logger == nil {
-		s.logger = slog.Default()
-	}
+	s.pushes = push.NewTable(s.logger, s.badgeDue)
+	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
+
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
 	for role, holders := range config.Roles {
 		role = strings.ToLower(strings.TrimSpace(role))
@@ -407,8 +409,8 @@ func Open(config Config) (*Server, error) {
 		}
 		s.externalBy = "Config.ExternalIssuer"
 	}
-	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes)
-	s.store = durable.Start(config.Store, config.OnStoreError, ErrStoreFailed, ErrServerClosed)
+	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes, s.logger)
+	s.store = durable.Start(config.Store, s.logger, config.OnStoreError, ErrStoreFailed, ErrServerClosed)
 	s.mu.Lock()
 	files, err := s.restoreLocked()
 	if err != nil {

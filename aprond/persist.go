@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -176,7 +175,7 @@ func (s *Server) closeStoreLocked() {
 	s.flushLocked()
 	s.store.Stop()
 	if err := s.config.Store.Close(); err != nil {
-		slog.Error("cannot close the store", "error", err)
+		s.logger.Error("cannot close the store", "error", err)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"mime"
 	"net/http"
@@ -519,12 +518,12 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 		// One that failed is removed instead.
 		if err == nil {
 			if syncErr := file.Sync(); syncErr != nil {
-				slog.Error("cannot store upload", "error", syncErr)
+				s.logger.Error("cannot store upload", "error", syncErr)
 				err = uploads.ErrStore
 			}
 		}
 		if closeErr := file.Close(); err == nil && closeErr != nil {
-			slog.Error("cannot store upload", "error", closeErr)
+			s.logger.Error("cannot store upload", "error", closeErr)
 			err = uploads.ErrStore
 		}
 	}

@@ -2,6 +2,7 @@ package uploads
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestDirCountsWhatArrives(t *testing.T) {
-	d := Open("", 8)
+	d := Open("", 8, slog.Default())
 	defer d.Close()
 	receive := func(body string, limit int64) (*os.File, int64, error) {
 		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
