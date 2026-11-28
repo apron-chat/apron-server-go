@@ -117,7 +117,7 @@ func decodeRecord[T any](raw jsontext.Value) T {
 // deliverLocked sends a frame to every connection of every member of the
 // given rooms, once per connection. The frame is encoded once for all of them.
 func (s *Server) deliverLocked(frame any, rooms ...*roomState) {
-	server.SendAll(apron.Frame(render(frame)), membersConns(rooms, nil))
+	s.srv.BroadcastTo(apron.Frame(render(frame)), membersConns(rooms, nil))
 }
 
 // membersConns yields the connections of the members of rooms but except,
@@ -170,7 +170,7 @@ func encodeNotification(n apron.Notification) jsontext.Value {
 // with the room_update that tells them of the change.
 func (s *Server) deliverMembershipLocked(membership apron.Membership, r *roomState, u *userState) {
 	frame := apron.Frame(encodeNotification(apron.RoomUpdate{Memberships: []apron.Membership{membership}}))
-	server.SendAll(frame, membersConns([]*roomState{r}, u))
+	s.srv.BroadcastTo(frame, membersConns([]*roomState{r}, u))
 }
 
 // joinedLocked makes u a member of r and logs the membership

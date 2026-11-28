@@ -233,15 +233,15 @@ func (c *Conn) Send(frames ...apron.Frame) bool {
 	return c.enqueue(frames)
 }
 
-// SendAll sends one frame to each connection of conns, as Send does to
+// BroadcastTo sends one frame to each connection of conns, as Send does to
 // each, such as a room's members from the backend's own lists, as
-// Broadcast sends one to those its filter picks: it queues the frame to
-// every connection before it wakes their writers, which costs more than
-// queuing, so that a backend that sends while it holds its lock holds it
-// for less. Like Send, it never blocks.
+// Broadcast sends one to those its filter picks. It queues the frame to
+// every connection before it wakes their writers, so that a backend that
+// sends while it holds its lock holds it for less. Like Send, it never
+// blocks.
 //
-//	server.SendAll(frame, maps.Keys(room.members))
-func SendAll(frame apron.Frame, conns iter.Seq[*Conn]) {
+//	s.BroadcastTo(frame, maps.Keys(room.members))
+func (s *Server) BroadcastTo(frame apron.Frame, conns iter.Seq[*Conn]) {
 	var w waker
 	defer w.wake()
 	for c := range conns {

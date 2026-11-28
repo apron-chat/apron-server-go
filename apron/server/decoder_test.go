@@ -183,23 +183,24 @@ func TestFieldsShared(t *testing.T) {
 	wg.Wait()
 }
 
-// Object reports an object left out as not there, and an empty one as there.
+// Object reads an object, the zero Fields when it is left out, which Has
+// tells from one sent empty.
 func TestDecoderObject(t *testing.T) {
 	f, _ := ParseFields(jsontext.Value(`{"empty":{},"full":{"a":1},"bad":[]}`))
 	d := f.Decoder()
-	if _, ok := d.Object("missing", Optional); ok {
+	if missing := d.Object("missing", Optional); missing.Len() != 0 || d.Has("missing") {
 		t.Error("an object left out is there")
 	}
-	if empty, ok := d.Object("empty", Optional); !ok || empty.Len() != 0 {
-		t.Errorf("empty: %v, %v", empty, ok)
+	if empty := d.Object("empty", Optional); empty.Len() != 0 || !d.Has("empty") {
+		t.Errorf("empty: %v", empty)
 	}
-	if full, ok := d.Object("full", Optional); !ok || full.Len() != 1 {
-		t.Errorf("full: %v, %v", full, ok)
+	if full := d.Object("full", Optional); full.Len() != 1 {
+		t.Errorf("full: %v", full)
 	}
-	if _, ok := d.Object("bad", Optional); ok || d.Err() == nil {
+	if d.Object("bad", Optional); d.Err() == nil {
 		t.Error("an array is an object")
 	}
-	if _, ok := f.Decoder().Object("missing", Required); ok {
-		t.Error("a required object left out is there")
+	if d := f.Decoder(); d.Object("missing", Required).Len() != 0 || d.Err() == nil {
+		t.Error("a required object left out is no error")
 	}
 }

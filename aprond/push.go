@@ -153,11 +153,11 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 // parseKeysParam reads a registration's optional keys (§4.9).
 func parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 	d := r.Decoder()
-	raw, ok := d.Object("keys", optional)
+	raw := d.Object("keys", optional)
 	if d.Err() != nil {
 		return nil, invalidParams("keys must be an object with p256dh and auth")
 	}
-	if !ok {
+	if !d.Has("keys") {
 		return nil, nil
 	}
 	p256dh, err := parseString(raw, "p256dh", required)

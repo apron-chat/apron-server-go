@@ -120,7 +120,7 @@ func BenchmarkFanoutSend(b *testing.B) {
 				target += int64(n)
 				start := time.Now()
 				if run.all {
-					server.SendAll(frame, slices.Values(conns))
+					chat.Server.BroadcastTo(frame, slices.Values(conns))
 				} else {
 					for _, c := range conns {
 						c.Send(frame)

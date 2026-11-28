@@ -437,7 +437,7 @@ func (s *Server) publishUserLocked(u *userState, except *client, before userView
 	// The change goes to the user's connections and its sharers', from the
 	// rooms' lists, rather than to every connection the filter of
 	// PublishUser would pick from.
-	s.srv.PublishUserTo(change, usersConns(func(yield func(*userState) bool) { yield(u) }), s.sharersConnsLocked(u))
+	s.srv.PublishUserTo(change, server.Audience{Own: usersConns(func(yield func(*userState) bool) { yield(u) }), Others: s.sharersConnsLocked(u)})
 }
 
 // withRemoved clears each removed field of a profile, which sends it as

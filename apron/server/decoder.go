@@ -98,15 +98,11 @@ func (d *Decoder) Bool(name string, r Requirement) bool {
 	return read(d, name, r, d.fields.boolParam)
 }
 
-// Object reads an object param, with its values raw, and reports whether
-// the params have it: false when it is left out, or d has an error, with
-// the zero Fields, an empty object; an empty object sent is true.
-func (d *Decoder) Object(name string, r Requirement) (Fields, bool) {
-	object := read(d, name, r, d.fields.objectParam)
-	if d.err != nil || !d.Has(name) {
-		return Fields{}, false
-	}
-	return object, true
+// Object reads an object param, with its values raw: the zero Fields, an
+// empty object, when it is left out, or d has an error. Has tells one
+// left out from one sent empty.
+func (d *Decoder) Object(name string, r Requirement) Fields {
+	return read(d, name, r, d.fields.objectParam)
 }
 
 // Ext reads an ext param (§4.13): an object whose values are any JSON,

@@ -291,7 +291,7 @@ func TestPublishUserTo(t *testing.T) {
 		}
 	}
 	// bob among own, and ada among others, are where they belong.
-	if !s.PublishUserTo(server.UserChange{Old: old, New: renamed, Except: ada3.l.Conn()}, conns(ada, ada2, ada3, bob), conns(bob, ada)) {
+	if !s.PublishUserTo(server.UserChange{Old: old, New: renamed, Except: ada3.l.Conn()}, server.Audience{Own: conns(ada, ada2, ada3, bob), Others: conns(bob, ada)}) {
 		t.Fatal("no change")
 	}
 	for _, v := range []viewer{ada, ada2} {
@@ -304,7 +304,7 @@ func TestPublishUserTo(t *testing.T) {
 	if got := identityOf(ada3.l); got.Name != "Ada" {
 		t.Errorf("Except's identity %+v", got)
 	}
-	if s.PublishUserTo(server.UserChange{Old: renamed, New: renamed}, conns(ada), conns(bob)) {
+	if s.PublishUserTo(server.UserChange{Old: renamed, New: renamed}, server.Audience{Own: conns(ada), Others: conns(bob)}) {
 		t.Fatal("a change that changes nothing")
 	}
 	// Nothing more was sent to anyone.

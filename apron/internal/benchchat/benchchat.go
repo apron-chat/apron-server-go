@@ -240,7 +240,7 @@ func (c *Chat) publish(change server.UserChange, roomID string) {
 		if r := c.rooms[roomID]; r != nil {
 			members = r.list
 		}
-		c.Server.PublishUserTo(change, nil, slices.Values(members))
+		c.Server.PublishUserTo(change, server.Audience{Others: slices.Values(members)})
 		return
 	}
 	c.Server.PublishUser(change, c.shares(roomID))

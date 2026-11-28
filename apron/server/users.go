@@ -26,6 +26,13 @@ func ApplyMe(old apron.User, p apron.MeParams) apron.User {
 	return u
 }
 
+// Audience is who PublishUserTo tells of a change: Own, the user's own
+// connections, which are sent the user's view of it, and Others, everyone
+// else it concerns, sent theirs, each by the backend's own lists.
+type Audience struct {
+	Own, Others iter.Seq[*Conn]
+}
+
 // UserChange is a change of a user (§3.3.3), which PublishUser announces,
 // as its two audiences see it: the user's own connections, which are sent
 // you, and everyone else, who are sent new. The two see different objects
@@ -115,17 +122,18 @@ func (s *Server) PublishUser(change UserChange, shares func(*Conn) bool) bool {
 // those that share a room with the user, such as from the backend's own
 // lists of each room's members. A backend that keeps them so tells each
 // change to those it concerns, without walking every connection, as
-// SendAll sends a frame.
+// BroadcastTo sends a frame.
 //
-// Of own, the connections signed in as New's user_id or Old's, but
+// Of to.Own, the connections signed in as New's user_id or Old's, but
 // Except, get New as their identity and are sent the patch of their view;
-// of others, the signed-in connections that are not the user's own, but
-// Except, are sent the patch of theirs. Either may be nil, for none. A
+// of to.Others, the signed-in connections that are not the user's own,
+// but Except, are sent the patch of theirs. Either may be nil, for none. A
 // connection named twice is sent the patch twice: others are once each,
 // such as from a set. Like PublishUser, it does nothing at all when
 // nothing changed, never blocks, and is meant to be called while the
 // backend holds the lock of the change.
-func (s *Server) PublishUserTo(change UserChange, own, others iter.Seq[*Conn]) bool {
+func (s *Server) PublishUserTo(change UserChange, to Audience) bool {
+	own, others := to.Own, to.Others
 	p, changed := s.publication(change)
 	if !changed {
 		return false

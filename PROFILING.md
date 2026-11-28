@@ -83,7 +83,7 @@ on an in-memory transport.
 | Benchmark | What it measures |
 |---|---|
 | `FanoutBroadcast/conns=10…10000` | One frame to every connection with `Server.Broadcast`: per-recipient cost and send time. |
-| `FanoutSend/conns=N/{send,sendall}` | One frame to a backend's own member list, a `Conn.Send` each or one `server.SendAll`. |
+| `FanoutSend/conns=N/{send,sendall}` | One frame to a backend's own member list, a `Conn.Send` each or one `Server.BroadcastTo`. |
 | `FanoutNotify` | A notification encoded for each connection, the costly way, for comparison. |
 | `FanoutRooms/members={10,1000}/{broadcast,memberlists,status,status-memberlists}` | Rooms among 1,000 connections: a filter against member lists, and `PublishUser` against `PublishUserTo`. |
 | `FanoutStorm/{reactions,activity,status}` | Many tiny frames to a room of 100. |
@@ -152,7 +152,7 @@ uses the forms meant for its shape:
 
 - **Encode once, send to many.** Encode a frame once and hand the same
   `apron.Frame` to every recipient: `Server.Broadcast` (with a filter),
-  `server.SendAll` (a backend's own member list), or `Conn.Send`. None
+  `Server.BroadcastTo` (a backend's own member list), or `Conn.Send`. None
   copies the frame or allocates for each recipient. Encoding for each
   connection (`Notify`) costs an encoding each.
 - **Send under your lock.** Sending queues and never blocks: a frame costs

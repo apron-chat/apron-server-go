@@ -559,8 +559,8 @@ func (s *Server) forgetConn(c *Conn) {
 //
 // Broadcast walks every open connection, and calls to on each: a frame
 // for a room's members, among many connections, costs every connection.
-// A backend that keeps each room's members sends to them with SendAll,
-// which walks only those.
+// A backend that keeps each room's members sends to them with
+// BroadcastTo, which walks only those.
 func (s *Server) Broadcast(frame apron.Frame, to func(*Conn) bool) {
 	var w waker
 	defer w.wake()
