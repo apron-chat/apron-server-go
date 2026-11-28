@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 )
@@ -85,16 +86,16 @@ func TestEncode(t *testing.T) {
 		n    apron.Notification
 		want string
 	}{
-		{apron.StatusUpdate{RoomID: "random", Mute: apron.Mute{On: true}}, `{"method":"status","params":{"room_id":"random","mute":true}}`},
-		{apron.StatusUpdate{Mute: apron.Mute{On: true, Seconds: 3600}}, `{"method":"status","params":{"mute":3600}}`},
+		{apron.StatusUpdate{RoomID: "random", Mute: apron.MuteFor(0)}, `{"method":"status","params":{"room_id":"random","mute":true}}`},
+		{apron.StatusUpdate{Mute: apron.MuteFor(time.Hour)}, `{"method":"status","params":{"mute":3600}}`},
 		{apron.Reactions{LogID: 11, MessageID: 3, RoomID: "r", Reactions: []apron.Reaction{{From: apron.User{UserID: "carol"}, Emojis: []string{"👍"}}}},
 			`{"method":"reactions","params":{"log_id":"11","message_id":"3","room_id":"r","reactions":[{"from":{"user_id":"carol"},"emojis":["👍"]}]}}`},
 		{apron.UserUpdate{New: apron.CurrentUser{UserID: "ada", Cleared: []string{"roles"}}}, `{"method":"user","params":{"new":{"user_id":"ada","roles":[]}}}`},
 		{apron.RoomUpdate{Left: []apron.RoomRef{{RoomID: "r"}}}, `{"method":"room_update","params":{"left":[{"room_id":"r"}]}}`},
 		{apron.Notice("", "hi"), `{"method":"message","params":{"from":{"user_id":"~private","name":"Only you"},"body":{"text":"hi"}}}`},
-		{apron.Activity{RoomID: "general", From: apron.User{UserID: "alice"}, Typing: new(8), ReadMessageID: 1724803312050},
+		{apron.Activity{RoomID: "general", From: apron.User{UserID: "alice"}, Typing: apron.TypingFor(8 * time.Second), ReadMessageID: 1724803312050},
 			`{"method":"activity","params":{"from":{"user_id":"alice"},"read_message_id":"1724803312050","room_id":"general","typing":8}}`},
-		{apron.Activity{RoomID: "r", From: apron.User{UserID: "bob", Name: "Bob"}, Typing: new(0)}, `{"method":"activity","params":{"from":{"user_id":"bob","name":"Bob"},"room_id":"r","typing":0}}`},
+		{apron.Activity{RoomID: "r", From: apron.User{UserID: "bob", Name: "Bob"}, Typing: apron.TypingFor(0)}, `{"method":"activity","params":{"from":{"user_id":"bob","name":"Bob"},"room_id":"r","typing":0}}`},
 	} {
 		frame, err := apron.Encode(c.n)
 		if err != nil || string(frame) != c.want {
@@ -110,7 +111,7 @@ func TestEncode(t *testing.T) {
 		t.Errorf("Marshal = %s, %v", got, err)
 	}
 	var mute apron.Mute
-	for raw, want := range map[string]apron.Mute{"true": {On: true}, "false": {}, "60": {On: true, Seconds: 60}} {
+	for raw, want := range map[string]apron.Mute{"true": apron.MuteFor(0), "false": {State: apron.Unmuted}, "60": apron.MuteFor(time.Minute)} {
 		if err := json.Unmarshal([]byte(raw), &mute); err != nil || mute != want {
 			t.Errorf("mute %s: %+v %v", raw, mute, err)
 		}

@@ -88,7 +88,7 @@ func (c *chat) History(_ context.Context, _ *server.Conn, p apron.HistoryParams,
 }
 
 func (c *chat) Activity(_ context.Context, _ *server.Conn, p apron.ActivityParams) {
-	if p.Typing != nil {
+	if p.Typing.Set {
 		c.typing.Add(1)
 	}
 }

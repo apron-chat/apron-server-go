@@ -256,12 +256,12 @@ func (c *Chat) shares(roomID string) func(*server.Conn) bool {
 // Status shows the user away while the connection is idle, and online
 // when it is attended, as others see it (§4.5.2).
 func (c *Chat) Status(_ context.Context, conn *server.Conn, p apron.StatusParams, _ server.Reply[apron.OK]) error {
-	if p.Idle == nil {
+	if p.Idle.Attention == apron.AttentionUnchanged {
 		return nil
 	}
 	m := roomOf(conn)
 	shown := "online"
-	if !p.Idle.Attended && p.Idle.Seconds > 0 {
+	if p.Idle.Attention == apron.Unattended && p.Idle.Seconds > 0 {
 		shown = "away"
 	}
 	c.mu.Lock()

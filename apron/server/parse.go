@@ -172,7 +172,10 @@ func parseRoomSet(r *Request) (apron.RoomSetParams, error) {
 		Ext:          d.Ext("ext", Optional),
 	}
 	if private := d.Bool("private", Optional); d.Has("private") {
-		p.Private = &private
+		p.Private = apron.Public
+		if private {
+			p.Private = apron.Private
+		}
 	}
 	return parsed(p, d)
 }
@@ -202,21 +205,19 @@ func parseStatus(r *Request) (apron.StatusParams, error) {
 		var seconds int64
 		switch raw := bytes.TrimSpace(raw); {
 		case bytes.Equal(raw, []byte("false")):
-			p.Idle = &apron.IdleReport{Attended: true}
+			p.Idle = apron.IdleReport{Attention: apron.Attended}
 		case !core.IsNull(raw) && json.Unmarshal(raw, &seconds) == nil && seconds >= 0:
-			p.Idle = &apron.IdleReport{Seconds: seconds}
+			p.Idle = apron.IdleReport{Attention: apron.Unattended, Seconds: seconds}
 		default:
 			d.Fail(apron.InvalidParams("idle must be false or a non-negative whole number of seconds"))
 		}
 	}
 	if raw, ok := r.fields.Get("mute"); ok && d.Err() == nil {
-		var mute apron.Mute
-		if mute.UnmarshalJSON(raw) != nil {
+		if json.Unmarshal(raw, &p.Mute) != nil {
 			d.Fail(apron.InvalidParams("mute must be true, false, or a positive whole number of seconds"))
 		}
-		p.Mute = &mute
 	}
-	if scoped && p.Mute == nil {
+	if scoped && p.Mute.State == apron.MuteUnchanged {
 		d.Fail(apron.InvalidParams("room_id scopes a mute; send it with mute"))
 	}
 	return parsed(p, d)
@@ -253,7 +254,7 @@ func parseActivity(r *Request) (apron.ActivityParams, error) {
 		if core.IsNull(raw) || json.Unmarshal(raw, &typing) != nil || typing < 0 {
 			d.Fail(apron.InvalidParams("typing must be a non-negative integer"))
 		}
-		p.Typing = &typing
+		p.Typing = apron.Typing{Seconds: typing, Set: true}
 	}
 	p.ReadMessageID = d.MessageID("read_message_id", Optional)
 	return parsed(p, d)

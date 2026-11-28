@@ -1,11 +1,10 @@
 package apron
 
 import (
-	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-
-	"github.com/apron-chat/apron-server-go/apron/internal/core"
+	"time"
 )
 
 // The status values every server with capability status accepts (§4.5.1),
@@ -18,55 +17,104 @@ const (
 	StatusInvisible = "invisible"
 )
 
-// StatusParams are the params of a status request (§4.5.3). A nil field is
-// left as it is.
+// StatusParams are the params of a status request (§4.5.3). A field left
+// at its zero is left as it is.
 type StatusParams struct {
 	// RoomID limits Mute to one room and its threads.
 	RoomID string
-	// Idle reports the sending connection unattended for its seconds, or
-	// attended again when its Attended is set.
-	Idle *IdleReport
-	// Mute silences the user's notifications.
-	Mute *Mute
+	// Idle reports whether somebody attends the sending connection.
+	Idle IdleReport
+	// Mute silences the user's notifications, or ends their silence.
+	Mute Mute
 }
 
-// IdleReport is a status request's idle (§4.5.3), which reports whether
-// somebody attends the sending connection: false, which is Attended, or
-// the Seconds it has been unattended. It is not a status: the presence
-// idle (StatusIdle) is what a server derives from it.
+// Attention is what a status request's idle reports (§4.5.3). The zero
+// AttentionUnchanged is a request without idle.
+type Attention int8
+
+// The attentions a request reports.
+const (
+	AttentionUnchanged Attention = iota
+	// Attended is idle: false, somebody attends the connection again.
+	Attended
+	// Unattended is idle: a number, the seconds nobody has attended it.
+	Unattended
+)
+
+// IdleReport is a status request's idle (§4.5.3): Attended, or Unattended
+// for Seconds. It is not a status: the presence idle (StatusIdle) is what
+// a server derives from it.
 type IdleReport struct {
-	Attended bool
-	Seconds  int64
+	Attention Attention
+	Seconds   int64
 }
 
-// Mute is a status request's mute: true, false, or seconds.
+// Duration is how long nobody has attended the connection, 0 unless it
+// is Unattended.
+func (r IdleReport) Duration() time.Duration { return time.Duration(r.Seconds) * time.Second }
+
+// MuteState is what a mute does (§4.5.3). The zero MuteUnchanged is a
+// request without mute.
+type MuteState int8
+
+// The states a mute sets.
+const (
+	MuteUnchanged MuteState = iota
+	// Unmuted is mute: false, which ends a mute.
+	Unmuted
+	// Muted is mute: true, until unmuted, or for Seconds.
+	Muted
+)
+
+// Mute is a mute (§4.5.3): Unmuted, or Muted until unmuted or for Seconds,
+// as a status request sets it and a status notification says it is.
 type Mute struct {
-	On      bool
+	State   MuteState
 	Seconds int64
 }
 
-// MarshalJSON writes a mute as the protocol does: false, true, or seconds.
-func (m Mute) MarshalJSON() ([]byte, error) {
-	switch {
-	case !m.On:
-		return []byte("false"), nil
-	case m.Seconds > 0:
-		return json.Marshal(m.Seconds)
+// MuteFor is a mute for d, rounded up to whole seconds, at least one; a d
+// of 0 or less mutes until unmuted.
+func MuteFor(d time.Duration) Mute {
+	if d <= 0 {
+		return Mute{State: Muted}
 	}
-	return []byte("true"), nil
+	return Mute{State: Muted, Seconds: int64((d + time.Second - 1) / time.Second)}
 }
 
-// UnmarshalJSON reads a mute as the protocol writes it: false, true, or
-// a positive number of seconds.
-func (m *Mute) UnmarshalJSON(raw []byte) error {
+// Duration is how long the mute lasts, 0 for one until unmuted, and for
+// one that is not a mute.
+func (m Mute) Duration() time.Duration { return time.Duration(m.Seconds) * time.Second }
+
+// MarshalJSONTo writes a mute as the protocol does: false, true, or
+// seconds.
+func (m *Mute) MarshalJSONTo(enc *jsontext.Encoder) error {
+	switch {
+	case m.State == Unmuted:
+		return enc.WriteToken(jsontext.False)
+	case m.State != Muted:
+		return errors.New("apron: a mute that is neither Muted nor Unmuted")
+	case m.Seconds > 0:
+		return enc.WriteToken(jsontext.Int(m.Seconds))
+	}
+	return enc.WriteToken(jsontext.True)
+}
+
+// UnmarshalJSONFrom reads a mute as the protocol writes it: false, true,
+// or a positive whole number of seconds.
+func (m *Mute) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
 	var seconds int64
-	switch raw := bytes.TrimSpace(raw); {
-	case bytes.Equal(raw, []byte("true")):
-		*m = Mute{On: true}
-	case bytes.Equal(raw, []byte("false")):
-		*m = Mute{}
-	case !core.IsNull(raw) && json.Unmarshal(raw, &seconds) == nil && seconds > 0:
-		*m = Mute{On: true, Seconds: seconds}
+	switch {
+	case string(raw) == "true":
+		*m = Mute{State: Muted}
+	case string(raw) == "false":
+		*m = Mute{State: Unmuted}
+	case raw.Kind() == '0' && json.Unmarshal(raw, &seconds) == nil && seconds > 0:
+		*m = Mute{State: Muted, Seconds: seconds}
 	default:
 		return errors.New("apron: mute must be true, false, or a positive whole number of seconds")
 	}

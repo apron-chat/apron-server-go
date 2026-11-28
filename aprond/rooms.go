@@ -359,7 +359,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("description is at most %d bytes", maxDescriptionBytes)}
 	}
 	extWrite := p.Ext
-	private := p.Private != nil && *p.Private
+	private := p.Private == apron.Private
 
 	s.mu.Lock()
 	defer s.unlock()
@@ -407,7 +407,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	if len(ext) > 0 {
 		fields.Ext = ext
 	}
-	if p.Private == nil && !updating && parent != nil {
+	if p.Private == apron.PrivacyDefault && !updating && parent != nil {
 		// A thread created without private takes its parent's (§4.2.4).
 		private = parent.Private()
 	}
@@ -779,7 +779,7 @@ func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 	}
 	s.mu.Lock()
 	defer s.unlock()
-	inRoom := typing != nil || hasRead
+	inRoom := typing.Set || hasRead
 	r := s.visibleRoomLocked(c.user, roomID)
 	if inRoom && r == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -796,10 +796,10 @@ func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 		return nil
 	}
 	u := c.user
-	if typing != nil && admitActionLocked(u) != nil {
+	if typing.Set && admitActionLocked(u) != nil {
 		// Typing beyond the user's limit is dropped: a notification has no
 		// reply to carry retry_after.
-		typing = nil
+		typing = apron.Typing{}
 	}
 	relay := apron.Activity{RoomID: roomID, From: u.from().User(), Typing: typing}
 	if hasRead {
@@ -819,7 +819,7 @@ func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 		}
 	}
 	read := relay.ReadMessageID != 0
-	if typing != nil || read {
+	if typing.Set || read {
 		s.deliverLocked(encodeNotification(relay), r)
 	}
 	if read {

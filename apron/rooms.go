@@ -319,11 +319,25 @@ type RoomSetParams struct {
 	// Title and Description are not Set when the request leaves them out.
 	Title       Change
 	Description Change
-	// Private is nil when the request leaves it out.
-	Private *bool
+	// Private is PrivacyDefault when the request leaves it out.
+	Private Privacy
 	// Ext is nil when the request leaves it out.
 	Ext Ext
 }
+
+// Privacy is room_set's private (§4.2.4). The zero PrivacyDefault is a
+// request without it: a new room is public, and a new thread takes its
+// parent's.
+type Privacy int8
+
+// The privacies a room is made with.
+const (
+	PrivacyDefault Privacy = iota
+	// Public is private: false.
+	Public
+	// Private is private: true, a room only its members see.
+	Private
+)
 
 // RoomSetResult is the result of room_set: the room made or edited.
 type RoomSetResult struct {

@@ -23,6 +23,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/time/rate"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
@@ -1241,12 +1242,12 @@ func TestRoomMuteRecountsThreads(t *testing.T) {
 	if kept, fresh := unreadState(app, carol); kept != 2 || fresh != 2 {
 		t.Fatalf("before the mute: kept %d, counted %d", kept, fresh)
 	}
-	for _, mute := range []bool{true, false} {
+	for _, mute := range []apron.Mute{apron.MuteFor(0), {State: apron.Unmuted}} {
 		app.mu.Lock()
-		app.applyStatusLocked(nil, carol, statusUpdate{roomID: "general", scoped: true, hasMute: true, muteForever: mute})
+		app.applyStatusLocked(nil, carol, statusUpdate{roomID: "general", scoped: true, set: mute})
 		app.unlock()
 		want := 2
-		if mute {
+		if mute.State == apron.Muted {
 			want = 0
 		}
 		if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(want) {

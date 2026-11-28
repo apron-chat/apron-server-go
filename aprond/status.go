@@ -66,60 +66,46 @@ func settableStatus(value string) bool { return presence.Settable(value) }
 type muteState = users.Mute
 
 // muteValue is a mute as a `status` notification carries it (apron.Mute):
-// true, the seconds left, rounded up, or false when there is none.
+// until unmuted, for the seconds left, rounded up, or Unmuted when there
+// is none.
 func muteValue(m muteState, now time.Time) apron.Mute {
 	switch {
 	case m.Forever:
-		return apron.Mute{On: true}
+		return apron.MuteFor(0)
 	case !m.Active(now):
-		return apron.Mute{}
+		return apron.Mute{State: apron.Unmuted}
 	}
-	return apron.Mute{On: true, Seconds: int64((m.Until.Sub(now) + time.Second - 1) / time.Second)}
+	return apron.MuteFor(m.Until.Sub(now))
 }
 
-// statusUpdate is one parsed `status` request. A nil field was absent.
+// statusUpdate is one parsed `status` request: its idle and mute, each
+// at its zero when absent, and the room the mute is of, when scoped. A
+// mute longer than maxMuteSeconds is shortened to it.
 type statusUpdate struct {
-	// roomID, when scoped, is the room the mute is of.
 	roomID string
 	scoped bool
-	idle   *bool
-	// mute is present when hasMute: forever, a positive number of seconds,
-	// or, when neither, false, which ends it.
-	hasMute     bool
-	muteForever bool
-	muteSeconds int64
+	idle   apron.IdleReport
+	set    apron.Mute
 }
 
-// statusUpdateOf is a status request (§4.5.3), as package apron/server reads it,
-// with a mute longer than maxMuteSeconds shortened to it.
+// statusUpdateOf is a status request (§4.5.3), as package apron/server
+// reads it.
 func statusUpdateOf(p apron.StatusParams) statusUpdate {
-	update := statusUpdate{roomID: p.RoomID, scoped: p.RoomID != ""}
-	if p.Idle != nil {
-		idle := !p.Idle.Attended
-		update.idle = &idle
-	}
-	if p.Mute != nil {
-		update.hasMute = true
-		switch {
-		case p.Mute.On && p.Mute.Seconds == 0:
-			update.muteForever = true
-		case p.Mute.On:
-			update.muteSeconds = min(p.Mute.Seconds, maxMuteSeconds)
-		}
-	}
+	update := statusUpdate{roomID: p.RoomID, scoped: p.RoomID != "", idle: p.Idle, set: p.Mute}
+	update.set.Seconds = min(update.set.Seconds, maxMuteSeconds)
 	return update
 }
 
-// mute returns the mute an update sets, starting at now.
+// mute returns the mute an update sets, starting at now: none for
+// Unmuted.
 func (update statusUpdate) mute(now time.Time) muteState {
-	if update.muteForever {
+	switch {
+	case update.set.State != apron.Muted:
+		return muteState{}
+	case update.set.Seconds == 0:
 		return muteState{Forever: true}
 	}
-	if update.muteSeconds == 0 {
-		// mute: false
-		return muteState{}
-	}
-	return muteState{Until: now.Add(time.Duration(update.muteSeconds) * time.Second)}
+	return muteState{Until: now.Add(update.set.Duration())}
 }
 
 // status applies a `status` request (§4.5) and answers {} once it has: the
@@ -138,11 +124,12 @@ func (s *Server) status(c *client, p apron.StatusParams, reply server.Reply[apro
 	// visible to them, such as a private room they left, so it does not keep
 	// counting toward maxRoomMutes, or come back if they are added again.
 	_, hasRoomMute := u.RoomMutes[update.roomID]
-	clearing := hasRoomMute && update.muteSeconds == 0 && !update.muteForever
-	if update.hasMute && update.scoped && !clearing && s.visibleRoomLocked(u, update.roomID) == nil {
+	hasMute := update.set.State != apron.MuteUnchanged
+	clearing := hasRoomMute && update.set.State == apron.Unmuted
+	if hasMute && update.scoped && !clearing && s.visibleRoomLocked(u, update.roomID) == nil {
 		return invalidParams("Unknown room %q", update.roomID)
 	}
-	if now := time.Now(); update.hasMute && update.scoped && update.mute(now).Active(now) {
+	if now := time.Now(); hasMute && update.scoped && update.mute(now).Active(now) {
 		if _, muted := u.RoomMutes[update.roomID]; !muted && len(u.RoomMutes) >= maxRoomMutes {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("At most %d rooms can be muted; unmute one first", maxRoomMutes)}
 		}
@@ -173,11 +160,11 @@ func admitStatusLocked(u *userState) *Error {
 // announces what changed. A scoped mute's room is visible to u, unless
 // the update clears a mute u has.
 func (s *Server) applyStatusLocked(c *client, u *userState, update statusUpdate) {
-	if update.idle != nil && c.idle != *update.idle {
-		c.idle = *update.idle
+	if idle := update.idle.Attention == apron.Unattended; update.idle.Attention != apron.AttentionUnchanged && c.idle != idle {
+		c.idle = idle
 		s.announceStatusLocked(u)
 	}
-	if !update.hasMute {
+	if update.set.State == apron.MuteUnchanged {
 		return
 	}
 	now := time.Now()

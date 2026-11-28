@@ -99,11 +99,11 @@ func TestIDsZero(t *testing.T) {
 
 func TestParseStatus(t *testing.T) {
 	p, err := parseStatus(req(`{"idle": false, "mute": 3600, "room_id": "general"}`))
-	if err != nil || p.Idle == nil || !p.Idle.Attended || p.Mute == nil || !p.Mute.On || p.Mute.Seconds != 3600 || p.RoomID != "general" {
+	if err != nil || p.Idle.Attention != apron.Attended || p.Mute != apron.MuteFor(time.Hour) || p.RoomID != "general" {
 		t.Fatalf("got %+v %v", p, err)
 	}
 	p, err = parseStatus(req(`{"idle": 300}`))
-	if err != nil || p.Idle.Seconds != 300 || p.Mute != nil {
+	if err != nil || p.Idle != (apron.IdleReport{Attention: apron.Unattended, Seconds: 300}) || p.Idle.Duration() != 5*time.Minute || p.Mute.State != apron.MuteUnchanged {
 		t.Fatalf("got %+v %v", p, err)
 	}
 	for _, bad := range []string{`{"room_id": "general", "idle": 5}`, `{"idle": true}`, `{"idle": -1}`, `{"mute": 0}`, `{"mute": "x"}`} {
@@ -111,12 +111,13 @@ func TestParseStatus(t *testing.T) {
 			t.Errorf("%s was accepted", bad)
 		}
 	}
-	for _, m := range []apron.Mute{{}, {On: true}, {On: true, Seconds: 60}} {
-		got, _ := m.MarshalJSON()
-		want := map[apron.Mute]string{{}: "false", {On: true}: "true", {On: true, Seconds: 60}: "60"}[m]
-		if string(got) != want {
-			t.Errorf("%+v encodes as %s", m, got)
+	for m, want := range map[apron.Mute]string{{State: apron.Unmuted}: "false", apron.MuteFor(0): "true", apron.MuteFor(59500 * time.Millisecond): "60"} {
+		if got, err := apron.Marshal(&m); err != nil || string(got) != want {
+			t.Errorf("%+v encodes as %s, %v", m, got, err)
 		}
+	}
+	if _, err := apron.Marshal(&apron.Mute{}); err == nil {
+		t.Error("a mute that changes nothing was encoded")
 	}
 }
 
