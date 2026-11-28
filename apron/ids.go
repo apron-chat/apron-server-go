@@ -61,8 +61,7 @@ func (id LogID) MarshalJSON() ([]byte, error) {
 	return jsontext.AppendQuote(nil, id.String())
 }
 
-// MarshalJSONTo writes the log_id as MarshalJSON does, without allocating:
-// a message has several, and a page of history hundreds.
+// MarshalJSONTo writes the log_id as MarshalJSON does.
 func (id LogID) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if id <= 0 || id > MaxLogID {
 		if id == 0 {
@@ -76,8 +75,7 @@ func (id LogID) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteValue(append(quoted, '"'))
 }
 
-// UnmarshalJSONFrom reads a log_id as UnmarshalJSON does, without
-// allocating for one written plainly, as servers write them.
+// UnmarshalJSONFrom reads a log_id as UnmarshalJSON does.
 func (id *LogID) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	raw, err := dec.ReadValue()
 	if err != nil {

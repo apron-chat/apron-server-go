@@ -69,9 +69,8 @@ type RawRecords struct {
 	Rooms, Messages, Reactions, Memberships []jsontext.Value
 }
 
-// IsZero reports whether r holds no arrays at all, as a result's Raw
-// that is not used; one with an array, empty too, is used, and nil is not.
-// Its pointer receiver spares encoding a copy of r to call it.
+// IsZero reports whether r holds no arrays at all, or is nil: a result's
+// Raw that is not used. One with an array, empty too, is used.
 func (r *RawRecords) IsZero() bool {
 	return r == nil || r.Rooms == nil && r.Messages == nil && r.Reactions == nil && r.Memberships == nil
 }

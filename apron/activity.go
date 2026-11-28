@@ -86,8 +86,7 @@ func TypingFor(d time.Duration) Typing {
 // Duration is how long to show the user typing, 0 to stop.
 func (t Typing) Duration() time.Duration { return time.Duration(t.Seconds) * time.Second }
 
-// IsZero reports whether t is left out. Its pointer receiver spares
-// encoding a copy of t to call it.
+// IsZero reports whether t is left out.
 func (t *Typing) IsZero() bool { return t == nil || !t.Set }
 
 // MarshalJSONTo writes the typing's seconds.

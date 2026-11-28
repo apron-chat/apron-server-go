@@ -56,8 +56,7 @@ func (b Bound) Or(def LogID) LogID {
 	return def
 }
 
-// IsZero reports whether b is left out. Its pointer receiver spares
-// encoding a copy of b to call it.
+// IsZero reports whether b is left out.
 func (b *Bound) IsZero() bool { return b == nil || !b.Set }
 
 // MarshalJSONTo writes the bound as its LogID, 0 as null.
@@ -82,8 +81,7 @@ func (b Bound) param() *string {
 	return &s
 }
 
-// IsZero reports whether c leaves its field as it is. Its pointer
-// receiver spares encoding a copy of c to call it.
+// IsZero reports whether c leaves its field as it is.
 func (c *Change) IsZero() bool { return c == nil || !c.Set }
 
 // MarshalJSONTo writes the change's value, a string.
