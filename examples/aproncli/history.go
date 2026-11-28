@@ -7,7 +7,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
@@ -175,7 +174,7 @@ func (p printer) print(m apron.Message) error {
 	}
 	var line strings.Builder
 	if m.MessageID != 0 {
-		line.WriteString(time.UnixMilli(int64(m.MessageID)).Format("2006-01-02 15:04 "))
+		line.WriteString(m.Created().Format("2006-01-02 15:04 "))
 	} else {
 		line.WriteString("* ")
 	}

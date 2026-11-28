@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
@@ -123,6 +124,10 @@ type Message struct {
 // Method makes a message a Notification: a snapshot, or a transient notice
 // (§3.5).
 func (Message) Method() string { return "message" }
+
+// Created is when the message was created: the time of its message_id,
+// the log_id of its first snapshot (§2.2).
+func (m Message) Created() time.Time { return m.MessageID.Time() }
 
 // Notice is a transient ~private notice with text, shown in roomID, or
 // wherever the client likes when roomID is empty.

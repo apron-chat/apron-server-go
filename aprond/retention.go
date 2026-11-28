@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
 
@@ -127,7 +128,7 @@ func (s *Server) retainLocked(now time.Time) int {
 			before = log.At(log.Records() - n)
 		}
 		if age := s.config.HistoryMaxAge; age > 0 {
-			before = max(before, now.Add(-age).UnixMilli())
+			before = max(before, int64(apron.LogIDAt(now.Add(-age))))
 		}
 		if floor, ok := writing[r.ID()]; ok {
 			before = min(before, floor)

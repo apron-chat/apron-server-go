@@ -35,7 +35,7 @@ func (c *Clock) At(t time.Time) apron.LogID {
 		panic("apron: Clock has issued the last log_id below 2^53")
 	}
 	next := c.last + 1
-	if ms := apron.LogID(t.UnixMilli()); ms > next && ms <= apron.MaxLogID {
+	if ms := apron.LogIDAt(t); ms > next && ms <= apron.MaxLogID {
 		next = ms
 	}
 	c.last = next

@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseLogID(t *testing.T) {
@@ -116,3 +117,15 @@ func TestHistoryLogIDJSON(t *testing.T) {
 }
 
 func ptr(n LogID) *LogID { return &n }
+
+// A log_id is milliseconds since the Unix epoch, and converts to and
+// from its time as an integer, never a float.
+func TestLogIDTime(t *testing.T) {
+	at := time.UnixMilli(1724803312050).Add(999 * time.Microsecond)
+	if id := LogIDAt(at); id != 1724803312050 || !id.Time().Equal(time.UnixMilli(1724803312050)) {
+		t.Errorf("LogIDAt = %v, Time = %v", id, id.Time())
+	}
+	if m := (Message{MessageID: 1724803312050}); !m.Created().Equal(time.UnixMilli(1724803312050)) {
+		t.Errorf("Created = %v", m.Created())
+	}
+}

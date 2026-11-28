@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
@@ -223,7 +224,7 @@ func excerpt(text string) string {
 }
 
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
-	"time": func(logID int64) string { return time.UnixMilli(logID).UTC().Format("2006-01-02 15:04") },
+	"time": func(logID int64) string { return apron.LogID(logID).Time().UTC().Format("2006-01-02 15:04") },
 }).Parse(`
 {{define "head"}}<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.}}</title>
