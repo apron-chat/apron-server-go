@@ -82,6 +82,9 @@ type Config struct {
 	// what goes with them.
 	HistoryRecords int
 	HistoryMaxAge  time.Duration
+	// pace paces history retention's work (retentionPace), which only
+	// this package's tests set.
+	pace retentionPace
 	// PingInterval is how often the server pings each connection, and the
 	// interval it asks clients to ping at (§1). A connection that does not
 	// answer within PingTimeout, or a frame that takes longer than
@@ -340,5 +343,6 @@ func (c Config) withDefaults() Config {
 	// request.
 	c.AppendMaxBytes = min(c.AppendMaxBytes, int(c.ReadLimit))
 	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
+	c.pace = c.pace.withDefaults()
 	return c
 }

@@ -442,7 +442,7 @@ func Open(config Config) (*Server, error) {
 		backlog := s.retainLocked(time.Now())
 		s.unlock()
 		s.sweeping.Add(1)
-		go s.sweepHistory(nextPass(backlog))
+		go s.sweepHistory(s.nextPass(backlog))
 	}
 	err = s.initExtensions(config.Extensions)
 	if err == nil {

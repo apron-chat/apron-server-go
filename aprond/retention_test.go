@@ -177,15 +177,13 @@ func TestHistoryMaxAge(t *testing.T) {
 	}
 }
 
-// A pass discards at most passBudget records, leaving the rest due for
-// the next, which comes after backlogPause, not retentionInterval: a
+// A pass discards at most its pace's Budget records, leaving the rest due
+// for the next, which comes after its Pause, not its Interval: a
 // server that starts with retention on a long history catches up in
 // passes that each hold the lock briefly, with one record of the members
 // for a part with memberships while it holds.
 func TestRetentionPasses(t *testing.T) {
-	budget, interval, pause := passBudget, retentionInterval, backlogPause
-	passBudget, retentionInterval, backlogPause = 10, time.Hour, time.Millisecond
-	t.Cleanup(func() { passBudget, retentionInterval, backlogPause = budget, interval, pause })
+	t.Parallel()
 	st := store.NewMemory()
 	before := newBenchServer(t, Config{Store: st})
 	for i := range 20 {
@@ -199,7 +197,7 @@ func TestRetentionPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The restart retires the guest; then retention starts.
-	s, err := Open(Config{Store: st, HistoryRecords: 5})
+	s, err := Open(Config{Store: st, HistoryRecords: 5, pace: retentionPace{Budget: 10, Interval: time.Hour, Pause: time.Millisecond}})
 	if err != nil {
 		t.Fatal(err)
 	}

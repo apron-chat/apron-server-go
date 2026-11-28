@@ -132,14 +132,12 @@ func sameState(tb testing.TB, want, got *Server) {
 // leaves, and retention passes of a few records each, keep the
 // invariants after every pass, and a restart restores what was kept.
 func TestRetentionInvariants(t *testing.T) {
-	budget := passBudget
-	passBudget = 3
-	t.Cleanup(func() { passBudget = budget })
+	t.Parallel()
 	for seed := range uint64(8) {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 0))
 			st := store.NewMemory()
-			bs := newBenchServer(t, Config{Store: st, HistoryRecords: 8})
+			bs := newBenchServer(t, Config{Store: st, HistoryRecords: 8, pace: retentionPace{Budget: 3}})
 			// Accounts, which a restart keeps, as it retires guests.
 			_, adaToken := bs.member(0)
 			_, bobToken := bs.member(1)

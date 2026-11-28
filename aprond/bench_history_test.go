@@ -207,10 +207,6 @@ func BenchmarkRetentionCatchUp(b *testing.B) {
 			name = "all"
 		}
 		b.Run("budget="+name, func(b *testing.B) {
-			saved, interval, pause := passBudget, retentionInterval, backlogPause
-			// The benchmark runs the passes; the server's sweep waits.
-			passBudget, retentionInterval, backlogPause = budget, time.Hour, time.Hour
-			b.Cleanup(func() { passBudget, retentionInterval, backlogPause = saved, interval, pause })
 			path := filepath.Join(b.TempDir(), "history.db")
 			sqlite, err := store.OpenSQLite(path)
 			if err != nil {
@@ -223,7 +219,8 @@ func BenchmarkRetentionCatchUp(b *testing.B) {
 			}
 			st := &batchStore{countingStore: countingStore{Store: sqlite}}
 			began := time.Now()
-			bs := newBenchServer(b, Config{Store: st, OutgoingQueue: 4096, HistoryRecords: 1000})
+			// The benchmark runs the passes; the server's sweep waits.
+			bs := newBenchServer(b, Config{Store: st, OutgoingQueue: 4096, HistoryRecords: 1000, pace: retentionPace{Budget: budget, Interval: time.Hour, Pause: time.Hour}})
 			// The pass Open ran, then those the benchmark runs, each from
 			// taking the lock to letting go of it, its batch rendered.
 			passes := []time.Duration{bs.s.RetentionStatus().Took}
@@ -239,7 +236,7 @@ func BenchmarkRetentionCatchUp(b *testing.B) {
 			underWrites(b, writers, func() {
 				for pass() > 0 {
 					// What the server's sweep waits between passes.
-					time.Sleep(pause)
+					time.Sleep(defaultPace.Pause)
 				}
 				if err := bs.s.Sync(bs.ctx); err != nil {
 					b.Fatal(err)

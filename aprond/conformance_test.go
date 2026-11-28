@@ -21,12 +21,7 @@ func TestConformance(t *testing.T) {
 // a room's newest 50 records, sweeping as often as it can, so that
 // history's bounds (§4.3.3) move under them.
 func TestConformanceRetaining(t *testing.T) {
-	// Parallel tests run once the others are done, and only a retaining
-	// server reads retentionInterval: TestConformance's does not.
 	t.Parallel()
-	interval := retentionInterval
-	retentionInterval = 10 * time.Millisecond
-	t.Cleanup(func() { retentionInterval = interval })
-	app, _ := newTestServer(t, Config{EmailSender: LogEmailSender{}, HistoryRecords: 50})
+	app, _ := newTestServer(t, Config{EmailSender: LogEmailSender{}, HistoryRecords: 50, pace: retentionPace{Interval: 10 * time.Millisecond}})
 	conformance.Run(t, conformance.Config{Server: app.srv})
 }

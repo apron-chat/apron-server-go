@@ -10,9 +10,9 @@ import (
 
 // History retention (§4.3.3, Config.HistoryRecords and HistoryMaxAge;
 // SERVER.md, "History retention"). The server keeps every record unless
-// either is set. With them, a sweep every retentionInterval, and one as
+// either is set. With them, a sweep every minute (retentionPace), and one as
 // the server starts, discards the start of each room's log, in passes of
-// at most passBudget records while more are due: the records
+// at most a pace's Budget records while more are due: the records
 // past the newest HistoryRecords, and those older than HistoryMaxAge, by
 // their log_id, the time they were logged. It never discards a room's
 // latest record, nor a record of a message whose embeds are not finished,
@@ -27,25 +27,43 @@ import (
 // histories that discarded anything starts, so that every room's records
 // after it are there.
 
-// retentionInterval is how often the sweep discards history; passBudget
-// bounds the records one pass discards, which it does holding the
-// server's lock, in one batch of the store; and backlogPause is how soon
-// the next pass comes while more is due, letting go of the lock between
-// them. Variables for tests and benchmarks.
-var (
-	retentionInterval = time.Minute
-	passBudget        = 5000
-	backlogPause      = 10 * time.Millisecond
-)
+// retentionPace is how history retention paces its work: Interval is how
+// often the sweep discards history; Budget bounds the records one pass
+// discards, which it does holding the server's lock, in one batch of the
+// store; and Pause is how soon the next pass comes while more is due,
+// letting go of the lock between them. A server's are Config's, which
+// only tests and benchmarks of this package set; zero ones are
+// defaultPace's.
+type retentionPace struct {
+	Interval time.Duration
+	Budget   int
+	Pause    time.Duration
+}
+
+var defaultPace = retentionPace{Interval: time.Minute, Budget: 5000, Pause: 10 * time.Millisecond}
+
+// withDefaults is p with defaultPace's in place of its zeros.
+func (p retentionPace) withDefaults() retentionPace {
+	if p.Interval <= 0 {
+		p.Interval = defaultPace.Interval
+	}
+	if p.Budget <= 0 {
+		p.Budget = defaultPace.Budget
+	}
+	if p.Pause <= 0 {
+		p.Pause = defaultPace.Pause
+	}
+	return p
+}
 
 // retaining reports whether the server retains history at all.
 func (s *Server) retaining() bool {
 	return s.config.HistoryRecords > 0 || s.config.HistoryMaxAge > 0
 }
 
-// sweepHistory discards history every retentionInterval until Shutdown,
-// and while a pass leaves records due, again after backlogPause, first
-// after wait.
+// sweepHistory discards history every pace's Interval until Shutdown,
+// and while a pass leaves records due, again after its Pause, first after
+// wait.
 func (s *Server) sweepHistory(wait time.Duration) {
 	defer s.sweeping.Done()
 	timer := time.NewTimer(wait)
@@ -61,18 +79,18 @@ func (s *Server) sweepHistory(wait time.Duration) {
 				backlog = s.retainLocked(now)
 			}
 			s.unlock()
-			timer.Reset(nextPass(backlog))
+			timer.Reset(s.nextPass(backlog))
 		}
 	}
 }
 
 // nextPass is how soon the next pass comes after one that left backlog
 // records due.
-func nextPass(backlog int) time.Duration {
+func (s *Server) nextPass(backlog int) time.Duration {
 	if backlog > 0 {
-		return backlogPause
+		return s.config.pace.Pause
 	}
-	return retentionInterval
+	return s.config.pace.Interval
 }
 
 // RetentionStatus is what history retention did (Server.RetentionStatus),
@@ -108,7 +126,7 @@ func (s *Server) RetentionStatus() RetentionStatus {
 }
 
 // retainLocked runs one pass of history retention as of now (§4.3.3): it
-// discards at most passBudget records, the oldest rooms' first, and
+// discards at most its pace's Budget records, the oldest rooms' first, and
 // returns how many more are due. Each pass leaves the state, and the
 // store with its batch, as retention left it: the rooms' history_log_ids,
 // the records and messages that went, and every entry that lagged
@@ -121,7 +139,7 @@ func (s *Server) retainLocked(now time.Time) int {
 	writing := s.writingFloorsLocked()
 	var discarded []*roomlog.Record
 	var moved []string
-	budget, backlog := passBudget, 0
+	budget, backlog := s.config.pace.Budget, 0
 	for _, r := range s.rooms.All() {
 		log := r.Log()
 		var before int64
