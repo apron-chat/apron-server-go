@@ -4,6 +4,8 @@ github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794 h1:xlwdaKcTN
 github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794/go.mod h1:7e+I0LQFUI9AXWxOfsQROs9xPhoJtbsyWcjJqDd4KPY=
 github.com/apron-chat/apron-server-go/apron v0.0.0-20261128210800-bb758b2cb8c7 h1:5S8vuiaoxGWLwtpnWWb71Ke7sybWEgHDaereU0fbJkY=
 github.com/apron-chat/apron-server-go/apron v0.0.0-20261128210800-bb758b2cb8c7/go.mod h1:PSX2wINOrv/TS048MCkpuCB7S22SM3FUm/nDoM8IkMQ=
+github.com/apron-chat/apron-server-go/apron v0.0.0-20261128220648-d0b827ffe43e h1:2vXFafvyRXmjZnRshtzI+KD/ZT1XstgwjXBGiw8qMsU=
+github.com/apron-chat/apron-server-go/apron v0.0.0-20261128220648-d0b827ffe43e/go.mod h1:PSX2wINOrv/TS048MCkpuCB7S22SM3FUm/nDoM8IkMQ=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
