@@ -43,21 +43,28 @@ func (c *testClient) nextID(prefix string) string {
 
 func newTestServer(t *testing.T, config Config) (*Server, *httptest.Server) {
 	t.Helper()
+	app := openServer(t, config, 10*time.Second)
+	httpServer := httptest.NewServer(app.Handler())
+	t.Cleanup(httpServer.Close)
+	return app, httpServer
+}
+
+// openServer opens a server, which the test's cleanup shuts down, within
+// timeout: generous, since -race on a busy machine slows every goroutine.
+func openServer(tb testing.TB, config Config, timeout time.Duration) *Server {
+	tb.Helper()
 	app, err := Open(config)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	httpServer := httptest.NewServer(app.Handler())
-	t.Cleanup(func() {
-		// Generous, since -race on a busy machine slows every goroutine.
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	tb.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
 		if err := app.Shutdown(ctx); err != nil {
-			t.Errorf("shutdown: %v", err)
+			tb.Errorf("shutdown: %v", err)
 		}
-		cancel()
-		httpServer.Close()
 	})
-	return app, httpServer
+	return app
 }
 
 // newMemoryServer is newTestServer on connections in memory (net.Pipe),
