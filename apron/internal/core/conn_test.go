@@ -189,3 +189,49 @@ func TestPings(t *testing.T) {
 		talking.Stop()
 	})
 }
+
+// A client that sends many requests at once, each queueing two frames for
+// it, is paced by how fast it reads, and keeps its connection, with every
+// frame written, however small its queue; one that stops reading still
+// falls behind on what others queue for it.
+func TestServePacesOwnRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const requests = 200
+		w := &slowWriter{delay: time.Millisecond}
+		var fellBehind atomic.Bool
+		c := NewConn(w, Options{Queue: 8, WriteTimeout: time.Second, OnFellBehind: func() { fellBehind.Store(true) }})
+		c.Start(false)
+		sent := 0
+		read := func() ([]byte, error) {
+			if sent == requests {
+				<-c.Done()
+				return nil, context.Canceled
+			}
+			sent++
+			return []byte(`{"method":"message"}`), nil
+		}
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			c.Serve(read, func([]byte) { c.Send([]byte(`{"result":{}}`), []byte(`{"method":"message"}`)) }, nil)
+		}()
+		for w.written.Load() < 2*requests && !c.Stopped() {
+			time.Sleep(time.Millisecond)
+		}
+		if fellBehind.Load() || w.written.Load() != 2*requests {
+			t.Fatalf("fell behind %v with %d of %d frames written", fellBehind.Load(), w.written.Load(), 2*requests)
+		}
+
+		// Others' frames, which Serve does not pace, overflow the queue of
+		// a client that stopped reading.
+		w.delay = -1
+		for range 10 {
+			c.SendFrame([]byte(`{}`))
+		}
+		<-c.Done()
+		if !fellBehind.Load() {
+			t.Fatal("a client that stopped reading did not fall behind")
+		}
+		<-served
+	})
+}

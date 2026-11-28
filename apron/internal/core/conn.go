@@ -33,7 +33,10 @@ type Fence interface {
 // Options configure a Conn.
 type Options struct {
 	// Queue bounds the batches waiting to be written; a client that lets
-	// more pile up is too slow to keep up, and is disconnected.
+	// more pile up is too slow to keep up, and is disconnected. Serve's
+	// worker takes no more of a connection's frames while half of them
+	// wait, so that a client's own requests pace it rather than overflow
+	// its queue (Serve).
 	Queue int
 	// WriteTimeout bounds writing one frame.
 	WriteTimeout time.Duration
@@ -111,6 +114,11 @@ type Conn struct {
 	n     int
 	idle  bool
 	wake  chan struct{}
+	// paced is set while Serve's worker waits for the queue to drain below
+	// half (paceAt), for a token on room, which is made the first time it
+	// waits.
+	paced bool
+	room  chan struct{}
 	done  chan struct{}
 	stop  sync.Once
 	// stopped is set as done is closed, for enqueue to tell without a
@@ -292,6 +300,13 @@ func (c *Conn) next() (batch, bool) {
 			c.queue[c.head] = batch{}
 			c.head = (c.head + 1) % len(c.queue)
 			c.n--
+			if c.paced && c.n < c.paceAt() {
+				c.paced = false
+				select {
+				case c.room <- struct{}{}:
+				default:
+				}
+			}
 			c.qmu.Unlock()
 			return b, true
 		}
@@ -303,6 +318,32 @@ func (c *Conn) next() (batch, bool) {
 		case <-c.wake:
 		}
 	}
+}
+
+// paceAt is how many batches waiting hold up Serve's worker: half the
+// queue's bound.
+func (c *Conn) paceAt() int { return max(c.options.Queue/2, 1) }
+
+// waitRoom waits while half the queue's bound or more waits to be written,
+// and reports false if the connection stops meanwhile.
+func (c *Conn) waitRoom() bool {
+	c.qmu.Lock()
+	for c.n >= c.paceAt() {
+		if c.room == nil {
+			c.room = make(chan struct{}, 1)
+		}
+		c.paced = true
+		room := c.room
+		c.qmu.Unlock()
+		select {
+		case <-room:
+		case <-c.done:
+			return false
+		}
+		c.qmu.Lock()
+	}
+	c.qmu.Unlock()
+	return true
 }
 
 // SendLast queues the connection's last frame, such as an error about the
@@ -509,12 +550,25 @@ const InboundQueue = 64
 // process works. Frames read before reading ended are still processed,
 // unless the connection is closing. Once reading ends, readDone runs, if
 // set, and Serve returns when the worker has finished.
+//
+// The worker takes the next frame only while less than half of the
+// queue's bound waits to be written (Options.Queue): what a client's
+// requests queue for it, such as their replies, and the broadcasts of
+// what it posts, then waits for it to read, and its requests wait in turn,
+// so that a client that sends many at once, each before the result of the
+// one before, is paced by how fast it reads rather than disconnected. The
+// other half is room for what others queue for it meanwhile, such as
+// their broadcasts, which a client that stops reading still falls behind
+// on.
 func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), readDone func()) {
 	frames := make(chan []byte, InboundQueue)
 	worked := make(chan struct{})
 	go func() {
 		defer close(worked)
 		for payload := range frames {
+			if !c.waitRoom() {
+				continue
+			}
 			if !c.closing.Load() {
 				process(payload)
 			}
