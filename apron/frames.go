@@ -28,9 +28,10 @@ type ServerInfo struct {
 	Description  string            `json:"description,omitempty"`
 	Avatar       string            `json:"avatar,omitempty"`
 	Status       []string          `json:"status,omitempty"`
-	// Push enables push (§4.9): its kinds and wake scopes.
-	Push map[string]any `json:"push,omitempty"`
-	Ext  Ext            `json:"ext,omitempty"`
+	// Push enables push (§4.9): its kinds and wake scopes, each member as
+	// it is encoded.
+	Push map[string]jsontext.Value `json:"push,omitempty"`
+	Ext  Ext                       `json:"ext,omitempty"`
 	// Unknown holds the members this package has no field for, as they
 	// arrived, and is sent after the others.
 	Unknown jsontext.Value `json:",embed"`
@@ -159,9 +160,10 @@ type AuthResult struct {
 	You   CurrentUser `json:"you,omitzero"`
 	Token string      `json:"token,omitempty"`
 	// Extra holds more result fields, sent beside you and token, such as
-	// a webauthn begin's options. It names neither of them: a result that
-	// does is error/internal_error.
-	Extra map[string]any `json:",embed"`
+	// a webauthn begin's options, each as it is encoded, so that a result
+	// decoded keeps its numbers' every digit. It names neither of them: a
+	// result that does is error/internal_error.
+	Extra map[string]jsontext.Value `json:",embed"`
 }
 
 // MessageParams are the params of a new message (§3.5.1): a message

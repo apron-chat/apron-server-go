@@ -85,7 +85,7 @@ type typed struct {
 	joins    []apron.RoomJoinParams
 	leaves   []apron.RoomLeaveParams
 	bodies   []apron.Body
-	extra    map[string]any
+	extra    map[string]jsontext.Value
 }
 
 func (b *typed) Auth(_ context.Context, c *server.Conn, p apron.AuthParams, reply server.Reply[apron.AuthResult]) error {
@@ -199,7 +199,7 @@ func TestTypedParams(t *testing.T) {
 // An auth result's Extra is sent beside you and token, and may not name
 // either.
 func TestAuthExtra(t *testing.T) {
-	b := &typed{extra: map[string]any{"options": map[string]any{"challenge": "c"}}}
+	b := &typed{extra: map[string]jsontext.Value{"options": jsontext.Value(`{"challenge":"c"}`)}}
 	c := aprontest.Connect(t, wired(b, server.Config{}))
 	raw, err := c.Call(wait(t), "auth", map[string]any{"scheme": "guest"})
 	var result map[string]any
@@ -210,7 +210,7 @@ func TestAuthExtra(t *testing.T) {
 		t.Fatalf("after the auth result got %s, want the welcome notice", f.Raw)
 	}
 
-	b2 := &typed{extra: map[string]any{"you": 1}}
+	b2 := &typed{extra: map[string]jsontext.Value{"you": jsontext.Value(`1`)}}
 	c2 := aprontest.Connect(t, wired(b2, server.Config{Logger: slog.New(slog.DiscardHandler)}))
 	if _, err := c2.Auth(wait(t), map[string]any{"scheme": "guest"}); apron.CodeOf(err) != apron.CodeInternalError {
 		t.Fatalf("got %v", err)

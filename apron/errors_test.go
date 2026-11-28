@@ -1,6 +1,7 @@
 package apron_test
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -62,4 +63,29 @@ func decodeError(t *testing.T, s string) error {
 		t.Fatal(err)
 	}
 	return &e
+}
+
+// What a frame carries free-form, an error's data, an auth result's
+// extra fields, and the server frame's push, decodes as it arrived:
+// numbers keep every digit, integers past 2^53 too, never read as float64.
+func TestFreeFormNumbersExact(t *testing.T) {
+	const n = `{"at":1724803312050123456,"id":9007199254740993,"x":1.0}`
+	var e apron.Error
+	if err := json.Unmarshal([]byte(`{"code":-32002,"message":"m","data":`+n+`}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := e.Data.(jsontext.Value); string(data) != n {
+		t.Errorf("error data %#v", e.Data)
+	}
+	if again, _ := apron.Marshal(&e); string(again) != `{"code":-32002,"message":"m","data":`+n+`}` {
+		t.Errorf("error encoded again as %s", again)
+	}
+	var result apron.AuthResult
+	if err := json.Unmarshal([]byte(`{"you":{"user_id":"ada"},"options":`+n+`}`), &result); err != nil || string(result.Extra["options"]) != n {
+		t.Errorf("auth extra %s, %v", result.Extra["options"], err)
+	}
+	var info apron.ServerInfo
+	if err := json.Unmarshal([]byte(`{"apron":10,"push":{"relay":`+n+`}}`), &info); err != nil || string(info.Push["relay"]) != n {
+		t.Errorf("push %s, %v", info.Push["relay"], err)
+	}
 }

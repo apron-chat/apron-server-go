@@ -38,11 +38,35 @@ const (
 type Error struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
-	// Data is details for clients, such as retry_after, or nil.
+	// Data is details for clients, such as retry_after, or nil: any value
+	// that encodes as JSON. An Error decoded has its data as it arrived, a
+	// jsontext.Value, so that its numbers, an ID or a time too, keep every
+	// digit rather than become float64s.
 	Data any `json:"data,omitzero"`
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("apron error %d: %s", e.Code, e.Message) }
+
+// errorJSON is an Error as it decodes, its data raw.
+type errorJSON struct {
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    jsontext.Value `json:"data,omitzero"`
+}
+
+// UnmarshalJSONFrom reads an error, with Data the jsontext.Value it
+// arrived as, nil when it has none.
+func (e *Error) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var in errorJSON
+	if err := json.UnmarshalDecode(dec, &in); err != nil {
+		return err
+	}
+	*e = Error{Code: in.Code, Message: in.Message}
+	if in.Data != nil {
+		e.Data = in.Data
+	}
+	return nil
+}
 
 // Denied is a CodeDenied error.
 func Denied(message string) *Error { return &Error{Code: CodeDenied, Message: message} }

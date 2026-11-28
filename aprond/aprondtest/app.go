@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json/v2"
 	"html"
 	"io"
 	"net/http"
@@ -49,8 +50,11 @@ func (s *Server) App() *App {
 	if err != nil {
 		s.t.Fatalf("aprondtest: beginning external sign-in: %v", err)
 	}
-	external, _ := begun.Extra["external"].(map[string]any)
-	page, _ := external["url"].(string)
+	var external struct {
+		URL string `json:"url"`
+	}
+	_ = json.Unmarshal(begun.Extra["external"], &external)
+	page := external.URL
 	if page == "" {
 		s.t.Fatalf("aprondtest: the external begin named no sign-in page: %v", begun.Extra)
 	}

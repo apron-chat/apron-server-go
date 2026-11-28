@@ -232,11 +232,8 @@ func authParams(reply server.Reply[apron.AuthResult]) server.Fields {
 
 // resultFields are the fields of a scheme's own result, an object, which
 // an auth result sends beside you and token (apron.AuthResult.Extra).
-func resultFields(result any) map[string]any {
-	if fields, ok := result.(map[string]any); ok {
-		return fields
-	}
-	var fields map[string]any
+func resultFields(result any) map[string]jsontext.Value {
+	var fields map[string]jsontext.Value
 	_ = json.Unmarshal(encodeJSON(result), &fields)
 	return fields
 }

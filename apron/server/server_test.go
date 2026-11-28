@@ -516,8 +516,9 @@ func TestCloseWithError(t *testing.T) {
 		t.Fatalf("got %s, want the frame queued first", f.Raw)
 	}
 	f := next(t, c)
-	data, _ := f.Error.Data.(map[string]any)
-	if code(f) != apron.CodeRetryAfter || f.ID != "" || data["retry_after"] != float64(7) {
+	// A decoded error's data is as it arrived.
+	data, _ := f.Error.Data.(jsontext.Value)
+	if code(f) != apron.CodeRetryAfter || f.ID != "" || string(data) != `{"retry_after":7}` {
 		t.Fatalf("got %s, want the connection's error", f.Raw)
 	}
 	expectClosed(t, c)
