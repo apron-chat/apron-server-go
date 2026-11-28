@@ -174,4 +174,56 @@ uses the forms meant for its shape:
   `Request.Fields`, `Request.Params`, and `apron.Frame.Head` read what the
   connection or the frame holds; what they return is shared, must not be
   changed, and is only valid as documented (a request's params for the
-  request: copy what you keep).
+  request: copy what you keep). Tests catch a change to one (see "Sharing
+  or copying").
+
+## Allocation budgets
+
+The paths above that promise few allocations have tests that hold them to
+it: `TestBudget...` in `apron/server` and `apron/client` assert, with
+`testing.AllocsPerRun` (`apron/internal/allocs`), what `Conn.Send`,
+`Server.Broadcast`, and `Server.BroadcastTo` allocate (nothing for each
+recipient), what `Frame.Head`, `Request.Params`, `Request.Fields`, and the
+client's receiving a notification allocate (nothing), and what
+`Reply.Reserve` adds to a request. The race detector allocates on its own,
+so `make test-go` runs them again without it. A budget is what the path
+costs now: a change that lowers the cost lowers the budget, and one that
+raises it says why.
+
+## Sharing or copying
+
+A value handed to code that does not own it, such as a frame to `OnFrame`,
+a request's params to its handler, or a connection's identity to whoever
+asks, is either copied for it or shared with it, read only. Weigh:
+
+- **Cost.** Does the copy multiply, once for each recipient or follower,
+  or is it once for each operation? How large is it beside what the path
+  allocates and takes anyway? Is it paid in a request's latency, or only as
+  garbage collection: the allocation rate (B/op times operations a second
+  at the target load) and the GC's share of the CPU
+  (`/cpu/classes/gc/total:cpu-seconds` in `runtime/metrics`, or
+  `GODEBUG=gctrace=1`)?
+- **Risk.** What does a change to the value break: only the changer's own
+  data, or the log, the history, or what other recipients get? Who writes
+  the code that gets it: us, or others, such as extension authors? Is a
+  mistake loud or silent: do the tests catch it?
+
+Copy what is copied once for each operation, is small, is off the latency
+path, and goes to others' code. Share, read only and checked, what a copy
+would multiply for each recipient or follower, or what is large. When
+unsure, measure the copying variant at the target load, and copy if it
+costs under a few percent.
+
+What is shared is checked in test binaries by `apron/sharecheck`: each
+hand-over takes the value's print before and checks it after, and again
+where a reference can outlive the call, as when the connection ends, and a
+change panics, naming the value and how to copy it. Outside tests it costs
+one load of a bool, and it is off while benchmarks run. A backend checks
+its own hand-overs with the same package.
+
+| Value | Shared or copied | Why |
+|---|---|---|
+| A frame given to `OnFrame` (`Local`, `client.Conn`, `bot`), and its `FrameHead` | Shared, checked | A broadcast's frame is one buffer for every recipient: a copy for each would undo encoding once. |
+| `Request.Params`, `Request.Fields` | Shared, checked | They are parts of the request's own frame, a fresh one for each: a change breaks only that request. |
+| `Conn.Identity`, and `Local`'s, `client.Conn`'s, and `bot`'s | Shared, checked; `apron.User.Clone` to change | Measured: copying a user with a role and an ext key costs 4 allocations and about 430 B a call, 14% more allocations for a message read once, and 4,000 allocations a post for a `Broadcast` filter that reads each connection's identity: asked for 2,000 posts a second, the server managed 1,200, with the GC taking 30% of the CPU. |
+| aprond's `Event.Record` and `Event.Rooms` to extension followers | Copied for each follower | Others' code, and a change would reach every other follower. |
