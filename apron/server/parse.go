@@ -62,14 +62,7 @@ func parseMessageFields(r *Request) (messageFields, error) {
 }
 
 func (m messageFields) editParams() apron.EditParams {
-	p := apron.EditParams{MessageID: m.messageID, RoomID: m.roomID, Deleted: m.deleted, Ext: m.ext}
-	if m.hasBody {
-		p.Body = new(m.body)
-	}
-	if m.hasReply {
-		p.ReplyTo = new(m.replyTo)
-	}
-	return p
+	return apron.EditParams{MessageID: m.messageID, RoomID: m.roomID, Deleted: m.deleted, Body: m.body, ReplyTo: m.replyTo, Ext: m.ext}
 }
 
 // parseCommand reads a command's params (§4.1): a message's, but for

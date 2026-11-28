@@ -68,7 +68,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if replacing {
 		messageID = p.MessageID.String()
 	}
-	replyID, hasReply := "", p.ReplyTo != nil
+	replyID, hasReply := "", p.ReplyTo.MessageID != 0
 	if hasReply {
 		replyID = p.ReplyTo.MessageID.String()
 	}
@@ -79,13 +79,13 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// nil for a deletion.
 	var body *apron.Body
 	if !deleted {
-		if p.Body == nil {
+		if p.Body.IsZero() {
 			return apron.Missing("body")
 		}
-		if err := messages.CheckBody(p.Body); err != nil {
+		if err := messages.CheckBody(&p.Body); err != nil {
 			return err
 		}
-		body = p.Body
+		body = &p.Body
 	}
 	extWrite := p.Ext
 	// The extensions' filters see what is saved, outside s.mu, and may

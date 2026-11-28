@@ -60,6 +60,25 @@ func normalizeRoomList(p apron.RoomListParams, result apron.RoomListResult) apro
 	if p.Filter == apron.RoomsNotJoined {
 		result.Joined = nil
 	}
+	switch {
+	case result.Since && result.Left == nil && result.Joined != nil:
+		result.Left = []apron.RoomRef{}
+	case !result.Since:
+		result.Left = nil
+	}
+	if p.Members {
+		// With members, every room has them, empty too.
+		for _, list := range []*[]apron.RoomView{&result.Joined, &result.NotJoined} {
+			if slices.ContainsFunc(*list, func(v apron.RoomView) bool { return v.Members == nil && v.MembersRaw == nil }) {
+				*list = slices.Clone(*list)
+				for i := range *list {
+					if (*list)[i].Members == nil && (*list)[i].MembersRaw == nil {
+						(*list)[i].Members = []apron.CurrentUser{}
+					}
+				}
+			}
+		}
+	}
 	if !p.Members {
 		result.Users, result.UsersRaw = nil, nil
 		// Copies, so that the backend's own slices stay as they are.

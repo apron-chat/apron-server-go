@@ -143,3 +143,17 @@ func TestNormalizeRoomListRaw(t *testing.T) {
 		t.Fatalf("members left in %+v", result)
 	}
 }
+
+// A room list that applied latest_log_id has left, empty too, and one
+// that did not has none; with members, every room has them, empty too.
+func TestNormalizeRoomListSinceAndMembers(t *testing.T) {
+	p := apron.RoomListParams{Filter: apron.RoomsAll, Members: true}
+	backend := []apron.RoomView{{Room: apron.Room{RoomID: "a"}}}
+	r := normalizeRoomList(p, apron.RoomListResult{Joined: backend, Since: true})
+	if r.Left == nil || len(r.Joined) != 1 || r.Joined[0].Members == nil || backend[0].Members != nil {
+		t.Errorf("since, with members: %+v", r)
+	}
+	if r := normalizeRoomList(p, apron.RoomListResult{Left: []apron.RoomRef{{RoomID: "b"}}}); r.Left != nil {
+		t.Errorf("left without since: %+v", r.Left)
+	}
+}

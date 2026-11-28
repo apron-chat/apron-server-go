@@ -177,7 +177,7 @@ type edit struct {
 	RoomID    string           `json:"room_id"`
 	MessageID string           `json:"message_id"`
 	Deleted   bool             `json:"deleted,omitzero"`
-	Body      *apron.Body      `json:"body,omitempty"`
+	Body      apron.Body       `json:"body,omitzero"`
 	ReplyTo   apron.MessageRef `json:"reply_to,omitzero"`
 	Ext       apron.Ext        `json:"ext,omitempty"`
 }
@@ -191,7 +191,7 @@ func (c *Client) Edit(roomID, messageID, text string, options ...aprond.PostOpti
 	if err != nil {
 		return err
 	}
-	return c.Call("message", edit{RoomID: roomID, MessageID: messageID, Body: &params.Body, ReplyTo: params.ReplyTo, Ext: params.Ext}, nil)
+	return c.Call("message", edit{RoomID: roomID, MessageID: messageID, Body: params.Body, ReplyTo: params.ReplyTo, Ext: params.Ext}, nil)
 }
 
 // Delete deletes the message messageID in a room (§4.4), which leaves a

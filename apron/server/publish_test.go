@@ -169,7 +169,7 @@ func TestTypedParams(t *testing.T) {
 	if _, err := call("message", `{"message_id":"8","deleted":true,"body":{"text":"ignored"}}`); err != nil {
 		t.Fatal(err)
 	}
-	if e := b.edits; len(e) != 2 || e[0].MessageID != 7 || e[0].RoomID != "r" || e[0].Body.Text != "x" || string(e[0].Ext["a"]) != "1" || !e[1].Deleted || e[1].Body != nil {
+	if e := b.edits; len(e) != 2 || e[0].MessageID != 7 || e[0].RoomID != "r" || e[0].Body.Text != "x" || string(e[0].Ext["a"]) != "1" || !e[1].Deleted || !e[1].Body.IsZero() {
 		t.Fatalf("edits: %+v", e)
 	}
 	if _, err := call("message", `{"deleted":true}`); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "deleted") {

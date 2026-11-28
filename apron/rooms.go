@@ -264,6 +264,11 @@ type RoomListResult struct {
 	Joined    []RoomView `json:"joined,omitzero"`
 	NotJoined []RoomView `json:"not_joined,omitzero"`
 	Left      []RoomRef  `json:"left,omitzero"`
+	// Since reports that the result lists only what changed after the
+	// params' latest_log_id, which the backend applied: it then has left,
+	// empty too (§4.2.1). A result decoded has none; its Left is not nil
+	// when it has left.
+	Since bool `json:"-"`
 	// Users are the members' complete current objects (§3.3.1), each with
 	// the fields it carries empty, such as a status of "" (§4.5.2), in its
 	// Cleared; an empty slice sends [].

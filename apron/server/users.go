@@ -181,7 +181,8 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 	if othersChanged && err == nil {
 		update := userFrame{New: &theirs}
 		if old.UserID != "" && old.UserID != cur.UserID {
-			update.Old = &apron.CurrentUser{User: cloneUser(oldShown)}
+			old := cloneUser(oldShown)
+			update.Old = &old
 		}
 		p.others, err = apron.Encode(update)
 	}
@@ -198,7 +199,7 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 type userFrame struct {
 	You *apron.CurrentUser `json:"you,omitzero"`
 	New *apron.CurrentUser `json:"new,omitzero"`
-	Old *apron.CurrentUser `json:"old,omitzero"`
+	Old *apron.User        `json:"old,omitzero"`
 }
 
 // Method makes a userFrame a Notification.

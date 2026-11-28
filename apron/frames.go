@@ -190,12 +190,15 @@ type EditParams struct {
 	// RoomID is the room to save the message in, or "" for the default
 	// room: one other than the message's moves it.
 	RoomID string
-	// Deleted saves a tombstone: Body is then nil, whatever was sent.
+	// Deleted saves a tombstone: Body is then the zero Body, whatever was
+	// sent.
 	Deleted bool
-	// Body is nil when the request leaves it out. Its Unknown holds the
-	// fields this package does not know.
-	Body    *Body
-	ReplyTo *MessageRef
+	// Body is the zero Body when the request leaves it out, which a save
+	// may not, but for a deletion: a save replaces every field (§4.4). Its
+	// Unknown holds the fields this package does not know.
+	Body Body
+	// ReplyTo is the zero MessageRef when the save replies to nothing.
+	ReplyTo MessageRef
 	// Ext merges into the message's ext (§4.13); nil when left out.
 	Ext Ext
 }

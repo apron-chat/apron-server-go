@@ -528,6 +528,7 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 	// srv sends the arrays the filter asks for, empty too, and no others.
 	result := apron.RoomListResult{Joined: views(joined), NotJoined: views(others)}
 	if hasSince && wantJoined {
+		result.Since = true
 		result.Left = make([]apron.RoomRef, len(left))
 		for i, r := range left {
 			result.Left[i] = apron.RoomRef{RoomID: r.ID()}
