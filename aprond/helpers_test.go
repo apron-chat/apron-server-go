@@ -699,6 +699,13 @@ func parseID(t *testing.T, value any) int64 {
 // httpDo sends one HTTP request and returns the status, headers, and body.
 func httpDo(t *testing.T, method, url string, body io.Reader, contentType string) (int, http.Header, []byte) {
 	t.Helper()
+	return httpDoWith(t, http.DefaultClient, method, url, body, contentType)
+}
+
+// httpDoWith is httpDo with client, such as a memory server's
+// (newMemoryServer).
+func httpDoWith(t *testing.T, client *http.Client, method, url string, body io.Reader, contentType string) (int, http.Header, []byte) {
+	t.Helper()
 	request, err := http.NewRequest(method, url, body)
 	if err != nil {
 		t.Fatal(err)
@@ -706,7 +713,7 @@ func httpDo(t *testing.T, method, url string, body io.Reader, contentType string
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}

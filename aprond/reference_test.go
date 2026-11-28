@@ -832,11 +832,18 @@ func TestRetriedResultsListUnusedWrites(t *testing.T) {
 // has first, which may be before the server does.
 func startLiveWrite(t *testing.T, app *Server, writeURL, first string) (*io.PipeWriter, chan int) {
 	t.Helper()
+	return startLiveWriteWith(t, app, http.DefaultClient, writeURL, first)
+}
+
+// startLiveWriteWith is startLiveWrite with client, such as a memory
+// server's (newMemoryServer).
+func startLiveWriteWith(t *testing.T, app *Server, client *http.Client, writeURL, first string) (*io.PipeWriter, chan int) {
+	t.Helper()
 	body, pipe := io.Pipe()
 	writerDone := make(chan int, 1)
 	go func() {
 		request, _ := http.NewRequest(http.MethodPut, writeURL, body)
-		response, err := http.DefaultClient.Do(request)
+		response, err := client.Do(request)
 		if err != nil {
 			writerDone <- 0
 			return

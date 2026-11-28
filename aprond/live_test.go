@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
@@ -1055,28 +1056,32 @@ func TestLiveWriteConnectionCanReadLiveText(t *testing.T) {
 
 // With edit, a save that removes live text's embed ends it early (§4.8.3):
 // the save is the snapshot, an append's text is not added to it, and the
-// writer's PUT succeeds.
+// writer's PUT succeeds. In memory, in a bubble: the connection of a
+// request whose body the server stops reading waits half a second as it
+// closes (net/http's rstAvoidanceDelay).
 func TestSavingWithoutLiveTextEndsIt(t *testing.T) {
 	for _, kind := range []string{"terminal", "append"} {
 		t.Run(kind, func(t *testing.T) {
-			app, httpServer := newTestServer(t, DefaultConfig())
-			a := dialTestClient(t, httpServer)
-			result := postEmbeds(t, a, kind, map[string]any{"room_id": "general", "body": map[string]any{"text": "start ", "embeds": []any{map[string]any{"kind": kind}}}})
-			writeURL := result["embeds"].([]any)[0].(map[string]any)["write_url"].(string)
-			pipe, writerDone := startLiveWrite(t, app, writeURL, "partial")
-			liveURL := embedsOf(t, startedSnapshot(t, a))[0]["url"].(string)
-			_, saved := save(t, a, "stop", map[string]any{"message_id": result["message_id"], "body": map[string]any{"text": "never mind"}})
-			if body := saved["body"].(map[string]any); body["text"] != "never mind" || body["embeds"] != nil {
-				t.Fatalf("save: %#v", saved)
-			}
-			if status := <-writerDone; status != http.StatusNoContent {
-				t.Fatalf("writer status %d", status)
-			}
-			_ = pipe.Close()
-			a.expectQuiet(t)
-			if status, _, _ := httpDo(t, http.MethodGet, liveURL, nil, ""); status != http.StatusNotFound {
-				t.Fatalf("removed live URL: %d", status)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				app, httpServer := newMemoryServer(t, DefaultConfig())
+				a := dialTestClient(t, httpServer)
+				result := postEmbeds(t, a, kind, map[string]any{"room_id": "general", "body": map[string]any{"text": "start ", "embeds": []any{map[string]any{"kind": kind}}}})
+				writeURL := result["embeds"].([]any)[0].(map[string]any)["write_url"].(string)
+				pipe, writerDone := startLiveWriteWith(t, app, httpServer.Client(), writeURL, "partial")
+				liveURL := embedsOf(t, startedSnapshot(t, a))[0]["url"].(string)
+				_, saved := save(t, a, "stop", map[string]any{"message_id": result["message_id"], "body": map[string]any{"text": "never mind"}})
+				if body := saved["body"].(map[string]any); body["text"] != "never mind" || body["embeds"] != nil {
+					t.Fatalf("save: %#v", saved)
+				}
+				if status := <-writerDone; status != http.StatusNoContent {
+					t.Fatalf("writer status %d", status)
+				}
+				_ = pipe.Close()
+				a.expectQuiet(t)
+				if status, _, _ := httpDoWith(t, httpServer.Client(), http.MethodGet, liveURL, nil, ""); status != http.StatusNotFound {
+					t.Fatalf("removed live URL: %d", status)
+				}
+			})
 		})
 	}
 }

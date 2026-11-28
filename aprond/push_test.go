@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -50,7 +52,30 @@ type testRelay struct {
 func newTestRelay(t *testing.T) *testRelay {
 	t.Helper()
 	relay := &testRelay{received: make(chan relayRequest, 64)}
-	relay.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	relay.Server = httptest.NewServer(relay.handler())
+	t.Cleanup(relay.Close)
+	return relay
+}
+
+// newMemoryRelay is newTestRelay in memory, on net.Pipes, which app's
+// deliverer dials, as newMemoryServer serves the server: so that a test
+// that pushes runs in a synctest bubble.
+func newMemoryRelay(t *testing.T, app *Server) *testRelay {
+	t.Helper()
+	relay := &testRelay{received: make(chan relayRequest, 64)}
+	relay.Server = httptest.NewUnstartedServer(relay.handler())
+	_ = relay.Server.Listener.Close()
+	pipes := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	relay.Server.Listener = pipes
+	relay.Server.Start()
+	app.push.DialWith(pipes.dial)
+	t.Cleanup(relay.Close)
+	return relay
+}
+
+// handler answers deliveries as the relay does.
+func (relay *testRelay) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		request := relayRequest{path: r.URL.Path, header: r.Header.Clone(), body: body}
 		if r.Header.Get("Content-Encoding") == "" {
@@ -67,9 +92,7 @@ func newTestRelay(t *testing.T) *testRelay {
 		default:
 			w.WriteHeader(http.StatusCreated)
 		}
-	}))
-	t.Cleanup(relay.Close)
-	return relay
+	})
 }
 
 // pushes returns the deliveries made so far, sorted by path, after the
@@ -1108,8 +1131,15 @@ func TestBadgeCountRecordedOnlyWhenAccepted(t *testing.T) {
 // A timed room mute that runs out changes what counts, so the count is
 // taken again and a badge push sent (§4.9, §4.5).
 func TestRoomMuteExpiryUpdatesBadge(t *testing.T) {
-	relay := newTestRelay(t)
-	app, httpServer := pushTestServer(t)
+	synctest.Test(t, testRoomMuteExpiryUpdatesBadge)
+}
+
+func testRoomMuteExpiryUpdatesBadge(t *testing.T) {
+	config := DefaultConfig()
+	config.AllowInsecurePush = true
+	app, httpServer := newMemoryServer(t, config)
+	app.pushes.SetBadgeDelay(0)
+	relay := newMemoryRelay(t, app)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
 	b.result(t, "push_register", "badge", map[string]any{"kind": "relay", "url": relay.URL + "/b", "wake": []any{"badge"}})
@@ -1124,6 +1154,7 @@ func TestRoomMuteExpiryUpdatesBadge(t *testing.T) {
 		}
 	}
 	time.Sleep(1200 * time.Millisecond)
+	synctest.Wait()
 	if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(1) {
 		t.Fatalf("badge after the room mute ran out: %#v", got)
 	}

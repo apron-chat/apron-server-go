@@ -78,3 +78,35 @@ func TestServerProblems(t *testing.T) {
 		}
 	})
 }
+
+// The push endpoints of a host that answer 5xx for a minute are a
+// problem, until one is accepted.
+func TestPushProblem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := DefaultConfig()
+		config.AllowInsecurePush = true
+		app, httpServer := newMemoryServer(t, config)
+		relay := newMemoryRelay(t, app)
+		relay.failing.Store(true)
+		a := dialTestClient(t, httpServer)
+		carol := addAccount(t, app, "carol", a)
+		addPush(app, carol, pushRegistration{URL: relay.URL + "/flaky", Wake: wakeJoined})
+		save(t, a, "first", map[string]any{"body": map[string]any{"text": "one"}})
+		if got := relay.pushes(t, app, a); len(got) != 1 {
+			t.Fatalf("pushes %v", got)
+		}
+		time.Sleep(pushGrace)
+		synctest.Wait()
+		if got := app.Problems(); len(got) != 1 || got[0].Code != "push:aprond.test" || !strings.Contains(got[0].Text, "500") {
+			t.Fatalf("problems %v", got)
+		}
+		relay.failing.Store(false)
+		// A connection that read nothing for a minute was closed as gone.
+		b := dialTestClient(t, httpServer)
+		save(t, b, "second", map[string]any{"body": map[string]any{"text": "two"}})
+		relay.pushes(t, app, b)
+		if got := app.Problems(); len(got) != 0 {
+			t.Fatalf("problems %v once a push was accepted", got)
+		}
+	})
+}
