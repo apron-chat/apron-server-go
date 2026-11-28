@@ -62,8 +62,7 @@ func conn(t *testing.T, server *aprondtest.Server, auth apron.AuthParams) *clien
 func messages(t *testing.T, c *client.Conn, room string) []apron.Message {
 	t.Helper()
 	var state apron.Replay
-	zero := apron.LogID(0)
-	for page, err := range c.HistoryPages(t.Context(), apron.HistoryParams{RoomID: room, After: apron.At(zero)}) {
+	for page, err := range c.HistoryPages(t.Context(), apron.HistoryParams{RoomID: room, After: apron.At(0)}) {
 		if err != nil {
 			t.Fatal(err)
 		}
