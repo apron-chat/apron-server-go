@@ -15,7 +15,7 @@ func roomList(members bool) apron.RoomListResult {
 	var r apron.RoomListResult
 	for i := range 1000 {
 		h := apron.LogID(1_700_000_000_000)
-		v := apron.RoomView{Room: apron.Room{RoomID: "room" + strconv.Itoa(i), LogID: h + apron.LogID(i), Title: "Room number " + strconv.Itoa(i), Description: "A room for talking about things, number " + strconv.Itoa(i)}, LatestLogID: h + 5000, HistoryLogID: &h}
+		v := apron.RoomView{Room: apron.Room{RoomID: "room" + strconv.Itoa(i), LogID: h + apron.LogID(i), Title: "Room number " + strconv.Itoa(i), Description: "A room for talking about things, number " + strconv.Itoa(i)}, LatestLogID: h + 5000, HistoryLogID: apron.At(h)}
 		if members {
 			for j := range 10 {
 				v.Members = append(v.Members, apron.CurrentUser{User: apron.User{UserID: "guest_" + strconv.Itoa(j), Name: "Guest " + strconv.Itoa(j)}, Cleared: []string{"status"}})

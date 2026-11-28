@@ -12,8 +12,8 @@ func TestRoomViewRaw(t *testing.T) {
 	room := Room{RoomID: "general", LogID: 5, Title: "Général", Ext: Ext{"a": jsontext.Value(`1`)}, Unknown: jsontext.Value(`{"x":true}`)}
 	for _, v := range []RoomView{
 		{Room: room},
-		{Room: room, LatestLogID: 9, HistoryLogID: &h, MemberCount: 2, Members: []CurrentUser{{User: User{UserID: "a"}, Cleared: []string{"status"}}}},
-		{Room: room, HistoryLogID: &zero, Members: []CurrentUser{}},
+		{Room: room, LatestLogID: 9, HistoryLogID: At(h), MemberCount: 2, Members: []CurrentUser{{User: User{UserID: "a"}, Cleared: []string{"status"}}}},
+		{Room: room, HistoryLogID: At(zero), Members: []CurrentUser{}},
 	} {
 		want, err := Marshal(RoomListResult{Joined: []RoomView{v}})
 		if err != nil {
@@ -47,7 +47,7 @@ func TestRoomListRaw(t *testing.T) {
 	}
 	room := Room{RoomID: "general", LogID: 5, Title: "General"}
 	for _, typed := range []RoomListResult{
-		{Joined: []RoomView{{Room: room, LatestLogID: 9, HistoryLogID: &h, Members: members, MemberCount: 2}}, Users: users},
+		{Joined: []RoomView{{Room: room, LatestLogID: 9, HistoryLogID: At(h), Members: members, MemberCount: 2}}, Users: users},
 		{Joined: []RoomView{{Room: room, Members: []CurrentUser{}}}, NotJoined: []RoomView{}, Users: []CurrentUser{}},
 	} {
 		want, err := Marshal(typed)

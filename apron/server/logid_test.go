@@ -143,7 +143,7 @@ func TestLogIDParams(t *testing.T) {
 	if _, err := parseActivity(req(`{"read_message_id":""}`)); err == nil {
 		t.Error("activity with an empty read_message_id was accepted")
 	}
-	if p, err := parseRoomList(req(`{"latest_log_id":"12"}`)); err != nil || p.LatestLogID == nil || *p.LatestLogID != 12 {
+	if p, err := parseRoomList(req(`{"latest_log_id":"12"}`)); err != nil || p.LatestLogID != apron.At(12) {
 		t.Errorf("room_list: %+v %v", p, err)
 	}
 }

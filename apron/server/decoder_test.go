@@ -15,12 +15,12 @@ func TestDecoder(t *testing.T) {
 	d := req(`{"kind":"web","n":3,"on":true,"ext":{"a":{"b": 1}},"after":"7"}`).Decoder()
 	kind := d.String("kind", Required)
 	n := d.Count("n", Required)
-	on := IfPresent(d, "on", d.Bool)
-	off := IfPresent(d, "off", d.Bool)
-	after := IfPresent(d, "after", d.LogID)
+	on := d.Bool("on", Optional)
+	title, off := d.Change("kind"), d.Change("off")
+	after, before := d.Bound("after"), d.Bound("before")
 	ext := d.Ext("ext", Optional)
-	if err := d.Err(); err != nil || kind != "web" || n != 3 || on == nil || !*on || off != nil || after == nil || *after != 7 || string(ext["a"]) != `{"b":1}` {
-		t.Fatalf("got %q %d %v %v %v %s, %v", kind, n, on, off, after, ext["a"], d.Err())
+	if err := d.Err(); err != nil || kind != "web" || n != 3 || !on || title != apron.To("web") || off.Set || after != apron.At(7) || before.Set || string(ext["a"]) != `{"b":1}` {
+		t.Fatalf("got %q %d %v %v %v %v %v %s, %v", kind, n, on, title, off, after, before, ext["a"], d.Err())
 	}
 
 	d = req(`{"kind":5,"n":0}`).Decoder()
@@ -36,8 +36,8 @@ func TestDecoder(t *testing.T) {
 	if err := d.Err(); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "kind must be a string") {
 		t.Fatalf("Err = %v, want the first", err)
 	}
-	if got := IfPresent(d, "n", d.Count); got != nil {
-		t.Fatalf("Opt after an error = %v", got)
+	if got := d.Bound("n"); got.Set {
+		t.Fatalf("Bound after an error = %v", got)
 	}
 
 	d = req(`{}`).Decoder()

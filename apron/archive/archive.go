@@ -77,8 +77,8 @@ func FormatTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05
 // Messages, Reactions, Memberships).
 //
 // A listed room's HistoryLogID says where the archive's stretch of the
-// room's log starts: nil, which is left out, at the oldest record of the
-// room in the archive, and a pointer to 0, which is null, nowhere, as the
+// room's log starts: not set, which is left out, at the oldest record of
+// the room in the archive, and At(0), which is null, nowhere, as the
 // archive holds only the room's listing (§3.1).
 type Part struct {
 	// Joined are rooms the archive's you had joined, and NotJoined the
@@ -331,18 +331,10 @@ func decode[T any](r *Reader, array jsontext.Value, list *[]T, valid func(*T, js
 	}
 }
 
-// validView checks a listed room, and keeps a history_log_id of null,
-// which a RoomView decodes as nil, as a pointer to 0: an archive tells
-// null, no stretch, from absent, a stretch from the oldest record (§3.1).
-func validView(v *apron.RoomView, raw jsontext.Value) bool {
+// validView checks a listed room.
+func validView(v *apron.RoomView, _ jsontext.Value) bool {
 	if !apron.ValidID(v.RoomID) {
 		return false
-	}
-	var members map[string]jsontext.Value
-	if json.Unmarshal(raw, &members) == nil {
-		if value, ok := members["history_log_id"]; ok && value.Kind() == 'n' {
-			v.HistoryLogID = new(apron.LogID)
-		}
 	}
 	for _, m := range v.Members {
 		if !apron.ValidID(m.UserID) {

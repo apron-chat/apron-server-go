@@ -30,10 +30,10 @@ type Room struct {
 type RoomView struct {
 	Room
 	LatestLogID LogID `json:"latest_log_id,omitzero"`
-	// HistoryLogID is the inclusive lower bound of the room's history: nil
-	// leaves the field out, and a pointer to 0 sends null, for no history
-	// (§4.3.3). Decoding, a null is nil, as for any pointer.
-	HistoryLogID *LogID `json:"history_log_id,omitzero"`
+	// HistoryLogID is the inclusive lower bound of the room's history,
+	// set with capability history: At(0) sends null, for no history
+	// (§4.3.3), and a null decodes so; one not set is left out.
+	HistoryLogID Bound `json:"history_log_id,omitzero"`
 	// Members are current user objects (§4.2.1), each with the fields it
 	// carries empty, such as a status of "" (§4.5.2), in its Cleared. With
 	// members, every room has them, empty too (§4.2.1): nil leaves the
@@ -128,7 +128,7 @@ func (v *RoomView) MarshalJSONTo(enc *jsontext.Encoder) error {
 			return err
 		}
 	}
-	if v.HistoryLogID != nil {
+	if v.HistoryLogID.Set {
 		if err := enc.WriteToken(jsontext.String("history_log_id")); err != nil {
 			return err
 		}
@@ -239,8 +239,22 @@ type RoomListParams struct {
 	RoomID       string     `json:"room_id,omitempty"`
 	Members      bool       `json:"members,omitzero"`
 	UserID       string     `json:"user_id,omitempty"`
-	// LatestLogID, if set, lists only the rooms that changed after it.
-	LatestLogID *LogID `json:"latest_log_id,omitzero"`
+	// LatestLogID, if set, lists only the rooms that changed after it, 0
+	// too.
+	LatestLogID Bound `json:"latest_log_id,omitzero"`
+}
+
+// roomListParamsJSON is RoomListParams as encoding/json encodes them,
+// without their MarshalJSONTo.
+type roomListParamsJSON RoomListParams
+
+// MarshalJSONTo writes the params as a client sends them, latest_log_id a
+// decimal string, "0" too.
+func (p *RoomListParams) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, &struct {
+		*roomListParamsJSON
+		LatestLogID *string `json:"latest_log_id,omitzero"`
+	}{(*roomListParamsJSON)(p), p.LatestLogID.param()})
 }
 
 // RoomListResult is the result of room_list. A server.Server sends the
@@ -302,9 +316,9 @@ func writeRawArray(enc *jsontext.Encoder, name string, values []jsontext.Value) 
 type RoomSetParams struct {
 	RoomID       string
 	ParentRoomID string
-	// Title and Description are nil when the request leaves them out.
-	Title       *string
-	Description *string
+	// Title and Description are not Set when the request leaves them out.
+	Title       Change
+	Description Change
 	// Private is nil when the request leaves it out.
 	Private *bool
 	// Ext is nil when the request leaves it out.

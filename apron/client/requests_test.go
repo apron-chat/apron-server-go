@@ -72,7 +72,7 @@ func TestHistoryPages(t *testing.T) {
 		return ids, pages
 	}
 	zero := apron.LogID(0)
-	if ids, pages := read(apron.HistoryParams{After: &zero, Limit: 3}, 0); pages != 3 || !slices.Equal(ids, posted) {
+	if ids, pages := read(apron.HistoryParams{After: apron.At(zero), Limit: 3}, 0); pages != 3 || !slices.Equal(ids, posted) {
 		t.Fatalf("forward: %d pages, %v; want 3, %v", pages, ids, posted)
 	}
 	ids, pages := read(apron.HistoryParams{Limit: 3}, 0)
@@ -81,11 +81,11 @@ func TestHistoryPages(t *testing.T) {
 		t.Fatalf("backward: %d pages, %v", pages, ids)
 	}
 	// Bounded by before, forward stops there.
-	if ids, _ := read(apron.HistoryParams{After: &zero, Before: &posted[3], Limit: 2}, 0); !slices.Equal(ids, posted[:4]) {
+	if ids, _ := read(apron.HistoryParams{After: apron.At(zero), Before: apron.At(posted[3]), Limit: 2}, 0); !slices.Equal(ids, posted[:4]) {
 		t.Fatalf("forward to before: %v", ids)
 	}
 	// A loop that stops sends no more requests.
-	if ids, pages := read(apron.HistoryParams{After: &zero, Limit: 2}, 1); pages != 1 || len(ids) != 2 {
+	if ids, pages := read(apron.HistoryParams{After: apron.At(zero), Limit: 2}, 1); pages != 1 || len(ids) != 2 {
 		t.Fatalf("stopped: %d pages, %v", pages, ids)
 	}
 	// An error ends it.
@@ -106,8 +106,8 @@ func TestRoomRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	latest := apron.LogID(5)
-	listed, err := conn.RoomList(ctx, apron.RoomListParams{Filter: apron.RoomsJoined, Members: true, LatestLogID: &latest})
-	if err != nil || len(listed.Joined) != 1 || listed.Joined[0].RoomID != "general" || listed.Joined[0].HistoryLogID == nil {
+	listed, err := conn.RoomList(ctx, apron.RoomListParams{Filter: apron.RoomsJoined, Members: true, LatestLogID: apron.At(latest)})
+	if err != nil || len(listed.Joined) != 1 || listed.Joined[0].RoomID != "general" || !listed.Joined[0].HistoryLogID.Set {
 		t.Fatalf("room_list: %+v, %v", listed, err)
 	}
 	if err := conn.RoomJoin(ctx, apron.RoomJoinParams{RoomID: "general", UserID: "bob"}); err != nil {
@@ -118,7 +118,7 @@ func TestRoomRequests(t *testing.T) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.lists) != 1 || c.lists[0].Filter != apron.RoomsJoined || !c.lists[0].Members || c.lists[0].LatestLogID == nil || *c.lists[0].LatestLogID != 5 {
+	if len(c.lists) != 1 || c.lists[0].Filter != apron.RoomsJoined || !c.lists[0].Members || c.lists[0].LatestLogID != apron.At(5) {
 		t.Errorf("room_list params %+v", c.lists)
 	}
 	if len(c.joins) != 1 || c.joins[0] != (apron.RoomJoinParams{RoomID: "general", UserID: "bob"}) {

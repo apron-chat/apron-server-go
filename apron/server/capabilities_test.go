@@ -8,8 +8,6 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 )
 
-func ptr(n apron.LogID) *apron.LogID { return &n }
-
 func req(params string) *Request {
 	r, err := detachedRequest("", jsontext.Value(params), nil)
 	if err != nil {
@@ -38,14 +36,14 @@ func TestPage(t *testing.T) {
 		count       int
 	}{
 		{"newest without after", apron.HistoryParams{}, 2, 10, 40, 50, true, 2},
-		{"oldest with after", apron.HistoryParams{After: ptr(15)}, 2, 10, 20, 30, true, 2},
-		{"inclusive bounds", apron.HistoryParams{After: ptr(20), Before: ptr(40)}, 10, 10, 20, 40, false, 3},
-		{"one record", apron.HistoryParams{After: ptr(30), Before: ptr(30)}, 10, 10, 30, 30, false, 1},
+		{"oldest with after", apron.HistoryParams{After: apron.At(15)}, 2, 10, 20, 30, true, 2},
+		{"inclusive bounds", apron.HistoryParams{After: apron.At(20), Before: apron.At(40)}, 10, 10, 20, 40, false, 3},
+		{"one record", apron.HistoryParams{After: apron.At(30), Before: apron.At(30)}, 10, 10, 30, 30, false, 1},
 		{"client limit under the server's", apron.HistoryParams{Limit: 1}, 10, 10, 50, 50, true, 1},
-		{"below the lower bound", apron.HistoryParams{Before: ptr(25)}, 10, 30, 0, 0, false, 0},
-		{"empty", apron.HistoryParams{After: ptr(60)}, 10, 10, 0, 0, false, 0},
+		{"below the lower bound", apron.HistoryParams{Before: apron.At(25)}, 10, 30, 0, 0, false, 0},
+		{"empty", apron.HistoryParams{After: apron.At(60)}, 10, 10, 0, 0, false, 0},
 		{"a limit of 0 is 1", apron.HistoryParams{}, 0, 10, 50, 50, true, 1},
-		{"a negative limit is 1", apron.HistoryParams{After: ptr(10)}, -5, 10, 10, 10, true, 1},
+		{"a negative limit is 1", apron.HistoryParams{After: apron.At(10)}, -5, 10, 10, 10, true, 1},
 	}
 	for _, c := range cases {
 		r := Page(Log{Records: records, Lower: c.lower, Latest: 50}, c.p, c.limit)
@@ -124,7 +122,7 @@ func TestParseStatus(t *testing.T) {
 
 func TestParseHistory(t *testing.T) {
 	p, err := parseHistory(req(`{"room_id": "general", "after": "10", "before": "20", "limit": 5}`))
-	if err != nil || p.After == nil || *p.After != 10 || p.Before == nil || *p.Before != 20 || p.Limit != 5 {
+	if err != nil || p.After != apron.At(10) || p.Before != apron.At(20) || p.Limit != 5 {
 		t.Fatalf("got %+v %v", p, err)
 	}
 	for _, bad := range []string{`{"after": "x"}`, `{"after": 10}`, `{"after": null}`, `{"before": "-1"}`, `{"before": "+1"}`, `{"after": "010"}`, `{"limit": 0}`, `{"room_id": "a b"}`} {

@@ -63,7 +63,7 @@ func messages(t *testing.T, c *client.Conn, room string) []apron.Message {
 	t.Helper()
 	var state apron.Replay
 	zero := apron.LogID(0)
-	for page, err := range c.HistoryPages(t.Context(), apron.HistoryParams{RoomID: room, After: &zero}) {
+	for page, err := range c.HistoryPages(t.Context(), apron.HistoryParams{RoomID: room, After: apron.At(zero)}) {
 		if err != nil {
 			t.Fatal(err)
 		}

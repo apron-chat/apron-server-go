@@ -18,12 +18,8 @@ import (
 // with old.
 func ApplyMe(old apron.User, p apron.MeParams) apron.User {
 	u := cloneUser(old)
-	if p.Name != nil {
-		u.Name = *p.Name
-	}
-	if p.Avatar != nil {
-		u.Avatar = *p.Avatar
-	}
+	p.Name.Apply(&u.Name)
+	p.Avatar.Apply(&u.Avatar)
 	if p.Ext != nil {
 		u.Ext = core.CloneExt(apron.MergeExt(old.Ext, p.Ext))
 	}

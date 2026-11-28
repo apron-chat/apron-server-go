@@ -239,14 +239,14 @@ func (s *Server) revokeEnrollmentLocked(u *userState) {
 // expired, or presented on a connection signed in already.
 func (s *Server) presentedInvitationLocked(c *client, reply server.Reply[apron.AuthResult]) (*invitation, *Error) {
 	d := authParams(reply).Decoder()
-	token := server.IfPresent(d, "invitation", d.String)
-	if err := paramError(d.Err()); err != nil || token == nil {
+	token := d.String("invitation", server.Optional)
+	if err := paramError(d.Err()); err != nil || !d.Has("invitation") {
 		return nil, err
 	}
 	if c.user != nil {
 		return nil, &Error{Code: CodeDenied, Message: "An invitation makes a new account; sign out first"}
 	}
-	inv := s.invitations.Presented(*token, time.Now())
+	inv := s.invitations.Presented(token, time.Now())
 	if inv == nil {
 		return nil, &Error{Code: CodeDenied, Message: "This invitation is invalid, used, or expired"}
 	}

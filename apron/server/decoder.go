@@ -20,7 +20,7 @@ const (
 //
 //	d := r.Decoder()
 //	kind := d.String("kind", server.Required)
-//	token := server.IfPresent(d, "token", d.String) // nil when left out
+//	title := d.Change("title") // not Set when left out
 //	if err := d.Err(); err != nil {
 //		return err
 //	}
@@ -137,16 +137,25 @@ func (d *Decoder) Count(name string, r Requirement) int {
 	return read(d, name, r, d.fields.countParam)
 }
 
-// IfPresent reads an optional param with one of d's methods, such as
-// d.String or d.Bool, and returns it, or nil when it is left out, or d has
-// an error: for a param whose absence means something of its own, such as
-// a profile field left as it is.
-func IfPresent[T any](d *Decoder, name string, read func(name string, r Requirement) T) *T {
-	value := read(name, Optional)
+// Change reads an optional string param that a request changes a field
+// with, such as me's name (§3.3.2): not Set when it is left out, or d has
+// an error.
+func (d *Decoder) Change(name string) apron.Change {
+	value := d.String(name, Optional)
 	if d.err != nil || !d.Has(name) {
-		return nil
+		return apron.Change{}
 	}
-	return &value
+	return apron.To(value)
+}
+
+// Bound reads an optional log_id param, such as a history bound (§4.3):
+// not Set when it is left out, or d has an error.
+func (d *Decoder) Bound(name string) apron.Bound {
+	id := d.LogID(name, Optional)
+	if d.err != nil || !d.Has(name) {
+		return apron.Bound{}
+	}
+	return apron.At(id)
 }
 
 // parsed returns p, or, when d has an error, the zero P and the error.

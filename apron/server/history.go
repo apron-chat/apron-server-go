@@ -35,15 +35,11 @@ func Page(log Log, p apron.HistoryParams, limit int) apron.HistoryResult {
 		limit = p.Limit
 	}
 	records := log.Records
-	after := log.Lower
-	if p.After != nil {
-		after = max(*p.After, log.Lower)
-	}
+	after := max(p.After.Or(0), log.Lower)
 	start := sort.Search(len(records), func(i int) bool { return records[i].LogID >= after })
 	end := len(records)
-	if p.Before != nil {
-		before := *p.Before
-		end = sort.Search(len(records), func(i int) bool { return records[i].LogID > before })
+	if p.Before.Set {
+		end = sort.Search(len(records), func(i int) bool { return records[i].LogID > p.Before.ID })
 	}
 	if start >= end {
 		return result
@@ -51,7 +47,7 @@ func Page(log Log, p apron.HistoryParams, limit int) apron.HistoryResult {
 	window := records[start:end]
 	if len(window) > limit {
 		result.More = true
-		if p.After != nil {
+		if p.After.Set {
 			window = window[:limit]
 		} else {
 			window = window[len(window)-limit:]

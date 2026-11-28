@@ -113,7 +113,7 @@ func export(ctx context.Context, c *cli, args []string) error {
 				continue
 			}
 		}
-		parent.HistoryLogID = new(apron.LogID)
+		parent.HistoryLogID = apron.At(0)
 		if err := w.Write(listing(parent, e.joined[parent.RoomID])); err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 	records := 0
 	for after <= h {
 		from, gap := after, false
-		for page, err := range e.conn.HistoryPages(ctx, apron.HistoryParams{RoomID: v.RoomID, After: &from, Before: &h, Limit: e.pageSize}) {
+		for page, err := range e.conn.HistoryPages(ctx, apron.HistoryParams{RoomID: v.RoomID, After: apron.At(from), Before: apron.At(h), Limit: e.pageSize}) {
 			e.requests++
 			if err != nil {
 				return records, fmt.Errorf("reading the history of %s: %s", v.RoomID, describe(err))
@@ -264,11 +264,11 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 	}
 	view := v
 	switch {
-	case start > h && (v.HistoryLogID == nil || *v.HistoryLogID == 0):
+	case start > h && v.HistoryLogID.ID == 0:
 		// No log, as a room whose history_log_id is null (§4.3.3).
-		view.HistoryLogID = new(apron.LogID)
+		view.HistoryLogID = apron.At(0)
 	default:
-		view.HistoryLogID = &start
+		view.HistoryLogID = apron.At(start)
 	}
 	return records, w.Write(listing(view, e.joined[v.RoomID]))
 }

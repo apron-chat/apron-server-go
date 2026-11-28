@@ -60,7 +60,7 @@ func TestChat(t *testing.T) {
 	// A profile change is the result, complete, with what it clears as its
 	// empty value (§3.3.2), and goes to the others as new (§3.3.3).
 	empty := ""
-	you, err := bob.Me(ctx, apron.MeParams{Name: &empty})
+	you, err := bob.Me(ctx, apron.MeParams{Name: apron.To(empty)})
 	if err != nil || you.UserID != bobUser.UserID || !slices.Equal(you.Cleared, []string{"name"}) {
 		t.Fatalf("me: %+v %v", you, err)
 	}

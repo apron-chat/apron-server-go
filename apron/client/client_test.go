@@ -205,7 +205,7 @@ func (r rooms) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListParam
 	if len(r.records) > 0 {
 		lower = r.records[0].LogID
 	}
-	general := apron.RoomView{Room: apron.Room{RoomID: "general", Title: "General"}, LatestLogID: r.clock.Last(), HistoryLogID: &lower}
+	general := apron.RoomView{Room: apron.Room{RoomID: "general", Title: "General"}, LatestLogID: r.clock.Last(), HistoryLogID: apron.At(lower)}
 	return reply.Send(apron.RoomListResult{Joined: []apron.RoomView{general}})
 }
 
@@ -353,7 +353,7 @@ func TestUser(t *testing.T) {
 	ada := dial(t, url, apron.AuthParams{Scheme: "token", Token: "ada"}, got.option())
 
 	avatar := "https://example.com/ada.png"
-	you, err := ada.Me(ctx, apron.MeParams{Avatar: &avatar})
+	you, err := ada.Me(ctx, apron.MeParams{Avatar: apron.To(avatar)})
 	if err != nil || you.Avatar != avatar || ada.User().Avatar != avatar || ada.User().Name != "Ada" {
 		t.Fatalf("me: %+v %v; user %+v", you, err, ada.User())
 	}
@@ -369,7 +369,7 @@ func TestUser(t *testing.T) {
 		t.Fatalf("user after the rename %+v", u)
 	}
 	empty := ""
-	if _, err := ada.Me(ctx, apron.MeParams{Avatar: &empty}); err != nil {
+	if _, err := ada.Me(ctx, apron.MeParams{Avatar: apron.To(empty)}); err != nil {
 		t.Fatal(err)
 	}
 	if u := ada.User(); u.Name != "Ada L" || u.Avatar != "" {

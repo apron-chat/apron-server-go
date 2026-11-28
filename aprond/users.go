@@ -463,17 +463,9 @@ func withRemoved(profile apron.CurrentUser, removed []string) apron.CurrentUser 
 // request is retry_after and changes nothing. roles are not settable, and
 // like other unknown fields are ignored.
 func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[apron.CurrentUser]) *Error {
-	var name, avatar, status string
-	hasName, hasAvatar, hasStatus := p.Name != nil, p.Avatar != nil, p.Status != nil
-	if hasName {
-		name = *p.Name
-	}
-	if hasAvatar {
-		avatar = *p.Avatar
-	}
-	if hasStatus {
-		status = *p.Status
-	}
+	name, hasName := p.Name.Value, p.Name.Set
+	avatar, hasAvatar := p.Avatar.Value, p.Avatar.Set
+	status, hasStatus := p.Status.Value, p.Status.Set
 	extWrite, hasExt := p.Ext, p.Ext != nil
 
 	s.mu.Lock()

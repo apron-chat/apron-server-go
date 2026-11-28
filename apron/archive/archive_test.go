@@ -63,9 +63,9 @@ func TestRoundTrip(t *testing.T) {
 		archive.HistoryPart(page),
 		{}, // writes nothing
 		{Messages: []apron.Message{{MessageID: 5, LogID: 5, RoomID: "general", From: from, Body: apron.Body{Text: "a reference"}}}},
-		{Joined: []apron.RoomView{{Room: page.Rooms[0], LatestLogID: 12, HistoryLogID: &start,
+		{Joined: []apron.RoomView{{Room: page.Rooms[0], LatestLogID: 12, HistoryLogID: apron.At(start),
 			Members: []apron.CurrentUser{{User: apron.User{UserID: "ada", Status: "online"}, Cleared: []string{"seen"}}}}}},
-		{NotJoined: []apron.RoomView{{Room: apron.Room{RoomID: "random"}, LatestLogID: 3, HistoryLogID: &none}}},
+		{NotJoined: []apron.RoomView{{Room: apron.Room{RoomID: "random"}, LatestLogID: 3, HistoryLogID: apron.At(none)}}},
 		{Users: []apron.User{you}},
 	} {
 		if err := w.Write(p); err != nil {
@@ -93,7 +93,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("general's stretch %v %v %v", s, e, ok)
 	}
 	// random is listed with history_log_id null: no stretch.
-	if l, listed := a.Rooms["random"]; !listed || l.Joined || l.HistoryLogID == nil || *l.HistoryLogID != 0 {
+	if l, listed := a.Rooms["random"]; !listed || l.Joined || l.HistoryLogID != apron.At(0) {
 		t.Fatalf("random %+v", l)
 	}
 	if _, _, ok := a.Stretch("random"); ok {

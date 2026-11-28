@@ -549,12 +549,10 @@ type HistoryOptions struct {
 func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]Message, error) {
 	params := apron.HistoryParams{RoomID: roomID, Limit: max(options.Limit, 0)}
 	if options.After > 0 {
-		after := apron.LogID(options.After)
-		params.After = &after
+		params.After = apron.At(apron.LogID(options.After))
 	}
 	if options.Before > 0 {
-		before := apron.LogID(options.Before)
-		params.Before = &before
+		params.Before = apron.At(apron.LogID(options.Before))
 	}
 	page, err := callAs[apron.HistoryResult](ctx, b.conn, "history", params)
 	if err != nil {

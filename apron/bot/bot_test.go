@@ -200,7 +200,7 @@ func TestRequests(t *testing.T) {
 		t.Fatalf("Join: %v", err)
 	}
 	after := posted.MessageID
-	page, err := conn.History(ctx, apron.HistoryParams{After: &after, Limit: 5})
+	page, err := conn.History(ctx, apron.HistoryParams{After: apron.At(after), Limit: 5})
 	if err != nil || len(page.Messages) != 1 || page.Messages[0].Body.Text != "one" || page.Messages[0].Body.Format != apron.Markdown || page.Messages[0].From.UserID != "helper" {
 		t.Fatalf("History: %+v %v", page, err)
 	}

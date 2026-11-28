@@ -136,7 +136,7 @@ func (b *typed) RoomLeave(_ context.Context, _ *server.Conn, p apron.RoomLeavePa
 }
 
 func (b *typed) RoomSet(_ context.Context, _ *server.Conn, p apron.RoomSetParams, reply server.Reply[apron.RoomSetResult]) error {
-	return reply.Send(apron.RoomSetResult{RoomID: "new_" + *p.Title})
+	return reply.Send(apron.RoomSetResult{RoomID: "new_" + p.Title.Value})
 }
 
 func TestTypedParams(t *testing.T) {

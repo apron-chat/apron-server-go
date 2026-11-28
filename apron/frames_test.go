@@ -183,7 +183,7 @@ func TestClientParams(t *testing.T) {
 		want   string
 	}{
 		{apron.RoomListParams{}, `{}`},
-		{apron.RoomListParams{Filter: apron.RoomsJoined, Members: true, LatestLogID: &latest}, `{"filter":"joined","members":true,"latest_log_id":"42"}`},
+		{apron.RoomListParams{Filter: apron.RoomsJoined, Members: true, LatestLogID: apron.At(latest)}, `{"filter":"joined","members":true,"latest_log_id":"42"}`},
 		{apron.RoomListParams{RoomID: "general", ParentRoomID: "p", UserID: "ada"}, `{"parent_room_id":"p","room_id":"general","user_id":"ada"}`},
 		{apron.RoomLeaveParams{RoomID: "general"}, `{"room_id":"general"}`},
 		{apron.RoomJoinParams{RoomID: "general", UserID: "bob"}, `{"room_id":"general","user_id":"bob"}`},

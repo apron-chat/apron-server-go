@@ -95,7 +95,7 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 // encoded after s.mu is released.
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
-	return apron.RoomView{Raw: r.EncodedRecord(encodeRoom), LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: &created}
+	return apron.RoomView{Raw: r.EncodedRecord(encodeRoom), LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: apron.At(created)}
 }
 
 // encodeRoom encodes a room record as an apron.Room, which keeps any
@@ -351,13 +351,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	if !updating {
 		parentID = p.ParentRoomID
 	}
-	var title, description string
-	if p.Title != nil {
-		title = *p.Title
-	}
-	if p.Description != nil {
-		description = *p.Description
-	}
+	title, description := p.Title.Value, p.Description.Value
 	if len(title) > maxTitleBytes {
 		return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("title is at most %d bytes", maxTitleBytes)}
 	}
@@ -381,12 +375,8 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		keptExt = existing.Record().Ext
 		// An edit merges into the room's client fields (§4.2.4): a field it
 		// leaves out keeps its value, and "" clears it.
-		if p.Title == nil {
-			title = existing.Record().Title
-		}
-		if p.Description == nil {
-			description = existing.Record().Description
-		}
+		title = p.Title.Or(existing.Record().Title)
+		description = p.Description.Or(existing.Record().Description)
 	} else if parentID != "" {
 		if parent = s.visibleRoomLocked(u, parentID); parent == nil {
 			return invalidParams("Unknown parent room %q", parentID)
@@ -484,11 +474,7 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 	parentID, hasParent := p.ParentRoomID, p.ParentRoomID != ""
 	roomID, hasRoom := p.RoomID, p.RoomID != ""
 	onlyUser, hasUser := p.UserID, p.UserID != ""
-	var since int64
-	hasSince := p.LatestLogID != nil
-	if hasSince {
-		since = int64(*p.LatestLogID)
-	}
+	since, hasSince := int64(p.LatestLogID.ID), p.LatestLogID.Set
 
 	s.mu.RLock()
 	locked := true
@@ -686,14 +672,8 @@ func (s *Server) leaveRoom(c *client, p apron.RoomLeaveParams, reply server.Repl
 // (§4.3.1). Across rooms, it comes once.
 func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) *Error {
 	roomID, hasRoom := p.RoomID, p.RoomID != ""
-	var after, before int64
-	hasAfter, hasBefore := p.After != nil, p.Before != nil
-	if hasAfter {
-		after = int64(*p.After)
-	}
-	if hasBefore {
-		before = int64(*p.Before)
-	}
+	after, hasAfter := int64(p.After.ID), p.After.Set
+	before, hasBefore := int64(p.Before.ID), p.Before.Set
 	limit := s.config.HistoryPageSize
 	if p.Limit > 0 {
 		limit = min(p.Limit, maxHistoryPageSize)

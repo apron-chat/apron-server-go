@@ -118,9 +118,9 @@ func parseAuth(r *Request) (apron.AuthParams, error) {
 func parseMe(r *Request) (apron.MeParams, error) {
 	d := r.Decoder()
 	p := apron.MeParams{
-		Name:   IfPresent(d, "name", d.String),
-		Avatar: IfPresent(d, "avatar", d.String),
-		Status: IfPresent(d, "status", d.String),
+		Name:   d.Change("name"),
+		Avatar: d.Change("avatar"),
+		Status: d.Change("status"),
 		Ext:    d.Ext("ext", Optional),
 	}
 	return parsed(p, d)
@@ -131,8 +131,8 @@ func parseMe(r *Request) (apron.MeParams, error) {
 func parseRoomList(r *Request) (apron.RoomListParams, error) {
 	d := r.Decoder()
 	p := apron.RoomListParams{Filter: apron.RoomsAll}
-	if filter := IfPresent(d, "filter", d.String); filter != nil {
-		p.Filter = apron.RoomFilter(*filter)
+	if filter := d.String("filter", Optional); d.Has("filter") {
+		p.Filter = apron.RoomFilter(filter)
 		if p.Filter != apron.RoomsAll && p.Filter != apron.RoomsJoined && p.Filter != apron.RoomsNotJoined {
 			d.Fail(apron.InvalidParams("filter must be joined, not_joined, or all"))
 		}
@@ -141,7 +141,7 @@ func parseRoomList(r *Request) (apron.RoomListParams, error) {
 	p.ParentRoomID = d.ID("parent_room_id", Optional)
 	p.UserID = d.ID("user_id", Optional)
 	p.Members = d.Bool("members", Optional)
-	p.LatestLogID = IfPresent(d, "latest_log_id", d.LogID)
+	p.LatestLogID = d.Bound("latest_log_id")
 	return parsed(p, d)
 }
 
@@ -167,10 +167,12 @@ func parseRoomSet(r *Request) (apron.RoomSetParams, error) {
 	p := apron.RoomSetParams{
 		RoomID:       d.ID("room_id", Optional),
 		ParentRoomID: d.ID("parent_room_id", Optional),
-		Title:        IfPresent(d, "title", d.String),
-		Description:  IfPresent(d, "description", d.String),
-		Private:      IfPresent(d, "private", d.Bool),
+		Title:        d.Change("title"),
+		Description:  d.Change("description"),
 		Ext:          d.Ext("ext", Optional),
+	}
+	if private := d.Bool("private", Optional); d.Has("private") {
+		p.Private = &private
 	}
 	return parsed(p, d)
 }
@@ -182,8 +184,8 @@ func parseHistory(r *Request) (apron.HistoryParams, error) {
 	d := r.Decoder()
 	p := apron.HistoryParams{
 		RoomID: d.ID("room_id", Optional),
-		After:  IfPresent(d, "after", d.LogID),
-		Before: IfPresent(d, "before", d.LogID),
+		After:  d.Bound("after"),
+		Before: d.Bound("before"),
 		Limit:  d.Count("limit", Optional),
 	}
 	return parsed(p, d)

@@ -87,7 +87,7 @@ func TestTyped(t *testing.T) {
 	// Me returns the complete object; the others are sent the change, and
 	// the user's own connection nothing besides the result.
 	name := "Ada"
-	you, err := ada.Me(ctx, apron.MeParams{Name: &name, Ext: apron.Ext{"tz": []byte(`"UTC"`)}})
+	you, err := ada.Me(ctx, apron.MeParams{Name: apron.To(name), Ext: apron.Ext{"tz": []byte(`"UTC"`)}})
 	if err != nil || you.Name != "Ada" || string(you.Ext["tz"]) != `"UTC"` || len(you.Cleared) != 0 {
 		t.Fatalf("Me: %+v %v", you, err)
 	}
@@ -96,7 +96,7 @@ func TestTyped(t *testing.T) {
 		t.Fatalf("Expect[UserUpdate]: %+v %v", update, err)
 	}
 	empty := ""
-	if you, err := ada.Me(ctx, apron.MeParams{Name: &empty, Ext: apron.Ext{"tz": []byte(`""`)}}); err != nil || you.Name != "" || you.Ext != nil || !slices.Equal(you.Cleared, []string{"name"}) {
+	if you, err := ada.Me(ctx, apron.MeParams{Name: apron.To(empty), Ext: apron.Ext{"tz": []byte(`""`)}}); err != nil || you.Name != "" || you.Ext != nil || !slices.Equal(you.Cleared, []string{"name"}) {
 		t.Fatalf("Me clearing: %+v %v", you, err)
 	}
 	if update, err := aprontest.Expect[apron.UserUpdate](ctx, bob, nil); err != nil || !slices.Equal(update.New.Cleared, []string{"name"}) || string(update.New.Ext["tz"]) != `""` {

@@ -59,8 +59,8 @@ func (iv *invariants) check(tb testing.TB, s *Server) {
 			}
 			held[record] = true
 		}
-		if view := s.roomViewOfLocked(r); int64(*view.HistoryLogID) != h {
-			tb.Errorf("H3: room %s's view says history_log_id %d, its log %d", r.ID(), *view.HistoryLogID, h)
+		if view := s.roomViewOfLocked(r); int64(view.HistoryLogID.ID) != h {
+			tb.Errorf("H3: room %s's view says history_log_id %d, its log %d", r.ID(), view.HistoryLogID.ID, h)
 		}
 	}
 	if s.logFloor < iv.floor || s.logFloor != latestRetained {
