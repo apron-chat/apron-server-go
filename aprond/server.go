@@ -273,6 +273,8 @@ type Server struct {
 	followers followers
 	// floorWatchers are the OnHistory registrations (history_floors.go).
 	floorWatchers []*floorWatcher
+	// problems are what is wrong with the server (problems.go).
+	problems problems
 	// allowlist is who may sign in, once an extension restricts sign-in
 	// (allowlist.go); nil lets in anyone.
 	allowlist *allowlist
@@ -410,7 +412,13 @@ func Open(config Config) (*Server, error) {
 		s.externalBy = "Config.ExternalIssuer"
 	}
 	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes, s.logger)
-	s.store = durable.Start(config.Store, s.logger, config.OnStoreError, ErrStoreFailed, ErrServerClosed)
+	s.problems.logger = s.logger
+	s.store = durable.Start(config.Store, s.logger, func(err error) {
+		s.problems.set("store", err.Error(), 0)
+		if config.OnStoreError != nil {
+			config.OnStoreError(err)
+		}
+	}, ErrStoreFailed, ErrServerClosed)
 	s.mu.Lock()
 	files, err := s.restoreLocked()
 	if err != nil {
@@ -575,6 +583,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.pushes.Stop()
 		s.users.Stop()
 		s.files.Close()
+		s.problems.stop()
 	}
 	s.unlock()
 

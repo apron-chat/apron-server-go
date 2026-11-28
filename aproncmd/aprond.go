@@ -437,6 +437,7 @@ func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) e
 		// "History retention"); expvar names are the process's, and Main
 		// opens one server.
 		expvar.Publish("aprond.retention", expvar.Func(func() any { return app.RetentionStatus() }))
+		expvar.Publish("aprond.problems", expvar.Func(func() any { return app.Problems() }))
 		serve("debug server", newServer(debugHandler()), listener)
 	}
 	logger.Info("serving", "store", options.Store, "static_dir", options.StaticDir, "upload_dir", options.Upload.Dir)
