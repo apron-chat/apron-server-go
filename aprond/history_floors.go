@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/apron-chat/apron-server-go/apron"
 )
 
 // OnHistory calls fn with the rooms whose history_log_id (Host.HistoryLogID)
@@ -30,7 +32,7 @@ import (
 //
 // A test waits for the calls due with aprondtest's Server.Settle, as it
 // waits for followers of the log.
-func (r *Registrar) OnHistory(fn func(ctx context.Context, floors map[string]int64) error) {
+func (r *Registrar) OnHistory(fn func(ctx context.Context, floors map[string]apron.LogID) error) {
 	if fn == nil {
 		r.errs = append(r.errs, fmt.Errorf("OnHistory needs a function"))
 		return
@@ -65,11 +67,11 @@ func (r *Registrar) OnHistory(fn func(ctx context.Context, floors map[string]int
 				continue
 			}
 			// The floors are where the rooms' logs start now.
-			floors := make(map[string]int64, len(rooms))
+			floors := make(map[string]apron.LogID, len(rooms))
 			s.mu.RLock()
 			for _, id := range rooms {
 				if room := s.rooms.Get(id); room != nil {
-					floors[id] = room.Log().HistoryID()
+					floors[id] = apron.LogID(room.Log().HistoryID())
 				}
 			}
 			s.mu.RUnlock()

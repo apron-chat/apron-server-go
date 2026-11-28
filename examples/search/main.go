@@ -39,7 +39,7 @@ type Search struct {
 	postings map[string]map[string]bool // by token, the message_ids that have it
 	// floors are the rooms' history_log_ids once history retention moved
 	// them (OnHistory): what history no longer has is not indexed.
-	floors map[string]int64
+	floors map[string]apron.LogID
 }
 
 func (*Search) Name() string { return "search" }
@@ -48,7 +48,7 @@ func (s *Search) Init(r *aprond.Registrar) error {
 	s.host = r.Host
 	s.messages = make(map[string]aprond.Message)
 	s.postings = make(map[string]map[string]bool)
-	s.floors = make(map[string]int64)
+	s.floors = make(map[string]apron.LogID)
 	r.OnEventFrom(0, func(_ context.Context, e aprond.Event) error {
 		if m, ok := aprond.DecodeMessage(e); ok {
 			s.index(m)
@@ -57,7 +57,7 @@ func (s *Search) Init(r *aprond.Registrar) error {
 	})
 	// A server that retains only part of its history discards the rest:
 	// the index lets go of what history no longer has.
-	r.OnHistory(func(_ context.Context, floors map[string]int64) error {
+	r.OnHistory(func(_ context.Context, floors map[string]apron.LogID) error {
 		s.prune(floors)
 		return nil
 	})
@@ -121,7 +121,7 @@ func (s *Search) forgetLocked(id string) {
 
 // prune lets go of the messages history no longer has: those before their
 // room's floor.
-func (s *Search) prune(floors map[string]int64) {
+func (s *Search) prune(floors map[string]apron.LogID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for room, floor := range floors {
@@ -192,7 +192,7 @@ func (s *Search) query(_ context.Context, call *aprond.MethodCall) (any, error) 
 	results := []any{}
 	for _, m := range s.search(call.User, params.Q, params.RoomID, params.Limit) {
 		results = append(results, map[string]any{
-			"message_id": m.ID, "room_id": m.RoomID, "log_id": fmt.Sprint(m.LogID),
+			"message_id": m.ID, "room_id": m.RoomID, "log_id": m.LogID,
 			"from": map[string]any{"user_id": m.From.UserID, "name": m.From.Name}, "text": m.Text,
 		})
 	}
@@ -208,7 +208,7 @@ func excerpt(text string) string {
 }
 
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
-	"time": func(logID int64) string { return apron.LogID(logID).Time().UTC().Format("2006-01-02 15:04") },
+	"time": func(logID apron.LogID) string { return logID.Time().UTC().Format("2006-01-02 15:04") },
 }).Parse(`
 {{define "head"}}<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.}}</title>

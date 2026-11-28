@@ -44,7 +44,7 @@ type Event struct {
 	// Kind says what the record is.
 	Kind EventKind
 	// LogID orders the events (§2.1): each is greater than the last.
-	LogID int64
+	LogID apron.LogID
 	// Rooms are the rooms whose logs hold the record: one, or both rooms
 	// of a move (§4.3.1).
 	Rooms []string
@@ -63,14 +63,14 @@ type Event struct {
 // eventOf is a follower's event of a record: its own copy of the record's
 // rooms and bytes.
 func eventOf(r *roomlog.Record) Event {
-	return Event{Kind: eventKinds[r.Kind], LogID: r.ID, Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw)}
+	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw)}
 }
 
 // LastLogID is the log_id of the latest record, 0 for none.
-func (h *Host) LastLogID() int64 {
+func (h *Host) LastLogID() apron.LogID {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
-	return h.s.log.Last()
+	return apron.LogID(h.s.log.Last())
 }
 
 // OnEvent calls fn with each record logged from now on, in order, on one
@@ -84,7 +84,7 @@ func (h *Host) LastLogID() int64 {
 // A test waits for the followers of every kind with aprontest's
 // Server.Settle, which returns once they have handled every event logged.
 func (r *Registrar) OnEvent(fn func(ctx context.Context, e Event)) {
-	r.follow("OnEvent", r.LastLogID(), func(ctx context.Context, e Event) error {
+	r.follow("OnEvent", int64(r.LastLogID()), func(ctx context.Context, e Event) error {
 		fn(ctx, e)
 		return nil
 	}, nil)
@@ -97,8 +97,8 @@ func (r *Registrar) OnEvent(fn func(ctx context.Context, e Event)) {
 // again until it succeeds, returns an error from SkipEvent, or the server
 // shuts down: the first retry comes a second later, and each delay after
 // it doubles, up to a minute. The events after it wait meanwhile.
-func (r *Registrar) OnEventFrom(after int64, fn func(ctx context.Context, e Event) error) {
-	r.follow("OnEventFrom", after, fn, nil)
+func (r *Registrar) OnEventFrom(after apron.LogID, fn func(ctx context.Context, e Event) error) {
+	r.follow("OnEventFrom", int64(after), fn, nil)
 }
 
 // Follow calls fn with each record logged, in order, on one goroutine of
@@ -117,13 +117,13 @@ func (r *Registrar) Follow(fn func(ctx context.Context, e Event) error) {
 	kv := r.Store()
 	var cursor int64
 	if found, err := kv.Get(followCursorKey, &cursor); err != nil || !found {
-		cursor = r.LastLogID()
+		cursor = int64(r.LastLogID())
 		if err := kv.put(followCursorKey, cursor); err != nil {
 			r.errs = append(r.errs, err)
 			return
 		}
 	}
-	r.follow("Follow", cursor, fn, func(e Event) error { return kv.put(followCursorKey, e.LogID) })
+	r.follow("Follow", cursor, fn, func(e Event) error { return kv.put(followCursorKey, int64(e.LogID)) })
 }
 
 // followCursorKey keeps Follow's cursor in the extension's KV.
@@ -190,10 +190,10 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 						break
 					}
 					if _, skip := errors.AsType[skipEvent](err); skip {
-						h.logger.Warn("skipping an event", "log_id", e.LogID, "error", err)
+						h.logger.Warn("skipping an event", "log_id", int64(e.LogID), "error", err)
 						break
 					}
-					h.logger.Error("handling an event failed; retrying", "log_id", e.LogID, "error", err, "retry_in", delay)
+					h.logger.Error("handling an event failed; retrying", "log_id", int64(e.LogID), "error", err, "retry_in", delay)
 					s.faults.set(fault, fmt.Sprintf("%s retries the event at log_id %d: %v", what, e.LogID, err), followerGrace)
 					select {
 					case <-time.After(delay):
@@ -201,7 +201,7 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 						return
 					}
 				}
-				cursor = e.LogID
+				cursor = int64(e.LogID)
 				if handled != nil {
 					if err := handled(e); err != nil {
 						return // the store is closed
@@ -306,17 +306,17 @@ func (s *Server) settle(ctx context.Context) error {
 
 // Message is a message record, decoded (PROTOCOL.md §3.5), as extensions
 // see messages: one snapshot of a message, with its message_id a string,
-// as Draft, CommandCall, and ReplyTo take one, and its body's text,
-// format, and mentions in fields of their own. Code in package apron's
-// terms converts with MessageOf and Apron; a test builds a Message, with
-// a body, with MessageOf of an apron.Message.
+// as Draft, CommandCall, and ReplyTo take one, its log_ids apron.LogIDs,
+// and its body's text, format, and mentions in fields of their own. Code
+// in package apron's terms converts with MessageOf and Apron; a test
+// builds a Message, with a body, with MessageOf of an apron.Message.
 type Message struct {
 	ID     string
-	LogID  int64
+	LogID  apron.LogID
 	RoomID string
 	// PrevLogID is the message's previous snapshot, 0 for a new message;
 	// PrevRoomID is set when the snapshot moved it from that room.
-	PrevLogID  int64
+	PrevLogID  apron.LogID
 	PrevRoomID string
 	// From is the author: a user, or a system identity such as ~room.
 	From Sender
@@ -416,12 +416,12 @@ func decodeMessageRecord(record []byte) (Message, bool) {
 	if json.Unmarshal(record, &snapshot) != nil || snapshot.MessageID == "" {
 		return Message{}, false
 	}
-	id := func(value string) int64 {
+	id := func(value string) apron.LogID {
 		if value == "" {
 			return 0
 		}
 		n, _ := strconv.ParseInt(value, 10, 64)
-		return n
+		return apron.LogID(n)
 	}
 	m := Message{
 		ID: snapshot.MessageID, LogID: id(snapshot.LogID), RoomID: snapshot.RoomID,

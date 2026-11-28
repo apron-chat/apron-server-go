@@ -537,7 +537,7 @@ func (b *Session) Join(ctx context.Context, roomID string) error {
 // HistoryOptions bound a History page (§4.3): records after After, before
 // Before, at most Limit (0 for the server's default page).
 type HistoryOptions struct {
-	After, Before int64
+	After, Before apron.LogID
 	Limit         int
 }
 
@@ -548,10 +548,10 @@ type HistoryOptions struct {
 func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]Message, error) {
 	params := apron.HistoryParams{RoomID: roomID, Limit: max(options.Limit, 0)}
 	if options.After > 0 {
-		params.After = apron.At(apron.LogID(options.After))
+		params.After = apron.At(options.After)
 	}
 	if options.Before > 0 {
-		params.Before = apron.At(apron.LogID(options.Before))
+		params.Before = apron.At(options.Before)
 	}
 	page, err := callAs[apron.HistoryResult](ctx, b.conn, "history", params)
 	if err != nil {
@@ -573,7 +573,7 @@ func (b *Session) History(ctx context.Context, roomID string, options HistoryOpt
 // Messages already.
 func MessageOf(m apron.Message) Message {
 	message := Message{
-		LogID: int64(m.LogID), RoomID: m.RoomID, PrevLogID: int64(m.PrevLogID), PrevRoomID: m.PrevRoomID,
+		LogID: m.LogID, RoomID: m.RoomID, PrevLogID: m.PrevLogID, PrevRoomID: m.PrevRoomID,
 		From: Sender{UserID: m.From.UserID, Name: m.From.Name}, Deleted: m.Deleted, Ext: maps.Clone(m.Ext),
 	}
 	if m.MessageID != 0 {
@@ -596,7 +596,7 @@ func MessageOf(m apron.Message) Message {
 // deleted. An ID that is not a log_id is left out.
 func (m Message) Apron() apron.Message {
 	message := apron.Message{
-		LogID: apron.LogID(m.LogID), RoomID: m.RoomID, PrevLogID: apron.LogID(m.PrevLogID), PrevRoomID: m.PrevRoomID,
+		LogID: m.LogID, RoomID: m.RoomID, PrevLogID: m.PrevLogID, PrevRoomID: m.PrevRoomID,
 		From: apron.User{UserID: m.From.UserID, Name: m.From.Name}, Deleted: m.Deleted, Ext: maps.Clone(m.Ext),
 	}
 	message.MessageID, _ = apron.ParseLogID(m.ID)

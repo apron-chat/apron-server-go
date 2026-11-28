@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -15,14 +16,14 @@ import (
 // called with, and calls hold, if set, in each call.
 type floorsWatcher struct {
 	mu    sync.Mutex
-	calls []map[string]int64
+	calls []map[string]apron.LogID
 	hold  func(call int) error
 }
 
 func (*floorsWatcher) Name() string { return "floors" }
 
 func (f *floorsWatcher) Init(r *Registrar) error {
-	r.OnHistory(func(_ context.Context, floors map[string]int64) error {
+	r.OnHistory(func(_ context.Context, floors map[string]apron.LogID) error {
 		f.mu.Lock()
 		call := len(f.calls)
 		f.mu.Unlock()
@@ -42,10 +43,10 @@ func (f *floorsWatcher) Init(r *Registrar) error {
 	return nil
 }
 
-func (f *floorsWatcher) called() []map[string]int64 {
+func (f *floorsWatcher) called() []map[string]apron.LogID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]map[string]int64(nil), f.calls...)
+	return append([]map[string]apron.LogID(nil), f.calls...)
 }
 
 func postN(t *testing.T, c *benchClient, n int) {
@@ -63,7 +64,7 @@ func TestOnHistory(t *testing.T) {
 	trimmed := newBenchServer(t, Config{Store: st, HistoryRecords: 3})
 	postN(t, trimmed.guest(), 10)
 	retainNow(trimmed.s, time.Now())
-	first := historyLogID(t, trimmed.s, defaultRoomID)
+	first := apron.LogID(historyLogID(t, trimmed.s, defaultRoomID))
 	if err := trimmed.s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +96,7 @@ func TestOnHistory(t *testing.T) {
 		postN(t, g, 5)
 		retainNow(bs.s, time.Now())
 	}
-	latest := historyLogID(t, bs.s, defaultRoomID)
+	latest := apron.LogID(historyLogID(t, bs.s, defaultRoomID))
 	close(gate)
 	if err := bs.s.settle(bs.ctx); err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestOnHistoryRetries(t *testing.T) {
 		time.Sleep(time.Second)
 		synctest.Wait()
 		calls := w.called()
-		if len(calls) != 2 || calls[1][defaultRoomID] != historyLogID(t, bs.s, defaultRoomID) {
+		if len(calls) != 2 || calls[1][defaultRoomID] != apron.LogID(historyLogID(t, bs.s, defaultRoomID)) {
 			t.Fatalf("calls %v, want the retry with general", calls)
 		}
 	})

@@ -927,14 +927,14 @@ func (h *Host) Visible(u User, roomID string) bool {
 // is no such room. An extension that keeps messages of its own, such as an
 // index of them, lets go of those of a room before it, which history no
 // longer has: a message whose LogID, its latest snapshot's, is before it.
-func (h *Host) HistoryLogID(roomID string) (int64, bool) {
+func (h *Host) HistoryLogID(roomID string) (apron.LogID, bool) {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
 	r := h.s.rooms.Get(roomID)
 	if r == nil {
 		return 0, false
 	}
-	return r.Log().HistoryID(), true
+	return apron.LogID(r.Log().HistoryID()), true
 }
 
 // Public reports whether anyone may see the room, without an account: it

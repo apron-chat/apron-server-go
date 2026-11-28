@@ -100,8 +100,9 @@ type RetentionStatus struct {
 	// Config.HistoryMaxAge).
 	Enabled bool `json:"enabled"`
 	// Floor is where history without room_id starts once a part of a
-	// room's was discarded, 0 before.
-	Floor int64 `json:"floor"`
+	// room's was discarded, 0 before. It encodes as a log_id does, as a
+	// decimal string, and 0 as null.
+	Floor apron.LogID `json:"floor"`
 	// LastPass is when the latest pass ran, and Took how long it held
 	// the server's lock; Passes count them.
 	LastPass time.Time     `json:"last_pass,omitzero"`
@@ -121,7 +122,7 @@ func (s *Server) RetentionStatus() RetentionStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	status := s.retention
-	status.Enabled, status.Floor = s.retaining(), s.logFloor
+	status.Enabled, status.Floor = s.retaining(), apron.LogID(s.logFloor)
 	return status
 }
 

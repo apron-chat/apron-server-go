@@ -497,7 +497,8 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
 
 `--debug-addr` shows what retention did in expvar, under
 `aprond.retention` (`Server.RetentionStatus`): whether it is on, the floor
-of the log without `room_id`, when the latest pass ran and how long it
+of the log without `room_id` (a `log_id`, a decimal string, and `null`
+before anything was discarded), when the latest pass ran and how long it
 held the lock, the passes, the records and messages discarded since the
 server started, and the backlog, the records due past what a pass
 discards.
