@@ -161,8 +161,12 @@ func render(frame any) jsontext.Value {
 // encodeNotification renders a typed notification once, such as a
 // room_update (§4.2.3) or an activity (§4.6), for sending to many
 // connections.
-func encodeNotification(n apron.Notification) jsontext.Value {
-	return notification(n.Method(), n)
+func encodeNotification[N apron.Notification](n N) jsontext.Value {
+	frame, err := apron.Encode(n)
+	if err != nil {
+		return nil
+	}
+	return jsontext.Value(frame)
 }
 
 // deliverMembershipLocked sends a membership record to the room's members
