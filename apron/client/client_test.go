@@ -318,7 +318,7 @@ func TestRequests(t *testing.T) {
 	}
 
 	// Error replies are *apron.Error.
-	if _, err := ada.Post(ctx, apron.MessageParams{}); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, apron.MessageParams{}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("post without a body: %v", err)
 	}
 	_, err = ada.Call(ctx, "nonsense", nil)
@@ -386,11 +386,11 @@ func TestDialErrors(t *testing.T) {
 		// An auth error reply is returned as it is. Once all is still, the
 		// server has let go of the connection, which leaves room for the next.
 		_, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "token", Token: "eve"}, memory)
-		if apron.CodeOf(err) != apron.CodeDenied || errors.Is(err, apron.ErrClosed) {
+		if !errors.Is(err, apron.ErrDenied) || errors.Is(err, apron.ErrClosed) {
 			t.Fatalf("bad token: %v", err)
 		}
 		synctest.Wait()
-		if _, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "passkey"}, memory); apron.CodeOf(err) != apron.CodeUnsupported {
+		if _, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "passkey"}, memory); !errors.Is(err, apron.ErrUnsupported) {
 			t.Fatalf("unknown scheme: %v", err)
 		}
 		synctest.Wait()
@@ -399,7 +399,7 @@ func TestDialErrors(t *testing.T) {
 		// good.
 		dial(t, url, apron.AuthParams{Scheme: "guest"}, memory)
 		_, err = client.Dial(ctx, url, apron.AuthParams{Scheme: "guest"}, memory)
-		if apron.CodeOf(err) != apron.CodeRetryAfter || errors.Is(err, apron.ErrClosed) {
+		if !errors.Is(err, apron.ErrRetryAfter) || errors.Is(err, apron.ErrClosed) {
 			t.Fatalf("at capacity: %v", err)
 		}
 

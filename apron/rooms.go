@@ -24,6 +24,10 @@ type Room struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// IsThread reports whether the room is a thread: one with a parent room
+// (§4.2).
+func (r Room) IsThread() bool { return r.ParentRoomID != "" }
+
 // RoomView is a room record as one client sees it, with its delivery fields
 // (§4.2), as room_list and room_update carry it. With capability history,
 // LatestLogID and HistoryLogID are set (§4.3.3).

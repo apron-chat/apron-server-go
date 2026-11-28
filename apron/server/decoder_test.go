@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,7 @@ func TestDecoder(t *testing.T) {
 	var none *apron.Error
 	d.Fail(none)
 	d.Fail(apron.InvalidParams("later"))
-	if err := d.Err(); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "kind must be a string") {
+	if err := d.Err(); !errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), "kind must be a string") {
 		t.Fatalf("Err = %v, want the first", err)
 	}
 	if got := d.Bound("n"); got.Set {
@@ -82,7 +83,7 @@ func TestParsers(t *testing.T) {
 		switch {
 		case tc.want == "" && err != nil:
 			t.Errorf("%s %s: %v", tc.name, tc.params, err)
-		case tc.want != "" && (apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), tc.want)):
+		case tc.want != "" && (!errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), tc.want)):
 			t.Errorf("%s %s: %v, want %q", tc.name, tc.params, err, tc.want)
 		}
 	}

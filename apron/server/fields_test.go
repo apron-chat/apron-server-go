@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"testing"
 
@@ -51,7 +52,7 @@ func TestFields(t *testing.T) {
 		t.Errorf("Unmarshal: %v, %v", decoded.Map(), err)
 	}
 	for _, bad := range []string{`null`, `[]`, `"x"`, `{`} {
-		if _, err := server.ParseFields(jsontext.Value(bad)); apron.CodeOf(err) != apron.CodeInvalidParams {
+		if _, err := server.ParseFields(jsontext.Value(bad)); !errors.Is(err, apron.ErrInvalidParams) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}

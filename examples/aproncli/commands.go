@@ -133,7 +133,7 @@ func rooms(ctx context.Context, c *cli, args []string) error {
 	list := func(views []apron.RoomView, joined string) {
 		for _, v := range views {
 			title := v.Title
-			if v.ParentRoomID != "" {
+			if v.IsThread() {
 				title += " (thread of " + v.ParentRoomID + ")"
 			}
 			members := max(v.MemberCount, len(v.Members))
@@ -227,14 +227,6 @@ func (c *cli) printJSON(v any) error {
 	return err
 }
 
-// codeNames are the error codes' names (§1.1).
-var codeNames = map[int]string{
-	apron.CodeParseError: "parse_error", apron.CodeInvalidRequest: "invalid_request",
-	apron.CodeUnsupported: "unsupported", apron.CodeInvalidParams: "invalid_params",
-	apron.CodeInternalError: "internal_error", apron.CodeDenied: "denied",
-	apron.CodeRetryAfter: "retry_after", apron.CodeTooLarge: "too_large",
-}
-
 // describe says what an error is: an error reply by its name, as the
 // protocol writes it, such as error/denied, and its message (§1.1).
 func describe(err error) string {
@@ -242,11 +234,7 @@ func describe(err error) string {
 	if !ok {
 		return err.Error()
 	}
-	name, ok := codeNames[e.Code]
-	if !ok {
-		name = fmt.Sprint(e.Code)
-	}
-	s := "error/" + name + ": " + e.Message
+	s := "error/" + apron.CodeName(e.Code) + ": " + e.Message
 	if delay, _, ok := apron.RetryDelay(err); ok {
 		s += fmt.Sprintf(" (retry after %v)", delay)
 	}

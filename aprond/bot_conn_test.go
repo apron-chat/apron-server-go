@@ -3,6 +3,7 @@ package aprond
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -42,10 +43,10 @@ func TestBotConn(t *testing.T) {
 	if got := notificationParams(t, c.read(t), "message"); got["message_id"] != posted.MessageID.String() {
 		t.Fatalf("guest got %#v", got)
 	}
-	if _, err := conn.Call(ctx, "message", apron.MessageParams{RoomID: "nowhere", Body: apron.Body{Text: "x"}}); apron.CodeOf(err) != CodeInvalidParams {
+	if _, err := conn.Call(ctx, "message", apron.MessageParams{RoomID: "nowhere", Body: apron.Body{Text: "x"}}); !errors.Is(err, ErrInvalidParams) {
 		t.Fatalf("Post to no room: %v", err)
 	}
-	if _, err := conn.Call(ctx, "auth", map[string]any{"scheme": "guest"}); apron.CodeOf(err) != CodeDenied {
+	if _, err := conn.Call(ctx, "auth", map[string]any{"scheme": "guest"}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("auth on a bot's connection: %v", err)
 	}
 	if _, err := conn.Call(ctx, "command", apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/help"}}); err != nil {

@@ -89,3 +89,15 @@ func TestFreeFormNumbersExact(t *testing.T) {
 		t.Errorf("push %s, %v", info.Push["relay"], err)
 	}
 }
+
+// An error is its code's sentinel to errors.Is, wrapped too, whatever its
+// message, and a code has its name.
+func TestErrorIs(t *testing.T) {
+	err := fmt.Errorf("saving: %w", apron.Denied("Only the author may edit"))
+	if !errors.Is(err, apron.ErrDenied) || errors.Is(err, apron.ErrInvalidParams) || errors.Is(errors.New("x"), apron.ErrDenied) {
+		t.Error("errors.Is of an error's code")
+	}
+	if apron.CodeName(apron.CodeRetryAfter) != "retry_after" || apron.CodeName(-1) != "-1" {
+		t.Error("CodeName")
+	}
+}

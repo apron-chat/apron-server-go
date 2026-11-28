@@ -150,7 +150,7 @@ func TestNewRequest(t *testing.T) {
 	}
 	r = aprontest.NewRequest("x_echo", nil)
 	reply, _ = aprontest.NewReply[any](r)
-	if err := h.Serve(context.Background(), nil, r, reply); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if err := h.Serve(context.Background(), nil, r, reply); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("without text: %v", err)
 	}
 }
@@ -161,10 +161,10 @@ func testClient(t *testing.T, c *chat, client *aprontest.Client) {
 	if hello := client.Hello(); hello.Title != "Test" || hello.Apron != apron.Version {
 		t.Fatalf("Hello: %+v", hello)
 	}
-	if _, err := client.Call(ctx, "history", nil); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := client.Call(ctx, "history", nil); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("before auth: %v", err)
 	}
-	if _, err := client.Auth(ctx, map[string]any{"scheme": "guest", "name": "refuse"}); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := client.Auth(ctx, map[string]any{"scheme": "guest", "name": "refuse"}); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("a refused auth: %v", err)
 	}
 	result, err := client.Auth(ctx, map[string]any{"scheme": "guest"})
@@ -189,7 +189,7 @@ func testClient(t *testing.T, c *chat, client *aprontest.Client) {
 		t.Fatalf("echo: %+v %v", echo, err)
 	}
 
-	if _, err := client.Call(ctx, "nope", nil); apron.CodeOf(err) != apron.CodeUnsupported {
+	if _, err := client.Call(ctx, "nope", nil); !errors.Is(err, apron.ErrUnsupported) {
 		t.Fatalf("an unknown method: %v", err)
 	}
 	if err := client.Notify(ctx, "activity", map[string]any{"typing": 5}); err != nil {
@@ -344,7 +344,7 @@ func TestCallFramesAndSync(t *testing.T) {
 
 	// An error reply returns the frames before it too.
 	_, before, err = ada.CallFrames(ctx, "message", map[string]any{})
-	if apron.CodeOf(err) != apron.CodeInvalidParams || len(before) != 0 {
+	if !errors.Is(err, apron.ErrInvalidParams) || len(before) != 0 {
 		t.Fatalf("an invalid message: %v, before %v", err, before)
 	}
 }

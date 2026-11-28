@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -26,11 +27,11 @@ func TestConnectThenAuth(t *testing.T) {
 	if u := conn.User(); u.UserID != "" {
 		t.Fatalf("user before auth %+v", u)
 	}
-	if _, err := conn.Post(ctx, text("hi")); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := conn.Post(ctx, text("hi")); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("post before auth: %v", err)
 	}
 	// A refused auth changes nothing; the connection stays open.
-	if _, err := conn.Auth(ctx, apron.AuthParams{Scheme: "token", Token: "eve"}); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := conn.Auth(ctx, apron.AuthParams{Scheme: "token", Token: "eve"}); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("bad token: %v", err)
 	}
 	result, err := conn.Auth(ctx, apron.AuthParams{Scheme: "token", Token: "ada"})

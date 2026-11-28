@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -20,12 +21,12 @@ func TestLogIDBound(t *testing.T) {
 			t.Errorf("max: %v, %v", id, err)
 		}
 		for _, name := range []string{"past", "huge"} {
-			if id, present, err := read(name); id != 0 || !present || apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "2^53") {
+			if id, present, err := read(name); id != 0 || !present || !errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), "2^53") {
 				t.Errorf("%s: %v %v %v", name, id, present, err)
 			}
 		}
 	}
-	if _, _, err := f.messageRefParam("ref"); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "ref.message_id must be below 2^53") {
+	if _, _, err := f.messageRefParam("ref"); !errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), "ref.message_id must be below 2^53") {
 		t.Errorf("ref: %v", err)
 	}
 	for _, ref := range []string{`null`, `{}`, `{"message_id":"0"}`, `{"message_id":"x"}`, `{"message_id":5}`} {
@@ -38,14 +39,14 @@ func TestLogIDBound(t *testing.T) {
 		`{"message_id":` + past + `,"body":{"text":"x"}}`,
 		`{"body":{"text":"x"},"reply_to":{"message_id":` + past + `}}`,
 	} {
-		if _, err := parseMessageFields(req(params)); apron.CodeOf(err) != apron.CodeInvalidParams {
+		if _, err := parseMessageFields(req(params)); !errors.Is(err, apron.ErrInvalidParams) {
 			t.Errorf("message %s: %v", params, err)
 		}
 	}
-	if _, err := parseRoomList(req(`{"latest_log_id":` + past + `}`)); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := parseRoomList(req(`{"latest_log_id":` + past + `}`)); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Errorf("room_list: %v", err)
 	}
-	if _, err := parseActivity(req(`{"read_message_id":` + past + `}`)); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := parseActivity(req(`{"read_message_id":` + past + `}`)); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Errorf("activity: %v", err)
 	}
 	var m apron.Message
@@ -127,14 +128,14 @@ func TestLogIDParams(t *testing.T) {
 		t.Errorf("message: %+v %v", p, err)
 	}
 	for _, bad := range []string{`{"message_id":"0"}`, `{"message_id":"07"}`, `{"message_id":7}`, `{"reply_to":{"message_id":"0"}}`, `{"reply_to":{}}`, `{"reply_to":"3"}`} {
-		if _, err := parseMessageFields(req(bad)); apron.CodeOf(err) != apron.CodeInvalidParams {
+		if _, err := parseMessageFields(req(bad)); !errors.Is(err, apron.ErrInvalidParams) {
 			t.Errorf("message %s: %v", bad, err)
 		}
 	}
 	if p, err := parseReact(req(`{"message_id":"9","emojis":[]}`)); err != nil || p.MessageID != 9 {
 		t.Errorf("reactions: %+v %v", p, err)
 	}
-	if _, err := parseReact(req(`{"message_id":"x","emojis":[]}`)); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := parseReact(req(`{"message_id":"x","emojis":[]}`)); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Errorf("reactions with a bad message_id: %v", err)
 	}
 	if p, err := parseActivity(req(`{"read_message_id":"11"}`)); err != nil || p.ReadMessageID != 11 {

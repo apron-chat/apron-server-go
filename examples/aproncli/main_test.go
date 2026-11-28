@@ -182,7 +182,7 @@ func TestMessageRetryAfter(t *testing.T) {
 	ada := server.Member("ada")
 	for i := 0; ; i++ {
 		if _, err := ada.Post("general", fmt.Sprint(i)); err != nil {
-			if apron.CodeOf(err) != apron.CodeRetryAfter {
+			if !errors.Is(err, apron.ErrRetryAfter) {
 				t.Fatal(err)
 			}
 			break

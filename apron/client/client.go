@@ -441,7 +441,7 @@ func (c *Conn) deliver(onFrame func(apron.Frame)) {
 func (c *Conn) keepAlive() {
 	pinged := false
 	for {
-		interval := time.Duration(c.Hello().Ping) * time.Second
+		interval := c.Hello().PingInterval()
 		if interval <= 0 {
 			return
 		}

@@ -165,7 +165,7 @@ func TestReadOnlyRooms(t *testing.T) {
 		"room_leave": `{"room_id":"general"}`,
 		"room_set":   `{"title":"x"}`,
 	} {
-		if _, err := call(t, l, method, params); apron.CodeOf(err) != apron.CodeUnsupported {
+		if _, err := call(t, l, method, params); !errors.Is(err, apron.ErrUnsupported) {
 			t.Errorf("%s: %v, want unsupported", method, err)
 		}
 	}

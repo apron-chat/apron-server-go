@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -46,6 +47,39 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("apron error %d: %s", e.Code, e.Message) }
+
+// Is reports whether target is an *Error of e's code, as the sentinels
+// below are: errors.Is(err, apron.ErrDenied) for an error that is, or
+// wraps, an error/denied.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t != nil && e != nil && t.Code == e.Code
+}
+
+// The errors of each code, for errors.Is, which matches any *Error of the
+// code, whatever its message and data.
+var (
+	ErrParseError     = &Error{Code: CodeParseError, Message: "parse_error"}
+	ErrInvalidRequest = &Error{Code: CodeInvalidRequest, Message: "invalid_request"}
+	ErrUnsupported    = &Error{Code: CodeUnsupported, Message: "unsupported"}
+	ErrInvalidParams  = &Error{Code: CodeInvalidParams, Message: "invalid_params"}
+	ErrInternalError  = &Error{Code: CodeInternalError, Message: "internal_error"}
+	ErrDenied         = &Error{Code: CodeDenied, Message: "denied"}
+	ErrRetryAfter     = &Error{Code: CodeRetryAfter, Message: "retry_after"}
+	ErrTooLarge       = &Error{Code: CodeTooLarge, Message: "too_large"}
+)
+
+// CodeName is the name of an error code, as the protocol writes it after
+// error/, such as "denied" (§1.1), or the code in decimal for one it does
+// not name.
+func CodeName(code int) string {
+	for _, e := range []*Error{ErrParseError, ErrInvalidRequest, ErrUnsupported, ErrInvalidParams, ErrInternalError, ErrDenied, ErrRetryAfter, ErrTooLarge} {
+		if e.Code == code {
+			return e.Message
+		}
+	}
+	return strconv.Itoa(code)
+}
 
 // errorJSON is an Error as it decodes, its data raw.
 type errorJSON struct {

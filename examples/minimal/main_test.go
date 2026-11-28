@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -48,12 +49,12 @@ func TestChat(t *testing.T) {
 	}
 	elsewhere := text("x")
 	elsewhere.RoomID = "elsewhere"
-	if _, err := ada.Post(ctx, elsewhere); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, elsewhere); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("another room: %v", err)
 	}
 	toNothing := text("x")
 	toNothing.ReplyTo = apron.MessageRef{MessageID: 999}
-	if _, err := ada.Post(ctx, toNothing); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, toNothing); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("a reply to nothing: %v", err)
 	}
 
@@ -79,10 +80,10 @@ func TestChat(t *testing.T) {
 	if notices, err := ada.Command(ctx, "", "/help"); err != nil || len(notices) != 1 || !strings.Contains(notices[0], "/help") || !strings.Contains(notices[0], "/nick <name>") {
 		t.Fatalf("/help: %q %v", notices, err)
 	}
-	if _, err := ada.Command(ctx, "", "/nope"); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Command(ctx, "", "/nope"); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("an unknown command: %v", err)
 	}
-	if _, err := ada.Command(ctx, "", "/nick"); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Command(ctx, "", "/nick"); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("/nick without a name: %v", err)
 	}
 

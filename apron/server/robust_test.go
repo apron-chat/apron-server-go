@@ -31,7 +31,7 @@ func TestParamErrors(t *testing.T) {
 	}
 	one, _ := server.ParseFields([]byte(`{"x":1}`))
 	err := read(one, "x")
-	if apron.CodeOf(err) != apron.CodeInvalidParams {
+	if !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("a number for a string: %v", err)
 	}
 	if _, ok := errors.AsType[*apron.Error](err); !ok {

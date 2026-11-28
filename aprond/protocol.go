@@ -32,6 +32,18 @@ const (
 	CodeTooLarge = apron.CodeTooLarge
 )
 
+// The errors of each code, for errors.Is, package apron's (apron.ErrDenied
+// and the others): errors.Is(err, aprond.ErrDenied) for an error that is,
+// or wraps, an error/denied, whatever its message.
+var (
+	ErrUnsupported   = apron.ErrUnsupported
+	ErrInvalidParams = apron.ErrInvalidParams
+	ErrInternalError = apron.ErrInternalError
+	ErrDenied        = apron.ErrDenied
+	ErrRetryAfter    = apron.ErrRetryAfter
+	ErrTooLarge      = apron.ErrTooLarge
+)
+
 // Error is a protocol error reply (PROTOCOL.md §1.1): package apron's, so
 // that code written for either package refuses requests the same way. An
 // extension needs nothing of package apron to use it: it refuses with the

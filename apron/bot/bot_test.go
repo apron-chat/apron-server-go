@@ -193,10 +193,10 @@ func TestRequests(t *testing.T) {
 	if _, err := conn.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/ping"}}); err != nil {
 		t.Fatalf("Command: %v", err)
 	}
-	if _, err := conn.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/pong"}}); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := conn.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/pong"}}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("an unknown command: %v", err)
 	}
-	if err := conn.Join(ctx, "general"); apron.CodeOf(err) != apron.CodeUnsupported {
+	if err := conn.Join(ctx, "general"); !errors.Is(err, apron.ErrUnsupported) {
 		t.Fatalf("Join: %v", err)
 	}
 	after := posted.MessageID

@@ -43,6 +43,10 @@ type ServerInfo struct {
 // sends one with what a server.Server fills in.
 func (ServerInfo) Method() string { return "server" }
 
+// PingInterval is how often the server would have its clients ping it
+// (§1): its ping, a whole number of seconds, 0 for none.
+func (s ServerInfo) PingInterval() time.Duration { return time.Duration(s.Ping) * time.Second }
+
 // Has reports whether the server frame lists capability, such as "history"
 // or "ext:limits" (§4): a client uses a feature only while the latest
 // server frame lists it, and falls back without it.
@@ -126,6 +130,10 @@ type Message struct {
 // Method makes a message a Notification: a snapshot, or a transient notice
 // (§3.5).
 func (Message) Method() string { return "message" }
+
+// Ref is a reference to the message, as a reply's reply_to names it
+// (§3.5.4).
+func (m Message) Ref() MessageRef { return MessageRef{MessageID: m.MessageID} }
 
 // Created is when the message was created: the time of its message_id,
 // the log_id of its first snapshot (§2.2).

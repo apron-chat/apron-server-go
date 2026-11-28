@@ -245,17 +245,17 @@ func TestDeniedBeforeAuth(t *testing.T) {
 	b := &backend{}
 	c := aprontest.Connect(t, wired(b, server.Config{}))
 	message := params(`{"body":{"text":"hi"}}`)
-	if _, err := c.Call(wait(t), "message", message); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Call(wait(t), "message", message); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("got %v, want denied", err)
 	}
-	if _, err := c.Call(wait(t), "nope", nil); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Call(wait(t), "nope", nil); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("got %v, want denied before the method is looked up", err)
 	}
 	// A failed sign-in leaves the connection signed out.
-	if _, err := c.Auth(wait(t), map[string]any{"scheme": "guest", "name": "refuse"}); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Auth(wait(t), map[string]any{"scheme": "guest", "name": "refuse"}); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("got %v, want the auth refused", err)
 	}
-	if _, err := c.Call(wait(t), "message", message); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Call(wait(t), "message", message); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("got %v, want denied", err)
 	}
 	if b.messages.Load() != 0 {
@@ -377,7 +377,7 @@ func TestUnsupportedMethod(t *testing.T) {
 	signIn(t, c)
 	// me and command without Profiles or Commands are unsupported too.
 	for method, p := range map[string]string{"nope": `{}`, "me": `{"name":"B"}`, "command": `{"body":{"text":"/help"}}`} {
-		if _, err := c.Call(wait(t), method, params(p)); apron.CodeOf(err) != apron.CodeUnsupported {
+		if _, err := c.Call(wait(t), method, params(p)); !errors.Is(err, apron.ErrUnsupported) {
 			t.Errorf("%s: %v, want unsupported", method, err)
 		}
 	}
@@ -413,7 +413,7 @@ func TestMessageChecks(t *testing.T) {
 	b := &backend{}
 	c := aprontest.Connect(t, wired(b, server.Config{}))
 	signIn(t, c)
-	if result, err := c.Call(wait(t), "message", params(`{"body":{"text":""}}`)); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if result, err := c.Call(wait(t), "message", params(`{"body":{"text":""}}`)); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("an empty message got %s %v, want invalid_params", result, err)
 	}
 	if b.messages.Load() != 0 {
@@ -749,7 +749,7 @@ func (*anyScheme) CheckScheme(_ context.Context, _ *server.Conn, p apron.AuthPar
 func TestCheckScheme(t *testing.T) {
 	b := &anyScheme{}
 	c := aprontest.Connect(t, wired(b, server.Config{CheckScheme: b.CheckScheme}))
-	if _, err := c.Auth(wait(t), map[string]any{"scheme": "guest"}); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Auth(wait(t), map[string]any{"scheme": "guest"}); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("got %v", err)
 	}
 	if result, err := c.Auth(wait(t), map[string]any{"scheme": "secret"}); err != nil || result.You.UserID == "" {
@@ -774,7 +774,7 @@ func TestAnnounce(t *testing.T) {
 		t.Fatalf("Info: %+v", conn.ServerInfo())
 	}
 	conn.SignOut()
-	if _, err := c.Call(wait(t), "message", params(`{"body":{"text":"x"}}`)); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Call(wait(t), "message", params(`{"body":{"text":"x"}}`)); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("after SignOut: %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package apron
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ func TestParseLogID(t *testing.T) {
 	}
 	for _, s := range []string{"", "-1", "+1", "01", "00", "1.5", "1e3", " 1", "1 ", "0x10",
 		"9007199254740992", "9223372036854775807", "9223372036854775808", "99999999999999999999"} {
-		if got, err := ParseLogID(s); err == nil || CodeOf(err) != CodeInvalidParams {
+		if got, err := ParseLogID(s); err == nil || !errors.Is(err, ErrInvalidParams) {
 			t.Errorf("ParseLogID(%q) = %v, %v", s, got, err)
 		}
 	}

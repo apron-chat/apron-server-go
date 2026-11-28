@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -172,7 +173,7 @@ func TestTypedParams(t *testing.T) {
 	if e := b.edits; len(e) != 2 || e[0].MessageID != 7 || e[0].RoomID != "r" || e[0].Body.Text != "x" || string(e[0].Ext["a"]) != "1" || !e[1].Deleted || !e[1].Body.IsZero() {
 		t.Fatalf("edits: %+v", e)
 	}
-	if _, err := call("message", `{"deleted":true}`); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "deleted") {
+	if _, err := call("message", `{"deleted":true}`); !errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), "deleted") {
 		t.Fatalf("a deletion without message_id: %v", err)
 	}
 	result, err := call("command", `{"room_id":"r","body":{"text":"/x"}}`)

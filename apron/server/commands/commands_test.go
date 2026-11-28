@@ -176,7 +176,7 @@ func TestRun(t *testing.T) {
 	}
 	// The admin's forms are refused to others.
 	for _, line := range []string{"/ban @a", "/server title clear"} {
-		if _, err := command(t, guest, "", line, "a"); apron.CodeOf(err) != apron.CodeDenied {
+		if _, err := command(t, guest, "", line, "a"); !errors.Is(err, apron.ErrDenied) {
 			t.Errorf("a guest's %s: %v", line, err)
 		}
 	}

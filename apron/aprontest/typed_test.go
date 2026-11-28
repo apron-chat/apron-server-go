@@ -2,6 +2,7 @@ package aprontest_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -73,14 +74,14 @@ func TestTyped(t *testing.T) {
 			t.Fatalf("Expect: %+v %v", m, err)
 		}
 	}
-	if _, err := ada.Post(ctx, apron.MessageParams{}); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, apron.MessageParams{}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("Post without a body: %v", err)
 	}
 	history, err := aprontest.Call[apron.HistoryResult](ctx, ada, "history", apron.HistoryParams{Limit: 10})
 	if err != nil || len(history.Messages) != 1 || history.Messages[0].MessageID != sent.MessageID {
 		t.Fatalf("Call[HistoryResult]: %+v %v", history, err)
 	}
-	if _, err := aprontest.Call[apron.HistoryResult](ctx, ada, "nope", nil); apron.CodeOf(err) != apron.CodeUnsupported {
+	if _, err := aprontest.Call[apron.HistoryResult](ctx, ada, "nope", nil); !errors.Is(err, apron.ErrUnsupported) {
 		t.Fatalf("Call of an unknown method: %v", err)
 	}
 
@@ -118,7 +119,7 @@ func TestTyped(t *testing.T) {
 		t.Fatalf("the command's effect: %+v %v", m, err)
 	}
 	notices, err = ada.Command(ctx, "", "/fail")
-	if apron.CodeOf(err) != apron.CodeInvalidParams || !slices.Equal(notices, []string{"one", "two"}) {
+	if !errors.Is(err, apron.ErrInvalidParams) || !slices.Equal(notices, []string{"one", "two"}) {
 		t.Fatalf("a failed Command: %q %v", notices, err)
 	}
 	if err := ada.Sync(ctx); err != nil {
