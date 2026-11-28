@@ -61,12 +61,12 @@ func info(ctx context.Context, c *cli, args []string) error {
 func message(ctx context.Context, c *cli, args []string) error {
 	flags := c.flags("message")
 	room := flags.String("room", "", "the room_id to post to; empty is the server's default room")
-	format := flags.String("format", apron.Plain, "the text's format: plain or markdown (CommonMark)")
+	format := flags.String("format", string(apron.Plain), "the text's format: plain or markdown (CommonMark)")
 	replyTo := flags.String("reply-to", "", "the message_id of the message this replies to")
 	if err := parse(flags, args, 1, -1); err != nil {
 		return err
 	}
-	if *format != apron.Plain && *format != apron.Markdown {
+	if f := apron.Format(*format); f != apron.Plain && f != apron.Markdown {
 		return fmt.Errorf("--format is plain or markdown, not %q", *format)
 	}
 	text := strings.Join(flags.Args(), " ")
@@ -78,7 +78,7 @@ func message(ctx context.Context, c *cli, args []string) error {
 		text = strings.TrimRight(string(read), "\r\n")
 	}
 	p := apron.MessageParams{RoomID: *room, Body: apron.Body{Text: text}}
-	if *format == apron.Markdown {
+	if apron.Format(*format).IsMarkdown() {
 		p.Body.Format = apron.Markdown
 	}
 	if *replyTo != "" {

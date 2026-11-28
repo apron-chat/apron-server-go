@@ -8,7 +8,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -182,11 +181,11 @@ func (u *userState) profile() apron.CurrentUser {
 // none.
 func (u *userState) current(status string, withSeen bool) apron.CurrentUser {
 	object := apron.CurrentUser{
-		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: status,
+		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: apron.Status(status),
 		Roles: slices.Clone(u.roles), Ext: maps.Clone(u.Ext),
 	}
 	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
-		object.Seen = strconv.FormatInt(u.Presence.Seen, 10)
+		object.Seen = apron.LogID(u.Presence.Seen)
 	}
 	if status == "" {
 		object.Cleared = append(object.Cleared, "status")
@@ -410,7 +409,7 @@ func (u *userState) views() userViews {
 func (u *userState) shownView() apron.User {
 	shown := u.profile().User
 	if u.Presence.Seen > 0 {
-		shown.Seen = strconv.FormatInt(u.Presence.Seen, 10)
+		shown.Seen = apron.LogID(u.Presence.Seen)
 	}
 	return shown
 }

@@ -483,24 +483,24 @@ func (c *Conn) shut(reason error) bool {
 // field it carries replaces the kept one, a cleared field is cleared, and
 // the others stay; its ext merges one level deep (§4.13). An object of
 // another user_id is a new identity (§3.3.3), which replaces the kept one.
+// mergeField sets *kept, a field of a kept user named name, to carried,
+// what a current object carries of it, when that is not empty, or when the
+// object clears it.
+func mergeField[T comparable](kept *T, carried T, name string, cleared []string) {
+	var zero T
+	if carried != zero || slices.Contains(cleared, name) {
+		*kept = carried
+	}
+}
+
 func merge(kept apron.User, u apron.CurrentUser) apron.User {
 	if u.UserID != kept.UserID {
 		return u.User
 	}
-	for _, f := range []struct {
-		name    string
-		kept    *string
-		carried string
-	}{
-		{"name", &kept.Name, u.Name},
-		{"avatar", &kept.Avatar, u.Avatar},
-		{"status", &kept.Status, u.Status},
-		{"seen", &kept.Seen, u.Seen},
-	} {
-		if f.carried != "" || slices.Contains(u.Cleared, f.name) {
-			*f.kept = f.carried
-		}
-	}
+	mergeField(&kept.Name, u.Name, "name", u.Cleared)
+	mergeField(&kept.Avatar, u.Avatar, "avatar", u.Cleared)
+	mergeField(&kept.Status, u.Status, "status", u.Cleared)
+	mergeField(&kept.Seen, u.Seen, "seen", u.Cleared)
 	if len(u.Roles) > 0 || slices.Contains(u.Cleared, "roles") {
 		kept.Roles = slices.Clone(u.Roles)
 	}

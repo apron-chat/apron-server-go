@@ -65,9 +65,11 @@ type User struct {
 	Name   string   `json:"name,omitempty"`
 	Avatar string   `json:"avatar,omitempty"`
 	Roles  []string `json:"roles,omitempty"`
-	Status string   `json:"status,omitempty"`
-	Seen   string   `json:"seen,omitempty"`
-	Ext    Ext      `json:"ext,omitempty"`
+	Status Status   `json:"status,omitempty"`
+	// Seen is when an offline user was last online (§4.5.2), 0 for not
+	// known.
+	Seen LogID `json:"seen,omitzero"`
+	Ext  Ext   `json:"ext,omitempty"`
 	// Unknown holds the members this package has no field for, as they
 	// arrived, and is sent after the others.
 	Unknown jsontext.Value `json:",embed"`

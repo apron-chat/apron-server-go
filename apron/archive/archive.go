@@ -115,7 +115,7 @@ func (p Part) History() apron.HistoryResult {
 // moment leaves out of a user object what describes a moment rather than
 // the chat: its status and seen (§2).
 func moment(u apron.User) apron.User {
-	u.Status, u.Seen = "", ""
+	u.Status, u.Seen = "", 0
 	return u
 }
 

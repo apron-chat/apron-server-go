@@ -153,7 +153,7 @@ func TestMessage(t *testing.T) {
 		replyTo          string
 	}{
 		{plain, "hello world", "", ""},
-		{marked, "some *bold*", apron.Markdown, plain},
+		{marked, "some *bold*", string(apron.Markdown), plain},
 		{piped, "line one\nline two", "", ""},
 	} {
 		m := got[i]
@@ -161,7 +161,7 @@ func TestMessage(t *testing.T) {
 		if m.ReplyTo.MessageID != 0 {
 			replyTo = m.ReplyTo.MessageID.String()
 		}
-		if m.MessageID.String() != want.id || m.Body.Text != want.text || m.Body.Format != want.format || replyTo != want.replyTo || m.From.UserID != "ada" {
+		if m.MessageID.String() != want.id || m.Body.Text != want.text || string(m.Body.Format) != want.format || replyTo != want.replyTo || m.From.UserID != "ada" {
 			t.Errorf("message %d: %+v %+v, want %+v", i, m, m.Body, want)
 		}
 	}

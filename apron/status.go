@@ -7,15 +7,24 @@ import (
 	"time"
 )
 
+// Status is a user's status (§4.5.1): one of the values below, which
+// every server with capability status accepts, or the presences it
+// derives, or another a server offers (ServerInfo.Status); "" is none.
+type Status string
+
 // The status values every server with capability status accepts (§4.5.1),
 // and the presences it derives.
 const (
-	StatusOnline    = "online"
-	StatusIdle      = "idle"
-	StatusOffline   = "offline"
-	StatusDND       = "dnd"
-	StatusInvisible = "invisible"
+	StatusOnline    Status = "online"
+	StatusIdle      Status = "idle"
+	StatusOffline   Status = "offline"
+	StatusDND       Status = "dnd"
+	StatusInvisible Status = "invisible"
 )
+
+// IsOnline reports whether a user with the status is connected: online,
+// or idle.
+func (s Status) IsOnline() bool { return s == StatusOnline || s == StatusIdle }
 
 // StatusParams are the params of a status request (§4.5.3). A field left
 // at its zero is left as it is.

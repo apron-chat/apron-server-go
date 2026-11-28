@@ -40,7 +40,7 @@ func TestDecodeMessageFields(t *testing.T) {
 		!reflect.DeepEqual(m.Mentions, []string{"bob", "cy"}) || m.ReplyTo != "3" || string(m.Ext["k"]) != `{"a":1}` || m.Deleted || m.New() {
 		t.Fatalf("decoded %+v", m)
 	}
-	if m, ok := decodeMessageRecord([]byte(`{"body":{"text":"x"},"from":{"user_id":"ada"},"log_id":"1","message_id":"1","room_id":"general"}`)); !ok || m.Format != "plain" || !m.New() || m.Mentions != nil {
+	if m, ok := decodeMessageRecord([]byte(`{"body":{"text":"x"},"from":{"user_id":"ada"},"log_id":"1","message_id":"1","room_id":"general"}`)); !ok || m.Format != "" || !m.New() || m.Mentions != nil {
 		t.Fatalf("decoded %+v", m)
 	}
 	if _, ok := decodeMessageRecord([]byte(`{"log_id":"1","room_id":"general"}`)); ok {

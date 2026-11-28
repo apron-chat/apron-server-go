@@ -83,7 +83,7 @@ func TestMessageOfAndApron(t *testing.T) {
 	}
 	m := MessageOf(reply)
 	if m.ID != "7" || m.LogID != 9 || m.PrevLogID != 8 || m.PrevRoomID != "random" || m.ReplyTo != "3" ||
-		m.Text != "yes" || m.Format != apron.Plain || string(m.Body().Unknown) != `{"x":1}` || m.From.Name != "Ada" || m.New() {
+		m.Text != "yes" || m.Format.IsMarkdown() || string(m.Body().Unknown) != `{"x":1}` || m.From.Name != "Ada" || m.New() {
 		t.Fatalf("MessageOf = %#v", m)
 	}
 	back := m.Apron()

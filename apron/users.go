@@ -40,10 +40,12 @@ type currentUserJSON struct {
 	Name    *string        `json:"name,omitzero"`
 	Avatar  *string        `json:"avatar,omitzero"`
 	Roles   *[]string      `json:"roles,omitzero"`
-	Status  *string        `json:"status,omitzero"`
-	Seen    *string        `json:"seen,omitzero"`
+	Status  *Status        `json:"status,omitzero"`
+	Seen    *seenJSON      `json:"seen,omitzero"`
 	Ext     *Ext           `json:"ext,omitzero"`
 	Unknown jsontext.Value `json:",embed"`
+	// seen holds what Seen points to.
+	seen seenJSON
 }
 
 // MarshalJSONTo writes u as one object: User's fields, each cleared one as
@@ -61,7 +63,20 @@ func (u *CurrentUser) MarshalJSONTo(enc *jsontext.Encoder) error {
 	}()
 	*out = currentUserJSON{UserID: u.UserID, Unknown: u.Unknown}
 	out.Name, out.Avatar = u.member(&u.Name, "name"), u.member(&u.Avatar, "avatar")
-	out.Status, out.Seen = u.member(&u.Status, "status"), u.member(&u.Seen, "seen")
+	switch {
+	case slices.Contains(u.Cleared, "status"):
+		out.Status = &cleared.status
+	case u.Status != "":
+		out.Status = &u.Status
+	}
+	switch {
+	case slices.Contains(u.Cleared, "seen"):
+		out.seen = seenJSON{}
+		out.Seen = &out.seen
+	case u.Seen != 0:
+		out.seen = seenJSON{u.Seen}
+		out.Seen = &out.seen
+	}
 	switch {
 	case slices.Contains(u.Cleared, "roles"):
 		out.Roles = &cleared.roles
@@ -80,9 +95,10 @@ func (u *CurrentUser) MarshalJSONTo(enc *jsontext.Encoder) error {
 // cleared are the empty values a cleared field is sent as, shared, as
 // encoding only reads them.
 var cleared = struct {
-	str   string
-	roles []string
-	ext   Ext
+	str    string
+	status Status
+	roles  []string
+	ext    Ext
 }{roles: []string{}, ext: Ext{}}
 
 var currentUserJSONs = sync.Pool{New: func() any { return new(currentUserJSON) }}
@@ -97,6 +113,18 @@ func (u *CurrentUser) member(value *string, name string) *string {
 		return value
 	}
 	return nil
+}
+
+// seenJSON is a current user's seen as it is sent: the log_id, or "" for
+// one cleared, its 0.
+type seenJSON struct{ id LogID }
+
+// MarshalJSONTo writes seen: its log_id, or "" when cleared.
+func (s *seenJSON) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if s.id == 0 {
+		return enc.WriteToken(jsontext.String(""))
+	}
+	return s.id.MarshalJSONTo(enc)
 }
 
 // currentUserIn is a CurrentUser as it decodes: its clearable members raw,
@@ -131,6 +159,11 @@ func (u *CurrentUser) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		if f.raw == nil {
 			continue
 		}
+		if f.name == "seen" && string(f.raw) == `""` {
+			// A seen cleared is "", not a log_id.
+			u.Cleared = append(u.Cleared, f.name)
+			continue
+		}
 		if err := json.Unmarshal(f.raw, f.into, dec.Options()); err != nil {
 			return err
 		}
@@ -139,6 +172,21 @@ func (u *CurrentUser) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		}
 	}
 	return nil
+}
+
+// patchField puts in patch a field of the user's, named name, that changed
+// from old to cur: cur, or name in Cleared when cur is empty.
+func patchField[T comparable](name string, cur, old T, patch *CurrentUser, to *T, changed *bool) {
+	var zero T
+	switch {
+	case cur == old:
+		return
+	case cur == zero:
+		patch.Cleared = append(patch.Cleared, name)
+	default:
+		*to = cur
+	}
+	*changed = true
 }
 
 // Patch returns the current object that brings a client that keeps old up
@@ -156,24 +204,10 @@ func (u User) Patch(old User) (CurrentUser, bool) {
 	}
 	patch := CurrentUser{UserID: u.UserID}
 	changed := false
-	for _, f := range []struct {
-		name     string
-		cur, old string
-		to       *string
-	}{
-		{"name", u.Name, old.Name, &patch.Name},
-		{"avatar", u.Avatar, old.Avatar, &patch.Avatar},
-		{"status", u.Status, old.Status, &patch.Status},
-		{"seen", u.Seen, old.Seen, &patch.Seen},
-	} {
-		switch {
-		case f.cur == f.old:
-		case f.cur == "":
-			patch.Cleared, changed = append(patch.Cleared, f.name), true
-		default:
-			*f.to, changed = f.cur, true
-		}
-	}
+	patchField("name", u.Name, old.Name, &patch, &patch.Name, &changed)
+	patchField("avatar", u.Avatar, old.Avatar, &patch, &patch.Avatar, &changed)
+	patchField("status", u.Status, old.Status, &patch, &patch.Status, &changed)
+	patchField("seen", u.Seen, old.Seen, &patch, &patch.Seen, &changed)
 	switch {
 	case slices.Equal(u.Roles, old.Roles):
 	case len(u.Roles) == 0:

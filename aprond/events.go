@@ -1,7 +1,6 @@
 package aprond
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -310,8 +309,10 @@ type Message struct {
 	From Sender
 	// Deleted marks a deletion's tombstone, which has no body.
 	Deleted bool
-	// Text and Format are the body's: Format is "plain" or "markdown".
-	Text, Format string
+	// Text and Format are the body's: Format is "" or apron.Plain for plain
+	// text, and apron.Markdown.
+	Text   string
+	Format apron.Format
 	// ReplyTo is the message_id it replies to, if any.
 	ReplyTo string
 	// Mentions are the user_ids its body mentions (§3.5.5).
@@ -341,7 +342,7 @@ func (m Message) Body() apron.Body {
 type recordBody struct {
 	raw      jsontext.Value
 	text     string
-	format   string
+	format   apron.Format
 	mentions []string
 }
 
@@ -352,9 +353,9 @@ func (b *recordBody) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	}
 	b.raw = slices.Clone(raw)
 	var fields struct {
-		Text     string   `json:"text"`
-		Format   string   `json:"format"`
-		Mentions []string `json:"mentions"`
+		Text     string       `json:"text"`
+		Format   apron.Format `json:"format"`
+		Mentions []string     `json:"mentions"`
 	}
 	if err := json.Unmarshal(b.raw, &fields); err != nil {
 		return err
@@ -420,7 +421,7 @@ func decodeMessageRecord(record []byte) (Message, bool) {
 	}
 	if body := snapshot.Body; body != nil {
 		m.body = body.raw
-		m.Text, m.Format, m.Mentions = body.text, cmp.Or(body.format, apron.Plain), body.mentions
+		m.Text, m.Format, m.Mentions = body.text, body.format, body.mentions
 	}
 	return m, true
 }

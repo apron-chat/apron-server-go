@@ -267,8 +267,8 @@ func (c *Chat) Status(_ context.Context, conn *server.Conn, p apron.StatusParams
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	old, cur := m.user, m.user
-	old.Status = otherStatus(shown)
-	cur.Status = shown
+	old.Status = apron.Status(otherStatus(shown))
+	cur.Status = apron.Status(shown)
 	c.publish(server.UserChange{Old: m.user, New: m.user, OldShown: old, NewShown: cur}, m.room)
 	return nil
 }

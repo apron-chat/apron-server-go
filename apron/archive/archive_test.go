@@ -46,7 +46,7 @@ func TestReadExample(t *testing.T) {
 
 func TestRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
-	you := apron.User{UserID: "ada", Name: "Ada", Status: "online", Seen: "1724800000000"}
+	you := apron.User{UserID: "ada", Name: "Ada", Status: "online", Seen: 1724800000000}
 	w, err := archive.NewWriter(&buf, archive.Header{Server: "wss://chat.example/ws", ExportedAt: archive.FormatTime(time.Unix(1724803500, 0)), You: you, Media: []string{"https://chat.example"}})
 	if err != nil {
 		t.Fatal(err)

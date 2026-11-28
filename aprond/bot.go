@@ -1,7 +1,6 @@
 package aprond
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -585,7 +584,7 @@ func MessageOf(m apron.Message) Message {
 	}
 	if body := m.Body; !body.IsZero() {
 		message.body = encodeJSON(body)
-		message.Text, message.Format = body.Text, cmp.Or(body.Format, apron.Plain)
+		message.Text, message.Format = body.Text, body.Format
 		message.Mentions = slices.Clone(body.Mentions)
 	}
 	return message

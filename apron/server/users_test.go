@@ -102,14 +102,14 @@ func TestPublishUserViews(t *testing.T) {
 	// A chosen invisible: others see offline, with seen (§4.5.2).
 	invisible := chosen
 	invisible.Status = "invisible"
-	shownOffline := apron.User{UserID: "ada", Name: "Ada", Status: "offline", Seen: "1724803600000"}
+	shownOffline := apron.User{UserID: "ada", Name: "Ada", Status: "offline", Seen: 1724803600000}
 	if !s.PublishUser(server.UserChange{Old: dnd, New: invisible, OldShown: dnd, NewShown: shownOffline}, notEve) {
 		t.Fatal("invisible: no change")
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","status":"invisible"}}}`)
 	ada2.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","status":"invisible"}}}`)
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","status":"offline","seen":"1724803600000"}}}`)
-	if u := userOf(ada2.l.Conn()); u.Status != "invisible" || u.Seen != "" {
+	if u := userOf(ada2.l.Conn()); u.Status != "invisible" || u.Seen != 0 {
 		t.Fatalf("ada's identity is %+v, want the chosen object", u)
 	}
 	marker("2")

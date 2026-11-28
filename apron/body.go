@@ -23,7 +23,7 @@ type Body struct {
 	// Text defaults to "" (§3.5.1).
 	Text string `json:"text"`
 	// Format is Plain, Markdown, or "", which is Plain.
-	Format string `json:"format"`
+	Format Format `json:"format"`
 	// Mentions are the user_ids the message mentions (§3.5.5).
 	Mentions []string `json:"mentions"`
 	// Embeds are the message's embeds (§4.8), as their objects.
@@ -133,16 +133,23 @@ func (b *Body) Include(names ...string) {
 	}
 }
 
+// Format is a body's format (§3.5.2): Plain, Markdown, or "", which is
+// Plain.
+type Format string
+
 // Formats of a Body.
 const (
-	Plain    = "plain"
-	Markdown = "markdown"
+	Plain    Format = "plain"
+	Markdown Format = "markdown"
 )
+
+// IsMarkdown reports whether text in the format is Markdown.
+func (f Format) IsMarkdown() bool { return f == Markdown }
 
 // bodyJSON is a Body as JSON: a field that is nil is left out.
 type bodyJSON struct {
 	Text     *string           `json:"text,omitzero"`
-	Format   *string           `json:"format,omitzero"`
+	Format   *Format           `json:"format,omitzero"`
 	Mentions *[]string         `json:"mentions,omitzero"`
 	Embeds   *[]jsontext.Value `json:"embeds,omitzero"`
 	Unknown  jsontext.Value    `json:",embed"`
