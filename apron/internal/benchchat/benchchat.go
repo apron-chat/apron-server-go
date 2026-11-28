@@ -167,7 +167,7 @@ func roomOf(conn *server.Conn) *member {
 
 // Message posts a message to the sender's room.
 func (c *Chat) Message(_ context.Context, conn *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
-	if p.Body.Empty() {
+	if !p.Body.HasContent() {
 		return apron.InvalidParams("A new message needs text or embeds")
 	}
 	m := roomOf(conn)

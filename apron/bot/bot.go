@@ -345,7 +345,7 @@ func (b *Bot) Addressed(m apron.Message) bool {
 // fresh reports whether m is a new message, with a body, from another
 // than self.
 func fresh(m apron.Message, self string) bool {
-	return m.MessageID != 0 && m.PrevLogID == 0 && !m.Deleted && m.From.UserID != self && !m.Body.Empty()
+	return m.MessageID != 0 && m.PrevLogID == 0 && !m.Deleted && m.From.UserID != self && !m.Body.IsZero()
 }
 
 // Addresses reports whether text addresses name as people do in plain

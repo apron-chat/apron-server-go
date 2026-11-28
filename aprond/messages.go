@@ -206,7 +206,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 	}
 	if !replacing {
-		if body.Empty() {
+		if !body.HasContent() {
 			return invalidParams("A new message needs text or embeds")
 		}
 		if err := s.admitPostLocked(u); err != nil {

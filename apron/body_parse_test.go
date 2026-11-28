@@ -126,7 +126,7 @@ func TestMessageBodyValue(t *testing.T) {
 			t.Errorf("%s encodes as %s", raw, again)
 		}
 	}
-	if (&Body{}).Empty() != true || (*Body)(nil).Empty() != true {
+	if (&Body{}).HasContent() || (*Body)(nil).HasContent() || !(&Body{Text: "hi"}).HasContent() {
 		t.Error("an empty body is not Empty")
 	}
 }

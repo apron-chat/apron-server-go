@@ -62,7 +62,7 @@ func (b *backend) guest(c *server.Conn, p apron.AuthParams) (*apron.CurrentUser,
 }
 
 func (b *backend) Message(_ context.Context, c *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
-	if p.Body.Empty() {
+	if !p.Body.HasContent() {
 		return apron.InvalidParams("A new message needs text or embeds")
 	}
 	b.messages.Add(1)

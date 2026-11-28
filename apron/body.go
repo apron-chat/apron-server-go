@@ -51,14 +51,14 @@ const (
 	bodyDecoded
 )
 
-// Empty reports whether a body has no text and no embeds: a new message
-// with such a body is invalid_params (§3.5.1).
-func (b *Body) Empty() bool { return b == nil || b.Text == "" && len(b.Embeds) == 0 }
+// HasContent reports whether a body has text or embeds: a new message
+// whose body has neither is invalid_params (§3.5.1). It is not whether the
+// message has a body at all, which IsZero reports.
+func (b *Body) HasContent() bool { return b != nil && (b.Text != "" || len(b.Embeds) > 0) }
 
-// IsZero reports whether b is the zero Body: no body at all, as a
-// message without one, such as a tombstone (§4.4), has, which is left out
-// of the message it is in (omitzero). A body decoded, even {}, is not;
-// nil is. Its pointer receiver spares encoding a copy of b to call it.
+// IsZero reports whether b is the zero Body, or nil: no body at all. A
+// message without one, such as a tombstone (§4.4), has the zero Body, and
+// is sent without one. A body decoded, even {}, is not zero.
 func (b *Body) IsZero() bool {
 	return b == nil || b.Text == "" && b.Format == "" && b.Mentions == nil && b.Embeds == nil && b.Unknown == nil && b.sent == 0
 }

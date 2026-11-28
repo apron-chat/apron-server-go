@@ -90,7 +90,7 @@ func (l *limited) Message(_ context.Context, c *server.Conn, p apron.MessagePara
 	if l.maxText > 0 && len(p.Body.Text) > l.maxText {
 		return apron.TooLarge(fmt.Sprintf("A message is at most %d bytes", l.maxText))
 	}
-	if p.Body.Empty() {
+	if !p.Body.HasContent() {
 		return reply.Send(apron.MessageResult{})
 	}
 	l.mu.Lock()

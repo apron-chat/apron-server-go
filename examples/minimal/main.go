@@ -122,7 +122,7 @@ func (c *Chat) Message(_ context.Context, conn *server.Conn, p apron.MessagePara
 	if p.RoomID != "" && p.RoomID != room {
 		return apron.InvalidParams("There is only one room, " + room)
 	}
-	if p.Body.Empty() {
+	if !p.Body.HasContent() {
 		return apron.InvalidParams("A new message needs text or embeds") // §3.5.1
 	}
 	c.mu.Lock()
