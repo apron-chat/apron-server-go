@@ -67,7 +67,7 @@ func TestDeploy(t *testing.T) {
 		var terminal struct {
 			Output string `json:"output"`
 		}
-		body := m.Apron().Body
+		body := m.Body()
 		return len(body.Embeds) == 1 && json.Unmarshal(body.Embeds[0], &terminal) == nil &&
 			strings.Contains(terminal.Output, "deployed the api")
 	})
