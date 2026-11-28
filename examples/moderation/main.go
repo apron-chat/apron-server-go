@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
@@ -82,7 +81,7 @@ func moderates(u aprond.User) bool {
 func (m *Moderation) notePost(_ context.Context, e aprond.Event) {
 	if message, ok := aprond.DecodeMessage(e); ok && message.New() {
 		m.mu.Lock()
-		m.posted[message.RoomID+"\x00"+message.From.UserID] = apron.LogID(message.LogID).Time()
+		m.posted[message.RoomID+"\x00"+message.From.UserID] = message.LogID.Time()
 		m.mu.Unlock()
 	}
 }
