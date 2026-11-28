@@ -83,7 +83,7 @@ func TestFeedAndEntries(t *testing.T) {
 	default:
 		t.Fatal("an append left followers waiting")
 	}
-	if entries := l.Entries(); len(entries) != 1 || string(entries[0].Value) != `{"kind":0,"raw":{"log_id":"7","room_id":"a"},"rooms":null}` {
+	if entries := l.Entries(); len(entries) != 1 || string(entries[0].Value) != `{"kind":0,"raw":{"log_id":"7","room_id":"a"},"rooms":[]}` {
 		t.Fatalf("entries %v", entries)
 	}
 }

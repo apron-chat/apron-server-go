@@ -5,14 +5,14 @@ import (
 	"encoding/json/v2"
 )
 
-// JSONOptions encode deterministically, sorting object keys, and keep
-// encoding/json's null for nil slices and maps. encoding/json/v2 never
-// escapes <, >, and &, which only matter for JSON embedded in HTML and would
-// make stored text up to six times larger than it arrived.
+// JSONOptions encode deterministically, sorting object keys, with a nil
+// slice as [] and a nil map as {}, as encoding/json/v2 does: a field that
+// holds a list is one whether or not it was ever appended to, and the
+// schema has it an array, never null. encoding/json/v2 never escapes <, >,
+// and &, which only matter for JSON embedded in HTML and would make stored
+// text up to six times larger than it arrived.
 var JSONOptions = json.JoinOptions(
 	json.Deterministic(true),
-	json.FormatNilSliceAsNull(true),
-	json.FormatNilMapAsNull(true),
 )
 
 // Marshal encodes value with JSONOptions.

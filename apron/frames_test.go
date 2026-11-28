@@ -104,9 +104,9 @@ func TestEncode(t *testing.T) {
 	if _, err := apron.Encode(nil); err == nil {
 		t.Error("Encode(nil) succeeded")
 	}
-	// Marshal encodes as frames are: keys sorted, nil as null, HTML
-	// characters as they are.
-	if got, err := apron.Marshal(map[string]any{"b": []string(nil), "a": "<&>"}); err != nil || string(got) != `{"a":"<&>","b":null}` {
+	// Marshal encodes as frames are: keys sorted, a nil slice as [] and a
+	// nil map as {}, HTML characters as they are.
+	if got, err := apron.Marshal(map[string]any{"b": []string(nil), "c": map[string]int(nil), "a": "<&>"}); err != nil || string(got) != `{"a":"<&>","b":[],"c":{}}` {
 		t.Errorf("Marshal = %s, %v", got, err)
 	}
 	var mute apron.Mute

@@ -3,7 +3,6 @@ package aprond
 import (
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -50,9 +49,9 @@ import (
 
 // encodeJSON encodes a value as frames are encoded (apron.Marshal), or
 // returns nil if it cannot: deterministically, sorting object keys, with
-// encoding/json's null for nil slices and maps, and without escaping <, >,
-// and &, which only matter for JSON embedded in HTML and would make stored
-// text up to six times larger than it arrived.
+// nil slices and maps as [] and {}, and without escaping <, >, and &,
+// which only matter for JSON embedded in HTML and would make stored text
+// up to six times larger than it arrived.
 func encodeJSON(value any) []byte {
 	payload, err := apron.Marshal(value)
 	if err != nil {
@@ -62,12 +61,8 @@ func encodeJSON(value any) []byte {
 }
 
 // encodeResult encodes the result of an extension's method or command as
-// encodeJSON does, but for nil slices and maps, which it sends as [] and
-// {}: a field that holds a list is one in Go whether or not it was ever
-// appended to, and a client that reads it expects an array, never null.
-func encodeResult(value any) ([]byte, error) {
-	return json.Marshal(value, json.Deterministic(true))
-}
+// frames are encoded (apron.Marshal).
+func encodeResult(value any) ([]byte, error) { return apron.Marshal(value) }
 
 // notification renders a frame once, for sending to many connections.
 func notification(method string, params any) jsontext.Value {
