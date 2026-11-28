@@ -59,3 +59,30 @@ func TestApplyDefaults(t *testing.T) {
 		t.Fatal("applied defaults to a pointer setting")
 	}
 }
+
+// Settings that were parsed keep their zeros; a pointer is an error even
+// so.
+func TestParsed(t *testing.T) {
+	settings := example{Key: "k"}
+	Parsed(&settings)
+	if err := ApplyDefaults(&settings); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(settings, example{Key: "k"}) {
+		t.Fatalf("parsed settings = %+v", settings)
+	}
+	other := example{Key: "k"}
+	if err := ApplyDefaults(&other); err != nil {
+		t.Fatal(err)
+	}
+	if other.Context != 20 {
+		t.Fatalf("settings not parsed: context %d", other.Context)
+	}
+	pointed := struct {
+		Limit *int `long:"limit" default:"100"`
+	}{}
+	Parsed(&pointed)
+	if err := ApplyDefaults(&pointed); err == nil {
+		t.Fatal("applied defaults to a parsed pointer setting")
+	}
+}

@@ -212,10 +212,15 @@ type weatherExtension struct {
 	settings struct {
 		Key   string   `long:"key" description:"The weather service's key"`
 		Hosts []string `long:"host" default:"a.example" description:"Hosts to ask"`
-		Days  int      `long:"days" default:"3" description:"Days to forecast"`
-		Hours int      `long:"hours" default:"12" description:"Hours to forecast, at most; -1 is no limit"`
+		Days  int      `long:"days" default:"3" description:"Days to forecast; 0 is today only"`
+		Hours int      `long:"hours" default:"12" description:"Hours to forecast; 0 is none"`
 	}
 }
+
+// days and hours read the settings as the extension does: zero, from flags
+// or the config file, and aprond.None, from Go, both say none.
+func (w *weatherExtension) days() int  { return max(w.settings.Days, 0) }
+func (w *weatherExtension) hours() int { return max(w.settings.Hours, 0) }
 
 func (*weatherExtension) Name() string                 { return "weather" }
 func (*weatherExtension) Init(*aprond.Registrar) error { return nil }
@@ -289,12 +294,17 @@ func TestExtensionDefaultsWithoutMain(t *testing.T) {
 	}
 
 	// A setting with a default is its default when zero in Go; one that
-	// says none says so with a value of its own.
+	// says none in Go says so with aprond.None.
 	inGo := &weatherExtension{}
-	inGo.settings.Hours = aprond.Unlimited
 	open(inGo)
-	if inGo.settings.Days != 3 || inGo.settings.Hours != aprond.Unlimited {
-		t.Fatalf("days %d, hours %d in Go", inGo.settings.Days, inGo.settings.Hours)
+	if inGo.days() != 3 || inGo.hours() != 12 {
+		t.Fatalf("days %d, hours %d zero in Go", inGo.days(), inGo.hours())
+	}
+	none := &weatherExtension{}
+	none.settings.Hours = aprond.None
+	open(none)
+	if none.days() != 3 || none.hours() != 0 {
+		t.Fatalf("days %d, hours %d with hours None in Go", none.days(), none.hours())
 	}
 
 	bad := &badDefault{}
@@ -305,19 +315,18 @@ func TestExtensionDefaultsWithoutMain(t *testing.T) {
 	}
 }
 
-// A setting given as zero, on the command line or in the config file,
-// means its default, as one it is not given and one set to zero in Go do;
-// one that says none says so with a value of its own.
-func TestExtensionZeroSettingsAreDefaults(t *testing.T) {
+// Main keeps a setting given as zero, on the command line or in the config
+// file, and sets those it is not given to their defaults.
+func TestExtensionZeroSettings(t *testing.T) {
 	for _, test := range []struct {
 		args        []string
 		config      string
 		days, hours int
 	}{
 		{days: 3, hours: 12},
-		{args: []string{"--weather.days", "0", "--weather.hours", "0"}, days: 3, hours: 12},
-		{config: "[weather]\ndays = 0\nhours = 0\n", days: 3, hours: 12},
-		{args: []string{"--weather.hours=-1"}, days: 3, hours: aprond.Unlimited},
+		{args: []string{"--weather.days", "0", "--weather.hours", "0"}, days: 0, hours: 0},
+		{args: []string{"--weather.days=0"}, days: 0, hours: 12},
+		{config: "[weather]\ndays = 0\nhours = 0\n", days: 0, hours: 0},
 		{args: []string{"--weather.days", "5"}, config: "[weather]\nhours = 1\n", days: 5, hours: 1},
 	} {
 		weather := &weatherExtension{}
@@ -335,6 +344,7 @@ func TestExtensionZeroSettingsAreDefaults(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		markParsed(targets)
 		config := aprond.DefaultConfig()
 		config.Extensions = []aprond.Extension{weather}
 		server, err := aprond.Open(config)

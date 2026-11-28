@@ -41,12 +41,13 @@ import (
 // An extension with settings has a method Flags() any that returns a
 // pointer to them: a struct of options tagged as aproncmd reads them
 // (aproncmd.Configurable), such as `long:"days" default:"3"`. Settings are
-// plain values, whose zero is their default: aproncmd sets them from the
-// command line and the config file, and Open gives each that is zero its
-// default, however it was set, so that settings set in Go, as a program
-// or a test does, mean what the same flags mean. A setting that must say
-// none or zero of its own takes a value that says so, such as Unlimited
-// for a limit; a pointer setting is an error.
+// plain values, never pointers. aproncmd sets each from the command line
+// or the config file, zero too, or else to its default; when a program or
+// a test sets them in Go, Open gives each that is zero its default. So in
+// Go a setting's zero is its default, and a setting whose zero is a choice
+// of its own, such as a limit where 0 means none, gives that choice a
+// value of its own for Go, such as Unlimited or None, which the extension
+// reads as it reads zero.
 type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
@@ -62,9 +63,16 @@ var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 // reservedExtensionNames are the extensions the server implements itself.
 var reservedExtensionNames = []string{"emoji", "settings", accountExt}
 
-// Unlimited is the value of an extension's limit setting that means no
-// limit, where its zero means its default (Extension).
-const Unlimited = -1
+// Values of an extension's settings for Go, where a setting's zero means
+// its default (Extension), that say what zero says on the command line or
+// in the config file. An extension reads them as it reads zero, such as
+// with limit <= 0 or max(days, 0).
+const (
+	// Unlimited is the value of a limit that means no limit.
+	Unlimited = -1
+	// None is the value of an amount that means none, zero.
+	None = -1
+)
 
 // Roles the server gives meaning to (§3.3.4). Config.Roles grants them, and
 // so may external sign-in; extensions may define others.

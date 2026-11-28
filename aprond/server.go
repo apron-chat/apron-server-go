@@ -299,8 +299,10 @@ type Server struct {
 // An extension with settings, whose Flags method returns a pointer to them
 // (aproncmd.Configurable), has each setting that is zero and has a default
 // tag, such as `long:"timeout" default:"30m"`, set to that default first,
-// when a program or a test sets them in Go, as when aproncmd parsed them:
-// a zero setting means its default, however it was set (see Extension).
+// when a program or a test sets them in Go: so its Init finds every
+// setting with a default set, as when aproncmd parsed them as flags, which
+// sets every setting as given, zero too, or else to its default. A zero
+// setting set in Go so means its default (see Extension).
 func Open(config Config) (*Server, error) {
 	config = config.withDefaults()
 	logger := config.Logger
