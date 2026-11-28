@@ -157,7 +157,7 @@ func TestMessage(t *testing.T) {
 	} {
 		m := got[i]
 		replyTo := ""
-		if m.ReplyTo.MessageID != 0 {
+		if !m.ReplyTo.IsZero() {
 			replyTo = m.ReplyTo.MessageID.String()
 		}
 		if m.MessageID.String() != want.id || m.Body.Text != want.text || string(m.Body.Format) != want.format || replyTo != want.replyTo || m.From.UserID != "ada" {

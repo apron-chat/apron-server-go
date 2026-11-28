@@ -41,16 +41,36 @@ type Error struct {
 	Message string `json:"message"`
 	// Data is details for clients, such as retry_after, or nil: any value
 	// that encodes as JSON. An Error decoded has its data as it arrived, a
-	// jsontext.Value, so that its numbers, an ID or a time too, keep every
-	// digit rather than become float64s.
+	// jsontext.Value, not a map[string]any, so that its numbers, an ID or a
+	// time too, keep every digit rather than become float64s: DecodeData
+	// reads it into a type of the caller's, and RetryDelay its retry_after.
 	Data any `json:"data,omitzero"`
+}
+
+// DecodeData decodes e's Data into v, a pointer, as json.Unmarshal does:
+// the data as it arrived for an Error decoded, and as it encodes for one
+// made in Go. An Error without data, nil too, is an error.
+func (e *Error) DecodeData(v any) error {
+	if e == nil || e.Data == nil {
+		return errors.New("apron: the error has no data")
+	}
+	raw, ok := e.Data.(jsontext.Value)
+	if !ok {
+		encoded, err := json.Marshal(e.Data)
+		if err != nil {
+			return err
+		}
+		raw = encoded
+	}
+	return json.Unmarshal(raw, v)
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("apron error %d: %s", e.Code, e.Message) }
 
 // Is reports whether target is an *Error of e's code, as the sentinels
 // below are: errors.Is(err, apron.ErrDenied) for an error that is, or
-// wraps, an error/denied.
+// wraps, an error/denied. A nil error, and a nil *Error, is none of them,
+// so that errors.Is(e, apron.ErrDenied) needs no e != nil before it.
 func (e *Error) Is(target error) bool {
 	t, ok := target.(*Error)
 	return ok && t != nil && e != nil && t.Code == e.Code

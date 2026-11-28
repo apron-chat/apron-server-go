@@ -113,13 +113,18 @@ func (p Reply[T]) Later() error {
 // the lock:
 //
 //	b.mu.Lock()
-//	page := b.page(p) // what the result holds, read under the lock
+//	page := b.page(p) // what the result holds, copied under the lock
 //	if err := reply.Reserve(); err != nil {
 //		b.mu.Unlock()
 //		return err
 //	}
 //	b.mu.Unlock()
 //	return reply.Send(page)
+//
+// What the result holds must be the handler's own once it unlocks, as
+// page is: a copy, or values never changed, such as a log's encoded
+// records, and not slices or maps the lock guards, which another
+// request may change while the result is encoded.
 //
 // Reserve is O(1), and never blocks. Until the result is sent, the frames
 // queued after it wait: the connection's writer waits in the result's

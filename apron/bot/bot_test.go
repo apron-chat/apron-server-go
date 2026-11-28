@@ -153,7 +153,7 @@ func TestMentions(t *testing.T) {
 			t.Fatal(err)
 		}
 		reply, err := aprontest.Expect(ctx, client, func(m apron.Message) bool { return m.From.UserID == "echo" })
-		if err != nil || reply.Body.Text != "You said: @echo hello" || reply.ReplyTo.MessageID == 0 || reply.ReplyTo.MessageID != asked.MessageID {
+		if err != nil || reply.Body.Text != "You said: @echo hello" || reply.ReplyTo.MessageID != asked.MessageID {
 			t.Fatalf("reply %+v: %v", reply, err)
 		}
 		// The bot was told of the message that did not mention it, not of

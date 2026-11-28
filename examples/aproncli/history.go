@@ -186,7 +186,7 @@ func (p printer) print(m apron.Message) error {
 		name = m.From.UserID
 	}
 	line.WriteString(name)
-	if m.ReplyTo.MessageID != 0 {
+	if !m.ReplyTo.IsZero() {
 		fmt.Fprintf(&line, " (reply to %s)", m.ReplyTo.MessageID)
 	}
 	line.WriteString(": ")

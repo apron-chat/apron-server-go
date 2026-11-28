@@ -58,6 +58,10 @@ type IdleReport struct {
 	Seconds   int64
 }
 
+// IsZero reports whether r is no report, as a status request without
+// idle has (AttentionUnchanged).
+func (r *IdleReport) IsZero() bool { return *r == IdleReport{} }
+
 // Duration is how long nobody has attended the connection, 0 unless it
 // is Unattended.
 func (r IdleReport) Duration() time.Duration { return time.Duration(r.Seconds) * time.Second }
@@ -81,6 +85,10 @@ type Mute struct {
 	State   MuteState
 	Seconds int64
 }
+
+// IsZero reports whether m is no mute, as a status request without mute
+// has (MuteUnchanged).
+func (m *Mute) IsZero() bool { return *m == Mute{} }
 
 // MuteFor is a mute for d, rounded up to whole seconds, at least one; a d
 // of 0 or less mutes until unmuted.

@@ -109,6 +109,10 @@ type MessageRef struct {
 	MessageID LogID `json:"message_id"`
 }
 
+// IsZero reports whether r refers to no message, as a message that
+// replies to none has.
+func (r *MessageRef) IsZero() bool { return *r == MessageRef{} }
+
 // Message is a message snapshot, or a transient notice when MessageID is
 // 0 (§3.5).
 type Message struct {
