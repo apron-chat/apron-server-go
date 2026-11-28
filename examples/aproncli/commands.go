@@ -26,10 +26,10 @@ func info(ctx context.Context, c *cli, args []string) error {
 	}
 	defer conn.Close()
 	hello := conn.Hello()
-	you, _ := conn.Identity()
+	you, signedIn := conn.Identity()
 	if *asJSON {
 		out := map[string]any{"server": hello}
-		if you.UserID != "" {
+		if signedIn {
 			out["you"] = you
 		}
 		return c.printJSON(out)
@@ -50,7 +50,7 @@ func info(ctx context.Context, c *cli, args []string) error {
 		row("signup", strings.Join(hello.Signup, ", "))
 	}
 	row("capabilities", strings.Join(hello.Capabilities, ", "))
-	if you.UserID != "" {
+	if signedIn {
 		row("you", display(you))
 	} else {
 		row("you", "not signed in")
