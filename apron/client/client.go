@@ -705,9 +705,44 @@ func (c *Conn) History(ctx context.Context, p apron.HistoryParams) (apron.Histor
 // server no longer holds: a client that recovers a room checks for it
 // (§4.3.5).
 func (c *Conn) HistoryPages(ctx context.Context, p apron.HistoryParams) iter.Seq2[apron.HistoryResult, error] {
+	return c.pages(ctx, p, c.History)
+}
+
+// HistoryPagesRaw pages through a log as HistoryPages does, but yields each
+// page with its records raw, as they arrived (HistoryResult.Raw), and its
+// arrays of decoded records empty: for a client that keeps or passes on
+// records rather than reads them, such as one writing an archive
+// (archive.Writer.WriteHistory), which then neither decodes nor encodes
+// them again. A page's bounds, more, and log_ids are decoded. The records
+// are the page's own.
+func (c *Conn) HistoryPagesRaw(ctx context.Context, p apron.HistoryParams) iter.Seq2[apron.HistoryResult, error] {
+	return c.pages(ctx, p, func(ctx context.Context, p apron.HistoryParams) (apron.HistoryResult, error) {
+		page, err := call[rawHistory](ctx, c, "history", p)
+		return apron.HistoryResult{
+			Raw:        apron.RawRecords{Rooms: page.Rooms, Messages: page.Messages, Reactions: page.Reactions, Memberships: page.Memberships},
+			FirstLogID: page.FirstLogID, LastLogID: page.LastLogID, More: page.More, LatestLogID: page.LatestLogID, HistoryLogID: page.HistoryLogID,
+		}, err
+	})
+}
+
+// rawHistory is a history result with its records raw.
+type rawHistory struct {
+	Rooms        []jsontext.Value `json:"rooms"`
+	Messages     []jsontext.Value `json:"messages"`
+	Reactions    []jsontext.Value `json:"reactions"`
+	Memberships  []jsontext.Value `json:"memberships"`
+	FirstLogID   apron.LogID      `json:"first_log_id"`
+	LastLogID    apron.LogID      `json:"last_log_id"`
+	More         bool             `json:"more"`
+	LatestLogID  apron.LogID      `json:"latest_log_id"`
+	HistoryLogID apron.LogID      `json:"history_log_id"`
+}
+
+// pages pages through a log from p with read, as HistoryPages does.
+func (c *Conn) pages(ctx context.Context, p apron.HistoryParams, read func(context.Context, apron.HistoryParams) (apron.HistoryResult, error)) iter.Seq2[apron.HistoryResult, error] {
 	return func(yield func(apron.HistoryResult, error) bool) {
 		for {
-			page, err := c.History(ctx, p)
+			page, err := read(ctx, p)
 			if err != nil {
 				yield(apron.HistoryResult{}, err)
 				return

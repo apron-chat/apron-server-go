@@ -173,8 +173,32 @@ func (w *Writer) Write(p Part) error {
 	return w.line(p)
 }
 
-// WriteHistory writes a history result's records as one part.
-func (w *Writer) WriteHistory(h apron.HistoryResult) error { return w.Write(HistoryPart(h)) }
+// WriteHistory writes a history result's records as one part: its Raw
+// records as they are, when it has them (client.Conn.HistoryPagesRaw), and
+// else its decoded ones.
+func (w *Writer) WriteHistory(h apron.HistoryResult) error {
+	if h.Raw.IsZero() {
+		return w.Write(HistoryPart(h))
+	}
+	raw := rawPart{Rooms: h.Raw.Rooms, Messages: h.Raw.Messages, Reactions: h.Raw.Reactions, Memberships: h.Raw.Memberships}
+	if len(raw.Rooms)+len(raw.Messages)+len(raw.Reactions)+len(raw.Memberships) == 0 {
+		return nil
+	}
+	return w.line(&raw)
+}
+
+// rawPart is the part of a history result's records raw, as a Part of
+// them decoded encodes.
+type rawPart struct {
+	Rooms       []jsontext.Value `json:"rooms,omitempty"`
+	Messages    []jsontext.Value `json:"messages,omitempty"`
+	Reactions   []jsontext.Value `json:"reactions,omitempty"`
+	Memberships []jsontext.Value `json:"memberships,omitempty"`
+}
+
+// WriteLine writes a line of an archive as it is, such as a part another
+// Reader read (Reader.Line), once checked to be JSON.
+func (w *Writer) WriteLine(line jsontext.Value) error { return w.enc.WriteValue(line) }
 
 // line writes v as one line. An error part of the way leaves a torn line,
 // which readers skip (§1).
@@ -185,8 +209,10 @@ type Reader struct {
 	// Header is the archive's header.
 	Header Header
 
-	r       *bufio.Reader
-	buf     []byte
+	r   *bufio.Reader
+	buf []byte
+	// last is the line of the part Next returned last.
+	last    []byte
 	skipped int
 }
 
@@ -287,6 +313,7 @@ func (r *Reader) Next() (Part, error) {
 			r.skipped++
 			continue
 		}
+		r.last = line
 		var p Part
 		decode(r, arrays.Joined, &p.Joined, validView)
 		decode(r, arrays.NotJoined, &p.NotJoined, validView)
@@ -298,6 +325,11 @@ func (r *Reader) Next() (Part, error) {
 		return p, nil
 	}
 }
+
+// Line is the line of the part Next returned last, as it is in the
+// archive: for a copy that keeps the part as it was, when Next skipped
+// nothing of it (Skipped). It is valid until the next call of Next.
+func (r *Reader) Line() jsontext.Value { return r.last }
 
 // Skipped is how many lines, arrays, and records the Reader has skipped as
 // not valid.

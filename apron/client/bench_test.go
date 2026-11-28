@@ -52,6 +52,34 @@ func BenchmarkClientHistoryPages(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*records), "ns/record")
 }
 
+// BenchmarkClientHistoryPagesRaw pages through the same log as
+// BenchmarkClientHistoryPages, its records kept raw (HistoryPagesRaw), as
+// an archive writer takes them.
+func BenchmarkClientHistoryPagesRaw(b *testing.B) {
+	const records = 100_000
+	chat, url := benchServer(b)
+	chat.Seed("general", records)
+	ctx := context.Background()
+	conn, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "guest", Name: "Ada"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer conn.Close()
+	for b.Loop() {
+		n := 0
+		for page, err := range conn.HistoryPagesRaw(ctx, apron.HistoryParams{Limit: 100}) {
+			if err != nil {
+				b.Fatal(err)
+			}
+			n += len(page.Raw.Messages)
+		}
+		if n != records {
+			b.Fatalf("paged through %d records, want %d", n, records)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*records), "ns/record")
+}
+
 // BenchmarkClientFrames has the server broadcast messages to a client
 // over a WebSocket, which hands each to its OnFrame: an op is one frame,
 // sent, read, and handed over.

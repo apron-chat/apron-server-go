@@ -237,7 +237,8 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 	records := 0
 	for after <= h {
 		from, gap := after, false
-		for page, err := range e.conn.HistoryPages(ctx, apron.HistoryParams{RoomID: v.RoomID, After: apron.At(from), Before: apron.At(h), Limit: e.pageSize}) {
+		// Raw: the records are written as they arrived, never decoded.
+		for page, err := range e.conn.HistoryPagesRaw(ctx, apron.HistoryParams{RoomID: v.RoomID, After: apron.At(from), Before: apron.At(h), Limit: e.pageSize}) {
 			e.requests++
 			if err != nil {
 				return records, fmt.Errorf("reading the history of %s: %s", v.RoomID, describe(err))
@@ -252,7 +253,7 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 			if err := w.WriteHistory(page); err != nil {
 				return records, err
 			}
-			records += len(page.Rooms) + len(page.Messages) + len(page.Reactions) + len(page.Memberships)
+			records += len(page.Raw.Rooms) + len(page.Raw.Messages) + len(page.Raw.Reactions) + len(page.Raw.Memberships)
 			after = page.LastLogID + 1
 			if err := e.pace(ctx); err != nil {
 				return records, err
@@ -362,8 +363,8 @@ func readArchive(path string) (*archive.Archive, error) {
 	return a, nil
 }
 
-// copyArchive writes the parts of the archive at path, as they decode: a
-// line or record that is not valid is left out.
+// copyArchive writes the parts of the archive at path, as they are: a line
+// or record that is not valid is left out.
 func copyArchive(w *archive.Writer, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -375,6 +376,7 @@ func copyArchive(w *archive.Writer, path string) error {
 		return err
 	}
 	for {
+		skipped := r.Skipped()
 		p, err := r.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -382,7 +384,14 @@ func copyArchive(w *archive.Writer, path string) error {
 		if err != nil {
 			return err
 		}
-		if err := w.Write(p); err != nil {
+		// A part that is valid whole is copied as it is; one with records
+		// left out, as it decodes.
+		if r.Skipped() == skipped {
+			err = w.WriteLine(r.Line())
+		} else {
+			err = w.Write(p)
+		}
+		if err != nil {
 			return err
 		}
 	}
