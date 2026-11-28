@@ -409,7 +409,7 @@ func (c *Chat) Open(n int, sink *Sink, roomOf func(i int) string) []*Transport {
 	for i := range ts {
 		t := NewTransport(sink)
 		ts[i] = t
-		go c.Server.ServeTransport(context.Background(), t, nil, nil)
+		go c.Server.ServeTransport(context.Background(), server.OwnedFrames(t), nil, nil)
 		agent := ""
 		if roomOf != nil {
 			agent = roomOf(i)

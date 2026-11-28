@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/presence"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
 	"github.com/apron-chat/apron-server-go/internal/authn"
@@ -142,7 +143,7 @@ func newBenchServer(tb testing.TB, config Config) *benchServer {
 // reads none of its replies, and only counts frames.
 func (bs *benchServer) connect(replies bool) *benchClient {
 	t := newBenchTransport(replies)
-	go bs.s.srv.ServeTransport(bs.ctx, t, nil, nil)
+	go bs.s.srv.ServeTransport(bs.ctx, server.OwnedFrames(t), nil, nil)
 	c := &benchClient{t: t}
 	bs.clients = append(bs.clients, c)
 	return c

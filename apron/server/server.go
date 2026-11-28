@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
@@ -336,7 +337,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if addr, err := net.ResolveTCPAddr("tcp", r.RemoteAddr); err == nil {
 		remote = addr
 	}
-	s.ServeTransport(r.Context(), core.WebSocket{Conn: ws}, remote, r)
+	s.ServeTransport(r.Context(), OwnedFrames(core.WebSocket{Conn: ws}), remote, r)
 }
 
 // ServeTransport serves a connection on any transport until it closes.
@@ -456,7 +457,14 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	// transport's pings answered while the backend works. Frames read
 	// before the client closed the connection are still processed, so that
 	// a request sent just before, such as a sign-out's, takes effect.
-	c.rt.Serve(func() ([]byte, error) { return t.Read(ctx) }, func(payload []byte) { s.processFrame(ctx, c, payload) }, cancel)
+	read := func() ([]byte, error) {
+		frame, err := t.Read(ctx)
+		return bytes.Clone(frame), err
+	}
+	if _, owned := t.(ownedFrames); owned {
+		read = func() ([]byte, error) { return t.Read(ctx) }
+	}
+	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload) }, cancel)
 }
 
 func (s *Server) newConn(ctx context.Context, cancel context.CancelFunc, w core.Writer, queue int, fellBehind func()) *Conn {

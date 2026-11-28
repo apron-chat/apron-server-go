@@ -11,12 +11,9 @@ import (
 // Transport carries whole frames both ways (§1): a WebSocket, a line of
 // newline-delimited JSON on a byte stream, or anything else.
 type Transport interface {
-	// Read returns the next frame from the client, which the Server keeps:
-	// a request's params, as a handler reads them (Request.Fields), are
-	// parts of it rather than copies, so a Transport returns a slice of
-	// its own for each frame, and never changes it after, as LineTransport
-	// and the Server's WebSocket do. One that reuses a buffer, such as a
-	// bufio.Scanner's, returns a copy of the frame in it.
+	// Read returns the next frame from the client. The Server reads a copy
+	// of it, so Read may reuse its buffer, as a bufio.Scanner does, unless
+	// the Transport is one OwnedFrames returns.
 	Read(ctx context.Context) ([]byte, error)
 	// Write sends one frame to the client.
 	Write(ctx context.Context, frame []byte) error
@@ -27,6 +24,17 @@ type Transport interface {
 	Close() error
 }
 
+// OwnedFrames returns t as a Transport whose frames the Server keeps as Read
+// returns them, rather than a copy: for one whose Read returns a slice of
+// its own for each frame, and never changes it after. A request's params,
+// as a handler reads them (Request.Fields), are then parts of the frame.
+// The Server's own transports, its WebSocket, LineTransport, and Local
+// connections, are such.
+func OwnedFrames(t Transport) Transport { return ownedFrames{t} }
+
+// ownedFrames is a Transport whose frames the Server keeps (OwnedFrames).
+type ownedFrames struct{ Transport }
+
 // LineTransport carries newline-delimited JSON frames on a byte stream, such
 // as a TCP connection, a pipe, or stdin and stdout (§1).
 func LineTransport(rw io.ReadWriteCloser, maxFrame int) Transport {
@@ -34,7 +42,8 @@ func LineTransport(rw io.ReadWriteCloser, maxFrame int) Transport {
 	// The scanner's limit is the larger of maxFrame and the buffer's
 	// capacity.
 	scanner.Buffer(make([]byte, 0, min(4096, maxFrame)), maxFrame)
-	return &lineTransport{rw: rw, lines: scanner}
+	// Each frame is a copy of the scanner's line.
+	return OwnedFrames(&lineTransport{rw: rw, lines: scanner})
 }
 
 type lineTransport struct {
