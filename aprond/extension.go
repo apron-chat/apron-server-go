@@ -676,7 +676,12 @@ func (r *Registrar) Handle(pattern string, handler http.Handler) {
 
 // Draft is a message as a `message` request saves it: a new message, or an
 // edit (MessageID set) or a move (RoomID changed) of one, or the opening
-// text of an /embed-append. Deletions are no drafts.
+// text of an /embed-append. Deletions are no drafts. A draft and what it
+// holds are the filter's for its call: it may change them in place, and
+// keeps none of them past it. Nothing in a draft is shared with what the
+// server keeps: the body starts as the request's own decoded copy, and the
+// server saves what the filters left read again from its encoding, and
+// their ext writes merged into the message's ext.
 type Draft struct {
 	// From is the author.
 	From User

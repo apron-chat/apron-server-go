@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -836,5 +837,45 @@ func TestMethodCallFields(t *testing.T) {
 	}
 	if d := call.Fields().Decoder(); d.String("q", server.Required) != "cats" || d.Err() != nil {
 		t.Errorf("decoded q: %v", d.Err())
+	}
+}
+
+// What a filter keeps of its draft past its call, which it should not,
+// does not reach what the server saved.
+func TestExtensionFilterKeepsNothing(t *testing.T) {
+	kept := make(chan *Draft, 1)
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"keeper", func(r *Registrar) error {
+		r.FilterMessage(func(_ context.Context, d *Draft) error {
+			d.Body.Mentions = append(d.Body.Mentions, "ada")
+			if err := d.SetExt(map[string]any{"kept": true}); err != nil {
+				return err
+			}
+			kept <- d
+			return nil
+		})
+		return nil
+	}}))
+	c := dialTestClient(t, httpServer)
+	_, snapshot := save(t, c, "m1", map[string]any{"body": map[string]any{
+		"text": "hello", "mentions": []string{"bob"}, "embeds": []any{map[string]any{"kind": "x", "n": 1}},
+	}})
+	d := <-kept
+	d.SetText("changed")
+	d.Body.Mentions[0] = "eve"
+	for i := range d.Body.Embeds[0] {
+		d.Body.Embeds[0][i] = ' '
+	}
+	if err := d.SetExt(map[string]any{"kept": false}); err != nil {
+		t.Fatal(err)
+	}
+	page := historyPage(t, c, "general", map[string]any{})
+	saved := records(t, page, "messages")
+	last := saved[len(saved)-1].(map[string]any)
+	if !reflect.DeepEqual(last["body"], snapshot["body"]) || !reflect.DeepEqual(last["ext"], snapshot["ext"]) {
+		t.Fatalf("saved %#v, then %#v", snapshot, last)
+	}
+	body := last["body"].(map[string]any)
+	if body["text"] != "hello" || !reflect.DeepEqual(body["mentions"], []any{"bob", "ada"}) || last["ext"].(map[string]any)["keeper"].(map[string]any)["kept"] != true {
+		t.Fatalf("saved %#v", last)
 	}
 }
