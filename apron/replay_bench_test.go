@@ -55,9 +55,9 @@ func BenchmarkReplayHistory(b *testing.B) {
 }
 
 // BenchmarkReplayRaw applies a million message snapshots as they were
-// encoded, decoded (decoded), as a client that decodes each page does, or
-// kept raw (raw, Replay.ApplyRawMessage), and reports what each costs to
-// apply and what the Replay keeps of it, the decoded strings included.
+// encoded, decoded (decoded), as a client that decodes each page does,
+// and reports what each costs to apply and what the Replay keeps of it,
+// the decoded strings included.
 // read is what reading them all back (Messages) then costs, each.
 func BenchmarkReplayRaw(b *testing.B) {
 	const records = 1_000_000
@@ -67,7 +67,7 @@ func BenchmarkReplayRaw(b *testing.B) {
 		raws[i], _ = apron.Marshal(ms[i])
 	}
 	ms = nil
-	for _, how := range []string{"decoded", "raw"} {
+	for _, how := range []string{"decoded"} {
 		b.Run(how, func(b *testing.B) {
 			var kept uint64
 			var reading time.Duration
@@ -77,10 +77,6 @@ func BenchmarkReplayRaw(b *testing.B) {
 				runtime.ReadMemStats(&before)
 				var r apron.Replay
 				for _, raw := range raws {
-					if how == "raw" {
-						r.ApplyRawMessage(raw)
-						continue
-					}
 					var m apron.Message
 					if err := json.Unmarshal(raw, &m); err != nil {
 						b.Fatal(err)
