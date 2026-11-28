@@ -579,7 +579,7 @@ func MessageOf(m apron.Message) Message {
 	if m.MessageID != 0 {
 		message.ID = m.MessageID.String()
 	}
-	if m.ReplyTo.MessageID != 0 {
+	if !m.ReplyTo.IsZero() {
 		message.ReplyTo = m.ReplyTo.MessageID.String()
 	}
 	if body := m.Body; !body.IsZero() {

@@ -68,7 +68,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if replacing {
 		messageID = p.MessageID.String()
 	}
-	replyID, hasReply := "", p.ReplyTo.MessageID != 0
+	replyID, hasReply := "", !p.ReplyTo.IsZero()
 	if hasReply {
 		replyID = p.ReplyTo.MessageID.String()
 	}
