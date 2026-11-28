@@ -142,7 +142,9 @@ func (r *Request) encodeReply(result any, e *apron.Error) (frame apron.Frame, en
 			encoded = v
 		case *jsontext.Value:
 			encoded = *v
-		case nil:
+		case nil, apron.OK, *apron.OK:
+			// An OK, which most replies are, is written without encoding:
+			// encoding/json/v2 copies a value an any holds to encode it.
 			encoded, canonical = jsontext.Value("{}"), true
 		default:
 			// The result is encoded within its frame, in one buffer, and
