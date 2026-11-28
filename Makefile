@@ -38,8 +38,10 @@ vuln:
 
 test: test-go test-wire
 
+# The allocation budgets (TestBudget..., PROFILING.md) run again without the race detector, which allocates on its own.
 test-go:
 	go test -race ./... ./apron/...
+	go test -run '^TestBudget' ./... ./apron/...
 
 # Go benchmarks (PROFILING.md). BENCH is a -bench pattern, BENCH_PKGS the packages, BENCH_COUNT the runs of each (6
 # or more for benchstat), BENCH_FLAGS more go test flags, such as -cpu=1,2,4. Results go to build/bench/head.txt.

@@ -6,7 +6,10 @@
 // the requests are passed as any.
 package testhook
 
-import "encoding/json/jsontext"
+import (
+	"encoding/json/jsontext"
+	"sync/atomic"
+)
 
 // Recorder gets what is sent to a request made by NewRequest.
 type Recorder interface {
@@ -35,4 +38,8 @@ var (
 	// SharedChanged, if set, gets what package sharecheck would panic
 	// with, for a test that changes a shared value on purpose.
 	SharedChanged func(msg string)
+	// SharecheckPaused, while set, turns package sharecheck's checks off
+	// in a test binary, for a test that measures allocations as a program
+	// makes them (package internal/allocs).
+	SharecheckPaused atomic.Bool
 )

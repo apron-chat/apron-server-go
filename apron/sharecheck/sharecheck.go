@@ -42,7 +42,7 @@ const (
 func Enabled() bool {
 	switch state.Load() {
 	case on:
-		return true
+		return !testhook.SharecheckPaused.Load()
 	case off:
 		return false
 	}
