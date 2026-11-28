@@ -75,19 +75,7 @@ func (f Fields) Map() map[string]jsontext.Value {
 // MarshalJSONTo writes the object, its members sorted by name, as a map
 // of them encodes (apron.Marshal).
 func (f Fields) MarshalJSONTo(enc *jsontext.Encoder) error {
-	sorted := slices.SortedFunc(slices.Values(f.members), func(a, b core.Field) int { return strings.Compare(a.Name, b.Name) })
-	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
-		return err
-	}
-	for _, m := range sorted {
-		if err := enc.WriteToken(jsontext.String(m.Name)); err != nil {
-			return err
-		}
-		if err := enc.WriteValue(m.Value); err != nil {
-			return err
-		}
-	}
-	return enc.WriteToken(jsontext.EndObject)
+	return json.MarshalEncode(enc, f.Map())
 }
 
 // UnmarshalJSONFrom reads a JSON object, its values copies.
