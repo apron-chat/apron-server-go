@@ -1,6 +1,8 @@
 package archive
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"slices"
 
@@ -33,6 +35,51 @@ type Archive struct {
 type Listing struct {
 	apron.RoomView
 	Joined bool
+}
+
+// MarshalJSONTo writes the listing as the view's members, then Joined. It
+// is needed because RoomView's own MarshalJSONTo, which Listing would
+// otherwise take for its own, writes the view's members alone.
+func (l *Listing) MarshalJSONTo(enc *jsontext.Encoder) error {
+	view, err := json.Marshal(&l.RoomView, enc.Options())
+	if err != nil {
+		return err
+	}
+	joined := `"Joined":false}`
+	if l.Joined {
+		joined = `"Joined":true}`
+	}
+	if len(view) > 2 {
+		joined = "," + joined
+	}
+	return enc.WriteValue(append(view[:len(view)-1], joined...))
+}
+
+// UnmarshalJSONFrom reads a listing as MarshalJSONTo writes it: the view's
+// members, and Joined.
+func (l *Listing) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	// The view is read without Joined, which it has no field for, and
+	// would keep among its Unknown members.
+	var members map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &members, dec.Options()); err != nil {
+		return err
+	}
+	*l = Listing{}
+	if value, ok := members["Joined"]; ok {
+		if err := json.Unmarshal(value, &l.Joined); err != nil {
+			return err
+		}
+		delete(members, "Joined")
+	}
+	view, err := apron.Marshal(members)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(view, &l.RoomView, dec.Options())
 }
 
 // Read reads the archive r holds, as NewReader and Reader.Next do, and

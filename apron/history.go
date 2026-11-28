@@ -94,7 +94,8 @@ type rawHistoryJSON struct {
 }
 
 // MarshalJSONTo writes the result, with Raw's records in place of its
-// arrays' when it has them.
+// arrays' when it has them. A struct that embeds a HistoryResult takes
+// this method for its own, as for RoomView.
 func (h *HistoryResult) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if h.Raw.IsZero() {
 		return json.MarshalEncode(enc, (*historyResultJSON)(h))

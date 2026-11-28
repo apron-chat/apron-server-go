@@ -2,6 +2,7 @@ package archive_test
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"strings"
@@ -185,5 +186,19 @@ func TestReadRefuses(t *testing.T) {
 	}
 	if _, err := r.Next(); err != io.EOF {
 		t.Fatalf("next: %v", err)
+	}
+}
+
+// A Listing encodes with its Joined, which RoomView's encoder, promoted
+// through the embedding, would leave out, and decodes so again.
+func TestListingJoined(t *testing.T) {
+	l := archive.Listing{RoomView: apron.RoomView{Room: apron.Room{RoomID: "general"}}, Joined: true}
+	raw, err := apron.Marshal(&l)
+	if err != nil || string(raw) != `{"room_id":"general","Joined":true}` {
+		t.Fatalf("encoded as %s, %v", raw, err)
+	}
+	var back archive.Listing
+	if err := json.Unmarshal(raw, &back); err != nil || !back.Joined || back.RoomID != "general" || back.Unknown != nil {
+		t.Fatalf("decoded %+v, %v", back, err)
 	}
 }

@@ -62,7 +62,9 @@ type RoomView struct {
 type roomViewJSON RoomView
 
 // MarshalJSONTo writes the view: its Room, or Raw in its place, then its
-// delivery fields.
+// delivery fields. A struct that embeds a RoomView takes this method for
+// its own, and so leaves out its other fields, unless it has one of its
+// own, as archive.Listing does.
 func (v *RoomView) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if v.Raw == nil && v.MembersRaw == nil {
 		return json.MarshalEncode(enc, (*roomViewJSON)(v))
@@ -289,7 +291,8 @@ type RoomListResult struct {
 type roomListResultJSON RoomListResult
 
 // MarshalJSONTo writes the result, with UsersRaw in place of Users when
-// it has them.
+// it has them. A struct that embeds a RoomListResult takes this method for
+// its own, as for RoomView.
 func (r *RoomListResult) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if r.UsersRaw == nil {
 		return json.MarshalEncode(enc, (*roomListResultJSON)(r))
