@@ -55,11 +55,13 @@ const MaxRequestIDBytes = 256
 // method and id it could read, so that the caller can tell whether and how
 // to answer.
 func ParseRequest(payload []byte) (Request, *ParseError) {
-	if !jsontext.Value(payload).IsValid() {
-		return Request{}, &ParseError{codeParseError, "Parse error"}
-	}
+	// One pass for a well-formed request, whose decoder checks the JSON
+	// as it reads it; a frame it refuses is told apart afterwards.
 	if req, ok := parseWellFormed(payload); ok {
 		return req, nil
+	}
+	if !jsontext.Value(payload).IsValid() {
+		return Request{}, &ParseError{codeParseError, "Parse error"}
 	}
 	return parseAny(payload)
 }
@@ -214,7 +216,11 @@ func parseWellFormed(payload []byte) (req Request, ok bool) {
 			}
 		}
 	}
-	if req.Method == "" {
+	// The object ends the frame: nothing follows it.
+	if _, err := dec.ReadToken(); err != nil {
+		return Request{}, false
+	}
+	if _, err := dec.ReadToken(); err != io.EOF || req.Method == "" {
 		return Request{}, false
 	}
 	if rawID != nil && !NotificationOnly[req.Method] {
