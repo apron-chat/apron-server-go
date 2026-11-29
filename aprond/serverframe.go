@@ -43,30 +43,30 @@ func (s *Server) refreshFrameLocked(c *client, u *userState) {
 		return
 	}
 	c.sentView = view
-	c.conn.Announce(s.serverParams(view))
+	c.conn.SendServerInfo(s.serverParams(view))
 }
 
 // announceFramesLocked sends a new server frame (§3.1) to every
 // connection, signed in or not, of a view whose frame changed, as changed
 // reports: each view's frame is made and encoded once, for all of its
-// connections (server.EncodedServerInfo).
+// connections (server.ServerFrame).
 func (s *Server) announceFramesLocked(changed func(frameView) bool) {
-	frames := make(map[frameView]server.EncodedServerInfo)
+	frames := make(map[frameView]server.ServerFrame)
 	for c := range s.clients {
 		view := s.frameViewLocked(c.baseURL, c.user)
 		frame, seen := frames[view]
 		if !seen {
 			if changed(view) {
-				encoded, err := s.srv.EncodeServerInfo(s.serverParams(view))
+				made, err := s.srv.NewServerFrame(s.serverParams(view))
 				if err != nil {
 					s.logger.Error("apron: encoding the server frame", "error", err)
 				}
-				frame = encoded
+				frame = made
 			}
 			frames[view] = frame
 		}
 		// The zero frame, of a view whose frame is the same, sends nothing.
-		if c.conn.AnnounceEncoded(frame) {
+		if c.conn.SendServerFrame(frame) {
 			c.sentView = view
 		}
 	}

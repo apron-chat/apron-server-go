@@ -757,13 +757,13 @@ func TestCheckScheme(t *testing.T) {
 	}
 }
 
-func TestAnnounce(t *testing.T) {
+func TestSendServerInfo(t *testing.T) {
 	s := wired(&backend{}, server.Config{})
 	s.Handle("ext:thing", server.Handler{Capability: "ext:thing", Serve: func(context.Context, *server.Conn, *server.Request, server.Reply[any]) error { return nil }})
 	c := aprontest.Connect(t, s)
 	signIn(t, c)
 	conn := onlyConn(t, s)
-	conn.Announce(apron.ServerInfo{Auth: []string{"guest"}, Title: "Revealed"})
+	conn.SendServerInfo(apron.ServerInfo{Auth: []string{"guest"}, Title: "Revealed"})
 	f := next(t, c)
 	var info apron.ServerInfo
 	if err := f.Decode(&info); err != nil || f.Method != "server" || info.Title != "Revealed" || info.Apron != apron.Version ||
@@ -772,6 +772,16 @@ func TestAnnounce(t *testing.T) {
 	}
 	if conn.ServerInfo().Title != "Revealed" {
 		t.Fatalf("Info: %+v", conn.ServerInfo())
+	}
+	// Notify with a ServerInfo sends it as SendServerInfo does: filled in,
+	// and the connection's ServerInfo.
+	conn.Notify(apron.ServerInfo{Title: "Notified"})
+	f = next(t, c)
+	if err := f.Decode(&info); err != nil || f.Method != "server" || info.Title != "Notified" || info.Apron != apron.Version {
+		t.Fatalf("Notify: got %s", f.Raw)
+	}
+	if conn.ServerInfo().Title != "Notified" {
+		t.Fatalf("Notify: Info: %+v", conn.ServerInfo())
 	}
 	conn.SignOut()
 	if _, err := c.Call(wait(t), "message", params(`{"body":{"text":"x"}}`)); !errors.Is(err, apron.ErrDenied) {
@@ -782,10 +792,10 @@ func TestAnnounce(t *testing.T) {
 // A server frame announced while a network connection opens, once
 // OnConnect has told the backend of it, goes after the one it opens with,
 // and is the connection's ServerInfo.
-func TestAnnounceWhileOpening(t *testing.T) {
+func TestSendServerInfoWhileOpening(t *testing.T) {
 	conns := make(chan *server.Conn, 1)
 	s := wired(&backend{}, server.Config{OnConnect: func(_ context.Context, c *server.Conn) error {
-		c.Announce(apron.ServerInfo{Title: "Revealed"})
+		c.SendServerInfo(apron.ServerInfo{Title: "Revealed"})
 		conns <- c
 		return nil
 	}})

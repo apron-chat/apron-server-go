@@ -31,10 +31,10 @@ type Conn struct {
 
 	mu sync.Mutex
 	// info is the last server frame the connection was sent, or is about
-	// to be; announced is set once Announce has replaced it, so that the
-	// frame a connection opens with, made before, does not (opened).
-	info      apron.ServerInfo
-	announced bool
+	// to be; replaced is set once SendServerFrame has replaced it, so that
+	// the frame a connection opens with, made before, does not (opened).
+	info     apron.ServerInfo
+	replaced bool
 	// scope is the connection's deduplication scope (SetDedupScope).
 	scope string
 	// holding is set while the connection opens, and while auth runs:
@@ -132,7 +132,7 @@ func (c *Conn) SetData(v any) {
 }
 
 // ServerInfo returns the server frame the connection was last sent. It
-// may be shared with other connections (AnnounceEncoded): the caller does
+// may be shared with other connections (SendServerFrame): the caller does
 // not change it, its slices and Ext neither.
 func (c *Conn) ServerInfo() apron.ServerInfo {
 	c.mu.Lock()
@@ -140,73 +140,74 @@ func (c *Conn) ServerInfo() apron.ServerInfo {
 	return c.info
 }
 
-// Announce sends the connection a new server frame, which replaces the last
-// (§3.1), such as after a sign-in reveals more of the server. Server fills
-// it in as it does Backend.Hello's. Unlike Hello, it may be called while
-// the backend holds its own locks. It encodes the frame for this
-// connection: to send one frame to many, encode it once with
-// Server.EncodeServerInfo, and AnnounceEncoded it to each.
-func (c *Conn) Announce(info apron.ServerInfo) bool {
-	encoded, err := c.server.EncodeServerInfo(info)
+// SendServerInfo sends the connection a new server frame, which replaces
+// the last (§3.1), such as after a sign-in reveals more of the server.
+// Server fills it in as it does Backend.Hello's. Unlike Hello, it may be
+// called while the backend holds its own locks. It encodes the frame for
+// this connection: to send one frame to many, make it once with
+// Server.NewServerFrame, and SendServerFrame it to each. Notify with a
+// ServerInfo does the same.
+func (c *Conn) SendServerInfo(info apron.ServerInfo) bool {
+	frame, err := c.server.NewServerFrame(info)
 	if err != nil {
 		c.server.logger().Error("apron: encoding the server frame", "error", err)
 		return false
 	}
-	return c.AnnounceEncoded(encoded)
+	return c.SendServerFrame(frame)
 }
 
-// EncodedServerInfo is a server frame (§3.1) filled in and encoded once
-// (Server.EncodeServerInfo), which Conn.AnnounceEncoded sends to any
-// number of the Server's connections. It exists because a change to what
-// many connections are told of the server, such as its title or what an
-// extension advertises, sends each of them the same frame, and Announce,
-// which fills in and encodes the frame it is given, would encode it once
-// for each connection, where PROFILING.md has a fan-out encode once and
-// send to many. Its zero value is no frame.
-type EncodedServerInfo struct {
+// ServerFrame is a server frame (§3.1) filled in and encoded once
+// (Server.NewServerFrame), which Conn.SendServerFrame sends to any number
+// of the Server's connections. It exists because a change to what many
+// connections are told of the server, such as its title or what an
+// extension advertises, sends each of them the same frame, and
+// SendServerInfo, which fills in and encodes the frame it is given, would
+// encode it once for each connection, where PROFILING.md has a fan-out
+// encode once and send to many. Its zero value is no frame.
+type ServerFrame struct {
 	info  apron.ServerInfo
 	frame apron.Frame
 }
 
-// EncodeServerInfo fills info in as Announce does, with the protocol
+// NewServerFrame fills info in as SendServerInfo does, with the protocol
 // version, the ping interval, and the capabilities of the methods s
-// handles, and encodes it, for AnnounceEncoded to send to s's
+// handles, and encodes it, for SendServerFrame to send to s's
 // connections.
-func (s *Server) EncodeServerInfo(info apron.ServerInfo) (EncodedServerInfo, error) {
+func (s *Server) NewServerFrame(info apron.ServerInfo) (ServerFrame, error) {
 	info = s.complete(info)
 	frame, err := apron.Encode(info)
 	if err != nil {
-		return EncodedServerInfo{}, err
+		return ServerFrame{}, err
 	}
-	return EncodedServerInfo{info: info, frame: frame}, nil
+	return ServerFrame{info: info, frame: frame}, nil
 }
 
 // Info is the frame as it was filled in, which ServerInfo returns for each
 // connection it is sent to: shared with them, so the caller does not
 // change it, its slices and Ext neither.
-func (e EncodedServerInfo) Info() apron.ServerInfo { return e.info }
+func (f ServerFrame) Info() apron.ServerInfo { return f.info }
 
-// AnnounceEncoded sends the connection a server frame encoded already
-// (Server.EncodeServerInfo), as Announce does, without encoding it again:
-// every connection it is sent to shares its bytes, so it costs each no
-// more than Send. It reports false when the connection is closed, or for
-// the zero EncodedServerInfo, which sends nothing.
-func (c *Conn) AnnounceEncoded(e EncodedServerInfo) bool {
-	if e.frame == nil {
+// SendServerFrame sends the connection a server frame made already
+// (Server.NewServerFrame), as SendServerInfo does, without encoding it
+// again: every connection it is sent to shares its bytes, so it costs each
+// no more than Send. It reports false when the connection is closed, or
+// for the zero ServerFrame, which sends nothing.
+func (c *Conn) SendServerFrame(f ServerFrame) bool {
+	if f.frame == nil {
 		return false
 	}
 	c.mu.Lock()
-	c.info, c.announced = e.info, true
+	c.info, c.replaced = f.info, true
 	c.mu.Unlock()
-	return c.Send(e.frame)
+	return c.Send(f.frame)
 }
 
 // opened records info as the server frame the connection opens with,
-// unless Announce replaced it while the connection was held, opening: that
-// one's frame is queued after (release), so it is the last.
+// unless SendServerFrame replaced it while the connection was held,
+// opening: that one's frame is queued after (release), so it is the last.
 func (c *Conn) opened(info apron.ServerInfo) {
 	c.mu.Lock()
-	if !c.announced {
+	if !c.replaced {
 		c.info = info
 	}
 	c.mu.Unlock()
@@ -241,8 +242,13 @@ func (c *Conn) Done() <-chan struct{} { return c.rt.Done() }
 // UserUpdate, or a StatusUpdate: Encode, then Send. It reports false when
 // the connection is closed, or the notification cannot be encoded, which
 // is logged. Like Send, it never blocks. To send one notification to many
-// connections, Encode it once, and Broadcast or Send the Frame.
+// connections, Encode it once, and Broadcast or Send the Frame. A
+// ServerInfo goes to SendServerInfo, which fills it in and keeps it as
+// the connection's ServerInfo.
 func (c *Conn) Notify(n apron.Notification) bool {
+	if info, ok := n.(apron.ServerInfo); ok {
+		return c.SendServerInfo(info)
+	}
 	frame, err := apron.Encode(n)
 	if err != nil {
 		c.server.logger().Error("apron: encoding a notification", "error", err)

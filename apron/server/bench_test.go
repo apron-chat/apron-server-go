@@ -175,15 +175,15 @@ func serverInfo() apron.ServerInfo {
 	}
 }
 
-// BenchmarkFanoutAnnounce sends one new server frame to every connection,
-// as a backend does when what it tells every connection of the server
-// changes: filled in and encoded for each with Conn.Announce (announce),
-// or once with Server.EncodeServerInfo and sent to each with
-// Conn.AnnounceEncoded (encoded), whose cost for each recipient is that of
+// BenchmarkFanoutServerFrame sends one new server frame to every
+// connection, as a backend does when what it tells every connection of the
+// server changes: filled in and encoded for each with Conn.SendServerInfo
+// (each), or made once with Server.NewServerFrame and sent to each with
+// Conn.SendServerFrame (once), whose cost for each recipient is that of
 // Conn.Send.
-func BenchmarkFanoutAnnounce(b *testing.B) {
+func BenchmarkFanoutServerFrame(b *testing.B) {
 	for _, n := range []int{10, 100, 1000} {
-		for _, mode := range []string{"announce", "encoded"} {
+		for _, mode := range []string{"each", "once"} {
 			b.Run(fmt.Sprintf("conns=%d/%s", n, mode), func(b *testing.B) {
 				chat := benchchat.New(server.Config{})
 				sink := benchchat.NewSink()
@@ -197,17 +197,17 @@ func BenchmarkFanoutAnnounce(b *testing.B) {
 				for b.Loop() {
 					target += int64(n)
 					switch mode {
-					case "announce":
+					case "each":
 						for _, c := range conns {
-							c.Announce(info)
+							c.SendServerInfo(info)
 						}
-					case "encoded":
-						encoded, err := chat.Server.EncodeServerInfo(info)
+					case "once":
+						frame, err := chat.Server.NewServerFrame(info)
 						if err != nil {
 							b.Fatal(err)
 						}
 						for _, c := range conns {
-							c.AnnounceEncoded(encoded)
+							c.SendServerFrame(frame)
 						}
 					}
 					sink.Wait(target)

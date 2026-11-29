@@ -39,7 +39,7 @@ type ServerInfo struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// Method makes a server frame a Notification (§3.1); server.Conn.Announce
+// Method makes a server frame a Notification (§3.1); server.Conn.SendServerInfo
 // sends one with what a server.Server fills in.
 func (ServerInfo) Method() string { return "server" }
 

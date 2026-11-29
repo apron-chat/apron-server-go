@@ -169,7 +169,7 @@ func TestReadOnlyRooms(t *testing.T) {
 			t.Errorf("%s: %v, want unsupported", method, err)
 		}
 	}
-	l.Conn().Announce(apron.ServerInfo{})
+	l.Conn().SendServerInfo(apron.ServerInfo{})
 	if !slices.Contains(l.Conn().ServerInfo().Capabilities, "rooms") {
 		t.Fatalf("capabilities: %v", l.Conn().ServerInfo().Capabilities)
 	}
@@ -246,7 +246,7 @@ func TestHandleAnyTime(t *testing.T) {
 	if result, err := call(t, l, "late", `{}`); err != nil || result != `{}` {
 		t.Fatalf("late: %s %v", result, err)
 	}
-	l.Conn().Announce(apron.ServerInfo{})
+	l.Conn().SendServerInfo(apron.ServerInfo{})
 	if got := l.Conn().ServerInfo().Capabilities; !slices.Equal(got, []string{"command", "ext:echo", "ext:late"}) {
 		t.Fatalf("capabilities: %v", got)
 	}
@@ -317,7 +317,7 @@ func TestOverride(t *testing.T) {
 		if result, err := call(t, l, "message", `{"message_id":"1","deleted":true}`); err != nil || result != `{"overridden":true}` || b.edits.Load() != 0 {
 			t.Fatalf("got %s %v, %d edits", result, err, b.edits.Load())
 		}
-		l.Conn().Announce(apron.ServerInfo{})
+		l.Conn().SendServerInfo(apron.ServerInfo{})
 		if got, want := l.Conn().ServerInfo().Capabilities, []string{capability}; !slices.Equal(got, want) && !(capability == "" && len(got) == 0) {
 			t.Errorf("override with capability %q: capabilities %v", capability, got)
 		}

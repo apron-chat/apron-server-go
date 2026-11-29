@@ -397,7 +397,7 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	}()
 
 	// What the backend sends the connection once OnConnect has told it of
-	// the connection, such as a new server frame (Conn.Announce), waits
+	// the connection, such as a new server frame (Conn.SendServerInfo), waits
 	// until its server frame is queued, which goes first (§3.1).
 	c.hold()
 	if connect := s.config.OnConnect; connect != nil {
