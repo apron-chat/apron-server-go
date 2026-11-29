@@ -29,7 +29,7 @@ type ServerInfo struct {
 	Title        string            `json:"title,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Avatar       string            `json:"avatar,omitempty"`
-	Status       []string          `json:"status,omitempty"`
+	Status       []Status          `json:"status,omitempty"`
 	// Push enables push (§4.9): its kinds and wake scopes, each member as
 	// it is encoded.
 	Push map[string]jsontext.Value `json:"push,omitempty"`
@@ -278,11 +278,11 @@ type EmbedWrite struct {
 // MeParams are the params of me (§3.3.2): the profile fields to change. A
 // field not Set is left as it is; one set to "" clears it.
 type MeParams struct {
-	Name   Change `json:"name,omitzero"`
-	Avatar Change `json:"avatar,omitzero"`
+	Name   Change[string] `json:"name,omitzero"`
+	Avatar Change[string] `json:"avatar,omitzero"`
 	// Status is the chosen status, with capability status (§4.5.1). A
 	// server that does not accept a value sets "" (§4.5.1).
-	Status Change `json:"status,omitzero"`
+	Status Change[Status] `json:"status,omitzero"`
 	// Ext merges into the user's ext (§4.13).
 	Ext Ext `json:"ext,omitempty"`
 }

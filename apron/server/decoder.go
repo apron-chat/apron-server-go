@@ -136,10 +136,10 @@ func (d *Decoder) Count(name string, r Requirement) int {
 // Change reads an optional string param that a request changes a field
 // with, such as me's name (§3.3.2): not Set when it is left out, or d has
 // an error.
-func (d *Decoder) Change(name string) apron.Change {
+func (d *Decoder) Change(name string) apron.Change[string] {
 	value := d.String(name, Optional)
 	if d.err != nil || !d.Has(name) {
-		return apron.Change{}
+		return apron.Change[string]{}
 	}
 	return apron.To(value)
 }

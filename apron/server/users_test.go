@@ -199,7 +199,7 @@ func TestPublishUserViews(t *testing.T) {
 // change cleared.
 func TestApplyMeAndComplete(t *testing.T) {
 	old := apron.User{UserID: "ada", Name: "Ada", Avatar: "https://a/1", Roles: []string{"admin"}, Status: "online", Ext: apron.Ext{"tz": []byte(`"UTC"`), "irc": []byte(`{"nick":"ada_"}`)}}
-	name, empty, status := "Ada L", "", "dnd"
+	name, empty, status := "Ada L", "", apron.StatusDND
 	cur := server.ApplyMe(old, apron.MeParams{Name: apron.To(name), Avatar: apron.To(empty), Status: apron.To(status), Ext: apron.Ext{"tz": []byte(`""`), "lang": []byte(`"en"`)}})
 	if cur.Name != "Ada L" || cur.Avatar != "" || cur.Status != "online" || !slices.Equal(cur.Roles, old.Roles) ||
 		len(cur.Ext) != 2 || string(cur.Ext["irc"]) != `{"nick":"ada_"}` || string(cur.Ext["lang"]) != `"en"` {

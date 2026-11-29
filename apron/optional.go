@@ -8,17 +8,21 @@ import (
 // Change is a field a request may change (§3.3.2, §4.2.4), such as me's
 // name or room_set's title: Set reports whether the request has it, and
 // Value is then its new value, "" to clear it. The zero Change leaves the
-// field as it is.
-type Change struct {
-	Value string
+// field as it is. T is the field's type: string, or a string type of its
+// own, such as Status for me's status, so that the value compares with that
+// type's values.
+type Change[T ~string] struct {
+	Value T
 	Set   bool
 }
 
-// To is the Change that sets a field to value, "" clearing it.
-func To(value string) Change { return Change{Value: value, Set: true} }
+// To is the Change that sets a field to value, "" clearing it. Its type
+// is value's: To("Ada") is a Change[string], To(StatusOnline) a
+// Change[Status].
+func To[T ~string](value T) Change[T] { return Change[T]{Value: value, Set: true} }
 
 // Or returns the new value, or old when the request leaves the field out.
-func (c Change) Or(old string) string {
+func (c Change[T]) Or(old T) T {
 	if c.Set {
 		return c.Value
 	}
@@ -27,7 +31,7 @@ func (c Change) Or(old string) string {
 
 // Apply sets *field to the new value, when the request has one, and
 // reports whether it did.
-func (c Change) Apply(field *string) bool {
+func (c Change[T]) Apply(field *T) bool {
 	if c.Set {
 		*field = c.Value
 	}
@@ -82,15 +86,15 @@ func (b Bound) param() *string {
 }
 
 // IsZero reports whether c leaves its field as it is.
-func (c *Change) IsZero() bool { return c == nil || !c.Set }
+func (c *Change[T]) IsZero() bool { return c == nil || !c.Set }
 
 // MarshalJSONTo writes the change's value, a string.
-func (c *Change) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return enc.WriteToken(jsontext.String(c.Value))
+func (c *Change[T]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return enc.WriteToken(jsontext.String(string(c.Value)))
 }
 
 // UnmarshalJSONFrom reads a change, a string.
-func (c *Change) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+func (c *Change[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	tok, err := dec.ReadToken()
 	if err != nil {
 		return err
@@ -98,6 +102,6 @@ func (c *Change) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if tok.Kind() != '"' {
 		return InvalidParams("A changed field is a string")
 	}
-	*c = To(tok.String())
+	*c = To(T(tok.String()))
 	return nil
 }

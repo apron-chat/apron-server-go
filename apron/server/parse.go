@@ -113,7 +113,7 @@ func parseMe(r *Request) (apron.MeParams, error) {
 	p := apron.MeParams{
 		Name:   d.Change("name"),
 		Avatar: d.Change("avatar"),
-		Status: d.Change("status"),
+		Status: statusChange(d.Change("status")),
 		Ext:    d.Ext("ext", Optional),
 	}
 	return parsed(p, d)
@@ -310,4 +310,9 @@ func checkAuth(result *apron.AuthResult) (any, error) {
 // meResult is the result of me (§3.3.2).
 type meResult struct {
 	You apron.CurrentUser `json:"you"`
+}
+
+// statusChange is a change of me's status, read as a string.
+func statusChange(c apron.Change[string]) apron.Change[apron.Status] {
+	return apron.Change[apron.Status]{Value: apron.Status(c.Value), Set: c.Set}
 }

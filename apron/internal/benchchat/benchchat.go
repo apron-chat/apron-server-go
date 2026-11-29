@@ -80,7 +80,7 @@ func New(config server.Config) *Chat {
 
 // Hello is the server frame.
 func (*Chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
-	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "benchchat/1", Status: []string{"online", "away"}}
+	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "benchchat/1", Status: []apron.Status{apron.StatusOnline, "away"}}
 }
 
 // connect adds a Local connection to the general room, as Auth does a
