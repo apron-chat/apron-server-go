@@ -88,7 +88,9 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 			return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 		}
 		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, bot: r.name})
-		u.Scope = newRoomScope(options.Scope)
+		// Its scope goes first, so that one without the default room does
+		// not join it.
+		s.setScopeLocked(u, newRoomScope(options.Scope))
 		s.joinDefaultRoomLocked(u)
 	}
 	if options.Scope != nil {

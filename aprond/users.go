@@ -49,6 +49,10 @@ type userState struct {
 	// have none. They are derived from Config.Roles, Granted, and Bot
 	// (grantRolesLocked), and not stored themselves.
 	roles []string
+	// view is the scope of the rooms the user may see: its own, Scope, met
+	// with the one the server's policy limits it to (scope.go), nil for no
+	// limit. Only viewChangedLocked changes it.
+	view *roomScope
 	// avatarEmbed is the hosted /avatar upload behind Avatar, if any.
 	avatarEmbed *embedState
 	// writes are the user's writes that have not finished (embedState.author).
@@ -142,11 +146,14 @@ func newUserState(id, name string) *userState {
 	return restoredUser(id, users.New(name, time.Now()))
 }
 
-// restoredUser returns the state of a user that is kept as stored.
+// restoredUser returns the state of a user that is kept as stored. Its
+// view is its own scope, as it was applied before it was stored; the
+// server then applies the policy's (viewChangedLocked).
 func restoredUser(id string, stored users.User) *userState {
 	return &userState{
 		id:      id,
 		User:    stored,
+		view:    stored.Scope,
 		clients: make(map[*client]struct{}),
 		joined:  make(map[string]*roomState),
 	}

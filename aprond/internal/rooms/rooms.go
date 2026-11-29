@@ -320,10 +320,13 @@ func List[U Member](u U, rooms []*Room[U], l Listing, leftAt func(id string) int
 }
 
 // Scope limits a user, such as a bot, to some rooms: those it lists, and
-// their threads if it takes threads in.
+// their threads if it takes threads in. A scope may also be the meeting of
+// several (Both), which holds the rooms in every one of them.
 type Scope struct {
 	rooms   map[string]bool
 	threads bool
+	// and is the scope a room must be in as well, nil for none.
+	and *Scope
 }
 
 // NewScope returns the scope of the rooms ids, and their threads with
@@ -336,7 +339,23 @@ func NewScope(ids []string, threads bool) *Scope {
 	return sc
 }
 
-// Rooms lists the room_ids the scope names, in order, nil for no scope.
+// Both returns the scope of the rooms in both a and b: either one when the
+// other is nil, as no scope limits nothing, and otherwise a scope that
+// holds a room in each. Neither is changed.
+func Both(a, b *Scope) *Scope {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	both := *a
+	both.and = Both(a.and, b)
+	return &both
+}
+
+// Rooms lists the room_ids the scope names, in order, nil for no scope. A
+// scope Both made names those of the first it met.
 func (sc *Scope) Rooms() []string {
 	if sc == nil {
 		return nil
@@ -344,16 +363,47 @@ func (sc *Scope) Rooms() []string {
 	return slices.Sorted(maps.Keys(sc.rooms))
 }
 
-// Threads reports whether the scope takes in the threads of its rooms.
-func (sc *Scope) Threads() bool { return sc != nil && sc.threads }
+// Threads reports whether the scope takes in the threads of its rooms:
+// for a scope Both made, whether each of those it met does, so that a
+// thread of a room in it is in it too.
+func (sc *Scope) Threads() bool {
+	if sc == nil {
+		return false
+	}
+	for ; sc != nil; sc = sc.and {
+		if !sc.threads {
+			return false
+		}
+	}
+	return true
+}
+
+// Equal reports whether sc and other are the same scope: no scope both, or
+// scopes of the same rooms and threads, met in the same order (Both).
+func (sc *Scope) Equal(other *Scope) bool {
+	for ; sc != other; sc, other = sc.and, other.and {
+		if sc == nil || other == nil || sc.threads != other.threads || !maps.Equal(sc.rooms, other.rooms) {
+			return false
+		}
+	}
+	return true
+}
 
 // InScope reports whether r is in the scope sc: listed, or a thread of a
-// listed room when the scope takes threads in. Every room is in no scope
-// (nil).
+// listed room when the scope takes threads in, and so in each scope Both
+// met. Every room is in no scope (nil).
 func (r *Room[U]) InScope(sc *Scope) bool {
-	if sc == nil {
-		return true
+	for ; sc != nil; sc = sc.and {
+		if !r.inOne(sc) {
+			return false
+		}
 	}
+	return true
+}
+
+// inOne reports whether r is in sc itself, apart from the scopes Both met
+// it with.
+func (r *Room[U]) inOne(sc *Scope) bool {
 	for room := r; room != nil; room = room.parent {
 		if sc.rooms[room.id] {
 			return true

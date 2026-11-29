@@ -27,8 +27,9 @@ type roomState = rooms.Room[*userState]
 // MemberID is u's user_id, as rooms know it (rooms.Member).
 func (u *userState) MemberID() string { return u.id }
 
-// MemberScope is the rooms u is limited to, nil for none (rooms.Member).
-func (u *userState) MemberScope() *rooms.Scope { return u.Scope }
+// MemberScope is the rooms u is limited to, nil for none (rooms.Member):
+// its view, its own scope met with the policy's (viewChangedLocked).
+func (u *userState) MemberScope() *rooms.Scope { return u.view }
 
 // MemberFrom is u as records carry it (rooms.Member).
 func (u *userState) MemberFrom() roomlog.Author { return u.from() }
@@ -633,7 +634,7 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 		if r.Parent() != nil && !r.Parent().VisibleTo(target) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Add %s to the private room %s is in first", targetID, r.Title())}
 		}
-		if !r.InScope(target.Scope) {
+		if !r.InScope(target.MemberScope()) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is limited to other rooms", targetID)}
 		}
 		if r.Private() && r.Parent() == nil && r.Member(target.id) == nil && s.privateRoomsFullLocked(target) {

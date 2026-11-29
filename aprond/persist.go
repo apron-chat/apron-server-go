@@ -313,6 +313,7 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 			s.retireLocked(u)
 		} else {
 			s.grantRolesLocked(u)
+			s.viewChangedLocked(u)
 			s.users.ScheduleMutes(u)
 		}
 	}
