@@ -59,8 +59,11 @@ jobs:
       - run: make test-interop
       - run: make test-perf
 
-  # What a pull request changes in each module's Go API (go-whatchanged): a
-  # comment of its own for each, updated on every push, and the job summary.
+  # What a pull request changes in each module's public Go API
+  # (go-whatchanged): a comment of its own for each, updated on every push,
+  # and the job summary. Only the importable packages' API changes take part
+  # (filter public,api): not internal or main packages, go.mod, imports, or
+  # tests.
   # The root module's diff resolves the apron module at the version each
   # side's go.mod requires, which the check job's build without the
   # workspace keeps a pushed commit.
@@ -86,7 +89,9 @@ jobs:
       - uses: shazow/go-whatchanged@088d0c874c0389aa8b9f43955706b1fb3c16fc63 # v1.1.0
         with:
           working-directory: apron
+          filter: public,api
           title: API changes (apron)
       - uses: shazow/go-whatchanged@088d0c874c0389aa8b9f43955706b1fb3c16fc63 # v1.1.0
         with:
+          filter: public,api
           title: API changes (aprond and the root module)
