@@ -276,10 +276,8 @@ func (s *Server) switchUserLocked(c *client, reply server.Reply[apron.AuthResult
 	you := user.you()
 	_ = reply.Send(apron.AuthResult{You: you, Token: token})
 	// A connection that got only what signing in needs gets the whole
-	// server frame now (§3.1).
-	if !s.revealedLocked(c) {
-		c.conn.Announce(s.serverParams(c.baseURL, true))
-	}
+	// server frame now (§3.1), as does one whose user's view of it differs.
+	s.refreshFrameLocked(c, user)
 	s.attachLocked(c, user)
 	if joinDefault {
 		s.joinDefaultRoomLocked(user)

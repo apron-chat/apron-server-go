@@ -117,6 +117,9 @@ type client struct {
 	user *userState
 	// baseURL prefixes the write, file, and live text URLs this connection mints.
 	baseURL string
+	// sentView is the view of the server frame the connection was last
+	// sent (frameView). Guarded by server.mu.
+	sentView frameView
 	origin  string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account

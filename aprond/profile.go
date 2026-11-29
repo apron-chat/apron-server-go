@@ -70,20 +70,7 @@ func (s *Server) profileValueLocked(field string) (string, int) {
 // announceServerLocked sends every connection, signed in or not, a new
 // server frame (§3.1).
 func (s *Server) announceServerLocked() {
-	type kind struct {
-		baseURL  string
-		revealed bool
-	}
-	frames := make(map[kind]apron.ServerInfo)
-	for c := range s.clients {
-		key := kind{c.baseURL, s.revealedLocked(c)}
-		frame, seen := frames[key]
-		if !seen {
-			frame = s.serverFrameLocked(c)
-			frames[key] = frame
-		}
-		c.conn.Announce(frame)
-	}
+	s.announceFramesLocked(everyView)
 }
 
 // restoreProfileLocked restores the profile from the store, after the

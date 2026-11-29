@@ -11,24 +11,71 @@ import (
 	"github.com/apron-chat/apron-server-go/internal/authn"
 )
 
-// serverFrameLocked is the `server` frame (PROTOCOL.md §3.1) for c.
-func (s *Server) serverFrameLocked(c *client) apron.ServerInfo {
-	return s.serverParams(c.baseURL, s.revealedLocked(c))
+// frameView is what a connection's server frame (§3.1) depends on, beside
+// the server's own state. Connections of the same view get the same frame,
+// which is made once for all of them (announceFramesLocked).
+type frameView struct {
+	// baseURL starts the URLs the frame gives, such as the emoji
+	// catalog's.
+	baseURL string
+	// revealed is set for a connection that gets the whole frame: once it
+	// is signed in, or before when anyone may sign in as a guest anyway.
+	// Before a sign-in that only some may make, the frame holds what
+	// signing in needs: not the default room's description, the custom
+	// emoji, or what extensions advertise.
+	revealed bool
 }
 
-// revealedLocked reports whether c gets the whole server frame: once it is
-// signed in, or before when anyone may sign in as a guest anyway. Before a
-// sign-in that only some may make, the frame holds what signing in needs:
-// not the default room's description, the custom emoji, or what extensions
-// advertise.
-func (s *Server) revealedLocked(c *client) bool {
-	return c.user != nil || s.guestsAllowedLocked()
+// frameViewLocked is the view of a connection whose URLs start with
+// baseURL, signed in as u, nil before it signs in.
+func (s *Server) frameViewLocked(baseURL string, u *userState) frameView {
+	return frameView{baseURL: baseURL, revealed: u != nil || s.guestsAllowedLocked()}
 }
+
+// refreshFrameLocked sends c a new server frame when its view as the
+// connection of u, the user it is signed in as or is about to be, is not
+// the one it was last sent (client.sentView), as when a sign-in reveals
+// the whole frame (§3.1). A connection of the same view is sent nothing.
+func (s *Server) refreshFrameLocked(c *client, u *userState) {
+	view := s.frameViewLocked(c.baseURL, u)
+	if view == c.sentView {
+		return
+	}
+	c.sentView = view
+	c.conn.Announce(s.serverParams(view))
+}
+
+// announceFramesLocked sends a new server frame (§3.1) to every
+// connection, signed in or not, of a view whose frame changed, as changed
+// reports, making each view's frame once.
+func (s *Server) announceFramesLocked(changed func(frameView) bool) {
+	frames := make(map[frameView]*apron.ServerInfo)
+	for c := range s.clients {
+		view := s.frameViewLocked(c.baseURL, c.user)
+		frame, seen := frames[view]
+		if !seen {
+			if changed(view) {
+				info := s.serverParams(view)
+				frame = &info
+			}
+			frames[view] = frame
+		}
+		if frame != nil {
+			c.sentView = view
+			c.conn.Announce(*frame)
+		}
+	}
+}
+
+// everyView reports that the frame of every view changed.
+func everyView(frameView) bool { return true }
 
 // serverParams is the `server` frame (PROTOCOL.md §3.1) for a connection
-// whose URLs start with baseURL, whole when revealed; package apron/server adds the
-// protocol version and the ping interval. Callers hold s.mu.
-func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
+// of view: its URLs start with view.baseURL, and it is whole when
+// view.revealed. Package apron/server adds the protocol version and the
+// ping interval. Callers hold s.mu.
+func (s *Server) serverParams(view frameView) apron.ServerInfo {
+	baseURL, revealed := view.baseURL, view.revealed
 	var authSchemes []string
 	for _, scheme := range s.schemes {
 		authSchemes = append(authSchemes, scheme.Name())

@@ -153,9 +153,10 @@ func (b backend) Hello(_ context.Context, wc *server.Conn) apron.ServerInfo {
 	s.mu.Lock()
 	defer s.unlock()
 	if !ok {
-		return s.serverParams("", false)
+		return s.serverParams(frameView{})
 	}
-	return s.serverFrameLocked(c)
+	c.sentView = s.frameViewLocked(c.baseURL, c.user)
+	return s.serverParams(c.sentView)
 }
 
 // Auth signs a connection in. authenticate sends its result with reply

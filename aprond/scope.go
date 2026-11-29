@@ -126,12 +126,13 @@ func (s *Server) viewOfLocked(u *userState) *roomScope {
 // viewChangedLocked computes u's view again (viewOfLocked), after a change
 // to its scope or to what the policy lets it see, and applies a change: u
 // leaves the rooms and threads it no longer sees, threads first, which
-// ends its writes into them; its connections receive the threads of its
-// rooms that it sees now (showThreadsLocked); its mentions in what it no
-// longer sees no longer count, and its unread count is taken again (§4.9);
-// and room_list lists in full for a latest_log_id up to the change, which
-// the user's ViewChanged keeps (listRooms). It does nothing when the view
-// is the same.
+// ends its writes into them; room_list lists in full for a latest_log_id
+// up to the change, which u's ViewChanged keeps (listRooms); u's
+// connections receive the threads of its rooms that it sees now
+// (showThreadsLocked); its mentions in what it no longer sees no longer
+// count, and its unread count is taken again (§4.9); and its connections
+// get a new server frame if their view of it changed (refreshFrameLocked).
+// It does nothing when the view is the same.
 func (s *Server) viewChangedLocked(u *userState) {
 	before, view := u.view, s.viewOfLocked(u)
 	if view.Equal(before) {
@@ -158,6 +159,9 @@ func (s *Server) viewChangedLocked(u *userState) {
 	}
 	s.unreadChangedLocked(u, "")
 	s.endRefusedWritesLocked(u)
+	for c := range u.clients {
+		s.refreshFrameLocked(c, u)
+	}
 }
 
 // showThreadsLocked sends u's connections one room_update with the threads

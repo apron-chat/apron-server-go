@@ -158,29 +158,12 @@ func (s *Server) removeEmojiLocked(key string) {
 }
 
 // emojiChangedLocked sends every connection a new server frame (§3.1)
-// with the URL of the catalog, which changed.
+// with the URL of the catalog, which changed. A connection not offered
+// ext:emoji has no catalog_url to change.
 func (s *Server) emojiChangedLocked() {
-	type kind struct {
-		baseURL  string
-		revealed bool
-	}
-	frames := make(map[kind]*apron.ServerInfo)
-	for c := range s.clients {
-		key := kind{c.baseURL, s.revealedLocked(c)}
-		frame, seen := frames[key]
-		if !seen {
-			// A connection not offered ext:emoji has no catalog_url to
-			// change.
-			if key.revealed && s.emojiExt(c.baseURL) != nil {
-				info := s.serverFrameLocked(c)
-				frame = &info
-			}
-			frames[key] = frame
-		}
-		if frame != nil {
-			c.conn.Announce(*frame)
-		}
-	}
+	s.announceFramesLocked(func(view frameView) bool {
+		return view.revealed && s.emojiExt(view.baseURL) != nil
+	})
 }
 
 // restoreEmojiLocked rebuilds the catalog from the store, after the embeds.
