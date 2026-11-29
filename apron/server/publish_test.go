@@ -189,7 +189,7 @@ func TestTypedParams(t *testing.T) {
 	if _, err := call("room_leave", `{"room_id":"r"}`); err != nil {
 		t.Fatal(err)
 	}
-	if b.joins[0] != (apron.RoomJoinParams{RoomID: "r", UserID: "bob"}) || b.leaves[0] != (apron.RoomLeaveParams{RoomID: "r"}) {
+	if b.joins[0].RoomID != "r" || b.joins[0].UserID != "bob" || b.leaves[0].RoomID != "r" || b.leaves[0].UserID != "" {
 		t.Fatalf("joins %+v leaves %+v", b.joins, b.leaves)
 	}
 	if result, err := call("room_set", `{"title":"t"}`); err != nil || result != `{"room_id":"new_t"}` {

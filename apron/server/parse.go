@@ -142,7 +142,7 @@ func parseRoomList(r *Request) (apron.RoomListParams, error) {
 // for a join of another user.
 func parseRoomJoin(r *Request) (apron.RoomJoinParams, error) {
 	d := r.Decoder()
-	p := apron.RoomJoinParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional)}
+	p := apron.RoomJoinParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional), Ext: d.Ext("ext", Optional)}
 	return parsed(p, d)
 }
 
@@ -150,7 +150,7 @@ func parseRoomJoin(r *Request) (apron.RoomJoinParams, error) {
 // room_join's.
 func parseRoomLeave(r *Request) (apron.RoomLeaveParams, error) {
 	d := r.Decoder()
-	p := apron.RoomLeaveParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional)}
+	p := apron.RoomLeaveParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional), Ext: d.Ext("ext", Optional)}
 	return parsed(p, d)
 }
 
@@ -221,7 +221,7 @@ func parseStatus(r *Request) (apron.StatusParams, error) {
 // an emoji the server takes is the backend's.
 func parseReact(r *Request) (apron.ReactParams, error) {
 	d := r.Decoder()
-	p := apron.ReactParams{MessageID: d.MessageID("message_id", Required)}
+	p := apron.ReactParams{MessageID: d.MessageID("message_id", Required), Ext: d.Ext("ext", Optional)}
 	raw, ok := r.fields.Get("emojis")
 	switch {
 	case d.Err() != nil:

@@ -146,3 +146,24 @@ func TestNormalizeRoomListSinceAndMembers(t *testing.T) {
 		t.Errorf("left without since: %+v", r.Left)
 	}
 }
+
+// reactions, room_join, and room_leave read ext (§4.13), which an
+// extension such as ext:remote uses to tell whom a request acts as.
+func TestParseExtOfReactionsAndMemberships(t *testing.T) {
+	const ext = `"ext":{"remote":{"user_id":"bob"}}`
+	react, err := parseReact(req(`{"message_id":"1700000000000","emojis":["+1"],` + ext + `}`))
+	if err != nil || string(react.Ext["remote"]) != `{"user_id":"bob"}` {
+		t.Errorf("reactions: %+v, %v", react, err)
+	}
+	join, err := parseRoomJoin(req(`{"room_id":"r",` + ext + `}`))
+	if err != nil || string(join.Ext["remote"]) != `{"user_id":"bob"}` {
+		t.Errorf("room_join: %+v, %v", join, err)
+	}
+	leave, err := parseRoomLeave(req(`{"room_id":"r",` + ext + `}`))
+	if err != nil || string(leave.Ext["remote"]) != `{"user_id":"bob"}` {
+		t.Errorf("room_leave: %+v, %v", leave, err)
+	}
+	if join, err := parseRoomJoin(req(`{"room_id":"r","ext":1}`)); err == nil {
+		t.Errorf("an ext that is no object: %+v", join)
+	}
+}

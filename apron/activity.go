@@ -13,6 +13,10 @@ type ReactParams struct {
 	// Emojis are non-empty strings, in the order sent; duplicates are the
 	// backend's to collapse, as it compares emoji (§4.7).
 	Emojis []string
+	// Ext is the request's ext (§4.13), which a reactions record keeps
+	// none of: an extension reads it, such as one that tells whom a
+	// request acts as.
+	Ext Ext
 }
 
 // Reactions is a reactions record (§4.7): a reactions notification, and a

@@ -174,6 +174,9 @@ type RoomSetResult struct {
 type RoomJoinParams struct {
 	RoomID string `json:"room_id"`
 	UserID string `json:"user_id,omitempty"`
+	// Ext is the request's ext (§4.13), which a membership record keeps
+	// none of: an extension reads it, as ReactParams.Ext.
+	Ext Ext `json:"ext,omitempty"`
 }
 
 // RoomLeaveParams are the params of room_leave (§4.2.2): the room, a valid
@@ -182,4 +185,6 @@ type RoomJoinParams struct {
 type RoomLeaveParams struct {
 	RoomID string `json:"room_id"`
 	UserID string `json:"user_id,omitempty"`
+	// Ext is the request's ext (§4.13), as RoomJoinParams.Ext.
+	Ext Ext `json:"ext,omitempty"`
 }
