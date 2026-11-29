@@ -879,8 +879,9 @@ type Room struct {
 	// room (§4.2.4), or a thread of one. Whether a given user may see it,
 	// or anyone may, is Host.Visible's and Host.Public's to say.
 	Restricted bool
-	// Members counts its members.
-	Members int
+	// MemberCount is how many users have joined it, as member_count
+	// counts them (§4.2.1).
+	MemberCount int
 }
 
 func (s *Server) roomViewLocked(r *roomState) Room {
@@ -893,7 +894,7 @@ func (s *Server) roomViewLocked(r *roomState) Room {
 	for room := r; room != nil && !restricted; room = room.Parent() {
 		restricted = room.Private()
 	}
-	room := Room{ID: r.ID(), Title: r.Title(), Restricted: restricted, Members: r.MemberCount()}
+	room := Room{ID: r.ID(), Title: r.Title(), Restricted: restricted, MemberCount: r.MemberCount()}
 	if r.Parent() != nil {
 		room.ParentID = r.Parent().ID()
 	}
