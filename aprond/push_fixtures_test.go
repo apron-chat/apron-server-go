@@ -153,7 +153,7 @@ func TestPushFixtureRegistrations(t *testing.T) {
 }
 
 // The server frame advertises push as the fixtures do (§4.9): each kind's
-// configuration with its wake, and webpush's version 10 fields too.
+// configuration with its wake, and nothing else.
 func TestPushFixtureServers(t *testing.T) {
 	fixtures := loadPushFixtures(t)
 	_, httpServer := newTestServer(t, DefaultConfig())
@@ -166,11 +166,11 @@ func TestPushFixtureServers(t *testing.T) {
 	for _, c := range fixtures.Servers {
 		byName[c.Name] = c.Frame["params"].(map[string]any)["push"].(map[string]any)
 	}
-	both, compatible := byName["webpush-and-webhook"], byName["fields-for-version-10"]
-	if !reflect.DeepEqual(keysOf(ours["webhook"]), keysOf(both["webhook"])) || !reflect.DeepEqual(keysOf(ours["webpush"]), keysOf(compatible["webpush"])) {
+	both := byName["webpush-and-webhook"]
+	if !reflect.DeepEqual(keysOf(ours["webhook"]), keysOf(both["webhook"])) || !reflect.DeepEqual(keysOf(ours["webpush"]), keysOf(both["webpush"])) {
 		t.Fatalf("push.webhook %v, push.webpush %v", keysOf(ours["webhook"]), keysOf(ours["webpush"]))
 	}
-	if !reflect.DeepEqual(keysOf(ours), []string{"wake", "webhook", "webpush"}) || !reflect.DeepEqual(ours["wake"], ours["webpush"].(map[string]any)["wake"]) {
+	if !reflect.DeepEqual(keysOf(ours), keysOf(both)) {
 		t.Fatalf("push: %#v", ours)
 	}
 }

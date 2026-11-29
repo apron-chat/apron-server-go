@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron/conformance"
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -652,10 +653,11 @@ func TestWebhookRecordsAndKnocks(t *testing.T) {
 		return got
 	}
 
-	// A message that does not mention the bot reaches only records.
+	// A message that does not mention the bot reaches only records, which
+	// wake does not list (§4.9.4).
 	id, _ := save(t, alice, "chatter", map[string]any{"body": map[string]any{"text": "chatter"}})
 	got := callsTo(1)
-	if call := got["/full"]; !reflect.DeepEqual(call.params["wake"], map[string]any{id: []any{"records"}}) || len(call.params["messages"].([]any)) != 1 {
+	if call := got["/full"]; call.params["wake"] != nil || len(call.params["messages"].([]any)) != 1 || call.params["messages"].([]any)[0].(map[string]any)["message_id"] != id {
 		t.Fatalf("records call: %s", call.body)
 	}
 	// A reaction and an edit are records too.
@@ -670,20 +672,23 @@ func TestWebhookRecordsAndKnocks(t *testing.T) {
 	if call := got["/knock"]; call.params["latest_log_id"] != mention || !reflect.DeepEqual(keysOf(call.params), []string{"attempt", "latest_log_id", "server", "token", "token_expires", "you"}) {
 		t.Fatalf("knock: %s", call.body)
 	}
-	if call := got["/full"]; !reflect.DeepEqual(call.params["wake"], map[string]any{mention: []any{"records"}}) {
+	if call := got["/full"]; call.params["wake"] != nil {
 		t.Fatalf("records call of a mention: %s", call.body)
 	}
 	// Being added to a room calls both: full with joined and the membership
-	// record, knock with latest_log_id of no record it matched.
+	// record, knock with latest_log_id the membership record's, the newest
+	// record that called it.
 	ops, _ := saveRoom(t, alice, "ops", map[string]any{"title": "Ops", "private": true})
 	callsTo(0)
 	alice.request(t, "room_join", "add-robo", map[string]any{"room_id": ops, "user_id": "robo"})
 	got = callsTo(2)
-	if call := got["/full"]; len(call.params["joined"].([]any)) != 1 || len(call.params["memberships"].([]any)) != 1 || call.params["joined"].([]any)[0].(map[string]any)["room_id"] != ops {
-		t.Fatalf("joined call: %s", call.body)
+	joinedCall := got["/full"]
+	if len(joinedCall.params["joined"].([]any)) != 1 || len(joinedCall.params["memberships"].([]any)) != 1 || joinedCall.params["joined"].([]any)[0].(map[string]any)["room_id"] != ops {
+		t.Fatalf("joined call: %s", joinedCall.body)
 	}
-	if call := got["/knock"]; call.params["since"] != mention || call.params["latest_log_id"] != nil {
-		t.Fatalf("knock of a join: %s", call.body)
+	join := joinedCall.params["memberships"].([]any)[0].(map[string]any)["log_id"]
+	if call := got["/knock"]; call.params["since"] != mention || call.params["latest_log_id"] != join {
+		t.Fatalf("knock of a join, whose membership is %v: %s", join, call.body)
 	}
 	// Its own records come too, under records.
 	before := alice.drain(t)
@@ -721,8 +726,33 @@ func TestWebhookOwnerControls(t *testing.T) {
 	if !host.PauseWebhook("robo", endpointID, false) {
 		t.Fatal("no webhook to resume")
 	}
-	save(t, alice, "resumed", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
-	next(t, bot.calls, "call")
+	// The mention while paused was not sent: the next call has no since
+	// (§4.9.4). The one after has.
+	resumed, _ := save(t, alice, "resumed", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != nil {
+		t.Fatalf("since after a pause: %v", call.params["since"])
+	}
+	save(t, alice, "after-resume", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != resumed {
+		t.Fatalf("since %v, want %s", call.params["since"], resumed)
+	}
+	// A call skipped for a limit leaves since out of the next, which counts
+	// it in skipped.
+	app.mu.Lock()
+	h := app.hooks[endpointID]
+	for range maxWebhookCallsPerDay - h.calls.Count(time.Now()) {
+		h.calls.Accepted(time.Now())
+	}
+	app.unlock()
+	save(t, alice, "over-the-limit", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	none(t, bot.calls, "call")
+	app.mu.Lock()
+	h.calls = push.Day{}
+	app.unlock()
+	save(t, alice, "next-day", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != nil || call.params["skipped"] != float64(1) {
+		t.Fatalf("since %v, skipped %v after a skipped call", call.params["since"], call.params["skipped"])
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

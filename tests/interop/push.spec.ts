@@ -271,10 +271,10 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	await openChat(page);
 	const serverFrame = tap.received.find((frame) => frame.method === 'server');
 	evidence('server.push', serverFrame?.params?.push);
-	// Version 11 names the key vapid_key; aprond sends it as key too, for clients of version 10, as the pinned web
-	// client may be (§4.9).
+	// Version 11's vapid_key (§4.9.3); version 10's key and push.wake are gone.
 	expect(serverFrame?.params?.push?.webpush?.vapid_key).toBe(vapidPublicFromPrivate(VAPID_PRIVATE));
-	expect(serverFrame?.params?.push?.webpush?.key).toBe(vapidPublicFromPrivate(VAPID_PRIVATE));
+	expect(serverFrame?.params?.push?.webpush?.key).toBeUndefined();
+	expect(serverFrame?.params?.push?.wake).toBeUndefined();
 	const authenticator = await signUpWithPasskey(page, context);
 	const user1 = await userIdOf(page);
 	evidence('user1', user1);
@@ -301,10 +301,9 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	expect(register.params.push_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
 	// wake is what the web client notifies about until an account chooses (its Preferences' What to notify about):
 	// mentions and replies, the protocol's default wake scopes, and every message in a private room, sent as the
-	// ones of them the server pushes (§4.9 server.push.webpush.wake, and server.push.wake for clients of version 10),
-	// which aprond lists in full.
-	const offeredWake: string[] = serverFrame?.params?.push?.wake ?? [];
-	evidence('server.push.wake', offeredWake);
+	// ones of them the server pushes (§4.9.2 server.push.webpush.wake), which aprond lists in full.
+	const offeredWake: string[] = serverFrame?.params?.push?.webpush?.wake ?? [];
+	evidence('server.push.webpush.wake', offeredWake);
 	expect(offeredWake).toEqual(expect.arrayContaining(['mentions', 'replies', 'private']));
 	expect(register.params.wake).toEqual(['mentions', 'replies', 'private']);
 	const pushId = register.params.push_id as string;

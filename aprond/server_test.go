@@ -77,13 +77,13 @@ func TestServerFrame(t *testing.T) {
 	}
 	// push offers webpush, with the server's VAPID key, and webhook, with
 	// the keys its calls are signed with, each with the wake scopes it
-	// supports (§4.9); and, for clients of version 10, webpush.key and
-	// wake, webpush's scopes.
+	// supports (§4.9), and nothing else: version 10's webpush.key and wake
+	// are gone.
 	push, _ := params["push"].(map[string]any)
 	web, _ := push["webpush"].(map[string]any)
 	key, _ := web["vapid_key"].(string)
 	scopes := []any{"mentions", "replies", "private", "joined"}
-	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || web["key"] != key || !reflect.DeepEqual(web["wake"], scopes) || len(web) != 3 {
+	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || !reflect.DeepEqual(web["wake"], scopes) || len(web) != 2 {
 		t.Fatalf("push.webpush: %#v", push["webpush"])
 	}
 	hook, _ := push["webhook"].(map[string]any)
@@ -92,7 +92,7 @@ func TestServerFrame(t *testing.T) {
 		!reflect.DeepEqual(hook["format"], []any{"full", "knock"}) || len(hook) != 3 {
 		t.Fatalf("push.webhook: %#v", push["webhook"])
 	}
-	if !reflect.DeepEqual(push["wake"], scopes) || len(push) != 3 {
+	if len(push) != 2 {
 		t.Fatalf("push: %#v", push)
 	}
 	// ext is a capability (§4.12); the server frame's ext carries the

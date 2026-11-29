@@ -608,8 +608,7 @@ func serverMessage(t *testing.T, app *Server, userID string) int64 {
 }
 
 // webpush deliveries are RFC 8291 ciphertext signed with VAPID (RFC 8292),
-// with the key server.push.webpush advertises as vapid_key, and as key for
-// clients of version 10 (§4.9).
+// with the key server.push.webpush advertises as vapid_key (§4.9.3).
 func TestWebPushDelivery(t *testing.T) {
 	relay := newTestRelay(t)
 	config := DefaultConfig()
@@ -620,7 +619,7 @@ func TestWebPushDelivery(t *testing.T) {
 	guestAuth(t, c)
 	webpushConfig := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)
 	key := webpushConfig["vapid_key"].(string)
-	if webpushConfig["key"] != key || !reflect.DeepEqual(webpushConfig["wake"], []any{"mentions", "replies", "private", "joined"}) {
+	if _, has := webpushConfig["key"]; has || !reflect.DeepEqual(webpushConfig["wake"], []any{"mentions", "replies", "private", "joined"}) {
 		t.Fatalf("server.push.webpush: %#v", webpushConfig)
 	}
 	browser, keys := testSubscription(t)

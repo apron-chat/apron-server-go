@@ -52,9 +52,7 @@ Defaults:
   (below); `server.push`: kinds `webpush` (with the server's VAPID key as
   `vapid_key`, and `wake`: `mentions`, `replies`, `private`, `joined`) and
   `webhook` (with its `signature_keys`, `wake`: those and `records`, and
-  `format`: `full`, `knock`), and, for clients of version 10, webpush's
-  key again as `webpush.key` and its scopes as `push.wake` (see
-  [Push](#push)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
+  `format`: `full`, `knock`) (see [Push](#push)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
   seconds
 - seeded default room: `general` (title `General`)
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
@@ -1498,11 +1496,11 @@ the valid fields beside an invalid one included:
 `server.push` offers two kinds (§4.9), each with the wake scopes it
 supports (§4.9.2): `webpush`, with the server's VAPID public key as
 `vapid_key`, and `wake`: `mentions`, `replies`, `private`, and `joined`;
-and `webhook` ([Webhooks](#webhooks)), with those and `records`. For
-clients of version 10, which read the key from `webpush.key` and the
-scopes from `push.wake`, the frame carries both too, webpush's: a client of
-version 11 ignores them. Version 10's kind `relay` and scope `badge` are
-gone: `relay` is an unknown kind, and `badge` an unknown scope.
+and `webhook` ([Webhooks](#webhooks)), with those and `records`, and
+nothing else: version 10's `webpush.key` and `push.wake` are gone, as no
+client this server serves reads them from a server of version 11. Version
+10's kind `relay` and scope `badge` are gone too: `relay` is an unknown
+kind, and `badge` an unknown scope.
 
 `push_register` takes `{kind, url, wake?}`, and the fields of its kind:
 `push_id?` and `keys` for `webpush`, `format?` for `webhook`:
@@ -1678,7 +1676,9 @@ with what wakes it. The server's policies:
   come while one is out ride in the next, at most 100 to a call. A `full`
   call carries the records in `log_id` order, split by kind as in a
   `history` result, between `first_log_id` and `last_log_id`; `wake`, the
-  scopes each message matched, `records` included; each `reply_to` as the
+  scopes other than `records` that each message matched, of every snapshot
+  of it in the call, so that a message `records` alone selected is not in
+  it; each `reply_to` as the
   full current snapshot of the message it refers to, where the account can
   see it; every user object, each record's `from`, a reaction's `from`, and
   a membership's `user` included, with the user's current `roles` (`[]`
@@ -1688,13 +1688,17 @@ with what wakes it. The server's policies:
   to fit, `reply_to` goes bare, then `rooms` and `users` go, then the
   records are split over several calls; a record too large for any call
   is left out. A `knock` call carries only `latest_log_id`, the newest
-  record that matched, if any.
-- `since` is the `last_log_id` or `latest_log_id` of the last call that
-  carried one, kept in memory: a restart forgets it, and so does any
-  record the server drops rather than calls with, such as while a
-  connection of the account is open, the webhook is paused, a limit
-  skips a call, or the queue of 1,000 waiting records overflows. The next
-  call then carries no `since`, and the bot reads `history`.
+  record that called the webhook: one that matched, or the membership
+  record of a join or leave of the account.
+- `since` is the `last_log_id` or `latest_log_id` of the previous call
+  that carried one, also of a call that failed, kept in memory: a restart
+  forgets it. A call carries no `since` when the server did not send
+  records that matched after the previous call: while a connection of
+  the account was open (which got them as broadcasts), before the `url`
+  passed a verification, while the webhook was paused or stopped, when a
+  limit skipped a call, when the queue of 1,000 waiting records
+  overflowed, or when a record fit in no call. The bot then reads
+  `history`.
 - Each call carries `token`, which signs in as the account for 15 minutes
   (`token_expires`), `apron_webhook_` and a signed payload kept in no
   store, so a restart ends it. It signs in from any origin, while the
@@ -1709,7 +1713,8 @@ with what wakes it. The server's policies:
   `webhook-id` is `msg_`, the call's first `log_id`, a number, and the
   `endpoint_id`'s letters, the same on each retry; `webhook-timestamp` is
   each attempt's.
-- Answers: a call succeeds on a 2xx within 30 seconds. One that times out,
+- Answers: a call succeeds on a 2xx within 30 seconds, whatever its
+  `Content-Type`. One that times out,
   cannot connect, or gets `429` or `5xx` is retried at once, after 5
   seconds, and after 5 minutes (or after its `Retry-After`, up to an hour,
   when longer), with the same `webhook-id` and `attempt` counting up; any
@@ -1718,8 +1723,8 @@ with what wakes it. The server's policies:
   registration. `failing` alone does not stop calls; once they have failed
   for an hour without a success, the server stops calling until the bot
   registers again, which verifies the `url` again.
-- Frames: the body of a 2xx, up to 1 MiB, may hold up to 10 frames, one a
-  line, which run in order as the account, within what the call's token
+- Frames: the body of a 2xx, up to 1 MiB, whatever its `Content-Type`, may
+  hold up to 10 frames, one a line, empty lines skipped (§1), which run in order as the account, within what the call's token
   allows, on a connection of their own that signs in with it: it receives
   no broadcast and shows the account to nobody. Requests are deduplicated
   as any of the account's (§1.2); their results go nowhere. A line that is

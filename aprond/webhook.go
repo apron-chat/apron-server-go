@@ -564,7 +564,8 @@ func membershipUsers(raw jsontext.Value) []string {
 
 // webhookJoinedLocked queues u's join of r for u's webhooks, which always
 // call for it (§4.9.4): r's record with its members, as room_update joined
-// carries it.
+// carries it, at the log_id of the membership record just logged, which a
+// knock names.
 func (s *Server) webhookJoinedLocked(u *userState, r *roomState) {
 	hooks := s.webhooksOfLocked(u.id)
 	if len(hooks) == 0 {
@@ -585,7 +586,9 @@ func (s *Server) webhookJoinedLocked(u *userState, r *roomState) {
 	}
 }
 
-// webhookLeftLocked queues u's leave of a room for u's webhooks.
+// webhookLeftLocked queues u's leave of a room for u's webhooks, at the
+// log_id of the membership record that left it, just logged: for a thread
+// u could see but had not joined, that of the leave that hid it.
 func (s *Server) webhookLeftLocked(u *userState, roomID string) {
 	for _, p := range s.webhooksOfLocked(u.id) {
 		s.enqueueWebhookLocked(p, webhookItem{logID: s.log.Last(), left: roomID})
@@ -637,11 +640,12 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	if p.Format == push.FormatKnock {
 		h.queue = nil
 		call.params = base
+		// latest_log_id is the newest record that called the webhook
+		// (§4.9.4): one that matched, or the membership record of a change
+		// to the account's rooms.
 		var latest int64
 		for _, item := range items {
-			if item.record != nil {
-				latest = max(latest, item.record.ID)
-			}
+			latest = max(latest, item.logID)
 		}
 		if latest > 0 {
 			call.params.LatestLogID = formatID(latest)
@@ -736,12 +740,13 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 			rooms[decodeRecord[apron.Room](record.Raw).RoomID] = true
 		case roomlog.KindMessage:
 			params.Messages = append(params.Messages, raw)
-			if item.scopes != 0 && record.Message != "" {
+			// wake lists the scopes other than records that each message
+			// matched (§4.9.4), of every snapshot of it the call carries.
+			if scopes := item.scopes &^ wakeRecords; scopes != 0 && record.Message != "" {
 				if params.Wake == nil {
 					params.Wake = make(map[string][]string)
 				}
-				scopes := push.ParseWake(params.Wake[record.Message]) | item.scopes
-				params.Wake[record.Message] = scopes.Names()
+				params.Wake[record.Message] = (push.ParseWake(params.Wake[record.Message]) | scopes).Names()
 			}
 		case roomlog.KindReactions:
 			params.Reactions = append(params.Reactions, raw)
@@ -932,8 +937,8 @@ func callProblem(r webhook.Response) string {
 
 // Answers.
 
-// runAnswer runs the frames that a call's 2xx answer holds, one a line
-// (§4.9.4), in order, as the account, within what the call's token
+// runAnswer runs the frames that a call's 2xx answer holds, one a line,
+// empty lines skipped, whatever its Content-Type (§4.9.4, §1), in order, as the account, within what the call's token
 // allows: on a connection that signs in with the token, which no
 // broadcast reaches and which shows the account to nobody. Requests are
 // deduplicated as any request (§1.2); their results go nowhere. A frame

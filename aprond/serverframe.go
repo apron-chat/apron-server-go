@@ -145,18 +145,17 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	}
 	if !s.config.DisablePush {
 		// Each kind's configuration carries the scopes the server supports
-		// for it (§4.9). For clients of version 10, which read the scopes
-		// from server.push.wake and the VAPID key from webpush.key, the
-		// frame carries both too, with webpush's.
-		scopes := push.Supported(push.WebPush).Names()
-		kinds := map[string]jsontext.Value{"wake": encodeJSON(scopes)}
+		// for it (§4.9).
+		kinds := map[string]jsontext.Value{}
 		if s.offersKind(push.WebPush) {
-			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Key: s.push.VAPID.Public, Wake: scopes})
+			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Wake: push.Supported(push.WebPush).Names()})
 		}
 		if s.offersKind(push.Webhook) {
 			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
 		}
-		info.Push = kinds
+		if len(kinds) > 0 {
+			info.Push = kinds
+		}
 	}
 	if s.config.Welcome != "" {
 		info.Welcome = s.config.Welcome
@@ -200,10 +199,8 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	return info
 }
 
-// webpushConfig is the server frame's push.webpush (§4.9.3): vapid_key,
-// and key, its version 10 name, for clients of that version.
+// webpushConfig is the server frame's push.webpush (§4.9.3).
 type webpushConfig struct {
 	VAPIDKey string   `json:"vapid_key"`
-	Key      string   `json:"key"`
 	Wake     []string `json:"wake"`
 }
