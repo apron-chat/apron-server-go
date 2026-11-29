@@ -85,6 +85,10 @@
 // absent array from an empty one, the type has a field that says which
 // ([RoomListResult.Since]), or the server sets it (room_list's members).
 // A method encoding/json/v2 calls, such as IsZero, has a pointer receiver,
-// so that it is called without a copy of the value. A test of each module
+// so that it is called without a copy of the value: with a value receiver,
+// encoding/json/v2 boxes each field it calls it on, which made a typed page
+// of 100 messages take 217 allocations rather than 17. Such a method is
+// called on a variable, or a field of one, rather than on what a call
+// returns: ref := m.Ref(); ref.IsZero(). A test of each module
 // fails on a pointer of its API that is not on its list of those allowed.
 package apron
