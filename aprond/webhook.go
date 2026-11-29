@@ -648,11 +648,15 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 		}
 	} else {
 		params, taken := s.fullCallLocked(base, u, items)
-		h.queue = slices.Clone(items[taken:])
-		call.params = params
 		if taken == 0 {
+			// The first record fits in no call: it is left out, and so is
+			// the since of the next call, so that the account reads history.
+			s.logger.Warn("a record is too large for a webhook call; it is left out", "user_id", u.id, "log_id", items[0].logID)
+			h.queue, h.since = slices.Clone(items[1:]), ""
 			return s.nextWebhookCallLocked(h)
 		}
+		h.queue = slices.Clone(items[taken:])
+		call.params = params
 	}
 	if since := cmp.Or(call.params.LastLogID, call.params.LatestLogID); since != "" {
 		h.since = since
@@ -670,10 +674,9 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 
 // fullCallLocked builds a "full" call (§4.9.4) of as many items from the
 // front of the queue as fit within maxWebhookCallBytes and
-// maxWebhookCallRecords, and returns how many it took. To fit, it first
-// sends reply_to bare, then leaves out the rooms and users, then takes
-// fewer items. An item that fits in no call is dropped, and so is the
-// since of the next.
+// maxWebhookCallRecords, and returns how many it took: none when the first
+// fits in no call. To fit, it first sends reply_to bare, then leaves out
+// the rooms and users, then takes fewer items.
 func (s *Server) fullCallLocked(base webhookParams, u *userState, items []webhookItem) (webhookParams, int) {
 	n := min(len(items), maxWebhookCallRecords)
 	for n > 0 {
@@ -684,12 +687,6 @@ func (s *Server) fullCallLocked(base webhookParams, u *userState, items []webhoo
 			if len(notification("webhook", params))+512 <= maxWebhookCallBytes {
 				return params, n
 			}
-		}
-		if n == 1 {
-			s.logger.Warn("a record is too large for a webhook call; it is left out", "user_id", u.id, "log_id", items[0].logID)
-			// The next call carries no since, so that the account reads
-			// history.
-			return base, 1
 		}
 		n /= 2
 	}

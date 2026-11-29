@@ -794,3 +794,70 @@ func TestWebhookKeysAndRestart(t *testing.T) {
 	guestAuth(t, c)
 	c.expectError(t, "push_register", "hook", map[string]any{"kind": "webhook", "url": "https://bot.example/apron"}, CodeInvalidParams)
 }
+
+// Records that come while a call is out ride in the next call, which
+// stays within maxWebhookCallBytes by splitting them over several calls,
+// each since where the last ended, in log_id order, none lost.
+func TestWebhookCallsBatchAndSplit(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", map[string]any{"wake": []any{"joined"}})["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	// The first call is held while the rest are posted.
+	hold := make(chan struct{})
+	bot.mu.Lock()
+	bot.answers["/apron"] = nil
+	bot.mu.Unlock()
+	held := false
+	release := func() {
+		if !held {
+			held = true
+			close(hold)
+		}
+	}
+	defer release()
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-hold
+		bot.serve(w, r)
+	}))
+	defer gate.Close()
+	// The webhook's url is the gate's, which passes requests on to the bot.
+	app.mu.Lock()
+	p := app.pushes.Endpoint(endpointID)
+	app.pushes.Remove(p)
+	p.URL = gate.URL + "/apron"
+	app.pushes.Add(p)
+	app.unlock()
+	text := strings.Repeat("x", 20<<10)
+	var posted []string
+	for i := range 30 {
+		id, _ := save(t, alice, "big-"+strconv.Itoa(i), map[string]any{"body": map[string]any{"text": text}})
+		posted = append(posted, id)
+	}
+	release()
+	var got []string
+	since := ""
+	for len(got) < len(posted) {
+		call := next(t, bot.calls, "call")
+		if len(call.body) > maxWebhookCallBytes {
+			t.Fatalf("a call of %d bytes", len(call.body))
+		}
+		if s, _ := call.params["since"].(string); since != "" && s != since {
+			t.Fatalf("since %q, want %q", s, since)
+		}
+		since = call.params["last_log_id"].(string)
+		for _, m := range call.params["messages"].([]any) {
+			got = append(got, m.(map[string]any)["message_id"].(string))
+		}
+	}
+	if !slices.Equal(got, posted) {
+		t.Fatalf("messages called %v, posted %v", got, posted)
+	}
+	none(t, bot.calls, "call")
+}
