@@ -381,7 +381,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	if len(description) > maxDescriptionBytes {
 		return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("description is at most %d bytes", maxDescriptionBytes)}
 	}
-	extWrite := p.Ext
+	extWrite := clientExt(p.Ext)
 	private := p.Private == apron.Private
 
 	s.mu.Lock()

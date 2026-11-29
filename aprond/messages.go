@@ -87,7 +87,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		body = &p.Body
 	}
-	extWrite := p.Ext
+	extWrite := clientExt(p.Ext)
 	// The save acts as its actor throughout, resolved in the first hold of
 	// s.mu. The extensions' filters see what is saved, outside s.mu, and
 	// may change it or refuse it (Registrar.FilterMessage).

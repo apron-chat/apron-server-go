@@ -350,9 +350,9 @@ func (s *Server) detachLocked(c *client) {
 // resolves it once, with s.mu held for reading at least, and acts as it
 // throughout; what is the connection's own, such as its sign-in, its
 // sessions, and the frames only it receives, stays c.user. ext is the
-// request's ext (§4.13) as it arrived, nil for a request that carries
-// none, such as reactions. No request acts as another user yet, so the
-// actor is the connection's user, whatever ext says.
+// request's ext (§4.13) as it arrived, before clientExt, nil for a request
+// that carries none, such as reactions. No request acts as another user
+// yet, so the actor is the connection's user, whatever ext says.
 func (c *client) actorLocked(ext extObject) *userState {
 	return c.user
 }
@@ -483,7 +483,7 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	name, hasName := p.Name.Value, p.Name.Set
 	avatar, hasAvatar := p.Avatar.Value, p.Avatar.Set
 	status, hasStatus := string(p.Status.Value), p.Status.Set
-	extWrite, hasExt := p.Ext, p.Ext != nil
+	extWrite, hasExt := clientExt(p.Ext), p.Ext != nil
 
 	s.mu.Lock()
 	defer s.unlock()

@@ -187,3 +187,39 @@ func TestProfileExtLimitAppliesToTheMergedExt(t *testing.T) {
 		t.Fatalf("stored ext value %s, want %s", raw, bigNumber)
 	}
 }
+
+// A request cannot write an ext key that only the server writes
+// (serverExtKeys): me, message, and room_set drop it from their writes and
+// keep the rest, and the value the server set stays, neither replaced nor
+// cleared.
+func TestRequestsCannotWriteServerExtKeys(t *testing.T) {
+	reserved := serverExtKeys
+	serverExtKeys = []string{"server"}
+	t.Cleanup(func() { serverExtKeys = reserved })
+	app, httpServer := newTestServer(t, DefaultConfig())
+	a := dialTestClient(t, httpServer)
+
+	write := map[string]any{"server": map[string]any{"user_id": "forged"}, "irc": "x"}
+	want := map[string]any{"irc": "x"}
+	if ext := a.result(t, "me", "me", map[string]any{"ext": write})["you"].(map[string]any)["ext"]; !reflect.DeepEqual(ext, any(want)) {
+		t.Fatalf("me's ext: %#v, want %#v", ext, want)
+	}
+	if _, message := save(t, a, "message", map[string]any{"body": map[string]any{"text": "hi"}, "ext": write}); !reflect.DeepEqual(message["ext"], any(want)) {
+		t.Fatalf("message's ext: %#v, want %#v", message["ext"], want)
+	}
+	if _, room := saveRoom(t, a, "room_set", map[string]any{"title": "Ops", "ext": write}); !reflect.DeepEqual(room["ext"], any(want)) {
+		t.Fatalf("room's ext: %#v, want %#v", room["ext"], want)
+	}
+
+	app.mu.Lock()
+	u := app.users.Get(a.userID)
+	u.Ext = mergeExt(u.Ext, extObject{"server": jsontext.Value(`"set"`)})
+	app.unlock()
+	for i, write := range []map[string]any{{"server": "forged"}, {"server": ""}} {
+		you := a.result(t, "me", fmt.Sprint("overwrite-", i), map[string]any{"ext": write})["you"].(map[string]any)
+		if want := map[string]any{"irc": "x", "server": "set"}; !reflect.DeepEqual(you["ext"], any(want)) {
+			t.Fatalf("write %d: ext %#v, want %#v", i, you["ext"], want)
+		}
+	}
+	a.expectQuiet(t)
+}

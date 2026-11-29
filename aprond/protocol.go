@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -168,6 +169,33 @@ type extObject = apron.Ext
 // value, and an empty write changes nothing. The result is a new object, or
 // nil when no key is left; kept is not modified.
 func mergeExt(kept, write extObject) extObject { return apron.MergeExt(kept, write) }
+
+// serverExtKeys are the ext keys (§4.13) that only the server writes, on
+// the users, messages, and rooms it sets them on: none yet. clientExt drops
+// them from every request's write.
+var serverExtKeys []string
+
+// clientExt is the ext that a request writes (§4.13), without the keys that
+// only the server writes (serverExtKeys). They are dropped, not refused: a
+// request's write of one is ignored, as ext:remote's recipe has the server
+// ignore remote in requests, so the key keeps the value the server set. A
+// client that saves back the ext it was sent, which clients need not parse
+// (§4.13), still saves. A write that carries none of them is returned as
+// is, and one that does is copied: the request's own is still read as it
+// arrived (actorLocked). What an extension writes in the server, as with
+// Draft.SetExt, is no request's, and is not filtered.
+func clientExt(write extObject) extObject {
+	for _, key := range serverExtKeys {
+		if _, ok := write[key]; ok {
+			filtered := maps.Clone(write)
+			for _, key := range serverExtKeys {
+				delete(filtered, key)
+			}
+			return filtered
+		}
+	}
+	return write
+}
 
 // encodedSize is the size of a value encoded as JSON.
 func encodedSize(value any) int {
