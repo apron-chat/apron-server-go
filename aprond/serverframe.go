@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
 	"github.com/apron-chat/apron-server-go/internal/auth/passkey"
 	"github.com/apron-chat/apron-server-go/internal/authn"
@@ -47,22 +48,26 @@ func (s *Server) refreshFrameLocked(c *client, u *userState) {
 
 // announceFramesLocked sends a new server frame (§3.1) to every
 // connection, signed in or not, of a view whose frame changed, as changed
-// reports, making each view's frame once.
+// reports: each view's frame is made and encoded once, for all of its
+// connections (server.EncodedServerInfo).
 func (s *Server) announceFramesLocked(changed func(frameView) bool) {
-	frames := make(map[frameView]*apron.ServerInfo)
+	frames := make(map[frameView]server.EncodedServerInfo)
 	for c := range s.clients {
 		view := s.frameViewLocked(c.baseURL, c.user)
 		frame, seen := frames[view]
 		if !seen {
 			if changed(view) {
-				info := s.serverParams(view)
-				frame = &info
+				encoded, err := s.srv.EncodeServerInfo(s.serverParams(view))
+				if err != nil {
+					s.logger.Error("apron: encoding the server frame", "error", err)
+				}
+				frame = encoded
 			}
 			frames[view] = frame
 		}
-		if frame != nil {
+		// The zero frame, of a view whose frame is the same, sends nothing.
+		if c.conn.AnnounceEncoded(frame) {
 			c.sentView = view
-			c.conn.Announce(*frame)
 		}
 	}
 }
