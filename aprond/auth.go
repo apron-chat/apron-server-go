@@ -217,7 +217,7 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 		}
 	case *authn.Add:
 		if result != nil {
-			return s.addProvenLocked(c, reply, scheme, result.Proof, result.Session, result.AnyOrigin)
+			return s.addProvenLocked(c, reply, scheme, result.Proof, requested, result.Session, result.AnyOrigin)
 		}
 	}
 	s.logger.Error("a sign-in scheme answered with no result", "scheme", name, "result", fmt.Sprintf("%T", result))
@@ -340,12 +340,13 @@ func (s *Server) commit(proof authn.Proof) (jsontext.Value, *Error) {
 
 // addProvenLocked adds an identity a scheme proved to the connection's
 // account, a guest's making it an account, with the name the proof
-// requested, unless another account has the identity or the account has
-// another of its scheme. With session, it replies as a sign-in does, with
-// a bearer token, which anyOrigin lets resume from any origin; otherwise
-// with the account as you. Every check, the allowlist's included, comes
-// before anything changes (§3.2.2).
-func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, proof authn.Proof, session, anyOrigin bool) *Error {
+// requested and the user_id the connection did (requested), unless another
+// account has the identity or the account has another of its scheme. With
+// session, it replies as a sign-in does, with a bearer token, which
+// anyOrigin lets resume from any origin; otherwise with the account as
+// you. Every check, the allowlist's included, comes before anything
+// changes (§3.2.2).
+func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, proof authn.Proof, requested string, session, anyOrigin bool) *Error {
 	id, err := s.identityOf(scheme, proof)
 	if err != nil {
 		return err
@@ -380,10 +381,11 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	before := account.views()
 	var changed bool
 	if wasGuest {
-		// A guest's sign-up makes its account (newAccountLocked), with the
-		// name the proof asked for.
+		// A guest's sign-up makes its account (newAccountLocked), as asked
+		// for: the user_id by the connection, never by the scheme, and the
+		// name by the proof.
 		name, roles := account.Name, account.roles
-		account = s.newAccountLocked(newAccount{name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account})
+		account = s.newAccountLocked(newAccount{userID: requested, name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account})
 		changed = account.Name != name || !slices.Equal(account.roles, roles)
 	} else {
 		s.users.SetIdentity(account, id, record)
@@ -575,9 +577,11 @@ func (s *Server) approveLocked(c *client, reply server.Reply[apron.AuthResult], 
 			return &Error{Code: CodeDenied, Message: "Open this link where the account that asked for it is signed in"}
 		}
 		s.proposals.Drop(p)
-		// An addition names nobody: the account keeps its name.
+		// An addition names nobody: the account keeps its name. A guest's
+		// sign-up asks for the user_id this connection does, else the
+		// proposal's (newAccountLocked).
 		proof.Name, proof.UserID = "", ""
-		return s.addProvenLocked(c, reply, p.Scheme, proof, false, false)
+		return s.addProvenLocked(c, reply, p.Scheme, proof, cmp.Or(requested, p.UserID), false, false)
 	}
 	// A sign-in authenticates a connection that is not signed in; the
 	// proposal stays for one that is not.

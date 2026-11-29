@@ -394,6 +394,23 @@ func TestEmailAdditions(t *testing.T) {
 	}
 }
 
+// A guest's sign-up becomes the account in place, keeping the guest's
+// user_id, whichever user_id its proposal or its approval asks for, which
+// the server reads, never the scheme (newAccountLocked).
+func TestGuestSignUpKeepsItsUserID(t *testing.T) {
+	_, mailbox, httpServer := emailTestServer(t, nil)
+	guest, _ := dialRaw(t, httpServer)
+	guestAuth(t, guest)
+	guest.drain(t)
+	if result := guest.result(t, "auth", guest.nextID("propose"), map[string]any{"scheme": "email", "email": "ada@example.com", "user_id": "ada"}); len(result) != 0 {
+		t.Fatalf("proposal result: %#v", result)
+	}
+	_, result := approve(t, guest, mailbox.receive(t).Code, map[string]any{"user_id": "lovelace"})
+	if you := result["you"].(map[string]any); you["user_id"] != guest.userID {
+		t.Fatalf("a guest's sign-up made %#v, want the guest %s", you, guest.userID)
+	}
+}
+
 // A proposal's name and user_id apply only when its own connection
 // approves it: a link opened on another connection is the address's owner
 // reading the email, whose new account the proposer must not name.
