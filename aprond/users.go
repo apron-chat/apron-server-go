@@ -45,9 +45,10 @@ const (
 type userState struct {
 	id string
 	users.User
-	// roles are the server roles (§3.3) the account holds, sorted; guests
-	// have none. They are derived from Config.Roles, Granted, and Bot
-	// (grantRolesLocked), and not stored themselves.
+	// roles are the server roles (§3.3) the account holds, sorted, which
+	// grant it what they permit (hasRole); guests have none. They are
+	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
+	// not stored themselves. Its user objects show shownRoles.
 	roles []string
 	// view is the scope of the rooms the user may see: its own, Scope, met
 	// with the one the server's policy limits it to (scope.go), nil for no
@@ -121,16 +122,16 @@ type encodedProfile struct {
 }
 
 // profileEncoded is profile encoded, kept while what it was made of is the
-// user's: its name, avatar, shown status and seen, roles, ext, and whether
-// it is an account's.
+// user's: its name, avatar, shown status and seen, shown roles, ext, and
+// whether it is an account's.
 func (u *userState) profileEncoded() server.EncodedUser {
-	status, seen, account := u.Presence.Status, u.Presence.Seen, u.Account()
+	status, seen, account, roles := u.Presence.Status, u.Presence.Seen, u.Account(), u.shownRoles()
 	if e := u.profiled.Load(); e != nil && e.name == u.Name && e.avatar == u.Avatar && e.status == status && e.seen == seen &&
-		e.account == account && slices.Equal(e.roles, u.roles) && maps.EqualFunc(e.ext, u.Ext, func(a, b jsontext.Value) bool { return string(a) == string(b) }) {
+		e.account == account && slices.Equal(e.roles, roles) && maps.EqualFunc(e.ext, u.Ext, func(a, b jsontext.Value) bool { return string(a) == string(b) }) {
 		return e.user
 	}
 	encoded, _ := server.EncodeUser(u.profile())
-	u.profiled.Store(&encodedProfile{u.Name, u.Avatar, status, seen, slices.Clone(u.roles), maps.Clone(u.Ext), account, encoded})
+	u.profiled.Store(&encodedProfile{u.Name, u.Avatar, status, seen, slices.Clone(roles), maps.Clone(u.Ext), account, encoded})
 	return encoded
 }
 
@@ -170,9 +171,50 @@ func (u *userState) from() roomlog.Author {
 	return roomlog.Author{UserID: u.id, Name: u.Name}
 }
 
-// hasRole reports whether the user holds a server role.
+// hasRole reports whether the user holds a server role, which grants it
+// what the role permits; a role it is only shown with grants nothing.
 func (u *userState) hasRole(role string) bool {
 	return slices.Contains(u.roles, role)
+}
+
+// shownRoles are the roles u's user objects carry (§3.3.4), labels for
+// display: those it holds, and those the server shows of it besides, which
+// say where it stands and grant nothing, none yet. Nothing may grant one
+// of those (reservedRoles). The caller does not modify them.
+func (u *userState) shownRoles() []string {
+	return u.roles
+}
+
+// reservedRoles are the roles nothing may grant, nor a store hold: those
+// the server only shows (shownRoles), none yet. Open refuses Config.Roles
+// and Invite InvitationOptions.Roles with one; an identity's proof, such
+// as an external Identity's Roles, and a grant stored before the role was
+// reserved, grant the others (grantableRoles, grantRolesLocked).
+var reservedRoles []string
+
+// normalizeRole is a role as every grant names it: lowercase, without
+// spaces around it.
+func normalizeRole(role string) string {
+	return strings.ToLower(strings.TrimSpace(role))
+}
+
+// checkGrantable refuses a role nothing may grant (reservedRoles), which
+// roles name normalized (normalizeRole).
+func checkGrantable(roles ...string) error {
+	for _, role := range roles {
+		if slices.Contains(reservedRoles, normalizeRole(role)) {
+			return fmt.Errorf("%q is a role only the server shows, which nothing grants", normalizeRole(role))
+		}
+	}
+	return nil
+}
+
+// grantableRoles are roles normalized (normalizeRoles), without those
+// nothing may grant (reservedRoles), as a grant keeps them.
+func grantableRoles(roles []string) []string {
+	return slices.DeleteFunc(normalizeRoles(roles), func(role string) bool {
+		return slices.Contains(reservedRoles, role)
+	})
 }
 
 // profile is the complete current user object for user and users (§3.3),
@@ -184,13 +226,14 @@ func (u *userState) profile() apron.CurrentUser {
 
 // current is the user's complete current object with status, and seen
 // when the status is offline and withSeen is set. The status is always
-// sent, "" too, and so are an account's roles, [] when it has none, so
-// that a role taken away clears the one a client kept (§3.3); guests hold
-// none.
+// sent, "" too, and so are an account's shown roles, [] when it has none,
+// so that a role taken away clears the one a client kept (§3.3); guests
+// hold none.
 func (u *userState) current(status string, withSeen bool) apron.CurrentUser {
+	roles := u.shownRoles()
 	object := apron.CurrentUser{
 		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: apron.Status(status),
-		Roles: slices.Clone(u.roles), Ext: maps.Clone(u.Ext),
+		Roles: slices.Clone(roles), Ext: maps.Clone(u.Ext),
 	}
 	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
 		object.Seen = apron.LogID(u.Presence.Seen)
@@ -198,7 +241,7 @@ func (u *userState) current(status string, withSeen bool) apron.CurrentUser {
 	if status == "" {
 		object.Cleared = append(object.Cleared, "status")
 	}
-	if len(u.roles) == 0 && u.Account() {
+	if len(roles) == 0 && u.Account() {
 		object.Cleared = append(object.Cleared, "roles")
 	}
 	return object
@@ -565,7 +608,9 @@ func jsonEqual(a, b any) bool {
 // (authn.Proof.Roles), and "bot" for a bot, and reports whether they
 // changed. Guests hold no roles, so a granted user_id taken by a guest
 // grants nothing until it is an account; assignUserIDLocked never hands out
-// a granted user_id that was never used.
+// a granted user_id that was never used. A role nothing may grant
+// (reservedRoles) is not held, as one a store granted before it was
+// reserved.
 func (s *Server) grantRolesLocked(u *userState) bool {
 	var roles []string
 	if u.Account() {
@@ -585,7 +630,9 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 			roles = append(roles, "bot")
 		}
 		slices.Sort(roles)
-		roles = slices.Compact(roles)
+		roles = slices.DeleteFunc(slices.Compact(roles), func(role string) bool {
+			return slices.Contains(reservedRoles, role)
+		})
 	}
 	if slices.Equal(roles, u.roles) {
 		return false

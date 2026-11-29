@@ -622,6 +622,9 @@ shown beside names; `admin` and `moderator` may also remove people from
 rooms, and `admin` may replace and remove any
 [custom emoji](#custom-emoji) and set the server's title, description, and
 avatar with [`/server`](#commands). Role names are lowercased, so `--role Admin=ada` grants `admin`.
+A role a user holds grants what it permits; the server may also show roles
+of its own beside a user's, labels that grant nothing (none yet), which no
+`--role`, invitation, or external sign-in may grant.
 Guests hold no roles. A `user_id` granted a role but never used is reserved:
 no guest or new account is given it, so nobody can claim it and then add a
 passkey or address to inherit the role. So a grant by `user_id` applies to

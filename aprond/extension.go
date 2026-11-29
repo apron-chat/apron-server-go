@@ -840,7 +840,9 @@ type User struct {
 	// ID is the user_id, and Name the display name.
 	ID   string
 	Name string
-	// Roles are the server roles the user holds (§3.3.4), sorted.
+	// Roles are the server roles the user holds (§3.3.4), sorted: those
+	// that grant it what they permit, which its user objects show, but not
+	// a role the server only shows of it.
 	Roles []string
 	// Account is false for a guest.
 	Account bool

@@ -367,9 +367,12 @@ func Open(config Config) (*Server, error) {
 
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
 	for role, holders := range config.Roles {
-		role = strings.ToLower(strings.TrimSpace(role))
+		role = normalizeRole(role)
 		if role == "" {
 			return fail(errors.New("Config.Roles grants an empty role"))
+		}
+		if err := checkGrantable(role); err != nil {
+			return fail(fmt.Errorf("Config.Roles: %w", err))
 		}
 		for _, holder := range holders {
 			principals, err := roleHolder(holder)

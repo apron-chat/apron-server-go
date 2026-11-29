@@ -113,6 +113,47 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 	}
 }
 
+// A role only the server shows (reservedRoles) is granted by nothing:
+// Open refuses Config.Roles with one, in any case, and Invite an
+// invitation's; an identity's proof grants the others, and stores none of
+// it; and a grant stored before the role was reserved grants nothing.
+// What a user holds is what its user objects show (shownRoles).
+func TestReservedRolesAreNotGranted(t *testing.T) {
+	reserved := reservedRoles
+	reservedRoles = []string{"waiting"}
+	t.Cleanup(func() { reservedRoles = reserved })
+	config := DefaultConfig()
+	config.Roles = map[string][]string{" Waiting ": {"ada"}}
+	if bad, err := Open(config); err == nil {
+		_ = bad.Shutdown(context.Background())
+		t.Fatal("Open granted a reserved role")
+	}
+	config.Roles = map[string][]string{"admin": {"ada"}}
+	app := openServer(t, config, 10*time.Second)
+	ctx := context.Background()
+	if _, err := app.Invite(ctx, InvitationOptions{Roles: []string{"moderator", "WAITING"}}); err == nil {
+		t.Fatal("Invite granted a reserved role")
+	}
+
+	app.mu.Lock()
+	defer app.unlock()
+	u := newUserState("ada", "Ada")
+	app.users.Add(u)
+	app.users.SetIdentity(u, authn.Identity{Scheme: "external", Subject: "idp:1"}, nil)
+	app.setGrantLocked(u, "external", []string{"Staff", "waiting"})
+	if !slices.Equal(u.Granted["external"], []string{"staff"}) {
+		t.Fatalf("stored grant %v", u.Granted)
+	}
+	u.Granted["invitation"] = []string{"waiting", "moderator"}
+	app.grantRolesLocked(u)
+	if !slices.Equal(u.roles, []string{"admin", "moderator", "staff"}) || !slices.Equal(u.shownRoles(), u.roles) {
+		t.Fatalf("held %v, shown %v", u.roles, u.shownRoles())
+	}
+	if roles := u.profile().Roles; !slices.Equal(roles, u.roles) {
+		t.Fatalf("profile roles %v", roles)
+	}
+}
+
 // Proposals made at once are limited as those made one after another are:
 // of many connections proposing one address together, one mails it.
 func TestEmailLimitsHoldForProposalsMadeAtOnce(t *testing.T) {

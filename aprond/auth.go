@@ -476,7 +476,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 // setGrantLocked sets the roles an account's identity of scheme grants it,
 // and reports whether they changed; grantRolesLocked then applies them.
 func (s *Server) setGrantLocked(u *userState, scheme string, roles []string) bool {
-	roles = normalizeRoles(roles)
+	roles = grantableRoles(roles)
 	if slices.Equal(u.Granted[scheme], roles) {
 		return false
 	}
@@ -850,7 +850,7 @@ func (s *Server) assignAccountIDLocked(requested string) string {
 func normalizeRoles(roles []string) []string {
 	var normalized []string
 	for _, role := range roles {
-		if role = strings.ToLower(strings.TrimSpace(role)); role != "" {
+		if role = normalizeRole(role); role != "" {
 			normalized = append(normalized, role)
 		}
 	}

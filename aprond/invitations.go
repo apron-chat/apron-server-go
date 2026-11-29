@@ -55,6 +55,7 @@ type InvitationOptions struct {
 	// Roles are server roles the invitation grants the account, beside
 	// those Config.Roles grants it, such as RoleAdmin for a server's first
 	// account. They are kept with the account until RevokeEnrollment.
+	// Invite refuses a role only the server shows, which nothing grants.
 	Roles []string
 	// Data is kept with the account the invitation makes, in the same
 	// change, for whoever made the invitation to read with Enrollment, such
@@ -119,6 +120,9 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 	}
 	if len(options.Rooms) > invitations.MaxRooms {
 		return Invitation{}, fmt.Errorf("apron: an invitation joins at most %d rooms", invitations.MaxRooms)
+	}
+	if err := checkGrantable(options.Roles...); err != nil {
+		return Invitation{}, fmt.Errorf("apron: InvitationOptions.Roles: %w", err)
 	}
 	var data jsontext.Value
 	if options.Data != nil {
