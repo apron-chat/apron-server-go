@@ -80,7 +80,7 @@ type Config struct {
 	// the backend's own state for it (Conn.SetData). A Local connection
 	// (Conn.Local) is signed in already, as the user its caller asked for,
 	// and has its LocalOptions.Data; OnConnect may make it another user
-	// (Conn.SetUser), such as one with a user_id of the backend's own,
+	// (Conn.SetIdentity), such as one with a user_id of the backend's own,
 	// which the Server tells the connection of (Server.Local). An error
 	// closes the connection: a network client is sent an *Error first,
 	// after the server frame, and Server.Local returns it. OnDisconnect

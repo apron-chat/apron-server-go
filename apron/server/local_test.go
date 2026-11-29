@@ -236,11 +236,11 @@ func TestLocalUserFromOnConnect(t *testing.T) {
 		switch u.UserID {
 		case "echo":
 			// A user_id of the backend's own.
-			c.SetUser(apron.User{UserID: "u7", Name: "echo", Status: "online"})
+			c.SetIdentity(apron.User{UserID: "u7", Name: "echo", Status: "online"})
 		case "same":
 			// The name normalized.
 			u.Name = "Same"
-			c.SetUser(*u)
+			c.SetIdentity(*u)
 		case "gone":
 			c.SignOut()
 		}

@@ -62,7 +62,7 @@ func TestPublishUser(t *testing.T) {
 	// change, of which eve was not told before; shares is not called, and
 	// no connection's identity is set, even one that is not cur, which is
 	// the backend's to bring up to date.
-	ada.l.Conn().SetUser(apron.User{UserID: "ada", Name: "Stale"})
+	ada.l.Conn().SetIdentity(apron.User{UserID: "ada", Name: "Stale"})
 	same := apron.User{UserID: "ada", Roles: []string{}, Ext: apron.Ext{}}
 	if s.PublishUser(server.UserChange{Before: apron.User{UserID: "ada"}, After: same}, func(*server.Conn) bool { t.Error("shares called with no change"); return true }) {
 		t.Fatal("PublishUser reported a change where there was none")

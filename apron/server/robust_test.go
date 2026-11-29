@@ -215,7 +215,7 @@ func TestMaxConnectionsFirst(t *testing.T) {
 	}
 }
 
-// SetUser copies the user, roles and ext included, and a Clone of what
+// SetIdentity copies the user, roles and ext included, and a Clone of what
 // Identity returns shares nothing with the connection's.
 func TestUserCopies(t *testing.T) {
 	s := wired(&backend{}, server.Config{})

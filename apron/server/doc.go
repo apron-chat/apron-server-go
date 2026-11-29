@@ -327,7 +327,7 @@
 // that keeps its connections under a lock adds a Local one in OnConnect
 // ([Conn.Local] tells it from a network one), as it would sign a network
 // one in. There the backend may also make it another user than its
-// caller asked for ([Conn.SetUser]), such as one with a user_id of the
+// caller asked for ([Conn.SetIdentity]), such as one with a user_id of the
 // backend's own, which the Server tells the connection of, as a user
 // notification right after the server frame. As Server.Local calls those
 // hooks in its caller's goroutine, and returns OnConnect's error, a

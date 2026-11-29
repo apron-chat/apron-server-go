@@ -25,7 +25,7 @@ type Backend interface {
 	ServerInfo(ctx context.Context, c *Conn) apron.ServerInfo
 	// Auth signs a connection in (§3.2), and answers with reply.Send, or
 	// returns an error. A result with You set signs the connection in as
-	// You (Conn.SetUser) as Send queues it, so a backend that calls Send
+	// You (Conn.SetIdentity) as Send queues it, so a backend that calls Send
 	// while it holds its own lock has the connection signed in for every
 	// notification it sends after, such as with Server.PublishUser or
 	// Server.Broadcast. Notifications the backend sends to the connection
@@ -67,7 +67,7 @@ type EditHandler interface {
 // a MessageHandler, since clients count on it, and the Server warns as it
 // starts serving without one. It answers with the complete current user
 // object, with the fields the change cleared (CurrentUser.Cleared), whose
-// User becomes the connection's (Conn.SetUser) as Send queues it. The
+// User becomes the connection's (Conn.SetIdentity) as Send queues it. The
 // backend tells the user's other connections, and those who share a room
 // with the user, itself (§3.3.3), with Server.PublishUser, c its Except.
 // ApplyMe makes the request's changes, and User.Complete the result:

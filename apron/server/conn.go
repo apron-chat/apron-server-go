@@ -73,11 +73,11 @@ func (c *Conn) UserID() string {
 	return ""
 }
 
-// SetUser changes the connection's identity, as after a sign-in or a
+// SetIdentity changes the connection's identity, as after a sign-in or a
 // rename, to a copy of u. It sends nothing: the backend tells clients with
 // a user notification (§3.3.3), but for a Local connection's identity
 // changed in OnConnect, which the Server tells it of (Server.Local).
-func (c *Conn) SetUser(u apron.User) {
+func (c *Conn) SetIdentity(u apron.User) {
 	u = u.Clone()
 	c.setUser(&u)
 }
@@ -93,7 +93,7 @@ func (c *Conn) SignOut() {
 }
 
 // SetDedupScope sets the connection's deduplication scope, "" until it is
-// set, and again after SignOut; SetUser leaves it as it is. A duplicate of
+// set, and again after SignOut; SetIdentity leaves it as it is. A duplicate of
 // a request (§1.2) gets the original's outcome without its handler
 // running, so the requests of one user's connections are each other's
 // duplicates only within one scope: a backend whose connections of one

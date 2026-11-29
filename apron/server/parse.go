@@ -273,7 +273,7 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 			// another, such as a user a link acts as (ext:remote).
 			p.apply = func(you *apron.CurrentUser) {
 				if you.UserID == r.c.UserID() {
-					r.c.SetUser(you.User)
+					r.c.SetIdentity(you.User)
 				}
 			}
 		}
@@ -291,7 +291,7 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 			p.check = checkAuth
 			p.apply = func(result *apron.AuthResult) {
 				if result.You.UserID != "" {
-					r.c.SetUser(result.You.User)
+					r.c.SetIdentity(result.You.User)
 				}
 			}
 		}

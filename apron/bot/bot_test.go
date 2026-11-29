@@ -58,7 +58,7 @@ func newChat() *chat {
 				c.connected = append(c.connected, data)
 			}
 			if c.rename != nil && conn.Local() {
-				conn.SetUser(c.rename(identity(conn)))
+				conn.SetIdentity(c.rename(identity(conn)))
 			}
 			return nil
 		},

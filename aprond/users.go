@@ -360,7 +360,7 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	// ceremony.
 	c.authStates = nil
 	c.user = user
-	c.conn.SetUser(apron.User{UserID: user.id})
+	c.conn.SetIdentity(apron.User{UserID: user.id})
 	user.clients[c] = struct{}{}
 	// The previous identity's departure goes first, then the user's own
 	// status.

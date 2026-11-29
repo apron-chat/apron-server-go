@@ -77,7 +77,7 @@ type LocalOptions struct {
 // waited 10 seconds. It does not count toward MaxConnections.
 //
 // Its caller says who it is, but the backend has the last word: OnConnect
-// may make the connection another user (Conn.SetUser), such as one with a
+// may make the connection another user (Conn.SetIdentity), such as one with a
 // user_id of the backend's own, or the name it asked for normalized, as a
 // network client's auth result may differ from what it asked for. The
 // connection is then sent a user notification right after its server
@@ -156,7 +156,7 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 	c := s.newConn(ctx, cancel, localWriter{l}, queue, func() { l.shut(ErrFellBehind) })
 	l.c = c
 	c.local = true
-	c.SetUser(options.User)
+	c.SetIdentity(options.User)
 	c.SetData(options.Data)
 
 	s.mu.Lock()

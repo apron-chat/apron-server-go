@@ -117,7 +117,7 @@ func TestPublishUserViews(t *testing.T) {
 	// Others' view alone: the shown status follows her connections while
 	// the chosen one stays, so her own connections are sent nothing, and
 	// their identity is not set.
-	ada.l.Conn().SetUser(apron.User{UserID: "ada", Name: "Stale"})
+	ada.l.Conn().SetIdentity(apron.User{UserID: "ada", Name: "Stale"})
 	idle, online := chosen, chosen
 	idle.Status = "idle"
 	if !s.PublishUser(server.UserChange{Before: chosen, After: chosen, ShownBefore: online, ShownAfter: idle}, notEve) {
@@ -318,7 +318,7 @@ func TestPublishUserTo(t *testing.T) {
 }
 
 // Identity is the connection's identity without a copy: what User copies,
-// nothing before sign-in, and a new value after SetUser, which the one
+// nothing before sign-in, and a new value after SetIdentity, which the one
 // read before does not see.
 func TestIdentity(t *testing.T) {
 	s := server.New(helloBackend{}, server.Config{})
@@ -332,9 +332,9 @@ func TestIdentity(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, func() { _ = c.Identity() }); allocs != 0 {
 		t.Errorf("Identity allocates %v times", allocs)
 	}
-	c.SetUser(apron.User{UserID: "ada", Name: "Ada L."})
+	c.SetIdentity(apron.User{UserID: "ada", Name: "Ada L."})
 	if after := c.Identity(); after.Name != "Ada L." || before.Name != "Ada" || before.Roles[0] != "admin" {
-		t.Errorf("after SetUser: %+v, before %+v", after, before)
+		t.Errorf("after SetIdentity: %+v, before %+v", after, before)
 	}
 	c.SignOut()
 	if u := c.Identity(); !reflect.DeepEqual(u, apron.User{}) || c.UserID() != "" {

@@ -65,7 +65,7 @@ type UserChange struct {
 // that view changed:
 //
 //   - the user's own connections, those signed in as After's user_id or
-//     Before's, but Except, get After as their identity (Conn.SetUser),
+//     Before's, but Except, get After as their identity (Conn.SetIdentity),
 //     and are sent {"you": After.Patch(Before)};
 //   - the other signed-in connections for which shares returns true, or
 //     every one when shares is nil, are sent
@@ -80,12 +80,12 @@ type UserChange struct {
 //	srv.PublishUser(server.UserChange{Before: old, After: renamed}, nil)
 //
 // When nothing changed, PublishUser does nothing at all: it neither walks
-// the connections nor calls SetUser, so a backend may call it on every
+// the connections nor calls SetIdentity, so a backend may call it on every
 // change it might have made, and learn from the result whether it did.
 // Patch covers every field of User, so nothing changed means After is
 // Before; Before is what the backend last made the user's connections' identity and
 // told their clients, and a connection whose identity is something else,
-// such as one the backend set itself with Conn.SetUser, is the backend's
+// such as one the backend set itself with Conn.SetIdentity, is the backend's
 // to bring up to date. When only others' view changed, the user's own
 // connections are neither sent anything nor given an identity.
 //
@@ -226,7 +226,7 @@ func (p *publication) own(c *Conn) bool {
 // sends it its view's patch, when that view changed.
 func (p *publication) sendOwn(c *Conn, w *waker) {
 	if p.youChanged {
-		c.SetUser(p.change.After)
+		c.SetIdentity(p.change.After)
 		if p.you != nil {
 			w.add(c.sendDeferred(p.you))
 		}
