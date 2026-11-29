@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
@@ -55,7 +56,7 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 		return scheme == "token" || scheme == passkey.Name && (!guests || s.config.GuestFirstPasskeys)
 	})
 	info := apron.ServerInfo{
-		Agent: "apron-go/10",
+		Agent: "apron-go/" + strconv.Itoa(apron.Version),
 		// Package apron/server adds the capability of each handler and method the
 		// server has, such as rooms, status, and ext:command_list
 		// (methodCapabilities), so this lists only what no method stands
