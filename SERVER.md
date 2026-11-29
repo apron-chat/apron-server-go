@@ -52,7 +52,9 @@ Defaults:
   (below); `server.push`: kinds `webpush` (with the server's VAPID key as
   `vapid_key`, and `wake`: `mentions`, `replies`, `private`, `joined`) and
   `webhook` (with its `signature_keys`, `wake`: those and `records`, and
-  `format`: `full`, `knock`) (see [Push](#push)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
+  `format`: `full`, `knock`), and, for clients of version 10, webpush's
+  key again as `webpush.key` and its scopes as `push.wake` (see
+  [Push](#push)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
   seconds
 - seeded default room: `general` (title `General`)
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
@@ -1496,11 +1498,16 @@ the valid fields beside an invalid one included:
 `server.push` offers two kinds (§4.9), each with the wake scopes it
 supports (§4.9.2): `webpush`, with the server's VAPID public key as
 `vapid_key`, and `wake`: `mentions`, `replies`, `private`, and `joined`;
-and `webhook` ([Webhooks](#webhooks)), with those and `records`, and
-nothing else: version 10's `webpush.key` and `push.wake` are gone, as no
-client this server serves reads them from a server of version 11. Version
-10's kind `relay` and scope `badge` are gone too: `relay` is an unknown
-kind, and `badge` an unknown scope.
+and `webhook` ([Webhooks](#webhooks)), with those and `records`.
+
+As a compatibility choice of this server's, not the protocol's, the frame
+also carries version 10's `webpush.key`, the same value as `vapid_key`,
+and `push.wake`, webpush's scopes: the released web client, and others of
+version 10, read them whatever the server's version, and offer no web push
+without them. PROTOCOL.md no longer describes them; to a client of version
+11 they are unknown names, which it ignores (§1). They go once deployed
+clients read `vapid_key`. Version 10's kind `relay` and scope `badge` are
+gone: `relay` is an unknown kind, and `badge` an unknown scope.
 
 `push_register` takes `{kind, url, wake?}`, and the fields of its kind:
 `push_id?` and `keys` for `webpush`, `format?` for `webhook`:

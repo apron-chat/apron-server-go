@@ -153,7 +153,9 @@ func TestPushFixtureRegistrations(t *testing.T) {
 }
 
 // The server frame advertises push as the fixtures do (§4.9): each kind's
-// configuration with its wake, and nothing else.
+// configuration with its wake; and, as this server's compatibility choice
+// for clients of version 10, webpush.key and push.wake, names the fixtures
+// do not have, which the schema allows.
 func TestPushFixtureServers(t *testing.T) {
 	fixtures := loadPushFixtures(t)
 	_, httpServer := newTestServer(t, DefaultConfig())
@@ -167,11 +169,21 @@ func TestPushFixtureServers(t *testing.T) {
 		byName[c.Name] = c.Frame["params"].(map[string]any)["push"].(map[string]any)
 	}
 	both := byName["webpush-and-webhook"]
-	if !reflect.DeepEqual(keysOf(ours["webhook"]), keysOf(both["webhook"])) || !reflect.DeepEqual(keysOf(ours["webpush"]), keysOf(both["webpush"])) {
+	if !reflect.DeepEqual(keysOf(ours["webhook"]), keysOf(both["webhook"])) || !reflect.DeepEqual(keysOf(ours["webpush"]), slices.Sorted(slices.Values(append(keysOf(both["webpush"]), "key")))) {
 		t.Fatalf("push.webhook %v, push.webpush %v", keysOf(ours["webhook"]), keysOf(ours["webpush"]))
 	}
-	if !reflect.DeepEqual(keysOf(ours), keysOf(both)) {
+	if !reflect.DeepEqual(keysOf(ours), []string{"wake", "webhook", "webpush"}) || !reflect.DeepEqual(ours["wake"], ours["webpush"].(map[string]any)["wake"]) {
 		t.Fatalf("push: %#v", ours)
+	}
+	// The fixture with this server's extra names still conforms.
+	extra := maps.Clone(both)
+	extra["wake"] = ours["wake"]
+	webpush := maps.Clone(both["webpush"].(map[string]any))
+	webpush["key"] = webpush["vapid_key"]
+	extra["webpush"] = webpush
+	withExtras := map[string]any{"method": "server", "params": map[string]any{"apron": 11.0, "auth": []any{"token"}, "push": extra}}
+	if violations := conformance.ValidateSchema(withExtras, "ServerFrame"); len(violations) > 0 {
+		t.Fatalf("the fixture with version 10's names: %v", violations)
 	}
 }
 
