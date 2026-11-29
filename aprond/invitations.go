@@ -292,15 +292,13 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 
 // enrollAccountLocked makes the account that the invitation of token makes
 // for an identity, with the record its scheme keeps and the name, user_id,
-// and roles its proof asked for, and uses the invitation up.
+// and roles its proof asked for, else the invitation's name and user_id
+// (newAccountLocked), and uses the invitation up.
 func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, now time.Time) *userState {
-	user := newUserState(s.assignAccountIDLocked(cmp.Or(proof.UserID, inv.UserID)), normalizeName(cmp.Or(proof.Name, inv.Name)))
-	user.Enrolled = inv.Enroll(now)
-	s.users.Add(user)
-	s.users.SetIdentity(user, id, record)
-	s.setGrantLocked(user, id.Scheme, proof.Roles)
-	s.setGrantLocked(user, invitationGrant, inv.Roles)
-	s.grantRolesLocked(user)
+	user := s.newAccountLocked(newAccount{
+		userID: cmp.Or(proof.UserID, inv.UserID), name: cmp.Or(proof.Name, inv.Name),
+		id: id, record: record, roles: proof.Roles, inv: inv, now: now,
+	})
 	s.invitations.Use(token)
 	return user
 }
