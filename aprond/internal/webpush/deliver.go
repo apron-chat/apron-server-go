@@ -307,44 +307,50 @@ func (p *Deliverer) dropped(done func(status int)) {
 	})
 }
 
-// request builds a delivery (§4.9), with TTL and Urgency for every kind.
-// relay: the payload as JSON, or, with keys, encrypted as for webpush, with
-// the token, if any, as bearer. webpush (RFC 8030): the payload encrypted
-// for the subscription (RFC 8291), with a VAPID Authorization (RFC 8292).
+// request builds a delivery (§4.9) of the target's kind: relay's
+// (relayRequest), or webpush's (RFC 8030), the payload encrypted for the
+// subscription (RFC 8291), with a VAPID Authorization (RFC 8292).
 func (p *Deliverer) request(ctx context.Context, registration Target, payload []byte, urgency string) (*http.Request, error) {
+	if registration.Kind != "webpush" {
+		return relayRequest(ctx, registration, payload, urgency)
+	}
+	if p.VAPID == nil || registration.Keys == nil {
+		return nil, errors.New("webpush needs a VAPID key and subscription keys")
+	}
+	request, err := post(ctx, registration.URL, payload, registration.Keys, urgency)
+	if err != nil {
+		return nil, err
+	}
+	authorization, err := p.VAPID.authorization(registration.URL, p.Subject, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", authorization)
+	return request, nil
+}
+
+// post is a POST of payload to endpoint, with TTL and Urgency, which
+// every kind sends (§4.9): with keys, the payload encrypted for them, as
+// one aes128gcm record; without, the payload as JSON.
+func post(ctx context.Context, endpoint string, payload []byte, keys *Keys, urgency string) (*http.Request, error) {
 	body, contentType := payload, "application/json"
-	if registration.Keys != nil {
-		encrypted, err := Encrypt(payload, *registration.Keys)
+	if keys != nil {
+		encrypted, err := Encrypt(payload, *keys)
 		if err != nil {
 			return nil, err
 		}
 		body, contentType = encrypted, "application/octet-stream"
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, registration.URL, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Content-Type", contentType)
-	if registration.Keys != nil {
+	if keys != nil {
 		request.Header.Set("Content-Encoding", "aes128gcm")
 	}
 	request.Header.Set("TTL", pushTTL)
 	request.Header.Set("Urgency", urgency)
-	switch registration.Kind {
-	case "webpush":
-		if p.VAPID == nil || registration.Keys == nil {
-			return nil, errors.New("webpush needs a VAPID key and subscription keys")
-		}
-		authorization, err := p.VAPID.authorization(registration.URL, p.Subject, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		request.Header.Set("Authorization", authorization)
-	default:
-		if registration.Token != "" {
-			request.Header.Set("Authorization", "Bearer "+registration.Token)
-		}
-	}
 	return request, nil
 }
 
