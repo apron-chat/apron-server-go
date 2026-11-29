@@ -16,13 +16,13 @@ import (
 // connection, for one frame at a time, so calls for different connections
 // are concurrent.
 type Backend interface {
-	// Hello returns the server frame for a new connection (§3.1), network
+	// ServerInfo returns the server frame for a new connection (§3.1), network
 	// or Local, with ctx the connection's context. Server sets Apron and
 	// Ping, and adds the capabilities of what it handles. A connection
 	// refused at capacity (Config.MaxConnections) is sent one too, before
-	// its error, so Hello is called for it without OnConnect, and must not
+	// its error, so ServerInfo is called for it without OnConnect, and must not
 	// count on what OnConnect keeps with a connection.
-	Hello(ctx context.Context, c *Conn) apron.ServerInfo
+	ServerInfo(ctx context.Context, c *Conn) apron.ServerInfo
 	// Auth signs a connection in (§3.2), and answers with reply.Send, or
 	// returns an error. A result with You set signs the connection in as
 	// You (Conn.SetUser) as Send queues it, so a backend that calls Send

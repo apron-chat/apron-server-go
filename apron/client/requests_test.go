@@ -21,7 +21,7 @@ func TestConnectThenAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if hello := conn.Hello(); !hello.Offers("token") || hello.Offers("email") {
+	if hello := conn.ServerInfo(); !hello.Offers("token") || hello.Offers("email") {
 		t.Fatalf("hello %+v", hello)
 	}
 	if u := conn.Identity(); u.UserID != "" {

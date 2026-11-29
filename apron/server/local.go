@@ -65,9 +65,9 @@ type LocalOptions struct {
 //
 // It is signed in from the start, as LocalOptions.User, without Auth, and
 // otherwise opens as a network connection does: the Server calls OnConnect
-// for it, with Conn.Local true, then Hello, whose server frame is its
+// for it, with Conn.Local true, then ServerInfo, whose server frame is its
 // first frame, and OnDisconnect when it ends, or when OnConnect refuses
-// it. The frames the backend sends it while OnConnect and Hello run are
+// it. The frames the backend sends it while OnConnect and ServerInfo run are
 // sent after the server frame, so a backend that keeps its connections
 // under its own lock adds a Local one, and sends it what a sign-in would,
 // in OnConnect, as for a network connection in Auth. Server.Local calls
@@ -109,7 +109,7 @@ type Local struct {
 	err       error
 }
 
-// localOpenStall is how long Server.Local waits for OnConnect and Hello
+// localOpenStall is how long Server.Local waits for OnConnect and ServerInfo
 // before it logs that it does.
 const localOpenStall = 10 * time.Second
 
@@ -199,7 +199,7 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 	}
 	// In process, there is no transport to ping.
 	c.rt.Start(false)
-	// A caller that holds a lock OnConnect or Hello takes waits for
+	// A caller that holds a lock OnConnect or ServerInfo takes waits for
 	// itself forever, which no runtime check tells, so the wait is logged.
 	stall := localOpenStall
 	stalled := time.AfterFunc(stall, func() {
@@ -245,7 +245,7 @@ func (s *Server) openLocal(ctx context.Context, c *Conn, asked apron.User) error
 	if !apron.ValidID(user.UserID) {
 		return fail(errors.New("apron: OnConnect left a Local connection without a user"))
 	}
-	info := s.complete(s.backend.Hello(ctx, c))
+	info := s.complete(s.backend.ServerInfo(ctx, c))
 	frames := make([]apron.Frame, 1, 2)
 	frame, err := apron.Encode(info)
 	if err != nil {

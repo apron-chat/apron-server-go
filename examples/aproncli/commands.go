@@ -25,7 +25,7 @@ func info(ctx context.Context, c *cli, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	hello := conn.Hello()
+	hello := conn.ServerInfo()
 	you := conn.Identity()
 	signedIn := you.UserID != ""
 	if *asJSON {

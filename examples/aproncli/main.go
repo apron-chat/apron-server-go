@@ -199,7 +199,7 @@ func (c *cli) connect(ctx context.Context, signIn bool, opts ...client.Option) (
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", c.url, err)
 	}
-	hello := conn.Hello()
+	hello := conn.ServerInfo()
 	if hello.Apron != apron.Version {
 		// A client warns, and goes on as well as it can (§3.1).
 		fmt.Fprintf(c.stderr, "aproncli: the server speaks protocol version %d, and aproncli %d: some things may not work\n", hello.Apron, apron.Version)
@@ -253,7 +253,7 @@ func said(err error) string {
 
 // needs fails unless the server frame lists a capability.
 func needs(conn *client.Conn, capability string) error {
-	if !conn.Hello().Has(capability) {
+	if !conn.ServerInfo().Has(capability) {
 		return fmt.Errorf("the server does not offer %s", capability)
 	}
 	return nil

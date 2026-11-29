@@ -78,8 +78,8 @@ func New(config server.Config) *Chat {
 	return c
 }
 
-// Hello is the server frame.
-func (*Chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+// ServerInfo is the server frame.
+func (*Chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "benchchat/1", Status: []apron.Status{apron.StatusOnline, "away"}}
 }
 

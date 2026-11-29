@@ -44,7 +44,7 @@ func (c *chat) config(more server.Config) server.Config {
 	return more
 }
 
-func (*chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}, Title: "Test"}
 }
 
@@ -158,7 +158,7 @@ func TestNewRequest(t *testing.T) {
 // testClient runs the same conversation on a Client of either kind.
 func testClient(t *testing.T, c *chat, client *aprontest.Client) {
 	ctx := timeout(t)
-	if hello := client.Hello(); hello.Title != "Test" || hello.Apron != apron.Version {
+	if hello := client.ServerInfo(); hello.Title != "Test" || hello.Apron != apron.Version {
 		t.Fatalf("Hello: %+v", hello)
 	}
 	if _, err := client.Call(ctx, "history", nil); !errors.Is(err, apron.ErrDenied) {
@@ -248,8 +248,8 @@ func TestSignIn(t *testing.T) {
 	t.Run("signed in", func(t *testing.T) {
 		var you apron.CurrentUser
 		client, you = aprontest.SignIn(t, c.server, map[string]any{"scheme": "guest", "name": "Ada"})
-		if you.UserID == "" || client.Hello().Title == "" {
-			t.Fatalf("you %+v, server frame %+v", you, client.Hello())
+		if you.UserID == "" || client.ServerInfo().Title == "" {
+			t.Fatalf("you %+v, server frame %+v", you, client.ServerInfo())
 		}
 	})
 	ctx := timeout(t)

@@ -47,8 +47,8 @@ func (c *Client) refusal(what string, err error) error {
 	return err
 }
 
-// Hello is the server frame (§3.1) the client got as it connected.
-func (c *Client) Hello() apron.ServerInfo { return c.Conn.Hello() }
+// ServerInfo is the server frame (§3.1) the client got as it connected.
+func (c *Client) ServerInfo() apron.ServerInfo { return c.Conn.ServerInfo() }
 
 // Auth sends an auth request (§3.2) with params, such as {"scheme":
 // "guest"}, and returns its result, or the server's error reply. A result

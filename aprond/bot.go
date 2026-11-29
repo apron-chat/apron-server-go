@@ -244,7 +244,7 @@ func (b *Bot) Connect(options SessionOptions) (*Session, error) {
 		local.OnFrame = func(frame apron.Frame) { options.OnFrame(jsontext.Value(frame)) }
 	}
 	// srv opens the connection as a network one, calling backend.connected
-	// (connectSession) and Hello, which take s.mu, so it is opened without
+	// (connectSession) and ServerInfo, which take s.mu, so it is opened without
 	// it.
 	conn, err := s.srv.Local(local)
 	switch {

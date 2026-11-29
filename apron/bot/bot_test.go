@@ -66,7 +66,7 @@ func newChat() *chat {
 	return c
 }
 
-func (*chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 

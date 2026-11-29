@@ -25,7 +25,7 @@ func userOf(c *server.Conn) *apron.User {
 // helloBackend is a Backend of Local connections only.
 type helloBackend struct{}
 
-func (helloBackend) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (helloBackend) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 

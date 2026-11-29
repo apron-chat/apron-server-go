@@ -219,7 +219,7 @@ func Dial(ctx context.Context, url string, auth apron.AuthParams, opts ...Option
 
 // Connect connects to the Apron server at url, as Dial does, and returns
 // the connection once its server frame has arrived (§3.1), without signing
-// in: Hello says which schemes the server offers, for a client that picks
+// in: ServerInfo says which schemes the server offers, for a client that picks
 // one, or that only reads the server frame, and Auth signs in. Until it
 // does, the server denies other requests (§3.2.2), and User is the zero
 // User. ctx bounds connecting, not the connection. Its errors never wrap
@@ -483,7 +483,7 @@ func (c *Conn) checkIdentity() {
 func (c *Conn) keepAlive() {
 	pinged := false
 	for {
-		interval := c.Hello().PingInterval()
+		interval := c.ServerInfo().PingInterval()
 		if interval <= 0 {
 			return
 		}
@@ -827,10 +827,10 @@ func (c *Conn) Command(ctx context.Context, p apron.CommandParams) (apron.Comman
 	return call[apron.CommandResult](ctx, c, "command", p)
 }
 
-// Hello is the server frame (§3.1): the latest one the server sent, each
+// ServerInfo is the server frame (§3.1): the latest one the server sent, each
 // of which replaces the one before. Its Apron is the server's protocol
 // version, which may differ from apron.Version.
-func (c *Conn) Hello() apron.ServerInfo {
+func (c *Conn) ServerInfo() apron.ServerInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.hello

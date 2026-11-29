@@ -52,7 +52,7 @@ func TestClients(t *testing.T) {
 	if ada.UserID == "" || bob.UserID == "" || bob.Token == "" {
 		t.Fatalf("signed in as %q and %q, token %q", ada.UserID, bob.UserID, bob.Token)
 	}
-	if hello := server.Dial().Hello(); hello.Apron == 0 {
+	if hello := server.Dial().ServerInfo(); hello.Apron == 0 {
 		t.Fatalf("server frame = %#v", hello)
 	}
 

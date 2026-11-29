@@ -132,7 +132,7 @@ func TestLocalFramesBeforeEnd(t *testing.T) {
 }
 
 // A Local connection opens as a network one does: OnConnect, signed in
-// already, then Hello, whose server frame goes before anything sent to it
+// already, then ServerInfo, whose server frame goes before anything sent to it
 // meanwhile. An error of OnConnect is Local's, and OnDisconnect follows it
 // before Local returns.
 func TestLocalOpens(t *testing.T) {

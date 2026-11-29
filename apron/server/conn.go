@@ -142,8 +142,9 @@ func (c *Conn) ServerInfo() apron.ServerInfo {
 
 // SendServerInfo sends the connection a new server frame, which replaces
 // the last (§3.1), such as after a sign-in reveals more of the server.
-// Server fills it in as it does Backend.Hello's. Unlike Hello, it may be
-// called while the backend holds its own locks. It encodes the frame for
+// Server fills it in as it does Backend.ServerInfo's. Unlike
+// Backend.ServerInfo, it may be called while the backend holds its own
+// locks. It encodes the frame for
 // this connection: to send one frame to many, make it once with
 // Server.NewServerFrame, and SendServerFrame it to each. Notify with a
 // ServerInfo does the same.

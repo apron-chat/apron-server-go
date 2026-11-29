@@ -91,7 +91,7 @@ func echo(ctx context.Context, b *bot.Bot, m apron.Message) {
 	}
 }
 
-func (*Chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*Chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "apron-minimal/1", Title: "Minimal"}
 }
 

@@ -144,7 +144,7 @@ type pipeAddr struct{}
 func (pipeAddr) Network() string { return "pipe" }
 func (pipeAddr) String() string  { return "chat.test" }
 
-func (*chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest", "token"}, Title: "Test"}
 }
 
@@ -298,7 +298,7 @@ func TestRequests(t *testing.T) {
 	url := c.serve(t)
 	got := make(frames, 64)
 	ada := dial(t, url, apron.AuthParams{Scheme: "token", Token: "ada"}, got.option())
-	if hello := ada.Hello(); hello.Apron != apron.Version || hello.Title != "Test" {
+	if hello := ada.ServerInfo(); hello.Apron != apron.Version || hello.Title != "Test" {
 		t.Fatalf("hello %+v", hello)
 	}
 	if u := ada.Identity(); u.UserID != "ada" || u.Name != "Ada" {
@@ -560,8 +560,8 @@ func TestPing(t *testing.T) {
 		c := newChat(server.Config{PingInterval: time.Second})
 		url, memory := serveInMemory(t, c.server)
 		conn := dial(t, url, apron.AuthParams{Scheme: "guest"}, memory)
-		if conn.Hello().Ping != 1 {
-			t.Fatalf("ping %d", conn.Hello().Ping)
+		if conn.ServerInfo().Ping != 1 {
+			t.Fatalf("ping %d", conn.ServerInfo().Ping)
 		}
 		select {
 		case <-conn.Done():

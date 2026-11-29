@@ -37,7 +37,7 @@ type backend struct {
 	disconnected []*server.Conn
 }
 
-func (*backend) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*backend) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "server-test/1"}
 }
 
@@ -197,7 +197,7 @@ func onlyConn(t *testing.T, s *server.Server) *server.Conn {
 
 func TestServerFrame(t *testing.T) {
 	s := wired(&backend{}, server.Config{PingInterval: 20 * time.Second})
-	if hello := aprontest.Connect(t, s).Hello(); hello.Apron != apron.Version || hello.Ping != 20 || hello.Agent != "server-test/1" {
+	if hello := aprontest.Connect(t, s).ServerInfo(); hello.Apron != apron.Version || hello.Ping != 20 || hello.Agent != "server-test/1" {
 		t.Fatalf("server frame = %+v", hello)
 	}
 }
@@ -397,7 +397,7 @@ func TestHandle(t *testing.T) {
 		return errors.New("secret detail")
 	}})
 	c := aprontest.Connect(t, s)
-	if capabilities := c.Hello().Capabilities; !slices.Equal(capabilities, []string{"ext:echo"}) {
+	if capabilities := c.ServerInfo().Capabilities; !slices.Equal(capabilities, []string{"ext:echo"}) {
 		t.Fatalf("capabilities = %v", capabilities)
 	}
 	signIn(t, c)
@@ -453,7 +453,7 @@ func (e *editor) Edit(_ context.Context, _ *server.Conn, _ apron.EditParams, rep
 func TestEditor(t *testing.T) {
 	b := &editor{}
 	c := aprontest.Connect(t, wired(b, server.Config{}))
-	if capabilities := c.Hello().Capabilities; !slices.Equal(capabilities, []string{"edit"}) {
+	if capabilities := c.ServerInfo().Capabilities; !slices.Equal(capabilities, []string{"edit"}) {
 		t.Fatalf("capabilities = %v, want edit", capabilities)
 	}
 	signIn(t, c)
@@ -722,7 +722,7 @@ func TestNotificationMethod(t *testing.T) {
 		got <- string(v)
 	}})
 	c := aprontest.Connect(t, s)
-	if capabilities := c.Hello().Capabilities; !slices.Contains(capabilities, "activity") {
+	if capabilities := c.ServerInfo().Capabilities; !slices.Contains(capabilities, "activity") {
 		t.Fatalf("capabilities: %v", capabilities)
 	}
 	send(t, c, `{"method":"activity","params":{"typing":1}}`) // Before sign-in: ignored.
@@ -800,7 +800,7 @@ func TestSendServerInfoWhileOpening(t *testing.T) {
 		return nil
 	}})
 	c := aprontest.Connect(t, s)
-	if title := c.Hello().Title; title == "Revealed" {
+	if title := c.ServerInfo().Title; title == "Revealed" {
 		t.Fatalf("the first server frame is the announced one")
 	}
 	f := next(t, c)

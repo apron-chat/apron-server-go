@@ -146,8 +146,8 @@ func (b backend) disconnected(wc *server.Conn) {
 	}
 }
 
-// Hello is the server frame of a new connection.
-func (b backend) Hello(_ context.Context, wc *server.Conn) apron.ServerInfo {
+// ServerInfo is the server frame of a new connection.
+func (b backend) ServerInfo(_ context.Context, wc *server.Conn) apron.ServerInfo {
 	s := b.s
 	c, ok := wc.Data().(*client)
 	s.mu.Lock()

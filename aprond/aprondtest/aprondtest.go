@@ -133,7 +133,7 @@ func (s *Server) WebSocketURL() string {
 	return "ws" + strings.TrimPrefix(s.URL, "http") + "/ws"
 }
 
-// Dial connects a client that has not signed in, which Client.Hello gives
+// Dial connects a client that has not signed in, which Client.ServerInfo gives
 // the server frame of, and which is closed when the test ends.
 func (s *Server) Dial() *Client {
 	s.t.Helper()

@@ -13,11 +13,11 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 )
 
-// stallBackend is a Backend whose Hello waits for release, as one would for
-// a lock its caller holds.
+// stallBackend is a Backend whose ServerInfo waits for release, as one
+// would for a lock its caller holds.
 type stallBackend struct{ release chan struct{} }
 
-func (b stallBackend) Hello(context.Context, *Conn) apron.ServerInfo {
+func (b stallBackend) ServerInfo(context.Context, *Conn) apron.ServerInfo {
 	if b.release != nil {
 		<-b.release
 	}
@@ -49,7 +49,7 @@ func (b *syncBuffer) String() string {
 // stallWarning is what Server.Local logs once it has waited localOpenStall.
 const stallWarning = "still waiting for OnConnect and Hello"
 
-// Server.Local logs that it waits for OnConnect and Hello once it has
+// Server.Local logs that it waits for OnConnect and ServerInfo once it has
 // waited localOpenStall, while it still does, and not when they return in
 // time. The bubble's clock is fake, so the waits are exact and take no time.
 func TestLocalStallWarning(t *testing.T) {

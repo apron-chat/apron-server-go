@@ -25,7 +25,7 @@ type backend struct {
 	guests int
 }
 
-func (*backend) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*backend) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 
@@ -103,8 +103,8 @@ func connect(t *testing.T, router *commands.Router) (*aprontest.Client, *apronte
 		c, _ := aprontest.SignIn(t, srv, map[string]any{"scheme": "guest"})
 		clients = append(clients, c)
 	}
-	if !slices.Contains(clients[0].Hello().Capabilities, commands.ListMethod) {
-		t.Fatalf("capabilities: %v", clients[0].Hello().Capabilities)
+	if !slices.Contains(clients[0].ServerInfo().Capabilities, commands.ListMethod) {
+		t.Fatalf("capabilities: %v", clients[0].ServerInfo().Capabilities)
 	}
 	return clients[0], clients[1]
 }

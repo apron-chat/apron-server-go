@@ -209,10 +209,10 @@ func (c *Client) take(ctx context.Context, match func(Frame) bool) (Frame, error
 	}
 }
 
-// Hello returns the server frame, the connection's first frame: the zero
+// ServerInfo returns the server frame, the connection's first frame: the zero
 // ServerInfo when the connection ended before one, or its first frame was
 // another, which Next then returns.
-func (c *Client) Hello() apron.ServerInfo { return c.hello }
+func (c *Client) ServerInfo() apron.ServerInfo { return c.hello }
 
 // Auth signs in (§3.2) with params, such as {"scheme": "guest"}, and
 // returns the result, or the error reply as an *apron.Error.
