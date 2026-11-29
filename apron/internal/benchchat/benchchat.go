@@ -229,7 +229,7 @@ func (c *Chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply 
 	old := m.user
 	you := server.ApplyMe(old, p)
 	m.user = you
-	c.publish(server.UserChange{Old: old, New: you, Except: conn}, m.room)
+	c.publish(server.UserChange{Before: old, After: you, Except: conn}, m.room)
 	return reply.Send(you.Complete(old))
 }
 
@@ -272,7 +272,7 @@ func (c *Chat) Status(_ context.Context, conn *server.Conn, p apron.StatusParams
 	old, cur := m.user, m.user
 	old.Status = apron.Status(otherStatus(shown))
 	cur.Status = apron.Status(shown)
-	c.publish(server.UserChange{Old: m.user, New: m.user, OldShown: old, NewShown: cur}, m.room)
+	c.publish(server.UserChange{Before: m.user, After: m.user, ShownBefore: old, ShownAfter: cur}, m.room)
 	return nil
 }
 

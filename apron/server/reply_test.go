@@ -199,7 +199,7 @@ func (b *broadcasting) Auth(_ context.Context, c *server.Conn, p apron.AuthParam
 	}
 	frame, _ := server.EncodeRaw("joined", map[string]any{"user_id": "ada"})
 	b.s.Broadcast(frame, nil)
-	b.s.PublishUser(server.UserChange{Old: you, New: apron.User{UserID: "ada", Name: "Ada L"}}, nil)
+	b.s.PublishUser(server.UserChange{Before: you, After: apron.User{UserID: "ada", Name: "Ada L"}}, nil)
 	return nil
 }
 

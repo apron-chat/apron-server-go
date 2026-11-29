@@ -38,7 +38,7 @@ func TestPublishUser(t *testing.T) {
 	}
 	ada, ada2, bob, eve := open("ada"), open("ada"), open("bob"), open("eve")
 	old := apron.User{UserID: "ada", Roles: []string{"op"}}
-	if !s.PublishUser(server.UserChange{Old: old, New: apron.User{UserID: "ada"}}, func(c *server.Conn) bool { return c.UserID() != "eve" }) {
+	if !s.PublishUser(server.UserChange{Before: old, After: apron.User{UserID: "ada"}}, func(c *server.Conn) bool { return c.UserID() != "eve" }) {
 		t.Fatal("PublishUser reported no change")
 	}
 	expect := func(who local, want string) {
@@ -64,13 +64,13 @@ func TestPublishUser(t *testing.T) {
 	// the backend's to bring up to date.
 	ada.l.Conn().SetUser(apron.User{UserID: "ada", Name: "Stale"})
 	same := apron.User{UserID: "ada", Roles: []string{}, Ext: apron.Ext{}}
-	if s.PublishUser(server.UserChange{Old: apron.User{UserID: "ada"}, New: same}, func(*server.Conn) bool { t.Error("shares called with no change"); return true }) {
+	if s.PublishUser(server.UserChange{Before: apron.User{UserID: "ada"}, After: same}, func(*server.Conn) bool { t.Error("shares called with no change"); return true }) {
 		t.Fatal("PublishUser reported a change where there was none")
 	}
 	if u := userOf(ada.l.Conn()); u.Name != "Stale" {
 		t.Fatalf("an unchanged PublishUser set the connection's user: %+v", u)
 	}
-	if !s.PublishUser(server.UserChange{Old: apron.User{UserID: "eve"}, New: apron.User{UserID: "eve", Name: "Eve"}}, nil) {
+	if !s.PublishUser(server.UserChange{Before: apron.User{UserID: "eve"}, After: apron.User{UserID: "eve", Name: "Eve"}}, nil) {
 		t.Fatal("PublishUser reported no change")
 	}
 	expect(eve, `{"method":"user","params":{"you":{"user_id":"eve","name":"Eve"}}}`)

@@ -38,18 +38,20 @@ type Audience struct {
 // you, and everyone else, who are sent new. The two see different objects
 // when the user's own see what the user chose, and others what the server
 // shows of it, such as the chosen status and the shown one (§4.5.2); most
-// changes set Old and New alone.
+// changes set Before and After alone. (On the wire, the user's own are sent
+// After as you, and others the shown one as new, with old for a user_id
+// change.)
 type UserChange struct {
-	// Old and New are the user before and after the change as its own
+	// Before and After are the user before and after the change as its own
 	// connections see it: what the backend last made their identity and
 	// told their clients, and what it makes them now.
-	Old, New apron.User
-	// OldShown and NewShown are the user before and after the change as
-	// everyone else sees it, when NewShown has a user_id; without one,
-	// others see Old and New. Their user_ids are Old's and New's, whatever
-	// they hold. A change may be others' alone, such as a shown status
+	Before, After apron.User
+	// ShownBefore and ShownAfter are the user before and after the change
+	// as everyone else sees it, when ShownAfter has a user_id; without one,
+	// others see Before and After. Their user_ids are Before's and After's,
+	// whatever they hold. A change may be others' alone, such as a shown status
 	// that follows the user's connections while the chosen one stays.
-	OldShown, NewShown apron.User
+	ShownBefore, ShownAfter apron.User
 	// Except, if set, is one of the user's own connections that is told
 	// of the change otherwise, and is sent nothing, nor given an identity:
 	// the one whose me or auth result carries the user, complete (§3.3.2),
@@ -62,26 +64,26 @@ type UserChange struct {
 // tells. Each audience is sent the patch of its own view, and only when
 // that view changed:
 //
-//   - the user's own connections, those signed in as New's user_id or
-//     Old's, but Except, get New as their identity (Conn.SetUser), and are
-//     sent {"you": New.Patch(Old)};
+//   - the user's own connections, those signed in as After's user_id or
+//     Before's, but Except, get After as their identity (Conn.SetUser),
+//     and are sent {"you": After.Patch(Before)};
 //   - the other signed-in connections for which shares returns true, or
 //     every one when shares is nil, are sent
-//     {"new": NewShown.Patch(OldShown)}, or New's patch when NewShown is
-//     unset, with the old user as old when the user_id changed, as when a
-//     guest becomes an account.
+//     {"new": ShownAfter.Patch(ShownBefore)}, or After's patch when
+//     ShownAfter is unset, with the old user as old when the user_id
+//     changed, as when a guest becomes an account.
 //
 // A backend tells others only of users who share a room with them
 // (§3.3.3): shares says who does. A change of the user's own profile, as
 // a rename, is the simplest:
 //
-//	srv.PublishUser(server.UserChange{Old: old, New: renamed}, nil)
+//	srv.PublishUser(server.UserChange{Before: old, After: renamed}, nil)
 //
 // When nothing changed, PublishUser does nothing at all: it neither walks
 // the connections nor calls SetUser, so a backend may call it on every
 // change it might have made, and learn from the result whether it did.
-// Patch covers every field of User, so nothing changed means New is Old;
-// Old is what the backend last made the user's connections' identity and
+// Patch covers every field of User, so nothing changed means After is
+// Before; Before is what the backend last made the user's connections' identity and
 // told their clients, and a connection whose identity is something else,
 // such as one the backend set itself with Conn.SetUser, is the backend's
 // to bring up to date. When only others' view changed, the user's own
@@ -124,8 +126,8 @@ func (s *Server) PublishUser(change UserChange, shares func(*Conn) bool) bool {
 // change to those it concerns, without walking every connection, as
 // BroadcastTo sends a frame.
 //
-// Of to.Own, the connections signed in as New's user_id or Old's, but
-// Except, get New as their identity and are sent the patch of their view;
+// Of to.Own, the connections signed in as After's user_id or Before's, but
+// Except, get After as their identity and are sent the patch of their view;
 // of to.Others, the signed-in connections that are not the user's own,
 // but Except, are sent the patch of theirs. Either may be nil, for none. A
 // connection named twice is sent the patch twice: others are once each,
@@ -170,10 +172,10 @@ type publication struct {
 // publication encodes a change of a user for its audiences, and reports
 // whether either view of it changed.
 func (s *Server) publication(change UserChange) (publication, bool) {
-	old, cur := change.Old, change.New
+	old, cur := change.Before, change.After
 	oldShown, curShown := old, cur
-	if change.NewShown.UserID != "" {
-		oldShown, curShown = change.OldShown, change.NewShown
+	if change.ShownAfter.UserID != "" {
+		oldShown, curShown = change.ShownBefore, change.ShownAfter
 		oldShown.UserID, curShown.UserID = old.UserID, cur.UserID
 	}
 	yours, youChanged := cur.Patch(old)
@@ -214,17 +216,17 @@ type userFrame struct {
 func (userFrame) Method() string { return "user" }
 
 // own reports whether c is one of the user's own connections: signed in
-// as New's user_id or Old's, and not Except, which is sent nothing.
+// as After's user_id or Before's, and not Except, which is sent nothing.
 func (p *publication) own(c *Conn) bool {
 	id := c.UserID()
-	return id != "" && c != p.change.Except && (id == p.change.New.UserID || id == p.change.Old.UserID)
+	return id != "" && c != p.change.Except && (id == p.change.After.UserID || id == p.change.Before.UserID)
 }
 
 // sendOwn gives one of the user's own connections its identity, and
 // sends it its view's patch, when that view changed.
 func (p *publication) sendOwn(c *Conn, w *waker) {
 	if p.youChanged {
-		c.SetUser(p.change.New)
+		c.SetUser(p.change.After)
 		if p.you != nil {
 			w.add(c.sendDeferred(p.you))
 		}

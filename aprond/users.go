@@ -505,7 +505,7 @@ func (s *Server) rolesChangedLocked(u *userState, except *client, before userVie
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
-	change := server.UserChange{Old: before.you, New: now.you, OldShown: before.shown, NewShown: now.shown}
+	change := server.UserChange{Before: before.you, After: now.you, ShownBefore: before.shown, ShownAfter: now.shown}
 	if except != nil {
 		change.Except = except.conn
 	}

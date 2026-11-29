@@ -157,7 +157,7 @@ func (c *Chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply 
 	old := conn.Identity()
 	you := server.ApplyMe(old, p)
 	you.Name = strings.TrimSpace(you.Name)
-	c.Server.PublishUser(server.UserChange{Old: old, New: you, Except: conn}, nil)
+	c.Server.PublishUser(server.UserChange{Before: old, After: you, Except: conn}, nil)
 	return reply.Send(you.Complete(old))
 }
 
@@ -174,6 +174,6 @@ func (c *Chat) nick(_ context.Context, call *commands.Call) error {
 	old := call.Conn.Identity()
 	you := old
 	you.Name = call.Args
-	c.Server.PublishUser(server.UserChange{Old: old, New: you}, nil)
+	c.Server.PublishUser(server.UserChange{Before: old, After: you}, nil)
 	return call.Done()
 }

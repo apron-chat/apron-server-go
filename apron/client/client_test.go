@@ -67,7 +67,7 @@ func newChat(config server.Config) *chat {
 		old := identity(call.Conn)
 		renamed := old
 		renamed.Name = call.Args
-		c.server.PublishUser(server.UserChange{Old: old, New: renamed}, nil)
+		c.server.PublishUser(server.UserChange{Before: old, After: renamed}, nil)
 		c.mu.Unlock()
 		return call.Done()
 	}})
@@ -237,7 +237,7 @@ func (c *chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply 
 	}
 	old := identity(conn)
 	cur := server.ApplyMe(old, p)
-	c.server.PublishUser(server.UserChange{Old: old, New: cur, Except: conn}, nil)
+	c.server.PublishUser(server.UserChange{Before: old, After: cur, Except: conn}, nil)
 	return reply.Send(cur.Complete(old))
 }
 

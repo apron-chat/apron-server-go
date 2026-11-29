@@ -81,7 +81,7 @@ type EditHandler interface {
 //			return apron.InvalidParams("A name is at most 64 bytes")
 //		}
 //		// Everyone shares the one room: shares is nil.
-//		b.srv.PublishUser(server.UserChange{Old: old, New: cur, Except: c}, nil)
+//		b.srv.PublishUser(server.UserChange{Before: old, After: cur, Except: c}, nil)
 //		return reply.Send(cur.Complete(old))
 //	}
 type ProfileHandler interface {
