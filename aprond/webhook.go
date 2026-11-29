@@ -38,8 +38,8 @@ import (
 // log_id order, and the records that come while one is out ride in the
 // next. A record reaches the queues as it is logged, holding s.mu: from
 // the log (webhookRecordLocked, scope records), from wakeLocked (the
-// other scopes), and from joins and leaves of the account
-// (webhookJoinedLocked, webhookLeftLocked), which always call.
+// other scopes), and from the membership records of the account's joins
+// and leaves (webhookJoinedLocked, webhookLeftLocked), which always call.
 
 const (
 	// webhookRole is the role an account needs to register a webhook: the
@@ -116,12 +116,15 @@ type webhookState struct {
 }
 
 // webhookItem is one entry of a webhook's queue: a logged record that
-// matched scopes, or a change to the account's rooms.
+// called the webhook, for the scopes it matched or as the membership
+// record of a change to the account's rooms, which it then carries too;
+// or a room the account no longer sees, which no record of its own left.
 type webhookItem struct {
 	logID int64
 	// record is the record, whose Raw is read when the call is made, so
 	// that a deletion's redaction reaches a call still waiting; scopes are
-	// the scopes it matched.
+	// the scopes it matched, none for a membership record that called only
+	// as the account's own.
 	record *roomlog.Record
 	scopes wakeScope
 	// joined is a room the account joined, as room_update joined carries
@@ -130,6 +133,18 @@ type webhookItem struct {
 	joined  jsontext.Value
 	members []string
 	left    string
+}
+
+// merge adds to an item what another for the same record carries: its
+// scopes, and the change to the account's rooms.
+func (item *webhookItem) merge(other webhookItem) {
+	item.scopes |= other.scopes
+	if other.joined != nil {
+		item.joined, item.members = other.joined, other.members
+	}
+	if other.left != "" {
+		item.left = other.left
+	}
 }
 
 // webhookConfig is server.push.webhook (§4.9.4).
@@ -457,8 +472,9 @@ func (s *Server) webhookOpenLocked(p *pushRegistration, h *webhookState) bool {
 	return u != nil && len(u.clients) == 0
 }
 
-// enqueueWebhookLocked queues an item for a webhook, merging the scopes of
-// a record queued already, and starts the call. An item for a webhook
+// enqueueWebhookLocked queues an item for a webhook, merging it into the
+// item of its record if that is queued already, so that a call carries
+// each record once, and starts the call. An item for a webhook
 // that may not be called now is dropped, and the next call carries no
 // since, so that the account reads history (§4.9.4).
 func (s *Server) enqueueWebhookLocked(p *pushRegistration, item webhookItem) {
@@ -470,7 +486,7 @@ func (s *Server) enqueueWebhookLocked(p *pushRegistration, item webhookItem) {
 	if item.record != nil {
 		for i := len(h.queue) - 1; i >= 0 && h.queue[i].logID >= item.logID; i-- {
 			if h.queue[i].record == item.record {
-				h.queue[i].scopes |= item.scopes
+				h.queue[i].merge(item)
 				return
 			}
 		}
@@ -562,11 +578,12 @@ func membershipUsers(raw jsontext.Value) []string {
 	return ids
 }
 
-// webhookJoinedLocked queues u's join of r for u's webhooks, which always
-// call for it (§4.9.4): r's record with its members, as room_update joined
-// carries it, at the log_id of the membership record just logged, which a
-// knock names.
-func (s *Server) webhookJoinedLocked(u *userState, r *roomState) {
+// webhookJoinedLocked queues the membership record that joined u to r for
+// u's webhooks, which it always calls (§4.9.4), with r's record and its
+// members, as room_update joined carries it: a full call carries the
+// record in memberships, and its bounds and the next call's since cover
+// it, as a knock's latest_log_id names it.
+func (s *Server) webhookJoinedLocked(u *userState, r *roomState, record *roomlog.Record) {
 	hooks := s.webhooksOfLocked(u.id)
 	if len(hooks) == 0 {
 		return
@@ -582,16 +599,22 @@ func (s *Server) webhookJoinedLocked(u *userState, r *roomState) {
 		}
 	})
 	for _, p := range hooks {
-		s.enqueueWebhookLocked(p, webhookItem{logID: s.log.Last(), joined: joined, members: ids})
+		s.enqueueWebhookLocked(p, webhookItem{logID: record.ID, record: record, joined: joined, members: ids})
 	}
 }
 
-// webhookLeftLocked queues u's leave of a room for u's webhooks, at the
-// log_id of the membership record that left it, just logged: for a thread
-// u could see but had not joined, that of the leave that hid it.
-func (s *Server) webhookLeftLocked(u *userState, roomID string) {
+// webhookLeftLocked queues u's leave of a room for u's webhooks: the
+// membership record that left it, which always calls them (§4.9.4), as
+// webhookJoinedLocked does. A thread u could see but had not joined has no
+// record of its own: record is nil, and the room rides with the leave that
+// hid it, just logged, whose log_id it takes.
+func (s *Server) webhookLeftLocked(u *userState, roomID string, record *roomlog.Record) {
+	item := webhookItem{logID: s.log.Last(), left: roomID}
+	if record != nil {
+		item.logID, item.record = record.ID, record
+	}
 	for _, p := range s.webhooksOfLocked(u.id) {
-		s.enqueueWebhookLocked(p, webhookItem{logID: s.log.Last(), left: roomID})
+		s.enqueueWebhookLocked(p, item)
 	}
 }
 
@@ -641,8 +664,8 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 		h.queue = nil
 		call.params = base
 		// latest_log_id is the newest record that called the webhook
-		// (§4.9.4): one that matched, or the membership record of a change
-		// to the account's rooms.
+		// (§4.9.4): one that matched, or the membership record of the
+		// account's own join or leave.
 		var latest int64
 		for _, item := range items {
 			latest = max(latest, item.logID)
@@ -697,11 +720,12 @@ func (s *Server) fullCallLocked(base webhookParams, u *userState, items []webhoo
 	return base, 0
 }
 
-// buildFullCallLocked is a "full" call of items: the records in log_id
-// order, split by kind as in a history result (§4.3), with the user
-// objects they hold carrying their roles (§3.3.4); wake, the scopes each
-// message matched; the rooms the records refer to; the account's room
-// changes; and the users the call refers to. Each reply_to is the full
+// buildFullCallLocked is a "full" call of items: the records that called
+// the webhook in log_id order, split by kind as in a history result (§4.3),
+// the membership records of the account's own joins and leaves among them,
+// with the user objects they hold carrying their roles (§3.3.4); wake, the
+// scopes each message matched; the rooms the records refer to; the
+// account's room changes; and the users the call refers to. Each reply_to is the full
 // snapshot of the message it refers to, unless bareReplies, and rooms and
 // users are left out with noExtras.
 func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items []webhookItem, bareReplies, noExtras bool) webhookParams {
@@ -717,12 +741,13 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 			for _, id := range item.members {
 				users[id] = true
 			}
-			continue
 		case item.left != "":
 			params.Left = append(params.Left, apron.RoomRef{RoomID: item.left})
-			continue
 		}
 		record := item.record
+		if record == nil {
+			continue
+		}
 		id := formatID(record.ID)
 		if params.FirstLogID == "" {
 			params.FirstLogID = id

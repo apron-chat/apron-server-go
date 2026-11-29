@@ -189,8 +189,8 @@ func (s *Server) joinedLocked(u *userState, r *roomState) (apron.Membership, boo
 	u.joined[r.ID()] = r
 	delete(u.LeftAt, r.ID())
 	s.users.Touch(u.id)
-	// A join always calls u's webhooks (§4.9.4).
-	s.webhookJoinedLocked(u, r)
+	// Its membership record always calls u's webhooks (§4.9.4).
+	s.webhookJoinedLocked(u, r, record)
 	return decodeRecord[apron.Membership](record.Raw), true
 }
 
@@ -296,8 +296,8 @@ func (s *Server) leaveLocked(u *userState, r *roomState) bool {
 	u.LeftAt[r.ID()] = record.ID
 	s.users.Touch(u.id)
 	u.send(encodeNotification(apron.RoomUpdate{Left: []apron.RoomRef{{RoomID: r.ID()}}, Memberships: []apron.Membership{membership}}))
-	// So does a leave (§4.9.4).
-	s.webhookLeftLocked(u, r.ID())
+	// So does a leave's (§4.9.4).
+	s.webhookLeftLocked(u, r.ID(), record)
 	// The room no longer counts toward the user's unread (§4.9), and
 	// neither do the threads of a private room, joined or not, which the
 	// user can no longer see: their counts are all taken again.
@@ -339,7 +339,7 @@ func (s *Server) hideThreadsLocked(u *userState, r *roomState) {
 	if len(hidden) > 0 {
 		u.send(encodeNotification(apron.RoomUpdate{Left: hidden}))
 		for _, ref := range hidden {
-			s.webhookLeftLocked(u, ref.RoomID)
+			s.webhookLeftLocked(u, ref.RoomID, nil)
 		}
 	}
 }

@@ -1677,8 +1677,12 @@ with what wakes it. The server's policies:
   whatever its mutes and `dnd` (those are for people, §4.9.3), and
   `records`: every record logged in the rooms the account joined, its own
   included, and the membership records that list it, so that its own leave
-  reaches it. Its own joins and leaves always call, with the room in
-  `joined` (as `room_update` carries it, with its members) or `left`.
+  reaches it. The membership record of its own join or leave always
+  calls, with the room in `joined` (as `room_update` carries it, with its
+  members) or `left`; a `full` call carries the record in `memberships`,
+  once, whatever the scopes. A thread the account could see but had not
+  joined, which its leave of a private room hides, has no record of its
+  own: it rides in `left` with that leave.
 - Calls go out at once, one at a time for each webhook: the records that
   come while one is out ride in the next, at most 100 to a call. A `full`
   call carries the records in `log_id` order, split by kind as in a
@@ -1700,7 +1704,7 @@ with what wakes it. The server's policies:
 - `since` is the `last_log_id` or `latest_log_id` of the previous call
   that carried one, also of a call that failed, kept in memory: a restart
   forgets it. A call carries no `since` when the server did not send
-  records that matched after the previous call: while a connection of
+  records that called the webhook after the previous call: while a connection of
   the account was open (which got them as broadcasts), before the `url`
   passed a verification, while the webhook was paused or stopped, when a
   limit skipped a call, when the queue of 1,000 waiting records

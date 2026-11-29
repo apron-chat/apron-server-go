@@ -686,7 +686,12 @@ func TestWebhookRecordsAndKnocks(t *testing.T) {
 	if len(joinedCall.params["joined"].([]any)) != 1 || len(joinedCall.params["memberships"].([]any)) != 1 || joinedCall.params["joined"].([]any)[0].(map[string]any)["room_id"] != ops {
 		t.Fatalf("joined call: %s", joinedCall.body)
 	}
+	// The membership record matched records and called as the bot's own
+	// join: the call carries it once.
 	join := joinedCall.params["memberships"].([]any)[0].(map[string]any)["log_id"]
+	if joinedCall.params["first_log_id"] != join || joinedCall.params["last_log_id"] != join {
+		t.Fatalf("joined call's bounds, whose membership is %v: %s", join, joinedCall.body)
+	}
 	if call := got["/knock"]; call.params["since"] != mention || call.params["latest_log_id"] != join {
 		t.Fatalf("knock of a join, whose membership is %v: %s", join, call.body)
 	}
@@ -695,8 +700,83 @@ func TestWebhookRecordsAndKnocks(t *testing.T) {
 	_ = before
 	alice.request(t, "room_leave", "remove-robo", map[string]any{"room_id": ops, "user_id": "robo"})
 	got = callsTo(2)
-	if call := got["/full"]; !reflect.DeepEqual(call.params["left"], []any{map[string]any{"room_id": ops}}) || len(call.params["memberships"].([]any)) != 1 {
+	if call := got["/full"]; !reflect.DeepEqual(call.params["left"], []any{map[string]any{"room_id": ops}}) || len(call.params["memberships"].([]any)) != 1 ||
+		call.params["since"] != join || call.params["last_log_id"] != call.params["memberships"].([]any)[0].(map[string]any)["log_id"] {
 		t.Fatalf("left call: %s", call.body)
+	}
+}
+
+// A membership record that changes the bot's own membership always calls
+// (§4.9.4): a full call carries it in memberships, as a history result
+// does, without the scope records, and its bounds cover it, so the next
+// call's since is its log_id.
+func TestWebhookOwnMembershipCalls(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", map[string]any{"wake": []any{"mentions"}})["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	alice := dialTestClient(t, httpServer)
+	ops, _ := saveRoom(t, alice, "ops", map[string]any{"title": "Ops", "private": true})
+	none(t, bot.calls, "call")
+	// ownMembership checks that a call carries one membership record, of
+	// the bot in the room, and is bounded by it, and returns its log_id.
+	ownMembership := func(call botCall, what string) string {
+		t.Helper()
+		memberships, _ := call.params["memberships"].([]any)
+		if len(memberships) != 1 {
+			t.Fatalf("%s call's memberships: %s", what, call.body)
+		}
+		record := memberships[0].(map[string]any)
+		logID, _ := record["log_id"].(string)
+		members, _ := record["members"].([]any)
+		if logID == "" || record["room_id"] != ops || len(members) != 1 || members[0].(map[string]any)["user"].(map[string]any)["user_id"] != "robo" {
+			t.Fatalf("%s call's membership record: %s", what, call.body)
+		}
+		if call.params["first_log_id"] != logID || call.params["last_log_id"] != logID || call.params["messages"] != nil {
+			t.Fatalf("%s call's bounds, whose membership is %s: %s", what, logID, call.body)
+		}
+		return logID
+	}
+
+	alice.request(t, "room_join", "add-robo", map[string]any{"room_id": ops, "user_id": "robo"})
+	call := next(t, bot.calls, "call")
+	if joined, _ := call.params["joined"].([]any); len(joined) != 1 || joined[0].(map[string]any)["room_id"] != ops || call.params["since"] != nil {
+		t.Fatalf("joined call: %s", call.body)
+	}
+	join := ownMembership(call, "joined")
+	none(t, bot.calls, "call")
+	mention, _ := save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != join || call.params["last_log_id"] != mention {
+		t.Fatalf("the call after the join, whose membership is %s: %s", join, call.body)
+	}
+
+	alice.request(t, "room_leave", "remove-robo", map[string]any{"room_id": ops, "user_id": "robo"})
+	call = next(t, bot.calls, "call")
+	if !reflect.DeepEqual(call.params["left"], []any{map[string]any{"room_id": ops}}) || call.params["since"] != mention {
+		t.Fatalf("left call: %s", call.body)
+	}
+	leave := ownMembership(call, "left")
+	none(t, bot.calls, "call")
+	save(t, alice, "after-leave", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != leave {
+		t.Fatalf("the call after the leave, whose membership is %s: %s", leave, call.body)
+	}
+
+	// A join while the bot is connected is not sent: the next call leaves
+	// since out (§4.9.4).
+	robo, _ = signInBot(t, httpServer, token)
+	alice.request(t, "room_join", "add-robo-again", map[string]any{"room_id": ops, "user_id": "robo"})
+	robo.drain(t)
+	none(t, bot.calls, "call")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	save(t, alice, "after-connected", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != nil {
+		t.Fatalf("since after a join that was not sent: %s", call.body)
 	}
 }
 
