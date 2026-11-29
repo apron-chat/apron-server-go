@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"encoding/json/jsontext"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,9 +25,9 @@ func TestPushKinds(t *testing.T) {
 	}
 }
 
-// A stored registration of a kind the server does not implement is not
-// loaded, and goes from the store, so that retiring a kind drops its
-// registrations.
+// A stored registration of a kind the server does not implement, such as
+// one a newer server stored, is not loaded, and stays in the store for a
+// server that implements it again.
 func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	memory := store.NewMemory()
 	if err := memory.Apply([]store.Entry{
@@ -57,7 +58,7 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(stored) != 1 || stored[0] != push.Key("erin", "https://relay.example/erin") {
+	if len(stored) != 2 || !slices.Contains(stored, push.Key("erin", "https://retired.example/erin")) {
 		t.Fatalf("stored registrations: %v", stored)
 	}
 }
