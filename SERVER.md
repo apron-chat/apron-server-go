@@ -2427,6 +2427,10 @@ the account's connections, its bot's in-process ones, and those its
   it, and receives no `room_update` for one, a new thread's included;
 - cannot join one, nor be added to one (`denied`), and is taken out of
   those it was in when its scope changes, which ends its writes into them;
+- is sent, when its scope widens or is lifted, `room_update` `updated`
+  with the threads of its rooms that it sees now, as for a new thread; a
+  top-level room it sees now is not announced, as a new one is not, and
+  `room_list` lists it;
 - cannot post, edit, react, start live text, or upload into one, and is
   never woken or counted unread by a mention there;
 - makes no top-level room, and a thread only when its scope takes threads

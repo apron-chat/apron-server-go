@@ -224,3 +224,49 @@ func TestRotatingAServiceTokenAtTheLimit(t *testing.T) {
 	agent.drain(t)
 	agent.expectError(t, "push_register", "push", map[string]any{"kind": "relay", "url": "https://push.example/agent"}, CodeDenied)
 }
+
+// Lifting a scope, or widening one, tells the account's connections of the
+// threads of its rooms that it sees now, as room_update updated, as a new
+// thread is told of: before, ClearScope told them nothing. A top-level
+// room it sees now is not announced, as a new one is not.
+func TestAWiderScopeShowsTheThreadsOfItsRooms(t *testing.T) {
+	_, httpServer, host, bot := scopedBotServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := dialTestClient(t, httpServer)
+	saveRoom(t, c, "other", map[string]any{"title": "Other"})
+	thread, _ := saveRoom(t, c, "thread", map[string]any{"parent_room_id": defaultRoomID, "description": "Side talk"})
+	issued, err := bot.IssueToken(ctx, ServiceTokenOptions{Name: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := dialRaw(t, httpServer)
+	agent.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": issued.Token})
+	agent.drain(t)
+
+	if err := host.ClearScope(ctx, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if record := roomUpdated(t, agent, "updated"); record["room_id"] != thread {
+		t.Fatalf("updated %#v, want the thread %s", record, thread)
+	}
+	agent.expectQuiet(t)
+
+	// Narrowing it again sends nothing for a thread the account was not
+	// in; taking threads in shows it again.
+	if err := host.SetScope(ctx, "agent", RoomScope{Rooms: []string{defaultRoomID}}); err != nil {
+		t.Fatal(err)
+	}
+	agent.expectQuiet(t)
+	if err := host.SetScope(ctx, "agent", RoomScope{Rooms: []string{defaultRoomID}, Threads: true}); err != nil {
+		t.Fatal(err)
+	}
+	if record := roomUpdated(t, agent, "updated"); record["room_id"] != thread {
+		t.Fatalf("updated %#v, want the thread %s", record, thread)
+	}
+	// The same scope again changes nothing.
+	if err := host.SetScope(ctx, "agent", RoomScope{Rooms: []string{defaultRoomID}, Threads: true}); err != nil {
+		t.Fatal(err)
+	}
+	agent.expectQuiet(t)
+}

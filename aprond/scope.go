@@ -1,11 +1,13 @@
 package aprond
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
 	"slices"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 )
 
@@ -124,12 +126,13 @@ func (s *Server) viewOfLocked(u *userState) *roomScope {
 // viewChangedLocked computes u's view again (viewOfLocked), after a change
 // to its scope or to what the policy lets it see, and applies a change: u
 // leaves the rooms and threads it no longer sees, threads first, which
-// ends its writes into them, its mentions there no longer count, and its
-// unread count is taken again (§4.9). It does nothing when the view is the
-// same.
+// ends its writes into them; its connections receive the threads of its
+// rooms that it sees now (showThreadsLocked); its mentions in what it no
+// longer sees no longer count, and its unread count is taken again (§4.9).
+// It does nothing when the view is the same.
 func (s *Server) viewChangedLocked(u *userState) {
-	view := s.viewOfLocked(u)
-	if view.Equal(u.view) {
+	before, view := u.view, s.viewOfLocked(u)
+	if view.Equal(before) {
 		return
 	}
 	u.view = view
@@ -143,6 +146,7 @@ func (s *Server) viewChangedLocked(u *userState) {
 			s.leaveLocked(u, r)
 		}
 	}
+	s.showThreadsLocked(u, before)
 	for id := range u.Pings {
 		if r := s.rooms.Get(id); r == nil || !r.VisibleTo(u) {
 			delete(u.Pings, id)
@@ -150,6 +154,28 @@ func (s *Server) viewChangedLocked(u *userState) {
 	}
 	s.unreadChangedLocked(u, "")
 	s.endRefusedWritesLocked(u)
+}
+
+// showThreadsLocked sends u's connections one room_update with the threads
+// of the rooms u is in that it sees now but did not in the view before,
+// in updated: new to u, as a new thread is to the members of its room
+// (§4.2.3). A top-level room that u sees now is not announced, as no new
+// one is to those who did not make it: room_list lists it.
+func (s *Server) showThreadsLocked(u *userState, before *roomScope) {
+	var shown []apron.RoomView
+	joined := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
+		return cmp.Compare(a.Log().Created(), b.Log().Created())
+	})
+	for _, r := range joined {
+		for _, thread := range r.Children() {
+			if !thread.InScope(before) && thread.VisibleTo(u) {
+				shown = append(shown, s.roomViewOfLocked(thread))
+			}
+		}
+	}
+	if len(shown) > 0 {
+		u.send(encodeNotification(apron.RoomUpdate{Updated: shown}))
+	}
 }
 
 // mayCreateRoomLocked refuses a user whose view is limited a top-level
