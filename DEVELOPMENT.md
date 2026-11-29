@@ -45,7 +45,11 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   github.com/apron-chat/apron-server-go/apron@<commit>`), and CI builds the
   module with `GOWORK=off` to check it. Merge such a pull request with a
   merge commit: a squash or a rebase gives the required commit a new hash
-  on main, and the requirement then names a commit main does not hold. Commands
+  on main, and the requirement then names a commit main does not hold. A
+  pull request gets what it changes in each module's Go API as a comment
+  of its own, kept up to date on every push ([go-whatchanged](https://github.com/shazow/go-whatchanged),
+  CI's `api` job), which the root module's resolves at the `apron` commit
+  each side requires. Commands
   that take package patterns name both modules (`./... ./apron/...`). Sign-in schemes live in
   `internal/auth/{email,passkey,external}`, and depend only on
   `internal/authn`, the boundary between them and the server, which a
