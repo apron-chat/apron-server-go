@@ -341,3 +341,37 @@ func TestIdentity(t *testing.T) {
 		t.Errorf("signed out: %+v", u)
 	}
 }
+
+// actingAs answers me as another user when the request's ext names one, as
+// a server does for a user a link acts as (ext:remote), and else renames
+// the connection's own.
+type actingAs struct{}
+
+func (actingAs) Me(_ context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
+	if _, ok := p.Ext["remote"]; ok {
+		return reply.Send(apron.CurrentUser{User: apron.User{UserID: "bob@b.example", Name: "Bob"}})
+	}
+	u := c.Identity().Clone()
+	p.Name.Apply(&u.Name)
+	return reply.Send(apron.CurrentUser{User: u})
+}
+
+// A me result is the connection's identity when it is its own user's, and
+// not when the request acted as another.
+func TestMeResultOfAnotherUser(t *testing.T) {
+	s := server.New(helloBackend{}, server.Config{Profiles: actingAs{}})
+	ada := openViewer(t, s, apron.User{UserID: "ada", Name: "Ada"})
+	ctx := t.Context()
+	if _, err := ada.l.Call(ctx, "me", map[string]any{"ext": map[string]any{"remote": map[string]any{"user_id": "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ada.l.Identity(); got.UserID != "ada" || got.Name != "Ada" {
+		t.Fatalf("acting as another made the connection %+v", got)
+	}
+	if _, err := ada.l.Call(ctx, "me", map[string]any{"name": "Ada L."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ada.l.Identity(); got.Name != "Ada L." {
+		t.Fatalf("a rename left the connection %+v", got)
+	}
+}

@@ -268,7 +268,14 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 	case *Reply[apron.CurrentUser]:
 		if r.Method == "me" {
 			p.check = func(you *apron.CurrentUser) (any, error) { return meResult{You: *you}, nil }
-			p.apply = func(you *apron.CurrentUser) { r.c.SetUser(you.User) }
+			// The connection takes the result as its identity when it is its
+			// own user's, renamed, say, and not when the request acted as
+			// another, such as a user a link acts as (ext:remote).
+			p.apply = func(you *apron.CurrentUser) {
+				if you.UserID == r.c.UserID() {
+					r.c.SetUser(you.User)
+				}
+			}
 		}
 	case *Reply[apron.RoomListResult]:
 		if r.Method == "room_list" {
