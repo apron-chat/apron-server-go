@@ -128,8 +128,10 @@ func (s *Server) viewOfLocked(u *userState) *roomScope {
 // leaves the rooms and threads it no longer sees, threads first, which
 // ends its writes into them; its connections receive the threads of its
 // rooms that it sees now (showThreadsLocked); its mentions in what it no
-// longer sees no longer count, and its unread count is taken again (§4.9).
-// It does nothing when the view is the same.
+// longer sees no longer count, and its unread count is taken again (§4.9);
+// and room_list lists in full for a latest_log_id up to the change, which
+// the user's ViewChanged keeps (listRooms). It does nothing when the view
+// is the same.
 func (s *Server) viewChangedLocked(u *userState) {
 	before, view := u.view, s.viewOfLocked(u)
 	if view.Equal(before) {
@@ -146,6 +148,8 @@ func (s *Server) viewChangedLocked(u *userState) {
 			s.leaveLocked(u, r)
 		}
 	}
+	// After the leaves, which a client may take its latest_log_id from.
+	u.ViewChanged = s.log.LastIssued()
 	s.showThreadsLocked(u, before)
 	for id := range u.Pings {
 		if r := s.rooms.Get(id); r == nil || !r.VisibleTo(u) {
@@ -160,7 +164,8 @@ func (s *Server) viewChangedLocked(u *userState) {
 // of the rooms u is in that it sees now but did not in the view before,
 // in updated: new to u, as a new thread is to the members of its room
 // (§4.2.3). A top-level room that u sees now is not announced, as no new
-// one is to those who did not make it: room_list lists it.
+// one is to those who did not make it: room_list lists it, the next time
+// in full (listRooms).
 func (s *Server) showThreadsLocked(u *userState, before *roomScope) {
 	var shown []apron.RoomView
 	joined := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {

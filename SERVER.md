@@ -792,7 +792,10 @@ account's join to `general`, and a guest's leaves when it is retired.
   are listed, and a result with `joined` also carries `left` (present even
   when empty): `[{room_id}]` of the rooms among those listed the user left or
   was removed from since then. Such a room is also in `not_joined` when the
-  filter asks for it. Unknown rooms and filters are `invalid_params`. After
+  filter asks for it. A `latest_log_id` up to the latest change to what the
+  user sees, such as its [scope](#room-scopes), is ignored, as §4.2.1
+  allows: rooms it sees since, or no longer sees, may be older, so the
+  result is a full listing, without `left`. Unknown rooms and filters are `invalid_params`. After
   the result, the server sends the read cursors it keeps for the listed rooms
   as `activity`: every member's for a joined room, only the caller's own for
   another.
@@ -2430,7 +2433,7 @@ the account's connections, its bot's in-process ones, and those its
 - is sent, when its scope widens or is lifted, `room_update` `updated`
   with the threads of its rooms that it sees now, as for a new thread; a
   top-level room it sees now is not announced, as a new one is not, and
-  `room_list` lists it;
+  `room_list` lists it, in full for a `latest_log_id` from before;
 - cannot post, edit, react, start live text, or upload into one, and is
   never woken or counted unread by a mention there;
 - makes no top-level room, and a thread only when its scope takes threads

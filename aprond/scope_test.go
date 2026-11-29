@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -269,4 +270,46 @@ func TestAWiderScopeShowsTheThreadsOfItsRooms(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent.expectQuiet(t)
+}
+
+// room_list lists in full, without left, for a latest_log_id up to the
+// latest change to what the account sees, which it ignores (§4.2.1):
+// before, a listing since then missed the rooms a lifted scope shows,
+// whose latest_log_id is older. A later latest_log_id is applied again.
+func TestRoomListAfterAScopeChangeIsFull(t *testing.T) {
+	_, httpServer, host, bot := scopedBotServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := dialTestClient(t, httpServer)
+	other, _ := saveRoom(t, c, "other", map[string]any{"title": "Other"})
+	save(t, c, "later", map[string]any{"body": map[string]any{"text": "after the room"}})
+	issued, err := bot.IssueToken(ctx, ServiceTokenOptions{Name: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := dialRaw(t, httpServer)
+	agent.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": issued.Token})
+	agent.drain(t)
+	listed := listRooms(t, agent, map[string]any{})
+	joined := listed["joined"].([]any)
+	if ids := roomIDs(t, joined); len(ids) != 1 || ids[0] != defaultRoomID || len(listed["not_joined"].([]any)) != 0 {
+		t.Fatalf("listed %#v", listed)
+	}
+	since := joined[0].(map[string]any)["latest_log_id"].(string)
+
+	if err := host.ClearScope(ctx, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	listed = listRooms(t, agent, map[string]any{"latest_log_id": since})
+	if _, ok := listed["left"]; ok || !slices.Equal(roomIDs(t, listed["not_joined"]), []string{other}) || !slices.Equal(roomIDs(t, listed["joined"]), []string{defaultRoomID}) {
+		t.Fatalf("listed since %s after the scope was lifted: %#v", since, listed)
+	}
+	agent.drain(t)
+
+	_, message := save(t, c, "after", map[string]any{"body": map[string]any{"text": "after the change"}})
+	agent.drain(t)
+	listed = listRooms(t, agent, map[string]any{"latest_log_id": message["log_id"]})
+	if left, ok := listed["left"].([]any); !ok || len(left) != 0 || len(listed["joined"].([]any)) != 0 || len(listed["not_joined"].([]any)) != 0 {
+		t.Fatalf("listed since a later log_id: %#v", listed)
+	}
 }

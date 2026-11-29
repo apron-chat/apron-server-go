@@ -490,6 +490,11 @@ const (
 // room that is top-level, or a thread listed with parent_room_id or
 // room_id, is in `not_joined` too when the filter asks for it.
 //
+// A latest_log_id up to the latest change to what the user sees
+// (users.User.ViewChanged) is ignored, as §4.2.1 lets a server: the
+// rooms the user sees since, or no longer sees, may be older, so the
+// result is a full listing, without `left`.
+//
 // The result is followed by the read cursors kept for the listed rooms
 // (§4.6).
 func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply[apron.RoomListResult]) *Error {
@@ -508,6 +513,9 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 		}
 	}()
 	u := c.user
+	if hasSince && u.ViewChanged > 0 && since <= u.ViewChanged {
+		hasSince = false
+	}
 	var candidates []*roomState
 	switch {
 	case hasRoom:

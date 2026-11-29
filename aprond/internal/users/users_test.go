@@ -93,7 +93,7 @@ func TestRestore(t *testing.T) {
 	table := NewTable[*testUser](slog.Default(), Timers[*testUser]{})
 	avatars, err := table.Restore(map[string]jsontext.Value{
 		"old":   jsontext.Value(`{"name":"Old","email":"old@example.com","external":"github:8","granted":["moderator"],"avatar_embed":"embed_1"}`),
-		"shown": jsontext.Value(`{"identities":{"email":"s@example.com"},"status":"dnd","shown":true,"scope":{"rooms":["general"],"threads":true}}`),
+		"shown": jsontext.Value(`{"identities":{"email":"s@example.com"},"status":"dnd","shown":true,"scope":{"rooms":["general"],"threads":true},"view_changed":7}`),
 		"quiet": jsontext.Value(`{"identities":{"email":"q@example.com"},"status":"unknown","seen":5}`),
 	}, func(id string, u User) *testUser { return &testUser{id, u} }, now)
 	if err != nil {
@@ -109,7 +109,7 @@ func TestRestore(t *testing.T) {
 	if table.ByIdentity(authn.Identity{Scheme: "external", Subject: "github:8"}) != old {
 		t.Fatal("a converted identity finds no account")
 	}
-	if shown.Presence.Status != presence.Offline || shown.Presence.Seen != now.UnixMilli() || !shown.Scope.Threads() {
+	if shown.Presence.Status != presence.Offline || shown.Presence.Seen != now.UnixMilli() || !shown.Scope.Threads() || shown.ViewChanged != 7 {
 		t.Fatalf("shown: %#v", shown.User)
 	}
 	if quiet.Presence.Chosen != presence.None || quiet.Presence.Seen != 5 || quiet.LeftAt == nil || quiet.Created != (time.Time{}) {

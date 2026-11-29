@@ -66,7 +66,11 @@ type User struct {
 	// nil if none did.
 	Enrolled *invitations.Enrollment
 	// Scope limits the rooms the account may see, nil for none.
-	Scope *rooms.Scope
+	// ViewChanged is the log_id last issued when what the user may see
+	// last changed, 0 for never: a room_list's latest_log_id up to it may
+	// miss the rooms the user sees since, or not (§4.2.1).
+	Scope       *rooms.Scope
+	ViewChanged int64
 	// Consents are the https redirect URIs of apps the account allowed on
 	// the external sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64
@@ -271,8 +275,10 @@ type Stored struct {
 	Bot     string `json:"bot,omitzero"`
 	// Enrolled is what the invitation that made the account left with it.
 	Enrolled *invitations.Enrollment `json:"enrolled,omitzero"`
-	// Scope is the rooms the account is limited to.
-	Scope *storedScope `json:"scope,omitzero"`
+	// Scope is the rooms the account is limited to, and ViewChanged the
+	// log_id when what it may see last changed.
+	Scope       *storedScope `json:"scope,omitzero"`
+	ViewChanged int64        `json:"view_changed,omitzero"`
 	// Consents are the hosts of apps the account allowed on the external
 	// sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64 `json:"consents,omitzero"`
@@ -299,7 +305,7 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 		Bot: u.Bot, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
-		Enrolled: u.Enrolled, Consents: u.Consents,
+		Enrolled: u.Enrolled, Consents: u.Consents, ViewChanged: u.ViewChanged,
 	}
 	if u.Scope != nil {
 		s.Scope = &storedScope{Rooms: u.Scope.Rooms(), Threads: u.Scope.Threads()}
@@ -386,6 +392,7 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 		if s.Scope != nil {
 			restored.Scope = rooms.NewScope(s.Scope.Rooms, s.Scope.Threads)
 		}
+		restored.ViewChanged = s.ViewChanged
 		restored.Enrolled, restored.Consents = s.Enrolled, s.Consents
 		if s.LeftAt != nil {
 			restored.LeftAt = s.LeftAt
