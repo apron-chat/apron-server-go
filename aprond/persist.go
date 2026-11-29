@@ -270,13 +270,15 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	}
 
 	// With push disabled, stored registrations stay in the store, unused,
-	// for when push is enabled again.
+	// for when push is enabled again. Those of a kind the server does not
+	// implement (pushKinds) go, as those of a user who is gone do.
 	storedPushes := entries[entryPush]
 	if s.config.DisablePush {
 		storedPushes = nil
 	}
 	if err := s.pushes.Restore(storedPushes, func(p *pushRegistration) bool {
-		return s.users.Get(p.User) != nil && p.Live(now)
+		_, known := pushKindNamed(p.Kind)
+		return known && s.users.Get(p.User) != nil && p.Live(now)
 	}); err != nil {
 		return nil, err
 	}
