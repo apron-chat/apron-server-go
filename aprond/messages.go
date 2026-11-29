@@ -88,12 +88,21 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		body = &p.Body
 	}
 	extWrite := p.Ext
-	// The extensions' filters see what is saved, outside s.mu, and may
-	// change it or refuse it (Registrar.FilterMessage).
-	sharedFiltered := false
+	// The save acts as its actor throughout, resolved in the first hold of
+	// s.mu. The extensions' filters see what is saved, outside s.mu, and
+	// may change it or refuse it (Registrar.FilterMessage).
+	var draft *Draft
+	var filters []extensionFilter
+	s.mu.RLock()
+	u := c.actorLocked(p.Ext)
 	if !deleted {
-		draft := &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
-		if err := s.filterMessage(c, draft); err != nil {
+		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
+		filters = s.filtersLocked(u, draft)
+	}
+	s.mu.RUnlock()
+	sharedFiltered := false
+	if draft != nil {
+		if err := s.runFilters(c, filters, draft); err != nil {
 			return err
 		}
 		body, extWrite = &draft.Body, draft.ext
@@ -105,7 +114,6 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if c.conn.Closing() {
 		return connectionClosing()
 	}
-	u := c.user
 	destination := s.visibleRoomLocked(u, roomID)
 	if destination == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -220,7 +228,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if body != nil && !editor {
 		var embeds []jsontext.Value
 		var err *Error
-		embeds, written, err = s.resolveEmbedsLocked(c, messageID, previous, body)
+		embeds, written, err = s.resolveEmbedsLocked(c, u, messageID, previous, body)
 		if err != nil {
 			return err
 		}
@@ -366,7 +374,7 @@ func (s *Server) react(c *client, p apron.ReactParams, reply server.Reply[apron.
 	}
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.user
+	u := c.actorLocked(nil)
 	m := s.visibleMessageLocked(u, messageID)
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)

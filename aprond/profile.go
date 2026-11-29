@@ -188,7 +188,7 @@ func (s *Server) serverCommand(c *client, r *roomState, body *apron.Body, args, 
 		if !clientsLoad(c.baseURL) {
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: serverAvatarNeedHTTPS}
 		}
-		e := s.newWriteLocked(c, s.embeds.NewID(), "upload", "")
+		e := s.newWriteLocked(c, c.user, s.embeds.NewID(), "upload", "")
 		e.ServerAvatarBy = c.user.id
 		return e.writeResult(), nil
 	default:

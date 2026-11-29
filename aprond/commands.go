@@ -458,7 +458,7 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ s
 	if err := s.admitPostLocked(c.user); err != nil {
 		return apron.CommandResult{}, err
 	}
-	e := s.newWriteLocked(c, s.embeds.NewID(), "upload", "")
+	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), "upload", "")
 	e.avatarFor = c.user
 	return e.writeResult(), nil
 }

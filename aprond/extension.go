@@ -767,17 +767,24 @@ func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) 
 	})
 }
 
-// filterMessage runs the filters on a message c saves, outside s.mu, and
-// checks what they leave: the body must still be one, and is normalized to
-// decoded JSON. A message to a room its author may not see, or an edit of
-// a message that is not theirs and does not share its text with them
-// (ext:editors), is left to the server to refuse, unfiltered. A save of
-// shared text is filtered as it will be saved: in the message's room, with
-// its reply and the rest of its body, and only the request's text.
+// filterMessage runs the filters on a message c's user saves, as the
+// opening text of an /embed-append is (filtersLocked, runFilters).
 func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	s.mu.RLock()
+	filters := s.filtersLocked(c.user, d)
+	s.mu.RUnlock()
+	return s.runFilters(c, filters, d)
+}
+
+// filtersLocked makes d the message that u saves as the filters see it,
+// and returns the filters to run on it. A message to a room its author may
+// not see, or an edit of a message that is not theirs and does not share
+// its text with them (ext:editors), is left to the server to refuse,
+// unfiltered: none run on it. A save of shared text is filtered as it will
+// be saved: in the message's room, with its reply and the rest of its
+// body, and only the request's text.
+func (s *Server) filtersLocked(u *userState, d *Draft) []extensionFilter {
 	filters := s.filters
-	u := c.user
 	d.From = userViewOf(u)
 	allowed := s.visibleRoomLocked(u, d.RoomID) != nil
 	if allowed && d.MessageID != 0 {
@@ -795,8 +802,16 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 			allowed = false
 		}
 	}
-	s.mu.RUnlock()
-	if len(filters) == 0 || !allowed {
+	if !allowed {
+		return nil
+	}
+	return filters
+}
+
+// runFilters runs filters on d, outside s.mu, and checks what they leave:
+// the body must still be one, and is normalized to decoded JSON.
+func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Error {
+	if len(filters) == 0 {
 		return nil
 	}
 	ctx := s.requestContext(c)

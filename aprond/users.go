@@ -343,6 +343,20 @@ func (s *Server) detachLocked(c *client) {
 	s.announceStatusLocked(user)
 }
 
+// actorLocked is the user that a write request acts as: the user whose
+// message, reactions, profile, or memberships a message, reactions, me,
+// room_join, room_leave, or room_set request changes, whose rules and
+// limits it follows, and whom the records it logs are from. A handler
+// resolves it once, with s.mu held for reading at least, and acts as it
+// throughout; what is the connection's own, such as its sign-in, its
+// sessions, and the frames only it receives, stays c.user. ext is the
+// request's ext (§4.13) as it arrived, nil for a request that carries
+// none, such as reactions. No request acts as another user yet, so the
+// actor is the connection's user, whatever ext says.
+func (c *client) actorLocked(ext extObject) *userState {
+	return c.user
+}
+
 // retireLocked removes a guest identity for good. It leaves every room it
 // joined, logging each leave as a membership for the remaining members
 // (§4.2.2). Its user_id is never reissued, so its records stay consistent
@@ -473,7 +487,7 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.user
+	u := c.actorLocked(p.Ext)
 	if hasAvatar && avatar != "" && avatar != u.Avatar && !validAvatar(avatar) {
 		if strings.HasPrefix(avatar, "data:") && len(avatar) > maxAvatarDataURLBytes {
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("An avatar data: URL is at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)}

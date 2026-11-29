@@ -265,7 +265,7 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _
 		if err := s.admitPostLocked(u); err != nil {
 			return apron.CommandResult{}, err
 		}
-		e := s.newWriteLocked(c, s.embeds.NewID(), "upload", "")
+		e := s.newWriteLocked(c, u, s.embeds.NewID(), "upload", "")
 		e.EmojiKey, e.emojiBy = key, u.id
 		e.Alt = ogImageAlt(upload.Object("og"))
 		return e.writeResult(), nil
