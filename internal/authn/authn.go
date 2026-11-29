@@ -118,12 +118,28 @@ type Request struct {
 	// otherwise needs one to add to, such as a passkey registration. Nil
 	// when the request presents none.
 	Invitation *Invitation
-	// Guests reports that anyone may sign in to the server as a guest. A
-	// scheme may then make a new account without an invitation where it
-	// otherwise needs a guest's to add to, such as a passkey registration
-	// on a connection that is not signed in (SignIn.Create): signing in as
-	// a guest first would add a round trip, and no protection.
-	Guests bool
+	// SignUp is the server's sign-up policy, which a scheme consults where
+	// it would make a new account without an invitation.
+	SignUp SignUp
+}
+
+// SignUp is the server's sign-up policy (PROTOCOL.md §3.2), as a scheme
+// sees it: whether anyone may make an account without an invitation, and
+// why not.
+type SignUp struct {
+	// Open reports that anyone may, as where anyone may sign in as a
+	// guest. A scheme may then make a new account without an invitation
+	// where it otherwise needs a guest's to add to, such as a passkey
+	// registration on a connection that is not signed in (SignIn.Create):
+	// signing in as a guest first would add a round trip, and no
+	// protection. Where it is not open, an identity that names someone,
+	// such as an email address, may still make an account, which the
+	// server decides (Conn.CanProve, Core.Admits).
+	Open bool
+	// Refusal says why a new account needs an invitation where sign-up is
+	// not open, for a scheme to refuse one in; empty, the scheme refuses
+	// in its own words.
+	Refusal string
 }
 
 // Invitation is an invitation to make one account, as a scheme sees it.

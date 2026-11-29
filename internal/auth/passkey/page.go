@@ -40,7 +40,7 @@ import (
 // begin: the page keeps codes of its own. A login's code signs in to the
 // passkey's account; a registration's makes a new account, on any
 // connection that is not signed in, as a registration in the client does:
-// with an invitation it presents, or, where anyone may sign in as a guest,
+// with an invitation it presents, or, where the server's sign-up is open,
 // without one (signsUp); and an addition's, begun on a signed-in
 // connection, adds the passkey to that account, only on a connection signed
 // in to it. The server applies its policy for new accounts as the code is
@@ -645,7 +645,7 @@ func (s *Scheme) redeem(r *authn.Request, action string) (authn.Result, error) {
 		return nil, authn.Denied("This passkey is for a new account; finish on a connection that is not signed in")
 	}
 	if r.Invitation == nil && !s.signsUp(r) {
-		return nil, authn.Denied("Present an invitation to make an account with this passkey")
+		return nil, refuseSignUp(r, "Present an invitation to make an account with this passkey")
 	}
 	return s.signUp(r, g.handle, g.credential, cmp.Or(r.Name, g.name), r.UserID, true), nil
 }

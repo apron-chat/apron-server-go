@@ -42,17 +42,18 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 	}
 	// signup (§3.2) lists the schemes that can create an account: every
 	// one but token, which only resumes one. Email, external sign-in, and
-	// guest start one, and so does a passkey registration where guests are
-	// allowed, on a connection that is not signed in (§4.10). Without
-	// guests a registration makes an account only with an invitation, so
-	// webauthn is no way to sign up. An invitation does not put it back,
+	// guest start one, and so does a passkey registration where sign-up is
+	// open (signUpLocked), on a connection that is not signed in (§4.10).
+	// Elsewhere a registration makes an account only with an invitation,
+	// so webauthn is no way to sign up. An invitation does not put it back,
 	// since signup tells every client what it can do, and an invitation is
 	// a secret one person was given; an invited client registers anyway,
 	// as webauthn stays in auth. With GuestFirstPasskeys a registration
 	// makes an account only of a signed-in guest, so signup lists guest but
 	// not webauthn, which tells clients to sign in as a guest first.
+	signUp := s.signUpLocked()
 	signup := slices.DeleteFunc(slices.Clone(authSchemes), func(scheme string) bool {
-		return scheme == "token" || scheme == passkey.Name && (!guests || s.config.GuestFirstPasskeys)
+		return scheme == "token" || scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys)
 	})
 	info := apron.ServerInfo{
 		Agent: "apron-go/" + strconv.Itoa(apron.Version),

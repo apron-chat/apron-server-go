@@ -259,6 +259,16 @@ func (s *Server) admitLocked(u *userState) *Error {
 	return notAdmitted()
 }
 
+// signUpLocked is the server's sign-up policy (authn.SignUp), which the
+// schemes consult (authn.Request.SignUp), and the server frame's signup
+// follows (serverParams): open where anyone may sign in as a guest, since
+// an account of an identity that names nobody, such as a passkey's, then
+// lets in nobody a guest could not be. Whether an identity that names
+// someone may make an account is admitsNewLocked's.
+func (s *Server) signUpLocked() authn.SignUp {
+	return authn.SignUp{Open: s.guestsAllowedLocked()}
+}
+
 // admitsNewLocked reports whether a new account may be made for an
 // identity: one the list names, such as an email address.
 func (s *Server) admitsNewLocked(id authn.Identity) bool {

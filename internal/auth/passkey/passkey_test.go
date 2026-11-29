@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"testing"
 	"time"
 
@@ -192,6 +193,39 @@ func TestCommitKeepsTheSignCounterAdvancing(t *testing.T) {
 	}
 	if count := kept.Credentials[0].Authenticator.SignCount; count != 4 {
 		t.Fatalf("kept counter %d, want 4", count)
+	}
+}
+
+// A registration on a connection that is not signed in, without an
+// invitation, makes a new account only where the server's sign-up is open,
+// and not with GuestFirst; elsewhere it is refused in the words of the
+// server's policy, if it has any (authn.SignUp).
+func TestSignUpPolicy(t *testing.T) {
+	w, err := webauthn.New(&webauthn.Config{RPID: "localhost", RPDisplayName: "Apron", RPOrigins: []string{origin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(w)
+	begin := func(policy authn.SignUp) error {
+		r := request(t, new(authn.State), nil, map[string]any{"action": "register", "step": "begin"})
+		r.SignUp = policy
+		_, err := s.Auth(context.Background(), r)
+		return err
+	}
+	if err := begin(authn.SignUp{Open: true}); err != nil {
+		t.Fatalf("open sign-up: %v", err)
+	}
+	for policy, want := range map[authn.SignUp]string{
+		{}:                                      "Sign in as a guest, or present an invitation, before adding a passkey",
+		{Refusal: "This server is invite-only"}: "This server is invite-only",
+	} {
+		if e, ok := errors.AsType[*authn.Error](begin(policy)); !ok || e.Code != authn.CodeDenied || e.Message != want {
+			t.Errorf("sign-up %+v: %v, want denied %q", policy, e, want)
+		}
+	}
+	s.GuestFirst = true
+	if err := begin(authn.SignUp{Open: true}); err == nil {
+		t.Error("with GuestFirst, a registration began a new account")
 	}
 }
 
