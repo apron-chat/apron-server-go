@@ -17,7 +17,7 @@ mentions, the server's title, avatar, and host in the sidebar head and its
 description on the connect screen, and ❤ and ❤️ from two users counted as
 one reaction. It creates live text, raw embeds, and the bare ❤ with a small protocol client
 connected through the Vite proxy, so the URLs the server mints load
-same-origin. Rooms follow protocol v10: a new guest has joined only `general`,
+same-origin. Rooms follow protocol v11: a new guest has joined only `general`,
 and a thread's members are those who joined it, so a second browser opens
 another's thread from its card, which reads it without joining it
 (`openThread` in `test-helpers.ts`); only joining, or replying, makes it live.

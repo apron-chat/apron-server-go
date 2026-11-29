@@ -38,7 +38,7 @@ Defaults:
   `/live/<embed_id>/<secret>`; custom emoji catalog:
   `/emoji/catalog-<hash>.json`
 - WebSocket origins: `localhost`, `127.0.0.1`, and `::1` during development
-- `server` frame: `apron: 10`, `agent: "apron-go/10"`, and
+- `server` frame: `apron: 11`, `agent: "apron-go/11"`, and
   `capabilities`: `history`, `edit`, `rooms`, `reactions`, `activity`,
   `embed:upload`, `embed:append`, `embed:terminal`, `command`, `status`,
   `ext`, `ext:editors` (see [Extension data](#extension-data)),
@@ -49,9 +49,13 @@ Defaults:
   not on a connection whose URLs would be plain `http:` on a host other than
   a loopback one), and, while `--max-private-rooms` bounds private rooms,
   `ext:settings`, with `server.ext.settings.private_rooms` the bound
-  (below); `server.push`: kinds `relay` and `webpush` (with the server's
-  VAPID `key`) and `wake`: `mentions`, `replies`, `private`, `joined`,
-  `badge`; `server.status`: `dnd`, `invisible`; `server.ping`: 30 seconds
+  (below); `server.push`: kinds `webpush` (with the server's VAPID key as
+  `vapid_key`, and `wake`: `mentions`, `replies`, `private`, `joined`) and
+  `webhook` (with its `signature_keys`, `wake`: those and `records`, and
+  `format`: `full`, `knock`), and, for clients of version 10, webpush's
+  key again as `webpush.key` and its scopes as `push.wake` (see
+  [Push](#push)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
+  seconds
 - seeded default room: `general` (title `General`)
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
   codes with `--email.enable` (off by default), `external` while an
@@ -233,7 +237,14 @@ Flags (`aprond --help` lists them all):
   subscribe again). `--push.vapid-subject` is the contact push services
   may use, a `mailto:` or `https:` URL (default `--public-url`; without
   either, VAPID tokens carry no `sub`, which some push services refuse).
-  See [Push](#push).
+  `--push.disable-webhooks` leaves the kind `webhook` out of `server.push`.
+  `--push.webhook-key` (repeat for more) is a key webhook calls are signed
+  with, `whsk_` and the base64 of an Ed25519 seed, as Standard Webhooks
+  serializes it: every call is signed with each, and `signature_keys` lists
+  each public key, so to rotate, list the new key first and the old one
+  until the bots trust the new one, then the new one alone. Without it the
+  server generates one at its first start and keeps it in the store, as it
+  does the VAPID key. See [Webhooks](#webhooks).
 - `--tls.domain <domain>` (repeat for more) serves HTTPS itself, with
   certificates from Let's Encrypt, on `--tls.addr` (`:443`) in place of
   `--addr`, and answers ACME challenges and redirects to HTTPS on
@@ -297,20 +308,27 @@ state and reactions, read cursors, accounts (passkey, email, and external
 sign-in users) with their identities, passkey credentials, the roles
 their external sign-in granted, and the apps they allowed on the external
 sign-in page, profiles, memberships, push registrations
-(with their keys, `push_id`, scopes, and when they were last registered),
+(with their keys, `push_id`, scopes, and when they were last registered,
+and a webhook's format, `endpoint_id`, server address, and state:
+whether it passed a verification, is paused, or is failing, and its last
+`error`),
 when they were made, the status they choose with `me`, when they were last shown `offline`
 (`seen`) and whether they are shown otherwise, so that after a crash those
 who were get a `seen` at the next start (see Status), and their mutes and
 room mutes, unexpired
 sessions, device tokens, finished uploads and their files, the custom emoji
-catalog, the title, description, and avatar set with `/server`, the VAPID key,
+catalog, the title, description, and avatar set with `/server`, the VAPID key
+and the webhook signing key the server made,
 the values extensions keep (kind `ext/<name>`), and the
 `log_id`, guest, account, and embed counters, so no `log_id` or `user_id`
 is reused. What does not: connections and their `idle`, request
 deduplication, email proposals, live text that had not ended, the unread counts kept per
-room, which are counted again when needed, and the count each push
-endpoint last accepted, so the first badge push after a restart is sent
-even when the count is unchanged. Guests exist only while connected, so at start every guest
+room, which are counted again when needed, a webhook's `since`, so the
+first call after a restart carries none, its queue of records, and its
+retries, and the webhook call tokens, which stop signing in. A
+verification still retrying starts again when the bot registers again.
+Version 10's `relay` registrations, and those that woke only for `badge`,
+are dropped at start. Guests exist only while connected, so at start every guest
 left in the store is retired as if its last connection had just closed,
 logging its leaves; a write that had not finished fails, and its message is
 republished without the embed.
@@ -1472,49 +1490,60 @@ the valid fields beside an invalid one included:
   mute}`, with the seconds left or `true`, or `false`. A timed mute ends
   by itself and is sent as `false` then too. A room mute set, removed, or
   run out has the unread counts of every room taken again, the room's
-  threads at any depth included, and a badge push sent ([Push](#push)).
+  threads at any depth included ([Push](#push)).
   Mutes are never shown to others, and no room record carries one.
 
 ## Push
 
-`server.push` offers the `relay` and `webpush` kinds, with the server's
-VAPID public key as `webpush.key`, and `wake`: `mentions`, `replies`,
-`private`, `joined`, and `badge`. `push_register` takes `{kind, url,
-push_id?, keys?, wake?}`, and `token` for `relay`:
+`server.push` offers two kinds (§4.9), each with the wake scopes it
+supports (§4.9.2): `webpush`, with the server's VAPID public key as
+`vapid_key`, and `wake`: `mentions`, `replies`, `private`, and `joined`;
+and `webhook` ([Webhooks](#webhooks)), with those and `records`. For
+clients of version 10, which read the key from `webpush.key` and the
+scopes from `push.wake`, the frame carries both too, webpush's: a client of
+version 11 ignores them. Version 10's kind `relay` and scope `badge` are
+gone: `relay` is an unknown kind, and `badge` an unknown scope.
 
+`push_register` takes `{kind, url, wake?}`, and the fields of its kind:
+`push_id?` and `keys` for `webpush`, `format?` for `webhook`:
+
+- `kind` must be one that `server.push` offers; any other, `relay` or an
+  `ext:` one included, is `invalid_params`.
 - `url` must be an absolute `https` URL (`http` too with
   `--push.allow-insecure`) without credentials or whitespace, naming
   neither `localhost` nor an internal address literal, nor a host ending in
   a dot; for `webpush` it is the subscription's endpoint. It is kept, and
   matched by `push_unregister`, in one form: scheme and host lowercased,
-  without a default port. That form is at most 512 bytes. Any other `kind`, `wake` included, is
-  `invalid_params`.
+  without a default port. That form is at most 512 bytes.
 - `keys` is `{p256dh, auth}` in base64url, as `PushSubscription.toJSON()`
   gives them: `p256dh` an uncompressed P-256 point on the curve, `auth` 16
-  bytes. `webpush` requires them; with them a `relay` gets the payload
-  encrypted as for `webpush`. A `webpush` registration ignores `token`.
+  bytes. `webpush` requires them.
 - `push_id` is 1 to 64 letters, digits, `_` or `-`, kept and repeated in
   every payload to the registration.
 - `wake` is an array of names; one that is not an array of strings is
   `invalid_params`. Names past the first 16, names over 64 bytes, and
-  names this server does not implement, `ext:` ones included, are ignored,
-  so `[]` or only unknown names wake for nothing; without `wake`,
-  `mentions` and `replies`. `badge` is ignored for `webpush`.
+  names this server does not support for the kind, such as `badge`,
+  `records` for `webpush`, and `ext:` ones, are ignored; a `wake` left with
+  none, `[]` included, is `invalid_params` (§4.9.2). Without `wake`,
+  `mentions` and `replies`, and `private` too for a `webhook`.
+- Other fields, such as version 10's `token`, are ignored.
 
-A registration belongs to the user and its `url`: registering a `url`
-again replaces the caller's registration of it, with its `push_id`, keys,
-and scopes, and renews it; another user's registration of the same `url`
-is their own, so a device that signs in as someone else gets both users'
-pushes until the first unregisters. `push_unregister` `{url}` removes the
-caller's registration, and answers `{}` for an unknown one. A user holds
-at most ten; another replaces the one least recently registered. A
-registration not registered again for 30 days expires: an hourly sweep,
-wakes, and the user's next registration forget it, and a restart drops it.
-Guests may register; their registrations end with the guest, before its
-leaves, which then send no badge pushes.
+A user has one registration for each `url`, of any kind (§4.9.1):
+registering a `url` again replaces the caller's registration of it, also
+one of another kind, and renews it; another user's registration of the
+same `url` is their own, so a device that signs in as someone else gets
+both users' pushes until the first unregisters. `push_unregister` `{url}`
+removes the caller's registration, of any kind, and answers `{}` for an
+unknown one. A user holds at most ten, of every kind; another replaces the
+one least recently registered. A `webpush` registration not registered
+again for 30 days expires: an hourly sweep, wakes, and the user's next
+registration forget it, and a restart drops it; a webhook never expires.
+Guests may register `webpush`; their registrations end with the guest. A
+service token's connection registers only a `webhook` (`denied`
+otherwise): a program is not a person whom Web Push wakes.
 
 Only logged messages are pushed: a transient notice, such as a `~private`
-one, has no `message_id` and is never pushed (§4.9). A new message selects,
+one, has no `message_id` and is never pushed (§4.9.2). A new message selects,
 by scope:
 
 - `mentions`: the users its `body.mentions` lists, in any room they can
@@ -1533,22 +1562,24 @@ save removes the embed, as a new message with its snapshot then, so that
 the push carries the whole text; one deleted before then is not pushed.
 An edit selects only the users it adds to `body.mentions` (scope
 `mentions`). Deletions, moves, reactions, and commands select no one, and
-nobody is selected by their own message. A selected user is woken only
-when no connection of theirs is attended ([Status](#status)). Their mute
-without `room_id`, a `dnd` status, and their mute of the room, or of a
-room it is a thread of, each silence every scope, but a room's mute lets
-`mentions` through. Each live registration
+nobody is selected by their own message. These are every kind's scopes;
+`records` is a webhook's alone ([Webhooks](#webhooks)).
+
+For `webpush`, a selected user is woken only when no connection of theirs
+is attended ([Status](#status)). Their mute without `room_id`, a `dnd`
+status, and their mute of the room, or of a room it is a thread of, each
+silence every scope, but a room's mute lets `mentions` through; what they
+silence is not pushed at all (§4.9.3). Each live `webpush` registration
 whose scopes select the message gets the message payload, once, with
 `Urgency: normal` when only `joined` selected it and `high` otherwise.
-What a mute or `dnd` silences, and what no scope of a registration selects, reaches
-it only as a badge push, when the registration wakes for `badge` and the
-user's unread count changed.
+No push carries `unread` alone: a change of the count, such as a read on
+another device, pushes nothing.
 
-The payload is the JSON object `{push_id?, unread, message?}`, at most
+The payload is the JSON object `{push_id?, unread, message}`, at most
 2,048 bytes as UTF-8. `message` is the message without `log_id`:
 `message_id`, `room_id`, `from` as recorded, `reply_to`, and `body` with
 `text` cut to 1,000 characters and `mentions`; never `format`, `embeds`, or
-`ext` (§4.9). When it would be longer, `mentions` goes first, then `text` is cut
+`ext` (§4.9.3). When it would be longer, `mentions` goes first, then `text` is cut
 to the longest prefix that fits, then `body` goes, `from` keeps only
 `user_id`, and `reply_to` goes, in turn.
 
@@ -1573,30 +1604,15 @@ room mute set, removed, or run out, which changes what counts in the room
 and its threads, and leaving a private room, which hides its threads,
 forget every count of the user.
 
-Badge pushes, `{push_id?, unread}` without `message` and with `Urgency:
-low`, go to `relay` registrations that wake for `badge` whenever the count
-differs from the one the registration last accepted (2xx), attended and
-muted users included; one is not sent for the count of a push to the
-registration still in flight. A count is the registration's only once its
-endpoint accepts the push, so after a failure the next change sends the
-count again, even when it is unchanged. Badge pushes wait two seconds, so
-one push carries the count after a burst of changes, and one still waiting
-to be sent is replaced by a newer count.
-
-Deliveries, all with `TTL: 86400` and the `Urgency` above:
-
-- `relay`: a POST of the payload as JSON (`Content-Type:
-  application/json`), with `token`, if any, as bearer; with `keys`, the
-  payload encrypted as for `webpush` instead (`Content-Type:
-  application/octet-stream`, `Content-Encoding: aes128gcm`).
-- `webpush` ([RFC 8030](https://www.rfc-editor.org/rfc/rfc8030)): the
-  payload encrypted for the subscription as one `aes128gcm` record
-  ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291): a fresh P-256 key
-  and salt per push), with `Authorization: vapid t=<JWT>, k=<key>`
-  ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292): an ES256 token for
-  the endpoint's origin, lowercased and without a default port, valid for
-  12 hours, with `--push.vapid-subject` as `sub`). The server warns at start
-  when it has no subject to send.
+`webpush` deliveries ([RFC 8030](https://www.rfc-editor.org/rfc/rfc8030))
+carry the payload encrypted for the subscription as one `aes128gcm` record
+([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291): a fresh P-256 key and
+salt per push, `Content-Type: application/octet-stream`), with `TTL:
+86400`, the `Urgency` above, and `Authorization: vapid t=<JWT>, k=<key>`
+([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292): an ES256 token for
+the endpoint's origin, lowercased and without a default port, valid for
+12 hours, with `--push.vapid-subject` as `sub`). The server warns at start
+when it has no subject to send.
 
 Deliveries run in the background, apart from message delivery, in a lane
 per push host (ignoring case): at most 8 at once to one host and 32 in all,
@@ -1609,8 +1625,117 @@ no allowance per sender. Redirects are not followed.
 Deliveries connect only to public addresses: never loopback, private,
 link-local, shared (CGNAT, `100.64.0.0/10`), documentation, benchmarking,
 reserved, discard-only, site-local, or IPv6 translation addresses. An
-endpoint of either kind answering `404` or `410` loses its registration;
-other failures lose that push, which is not retried.
+endpoint answering `404` or `410` loses its registration; other failures
+lose that push, which is not retried.
+
+### Webhooks
+
+A bot that keeps no connection open registers the kind `webhook`
+(§4.9.4, and the protocol's `recipes/bot.md`), and the server calls it
+with what wakes it. The server's policies:
+
+- Who: only an account with the role `bot` may register one (`denied`
+  otherwise): an extension's bot ([Extensions](#extensions)), over its
+  service token or its own connection, or an account `--role bot=<user_id>`
+  names. A webhook registered over a [service token](#service-accounts)
+  belongs to that token: revoking it, or its expiry, removes the webhook,
+  whose calls would otherwise hand out tokens past it, and a rotation
+  (`Bot.RotateToken`) hands the webhook to the replacement. One registered
+  over a session or device token ends with it, as other registrations do.
+  An extension's bot keeps its own connection open, which receives the
+  records itself, so the server calls a webhook only while every
+  connection of its account is closed.
+- `format` is `full` (the default) or `knock`; any other is
+  `invalid_params`.
+- The result is `{endpoint_id, state, error?}`. `endpoint_id` is `wh_` and
+  16 random letters and digits. Registering the same `url` again keeps the
+  `endpoint_id`, the state, and the error, takes the new `wake` and
+  `format`, and answers the state, so that a bot can register on each
+  start and see how its webhook is doing.
+- Verification: right after the result, the server sends Standard
+  Webhooks' endpoint verification: a signed POST with a new
+  `webhook-challenge` and the body `{"method":"webhook","params":{server,
+  you}}`. The `url` passes with a 2xx whose `webhook-challenge-response`
+  matches one of the `signature_keys` and the `endpoint_id`. It is retried
+  at once, after 5 seconds, and after 5 minutes; then the webhook is
+  `failing`, with `error`. Registering again while it is `verifying` or
+  `failing` starts a new verification, which replaces one still
+  retrying; a `url` that never passed is `verifying` again meanwhile. A
+  `url` that answers `410` loses its registration. Nothing calls a `url`
+  that has not passed.
+- `state` is `verifying` until the `url` passes, then `on`; `failing` once
+  the server gave up on a verification or a call; `paused` while its owner
+  pauses it. A call that succeeds turns `failing` back to `on`. `error`
+  says what failed last, a verification, a call, or a frame of an answer,
+  and stays with any state until something else fails.
+- Wake: the scopes of [Push](#push), whoever attends the account and
+  whatever its mutes and `dnd` (those are for people, §4.9.3), and
+  `records`: every record logged in the rooms the account joined, its own
+  included, and the membership records that list it, so that its own leave
+  reaches it. Its own joins and leaves always call, with the room in
+  `joined` (as `room_update` carries it, with its members) or `left`.
+- Calls go out at once, one at a time for each webhook: the records that
+  come while one is out ride in the next, at most 100 to a call. A `full`
+  call carries the records in `log_id` order, split by kind as in a
+  `history` result, between `first_log_id` and `last_log_id`; `wake`, the
+  scopes each message matched, `records` included; each `reply_to` as the
+  full current snapshot of the message it refers to, where the account can
+  see it; every user object, each record's `from`, a reaction's `from`, and
+  a membership's `user` included, with the user's current `roles` (`[]`
+  for none); `rooms`, the current record of each room the records refer to
+  that the call does not carry; and `users`, the current objects of the
+  users the call refers to but the account. A call stays within 256 KiB:
+  to fit, `reply_to` goes bare, then `rooms` and `users` go, then the
+  records are split over several calls; a record too large for any call
+  is left out. A `knock` call carries only `latest_log_id`, the newest
+  record that matched, if any.
+- `since` is the `last_log_id` or `latest_log_id` of the last call that
+  carried one, kept in memory: a restart forgets it, and so does any
+  record the server drops rather than calls with, such as while a
+  connection of the account is open, the webhook is paused, a limit
+  skips a call, or the queue of 1,000 waiting records overflows. The next
+  call then carries no `since`, and the bot reads `history`.
+- Each call carries `token`, which signs in as the account for 15 minutes
+  (`token_expires`), `apron_webhook_` and a signed payload kept in no
+  store, so a restart ends it. It signs in from any origin, while the
+  webhook whose call carried it is registered and not paused; the `auth`
+  result carries no `token`; and its connection may send only `message`
+  (new messages and saves, by the account's own rules), `reactions`,
+  `activity`, `history`, and `room_list`, in the rooms the account can
+  see, and closes when the token expires. Anything else, another `auth`
+  included, is `denied`.
+- Signatures: `v2a` with each signing key ([Configuration](#configuration),
+  `--push.webhook-key`), the `endpoint_id` as the endpoint ID;
+  `webhook-id` is `msg_`, the call's first `log_id`, a number, and the
+  `endpoint_id`'s letters, the same on each retry; `webhook-timestamp` is
+  each attempt's.
+- Answers: a call succeeds on a 2xx within 30 seconds. One that times out,
+  cannot connect, or gets `429` or `5xx` is retried at once, after 5
+  seconds, and after 5 minutes (or after its `Retry-After`, up to an hour,
+  when longer), with the same `webhook-id` and `attempt` counting up; any
+  other answer, or the last failure, gives up, and the webhook is
+  `failing`. Redirects are not followed. A `410` removes the
+  registration. `failing` alone does not stop calls; once they have failed
+  for an hour without a success, the server stops calling until the bot
+  registers again, which verifies the `url` again.
+- Frames: the body of a 2xx, up to 1 MiB, may hold up to 10 frames, one a
+  line, which run in order as the account, within what the call's token
+  allows, on a connection of their own that signs in with it: it receives
+  no broadcast and shows the account to nobody. Requests are deduplicated
+  as any of the account's (§1.2); their results go nowhere. A line that is
+  no frame, a frame the token does not allow, or one that fails sets
+  `error`.
+- Limits: 10,000 calls a UTC day for each webhook, 100,000 for the
+  server; past either, calls are skipped, and the next call counts them in
+  `skipped`. At most 32 calls and verifications are out at once.
+- Owner controls: `/webhook [@bot]` shows a bot's webhooks, its own for a
+  bot, any account's for an admin; `/webhook pause`, `/webhook resume`, and
+  `/webhook remove` pause, resume, and remove them. A pause keeps the
+  settings, drops what waits, and closes the connections its call tokens
+  signed in. Extensions have `Host.Webhooks`, `Host.PauseWebhook`, and
+  `Host.RemoveWebhook`.
+- Calls connect only to public addresses, as webpush deliveries do,
+  unless `--push.allow-insecure`.
 
 ## Requests and errors
 
@@ -1646,7 +1771,7 @@ Error codes follow §1.1: an ID that does not exist or that the user cannot
 see is `invalid_params`, and so is a request that depends on a name this
 server does not know, such as an auth scheme or a push kind (§1). A value
 refused for its size is `too_large`: a request `id`, a merged `ext`, a room `title` or `description`,
-an avatar `data:` URL, an emoji, or a push `url` or `token`. `denied` is
+an avatar `data:` URL, an emoji, or a push `url`. `denied` is
 for a well-formed request that the user or the server does not allow, such
 as an edit of another user's message, or one past a count limit the server
 sets: mentions or embeds in a message, distinct emoji in a reaction set,
@@ -2485,8 +2610,9 @@ origin: `{"method": "auth", "params": {"scheme": "token", "token": "…"}}`.
   lists them, without tokens. A bot holds at most ten.
 - Its connections may not manage the account: `account.*`, `/invite-device`,
   and another `auth` on the same connection are `denied`, unless it was
-  issued with `ManageAccount`. They register no push, which would outlive
-  the token.
+  issued with `ManageAccount`. They register no `webpush`, which would
+  outlive the token, but a `webhook`, which goes with the token and moves
+  to its replacement ([Webhooks](#webhooks)).
 - The bot's [scope](#room-scopes), if any, limits its connections as it
   does the bot's in-process ones, and signing the bot out, or its
   `account.sign_out` with `others`, revokes its service tokens.
