@@ -85,6 +85,7 @@ on an in-memory transport.
 | `FanoutBroadcast/conns=10…10000` | One frame to every connection with `Server.Broadcast`: per-recipient cost and send time. |
 | `FanoutSend/conns=N/{send,sendall}` | One frame to a backend's own member list, a `Conn.Send` each or one `Server.BroadcastTo`. |
 | `FanoutNotify` | A notification encoded for each connection, the costly way, for comparison. |
+| `FanoutAnnounce/conns=N/{announce,encoded}` | A new server frame to every connection: `Conn.Announce` to each, or encoded once with `Server.EncodeServerInfo` and sent with `Conn.AnnounceEncoded`. |
 | `FanoutRooms/members={10,1000}/{broadcast,memberlists,status,status-memberlists}` | Rooms among 1,000 connections: a filter against member lists, and `PublishUser` against `PublishUserTo`. |
 | `FanoutStorm/{reactions,activity,status}` | Many tiny frames to a room of 100. |
 | `FanoutSlowConsumer/stalled=0,1,10` | Stalled connections among fast ones: ns/op must not grow, and the benchmark fails if the stalled ones are not dropped. |
@@ -154,7 +155,9 @@ uses the forms meant for its shape:
   `apron.Frame` to every recipient: `Server.Broadcast` (with a filter),
   `Server.BroadcastTo` (a backend's own member list), or `Conn.Send`. None
   copies the frame or allocates for each recipient. Encoding for each
-  connection (`Notify`) costs an encoding each.
+  connection (`Notify`) costs an encoding each. A server frame goes the
+  same way: `Server.EncodeServerInfo` once, then `Conn.AnnounceEncoded` to
+  each connection, where `Conn.Announce` encodes it for each.
 - **Send under your lock.** Sending queues and never blocks: a frame costs
   a queue slot, and the writers wake once the whole fan-out is queued, so
   holding a lock across a fan-out to thousands of connections takes
@@ -185,8 +188,8 @@ uses the forms meant for its shape:
 The paths above that promise few allocations have tests that hold them to
 it: `TestBudget...` in `apron/server` and `apron/client` assert, with
 `testing.AllocsPerRun` (`apron/internal/allocs`), what `Conn.Send`,
-`Server.Broadcast`, and `Server.BroadcastTo` allocate (nothing for each
-recipient), what `Frame.Head`, `Request.Params`, `Request.Fields`, and the
+`Server.Broadcast`, `Server.BroadcastTo`, and `Conn.AnnounceEncoded`
+allocate (nothing for each recipient), what `Frame.Head`, `Request.Params`, `Request.Fields`, and the
 client's receiving a notification allocate (nothing), and what
 `Reply.Reserve` adds to a request. The race detector allocates on its own,
 so `make test-go` runs them again without it. A budget is what the path
