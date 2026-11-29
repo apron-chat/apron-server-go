@@ -412,7 +412,9 @@ func (c *Conn) answer(id string, result jsontext.Value, e *apron.Error) {
 		var you struct {
 			You apron.CurrentUser `json:"you"`
 		}
-		if json.Unmarshal(result, &you) == nil && you.You.UserID != "" {
+		// A me result that acted as another user, as one a link sends for
+		// a remote user (ext:remote), leaves the connection's.
+		if json.Unmarshal(result, &you) == nil && you.You.UserID != "" && (waiting.method == "auth" || you.You.UserID == c.user.UserID) {
 			c.setUserLocked(you.You.User)
 		}
 	}
@@ -591,7 +593,24 @@ func mergeUnknown(kept, carried jsontext.Value) jsontext.Value {
 // reply, it returns ctx's error; the server may still carry out the
 // request.
 func (c *Conn) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
-	id := c.prefix + strconv.FormatUint(c.nextID.Add(1), 10)
+	return c.call(ctx, c.prefix+strconv.FormatUint(c.nextID.Add(1), 10), method, params)
+}
+
+// CallID sends a request with id, as Call does with an id of its own: for
+// a caller that makes a request's id from one it was given, such as a
+// server that sends its users' requests on to another, each as
+// <user_id>:<id> (ext:remote), so that one sent again is a duplicate
+// there (§1.2). id is not empty, at most 256 bytes, and not one the Conn
+// waits for the reply to already; the Conn's own ids start with 12
+// random characters and "-", which a caller's do not collide with.
+func (c *Conn) CallID(ctx context.Context, id, method string, params any) (jsontext.Value, error) {
+	if id == "" || len(id) > core.MaxRequestIDBytes {
+		return nil, fmt.Errorf("client: a request id is 1 to %d bytes", core.MaxRequestIDBytes)
+	}
+	return c.call(ctx, id, method, params)
+}
+
+func (c *Conn) call(ctx context.Context, id, method string, params any) (jsontext.Value, error) {
 	frame := core.RequestFrame{ID: &id, Method: method}
 	var raw jsontext.Value
 	if params != nil {
@@ -623,6 +642,10 @@ func (c *Conn) roundTrip(ctx context.Context, id, method string, payload []byte)
 		err := c.err
 		c.mu.Unlock()
 		return nil, err
+	}
+	if _, ok := c.calls[id]; ok {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("client: a request with id %q waits for its reply already", id)
 	}
 	c.calls[id] = waiting
 	c.mu.Unlock()

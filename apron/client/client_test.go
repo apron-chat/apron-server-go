@@ -231,6 +231,10 @@ func (rooms) RoomSet(context.Context, *server.Conn, apron.RoomSetParams, server.
 func (c *chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, ok := p.Ext["remote"]; ok {
+		// As a server answers for a user a link acts as (ext:remote).
+		return reply.Send(apron.CurrentUser{User: apron.User{UserID: "bob@b.example", Name: "Bob"}})
+	}
 	old := identity(conn)
 	cur := server.ApplyMe(old, p)
 	c.server.PublishUser(server.UserChange{Old: old, New: cur, Except: conn}, nil)
@@ -647,5 +651,55 @@ func TestBot(t *testing.T) {
 	reply := next(t, got, func(m apron.Message) bool { return m.From.UserID == echo.UserID() })
 	if reply.Body.Text != "You said: echo: hi" || reply.ReplyTo.MessageID != sent.MessageID {
 		t.Fatalf("reply %+v", reply)
+	}
+}
+
+// CallID sends a request with the caller's id, so that one sent again is
+// a duplicate (§1.2), which the server answers as it did the first; an id
+// that is empty, or too long, is refused before it is sent.
+func TestCallID(t *testing.T) {
+	c := newChat(server.Config{})
+	ada := dial(t, c.serve(t), apron.AuthParams{Scheme: "token", Token: "ada"})
+	ctx := timeout(t)
+	first, err := ada.CallID(ctx, "bob:c1", "message", text("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := ada.CallID(ctx, "bob:c1", "message", text("hi"))
+	if err != nil || string(again) != string(first) {
+		t.Fatalf("again: %s, %v; first %s", again, err, first)
+	}
+	c.mu.Lock()
+	posts := len(c.posts)
+	c.mu.Unlock()
+	if posts != 1 {
+		t.Fatalf("%d posts for one request sent twice", posts)
+	}
+	if _, err := ada.CallID(ctx, "", "message", text("hi")); err == nil {
+		t.Error("an empty id was sent")
+	}
+	if _, err := ada.CallID(ctx, strings.Repeat("x", 257), "message", text("hi")); err == nil {
+		t.Error("an id of 257 bytes was sent")
+	}
+}
+
+// A me result that acted as another user, as one a link sends for a
+// remote user, leaves the connection's identity as it is; one of its own
+// user changes it.
+func TestMeResultOfAnotherUser(t *testing.T) {
+	c := newChat(server.Config{})
+	ada := dial(t, c.serve(t), apron.AuthParams{Scheme: "token", Token: "ada"})
+	ctx := timeout(t)
+	if _, err := ada.Me(ctx, apron.MeParams{Ext: apron.Ext{"remote": jsontext.Value(`{"user_id":"bob"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if u := ada.Identity(); u.UserID != "ada" || u.Name != "Ada" {
+		t.Fatalf("acting as another made the connection %+v", u)
+	}
+	if _, err := ada.Me(ctx, apron.MeParams{Name: apron.To("Ada L.")}); err != nil {
+		t.Fatal(err)
+	}
+	if u := ada.Identity(); u.Name != "Ada L." {
+		t.Fatalf("a rename left the connection %+v", u)
 	}
 }
