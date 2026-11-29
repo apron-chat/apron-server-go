@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
@@ -61,7 +63,7 @@ func (a *Assistant) Init(r *aprond.Registrar) error {
 			return
 		}
 		m, ok := aprond.DecodeMessage(e)
-		if !ok || !m.New() || m.Deleted || m.From.UserID == a.bot.UserID() || !m.MentionsUser(a.bot.UserID()) {
+		if !ok || m.PrevLogID != 0 || m.Deleted || m.From.UserID == a.bot.UserID() || !slices.Contains(m.Body.Mentions, a.bot.UserID()) {
 			return
 		}
 		// A mention in a room the bot may not see, such as a private room
@@ -77,7 +79,7 @@ func (a *Assistant) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-func (a *Assistant) answer(ctx context.Context, question aprond.Message) {
+func (a *Assistant) answer(ctx context.Context, question apron.Message) {
 	ctx, cancel := context.WithTimeout(ctx, a.Settings.Timeout)
 	defer cancel()
 	earlier, err := a.bot.History(ctx, question.RoomID, aprond.HistoryOptions{Before: question.LogID, Limit: a.Settings.Context})
@@ -85,7 +87,7 @@ func (a *Assistant) answer(ctx context.Context, question aprond.Message) {
 		a.host.Logger().Error("reading the conversation", "error", err)
 		return
 	}
-	w, err := a.bot.StreamAppend(ctx, question.RoomID, "", aprond.ReplyTo(question.ID))
+	w, err := a.bot.StreamAppend(ctx, question.RoomID, "", aprond.ReplyTo(question.MessageID.String()))
 	if err != nil {
 		a.host.Logger().Error("starting a reply", "error", err)
 		return
@@ -99,7 +101,7 @@ func (a *Assistant) answer(ctx context.Context, question aprond.Message) {
 
 // transcript renders the conversation as the command reads it: one
 // "name: text" paragraph per message, the question last.
-func transcript(messages []aprond.Message) string {
+func transcript(messages []apron.Message) string {
 	var b strings.Builder
 	for _, m := range messages {
 		if m.Deleted || strings.HasPrefix(m.From.UserID, "~") {
@@ -109,7 +111,7 @@ func transcript(messages []aprond.Message) string {
 		if name == "" {
 			name = m.From.UserID
 		}
-		fmt.Fprintf(&b, "%s: %s\n\n", name, m.Text)
+		fmt.Fprintf(&b, "%s: %s\n\n", name, m.Body.Text)
 	}
 	return b.String()
 }

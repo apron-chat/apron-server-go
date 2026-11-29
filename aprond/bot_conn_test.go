@@ -2,9 +2,9 @@ package aprond
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -61,51 +61,9 @@ func TestBotConn(t *testing.T) {
 	if err != nil || len(history) != 1 {
 		t.Fatalf("bot.History = %+v, %v", history, err)
 	}
-	m := MessageOf(page.Messages[0])
-	if !reflect.DeepEqual(m, history[0]) || m.ID != posted.MessageID.String() || m.Text != "**hi** @"+c.userID ||
-		m.Format != apron.Markdown || !m.MentionsUser(c.userID) || string(m.Ext["helper"]) != `{"n":1}` {
-		t.Fatalf("MessageOf = %#v, History has %#v", m, history[0])
-	}
-	if back := MessageOf(m.Apron()); !reflect.DeepEqual(back, m) {
-		t.Fatalf("MessageOf(Apron()) = %#v, want %#v", back, m)
-	}
-}
-
-// Message and apron.Message say the same of a message: a reply, a moved
-// snapshot, a body with members apron has no field for, a tombstone, and
-// a notice.
-func TestMessageOfAndApron(t *testing.T) {
-	reply := apron.Message{
-		MessageID: 7, LogID: 9, RoomID: "general", PrevLogID: 8, PrevRoomID: "random",
-		From:    apron.User{UserID: "ada", Name: "Ada"},
-		Body:    apron.Body{Text: "yes", Mentions: []string{"bob"}, Unknown: jsontext.Value(`{"x":1}`)},
-		ReplyTo: apron.MessageRef{MessageID: 3},
-		Ext:     apron.Ext{"irc": jsontext.Value(`{"nick":"ada_"}`)},
-	}
-	m := MessageOf(reply)
-	if m.ID != "7" || m.LogID != 9 || m.PrevLogID != 8 || m.PrevRoomID != "random" || m.ReplyTo != "3" ||
-		m.Text != "yes" || m.Format.IsMarkdown() || string(m.Body().Unknown) != `{"x":1}` || m.From.Name != "Ada" || m.New() {
-		t.Fatalf("MessageOf = %#v", m)
-	}
-	back := m.Apron()
-	if back.MessageID != 7 || back.ReplyTo.MessageID != 3 || back.Body.Text != "yes" || string(back.Body.Unknown) != `{"x":1}` ||
-		string(back.Ext["irc"]) != `{"nick":"ada_"}` {
-		t.Fatalf("Apron = %#v", back)
-	}
-	if !reflect.DeepEqual(MessageOf(back), m) {
-		t.Fatalf("MessageOf(Apron()) = %#v, want %#v", MessageOf(back), m)
-	}
-
-	tombstone := MessageOf(apron.Message{MessageID: 7, LogID: 10, PrevLogID: 9, RoomID: "general", From: apron.User{UserID: "ada"}, Deleted: true})
-	if back, body := tombstone.Apron(), tombstone.Body(); !tombstone.Deleted || !body.IsZero() || !back.Body.IsZero() {
-		t.Fatalf("tombstone = %#v", tombstone)
-	}
-	notice := MessageOf(apron.Notice("general", "hello"))
-	if notice.ID != "" || notice.From.UserID != privateNoticeID || notice.Text != "hello" || notice.Apron().MessageID != 0 {
-		t.Fatalf("notice = %#v", notice)
-	}
-	made := Message{ID: "12", RoomID: "general", Text: "hand made", Format: apron.Markdown}.Apron()
-	if made.MessageID != 12 || made.Body.IsZero() || made.Body.Text != "hand made" || made.Body.Format != apron.Markdown {
-		t.Fatalf("Apron of a Message without Body = %#v", made)
+	m := history[0]
+	if !reflect.DeepEqual(m, page.Messages[0]) || m.MessageID != posted.MessageID || m.Body.Text != "**hi** @"+c.userID ||
+		m.Body.Format != apron.Markdown || !slices.Contains(m.Body.Mentions, c.userID) || string(m.Ext["helper"]) != `{"n":1}` {
+		t.Fatalf("History has %#v, the page %#v", m, page.Messages[0])
 	}
 }

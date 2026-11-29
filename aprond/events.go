@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -304,137 +303,24 @@ func (s *Server) settle(ctx context.Context) error {
 	}
 }
 
-// Message is a message record, decoded (PROTOCOL.md §3.5), as extensions
-// see messages: one snapshot of a message, with its message_id a string,
-// as Draft, CommandCall, and ReplyTo take one, its log_ids apron.LogIDs,
-// and its body's text, format, and mentions in fields of their own. Code
-// in package apron's terms converts with MessageOf and Apron; a test
-// builds a Message, with a body, with MessageOf of an apron.Message.
-type Message struct {
-	ID     string
-	LogID  apron.LogID
-	RoomID string
-	// PrevLogID is the message's previous snapshot, 0 for a new message;
-	// PrevRoomID is set when the snapshot moved it from that room.
-	PrevLogID  apron.LogID
-	PrevRoomID string
-	// From is the author: a user, or a system identity such as ~room.
-	From Sender
-	// Deleted marks a deletion's tombstone, which has no body.
-	Deleted bool
-	// Text and Format are the body's: Format is "" or apron.Plain for plain
-	// text, and apron.Markdown.
-	Text   string
-	Format apron.Format
-	// ReplyTo is the message_id it replies to, if any.
-	ReplyTo string
-	// Mentions are the user_ids its body mentions (§3.5.5).
-	Mentions []string
-	// Ext is the message's ext (§4.12).
-	Ext map[string]jsontext.Value
-	// body is the whole body as it was encoded, which Body decodes, nil
-	// for none.
-	body jsontext.Value
-}
-
-// Body is the whole body decoded, the zero Body for a tombstone or a
-// Message made without one: a new one each time, which the caller may
-// change, with its embeds and the members package apron has no field for
-// (Body.Unknown) as they were sent, numbers exactly. Most code reads Text,
-// Format, and Mentions, which need no decoding.
-func (m Message) Body() apron.Body {
-	var body apron.Body
-	if m.body != nil && json.Unmarshal(m.body, &body) != nil {
-		return apron.Body{}
-	}
-	return body
-}
-
-// recordBody is a record's body as decodeMessageRecord reads it: kept as
-// it was encoded, with its text, format, and mentions read from it.
-type recordBody struct {
-	raw      jsontext.Value
-	text     string
-	format   apron.Format
-	mentions []string
-}
-
-func (b *recordBody) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	raw, err := dec.ReadValue()
-	if err != nil {
-		return err
-	}
-	b.raw = slices.Clone(raw)
-	var fields struct {
-		Text     string       `json:"text"`
-		Format   apron.Format `json:"format"`
-		Mentions []string     `json:"mentions"`
-	}
-	if err := json.Unmarshal(b.raw, &fields); err != nil {
-		return err
-	}
-	b.text, b.format, b.mentions = fields.Text, fields.Format, fields.Mentions
-	return nil
-}
-
-// Sender is who a record is from.
-type Sender struct {
-	UserID string
-	Name   string
-}
-
-// New reports a message's first snapshot.
-func (m Message) New() bool { return m.PrevLogID == 0 }
-
-// MentionsUser reports whether the message mentions userID.
-func (m Message) MentionsUser(userID string) bool { return slices.Contains(m.Mentions, userID) }
-
-// DecodeMessage decodes the record of an EventMessage.
-func DecodeMessage(e Event) (Message, bool) {
+// DecodeMessage decodes the record of an EventMessage, a message snapshot
+// (PROTOCOL.md §3.5), as package apron has it: new when its PrevLogID is
+// 0, a deletion's tombstone when Deleted, with no body, and from a user or
+// a system identity such as ~room. It is the follower's own, which it may
+// keep and change, as the Event's Record is.
+func DecodeMessage(e Event) (apron.Message, bool) {
 	if e.Kind != EventMessage {
-		return Message{}, false
+		return apron.Message{}, false
 	}
 	return decodeMessageRecord(e.Record)
 }
 
 // decodeMessageRecord decodes a message record, as history and broadcasts
-// carry it: its body's text, format, and mentions, and the body kept as it
-// is, for Body to decode only when asked.
-func decodeMessageRecord(record []byte) (Message, bool) {
-	var snapshot struct {
-		Body       *recordBody    `json:"body"`
-		Deleted    bool           `json:"deleted"`
-		Ext        apron.Ext      `json:"ext"`
-		From       roomlog.Author `json:"from"`
-		LogID      string         `json:"log_id"`
-		MessageID  string         `json:"message_id"`
-		PrevLogID  string         `json:"prev_log_id"`
-		PrevRoomID string         `json:"prev_room_id"`
-		ReplyTo    *roomlog.Ref   `json:"reply_to"`
-		RoomID     string         `json:"room_id"`
-	}
-	if json.Unmarshal(record, &snapshot) != nil || snapshot.MessageID == "" {
-		return Message{}, false
-	}
-	id := func(value string) apron.LogID {
-		if value == "" {
-			return 0
-		}
-		n, _ := strconv.ParseInt(value, 10, 64)
-		return apron.LogID(n)
-	}
-	m := Message{
-		ID: snapshot.MessageID, LogID: id(snapshot.LogID), RoomID: snapshot.RoomID,
-		PrevLogID: id(snapshot.PrevLogID), PrevRoomID: snapshot.PrevRoomID,
-		From:    Sender{UserID: snapshot.From.UserID, Name: snapshot.From.Name},
-		Deleted: snapshot.Deleted, Ext: snapshot.Ext,
-	}
-	if snapshot.ReplyTo != nil {
-		m.ReplyTo = snapshot.ReplyTo.MessageID
-	}
-	if body := snapshot.Body; body != nil {
-		m.body = body.raw
-		m.Text, m.Format, m.Mentions = body.text, body.format, body.mentions
+// carry it.
+func decodeMessageRecord(record []byte) (apron.Message, bool) {
+	var m apron.Message
+	if json.Unmarshal(record, &m) != nil || m.MessageID == 0 {
+		return apron.Message{}, false
 	}
 	return m, true
 }

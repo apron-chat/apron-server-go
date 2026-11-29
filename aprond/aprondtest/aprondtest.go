@@ -13,7 +13,7 @@
 //		if _, err := ada.Post("general", "@weather rain again?", aprond.Mention("weather")); err != nil {
 //			t.Fatal(err)
 //		}
-//		reply := ada.Message(func(m aprond.Message) bool { return m.From.UserID == "weather" })
+//		reply := ada.Message(func(m apron.Message) bool { return m.From.UserID == "weather" })
 //		...
 //	}
 //
@@ -29,10 +29,10 @@
 // The methods take and return aprond's types where package aprond has one
 // for what they carry, as an extension sees it: the post options of
 // aprond.Session.Post (aprond.Mention, aprond.ReplyTo, aprond.Markdown,
-// aprond.WithExt), aprond.Message, and aprond.Error. Frames that aprond has no
-// type of its own for, because extensions never handle them, are package
-// apron's, as a client receives them: the server frame
-// (apron.ServerInfo) and the result of auth (apron.AuthResult).
+// aprond.WithExt), and aprond.Error. The rest are package apron's, as
+// extensions see them too and a client receives them: a message snapshot
+// (apron.Message, as aprond.DecodeMessage reads it), the server frame
+// (apron.ServerInfo), and the result of auth (apron.AuthResult).
 //
 // # Members with roles
 //

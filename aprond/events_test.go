@@ -25,8 +25,8 @@ func TestDecodeMessageBody(t *testing.T) {
 		if snapshot := roomlog.DecodeMessage([]byte(raw)); snapshot.Body != nil {
 			want = snapshot.Body.Body
 		}
-		if !reflect.DeepEqual(m.Body(), want) {
-			t.Errorf("%s: Body %#v, want %#v", raw, m.Body(), want)
+		if !reflect.DeepEqual(m.Body, want) {
+			t.Errorf("%s: Body %#v, want %#v", raw, m.Body, want)
 		}
 	}
 }
@@ -35,12 +35,16 @@ func TestDecodeMessageBody(t *testing.T) {
 func TestDecodeMessageFields(t *testing.T) {
 	raw := `{"body":{"format":"markdown","mentions":["bob","cy"],"text":"**hi**"},"ext":{"k":{"a":1}},"from":{"name":"Ada","user_id":"ada"},"log_id":"9","message_id":"7","prev_log_id":"7","prev_room_id":"ops","reply_to":{"message_id":"3"},"room_id":"general"}`
 	m, ok := decodeMessageRecord([]byte(raw))
-	if !ok || m.ID != "7" || m.LogID != 9 || m.PrevLogID != 7 || m.PrevRoomID != "ops" || m.RoomID != "general" ||
-		m.From != (Sender{UserID: "ada", Name: "Ada"}) || m.Text != "**hi**" || m.Format != "markdown" ||
-		!reflect.DeepEqual(m.Mentions, []string{"bob", "cy"}) || m.ReplyTo != "3" || string(m.Ext["k"]) != `{"a":1}` || m.Deleted || m.New() {
+	if !ok || m.MessageID != 7 || m.LogID != 9 || m.PrevLogID != 7 || m.PrevRoomID != "ops" || m.RoomID != "general" ||
+		!reflect.DeepEqual(m.From, apron.User{UserID: "ada", Name: "Ada"}) || m.Body.Text != "**hi**" || m.Body.Format != "markdown" ||
+		!reflect.DeepEqual(m.Body.Mentions, []string{"bob", "cy"}) || m.ReplyTo.MessageID != 3 || string(m.Ext["k"]) != `{"a":1}` || m.Deleted || m.Unknown != nil {
 		t.Fatalf("decoded %+v", m)
 	}
-	if m, ok := decodeMessageRecord([]byte(`{"body":{"text":"x"},"from":{"user_id":"ada"},"log_id":"1","message_id":"1","room_id":"general"}`)); !ok || m.Format != "" || !m.New() || m.Mentions != nil {
+	if m, ok := decodeMessageRecord([]byte(`{"body":{"text":"x"},"from":{"user_id":"ada"},"log_id":"1","message_id":"1","room_id":"general"}`)); !ok || m.Body.Format != "" || m.PrevLogID != 0 || m.Body.Mentions != nil || !m.ReplyTo.IsZero() {
+		t.Fatalf("decoded %+v", m)
+	}
+	// A system identity's message is from its user_id, such as ~room's.
+	if m, ok := decodeMessageRecord([]byte(`{"body":{"text":"x"},"from":{"user_id":"~room"},"log_id":"1","message_id":"1","room_id":"general"}`)); !ok || !reflect.DeepEqual(m.From, apron.User{UserID: "~room"}) {
 		t.Fatalf("decoded %+v", m)
 	}
 	if _, ok := decodeMessageRecord([]byte(`{"log_id":"1","room_id":"general"}`)); ok {

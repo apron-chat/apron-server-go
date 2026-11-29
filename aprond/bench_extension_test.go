@@ -11,20 +11,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/apron-chat/apron-server-go/apron"
 )
 
 // indexer is an extension that follows every event, as examples/search
 // does: it decodes each message and indexes its words.
 type indexer struct {
 	mu       sync.Mutex
-	postings map[string]map[string]bool
+	postings map[string]map[apron.LogID]bool
 	events   atomic.Int64
 }
 
 func (*indexer) Name() string { return "indexer" }
 
 func (x *indexer) Init(r *Registrar) error {
-	x.postings = make(map[string]map[string]bool)
+	x.postings = make(map[string]map[apron.LogID]bool)
 	r.OnEvent(func(_ context.Context, e Event) {
 		x.events.Add(1)
 		m, ok := DecodeMessage(e)
@@ -33,12 +35,12 @@ func (x *indexer) Init(r *Registrar) error {
 		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
-		for word := range bytes.FieldsSeq([]byte(m.Text)) {
+		for word := range bytes.FieldsSeq([]byte(m.Body.Text)) {
 			key := string(word)
 			if x.postings[key] == nil {
-				x.postings[key] = make(map[string]bool)
+				x.postings[key] = make(map[apron.LogID]bool)
 			}
-			x.postings[key][m.ID] = true
+			x.postings[key][m.MessageID] = true
 		}
 	})
 	return nil

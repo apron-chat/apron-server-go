@@ -32,9 +32,9 @@ func TestEcho(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reply := ada.Message(func(m aprond.Message) bool { return m.From.UserID == "echo" && m.ReplyTo == question })
-		if reply.Text != "You said: "+post.text {
-			t.Fatalf("reply %q", reply.Text)
+		reply := ada.Message(func(m apron.Message) bool { return m.From.UserID == "echo" && m.ReplyTo.MessageID.String() == question })
+		if reply.Body.Text != "You said: "+post.text {
+			t.Fatalf("reply %q", reply.Body.Text)
 		}
 	}
 }

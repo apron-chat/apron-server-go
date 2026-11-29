@@ -408,7 +408,7 @@ func TestExtensionBotsEventsAndViews(t *testing.T) {
 		t.Fatalf("guest got %#v", got)
 	}
 	m := waitMessageEvent(t, events, id)
-	if m.From.UserID != "helper" || !m.MentionsUser(c.userID) || m.Format != "markdown" || string(m.Ext["helper"]) != `{"n":1}` || !m.New() {
+	if m.From.UserID != "helper" || !slices.Contains(m.Body.Mentions, c.userID) || m.Body.Format != "markdown" || string(m.Ext["helper"]) != `{"n":1}` || m.PrevLogID != 0 {
 		t.Fatalf("event message = %#v", m)
 	}
 
@@ -428,11 +428,11 @@ func TestExtensionBotsEventsAndViews(t *testing.T) {
 	if got := notificationParams(t, c.read(t), "message"); got["message_id"] != replyID {
 		t.Fatalf("guest got %#v, want the reply", got)
 	}
-	if reply := waitMessageEvent(t, events, replyID); reply.ReplyTo != guestID {
+	if reply := waitMessageEvent(t, events, replyID); reply.ReplyTo.MessageID.String() != guestID {
 		t.Fatalf("reply = %#v", reply)
 	}
 	history, err := bot.History(ctx, "general", HistoryOptions{Limit: 10})
-	if err != nil || len(history) != 3 || history[0].ID != id || history[1].Text != "hi helper" || history[2].ReplyTo != guestID {
+	if err != nil || len(history) != 3 || history[0].MessageID.String() != id || history[1].Body.Text != "hi helper" || history[2].ReplyTo.MessageID.String() != guestID {
 		t.Fatalf("history = %#v, %v", history, err)
 	}
 
@@ -595,13 +595,13 @@ func TestSlowCommandKeepsItsConnection(t *testing.T) {
 	}
 }
 
-func waitMessageEvent(t *testing.T, events chan Event, messageID string) Message {
+func waitMessageEvent(t *testing.T, events chan Event, messageID string) apron.Message {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
 		case e := <-events:
-			if m, ok := DecodeMessage(e); ok && m.ID == messageID {
+			if m, ok := DecodeMessage(e); ok && m.MessageID.String() == messageID {
 				return m
 			}
 		case <-timeout:
@@ -691,7 +691,7 @@ func TestExtensionEventsReplayAndKV(t *testing.T) {
 		// Follow takes up after the last event handled before the
 		// restart; an event it can never handle is skipped.
 		r.Follow(func(_ context.Context, e Event) error {
-			if m, ok := DecodeMessage(e); ok && m.Text == "poison" {
+			if m, ok := DecodeMessage(e); ok && m.Body.Text == "poison" {
 				attempts++
 				return SkipEvent(errors.New("cannot use it"))
 			}
@@ -715,10 +715,10 @@ func TestExtensionEventsReplayAndKV(t *testing.T) {
 	after, _ := save(t, c, "m3", map[string]any{"body": map[string]any{"text": "after"}})
 	for e := range followed {
 		if m, ok := DecodeMessage(e); ok {
-			if m.ID == id {
+			if m.MessageID.String() == id {
 				t.Fatal("Follow handled an event from before the restart again")
 			}
-			if m.ID == after {
+			if m.MessageID.String() == after {
 				break
 			}
 		}

@@ -79,7 +79,7 @@ func moderates(u aprond.User) bool {
 // notePost records when each member posted in each room, for slow mode:
 // a log_id is the time it was logged (§2.1).
 func (m *Moderation) notePost(_ context.Context, e aprond.Event) {
-	if message, ok := aprond.DecodeMessage(e); ok && message.New() {
+	if message, ok := aprond.DecodeMessage(e); ok && message.PrevLogID == 0 {
 		m.mu.Lock()
 		m.posted[message.RoomID+"\x00"+message.From.UserID] = message.LogID.Time()
 		m.mu.Unlock()

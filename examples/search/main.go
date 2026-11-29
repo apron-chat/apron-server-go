@@ -35,8 +35,8 @@ type Search struct {
 	host *aprond.Host
 
 	mu       sync.RWMutex
-	messages map[string]aprond.Message  // by message_id, the latest snapshot
-	postings map[string]map[string]bool // by token, the message_ids that have it
+	messages map[apron.LogID]apron.Message   // by message_id, the latest snapshot
+	postings map[string]map[apron.LogID]bool // by token, the message_ids that have it
 	// floors are the rooms' history_log_ids once history retention moved
 	// them (OnHistory): what history no longer has is not indexed.
 	floors map[string]apron.LogID
@@ -46,8 +46,8 @@ func (*Search) Name() string { return "search" }
 
 func (s *Search) Init(r *aprond.Registrar) error {
 	s.host = r.Host
-	s.messages = make(map[string]aprond.Message)
-	s.postings = make(map[string]map[string]bool)
+	s.messages = make(map[apron.LogID]apron.Message)
+	s.postings = make(map[string]map[apron.LogID]bool)
 	s.floors = make(map[string]apron.LogID)
 	r.OnEventFrom(0, func(_ context.Context, e aprond.Event) error {
 		if m, ok := aprond.DecodeMessage(e); ok {
@@ -73,7 +73,7 @@ func (s *Search) Init(r *aprond.Registrar) error {
 			var b strings.Builder
 			for _, m := range hits {
 				room, _ := s.host.Room(m.RoomID)
-				fmt.Fprintf(&b, "- **%s** in %s: %s\n", cmp.Or(m.From.Name, m.From.UserID), room.Title, excerpt(m.Text))
+				fmt.Fprintf(&b, "- **%s** in %s: %s\n", cmp.Or(m.From.Name, m.From.UserID), room.Title, excerpt(m.Body.Text))
 			}
 			call.Notice(b.String())
 			return nil, nil
@@ -86,31 +86,31 @@ func (s *Search) Init(r *aprond.Registrar) error {
 
 // index replaces what the index holds for a message with its snapshot. A
 // deletion's tombstone removes it.
-func (s *Search) index(m aprond.Message) {
+func (s *Search) index(m apron.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.forgetLocked(m.ID)
+	s.forgetLocked(m.MessageID)
 	// An event is not ordered with the floors: one of history that went
 	// may come after them.
 	if m.Deleted || strings.HasPrefix(m.From.UserID, "~") || m.LogID < s.floors[m.RoomID] {
 		return
 	}
-	s.messages[m.ID] = m
-	for _, token := range tokens(m.Text) {
+	s.messages[m.MessageID] = m
+	for _, token := range tokens(m.Body.Text) {
 		if s.postings[token] == nil {
-			s.postings[token] = make(map[string]bool)
+			s.postings[token] = make(map[apron.LogID]bool)
 		}
-		s.postings[token][m.ID] = true
+		s.postings[token][m.MessageID] = true
 	}
 }
 
 // forgetLocked takes a message out of the index.
-func (s *Search) forgetLocked(id string) {
+func (s *Search) forgetLocked(id apron.LogID) {
 	old, ok := s.messages[id]
 	if !ok {
 		return
 	}
-	for _, token := range tokens(old.Text) {
+	for _, token := range tokens(old.Body.Text) {
 		delete(s.postings[token], id)
 		if len(s.postings[token]) == 0 {
 			delete(s.postings, token)
@@ -145,13 +145,13 @@ func tokens(text string) []string {
 
 // search returns the latest messages with every word of query that u may
 // see, in roomID if it is set.
-func (s *Search) search(u aprond.User, query, roomID string, limit int) []aprond.Message {
+func (s *Search) search(u aprond.User, query, roomID string, limit int) []apron.Message {
 	words := tokens(query)
 	if len(words) == 0 {
 		return nil
 	}
 	s.mu.RLock()
-	var hits []aprond.Message
+	var hits []apron.Message
 	for id := range s.postings[words[0]] {
 		if !slices.ContainsFunc(words[1:], func(word string) bool { return !s.postings[word][id] }) {
 			if m := s.messages[id]; roomID == "" || m.RoomID == roomID {
@@ -160,10 +160,10 @@ func (s *Search) search(u aprond.User, query, roomID string, limit int) []aprond
 		}
 	}
 	s.mu.RUnlock()
-	slices.SortFunc(hits, func(a, b aprond.Message) int { return cmp.Compare(b.LogID, a.LogID) })
+	slices.SortFunc(hits, func(a, b apron.Message) int { return cmp.Compare(b.LogID, a.LogID) })
 	// Only rooms the person may see: a private room's messages never show.
 	visible := make(map[string]bool)
-	hits = slices.DeleteFunc(hits, func(m aprond.Message) bool {
+	hits = slices.DeleteFunc(hits, func(m apron.Message) bool {
 		ok, seen := visible[m.RoomID]
 		if !seen {
 			ok = s.host.Visible(u, m.RoomID)
@@ -192,8 +192,8 @@ func (s *Search) query(_ context.Context, call *aprond.MethodCall) (any, error) 
 	results := []any{}
 	for _, m := range s.search(call.User, params.Q, params.RoomID, params.Limit) {
 		results = append(results, map[string]any{
-			"message_id": m.ID, "room_id": m.RoomID, "log_id": m.LogID,
-			"from": map[string]any{"user_id": m.From.UserID, "name": m.From.Name}, "text": m.Text,
+			"message_id": m.MessageID, "room_id": m.RoomID, "log_id": m.LogID,
+			"from": map[string]any{"user_id": m.From.UserID, "name": m.From.Name}, "text": m.Body.Text,
 		})
 	}
 	return map[string]any{"results": results}, nil
@@ -219,7 +219,7 @@ var pages = template.Must(template.New("").Funcs(template.FuncMap{
 {{range .}}<li><a href="/search/archive/{{.ID}}">{{.Title}}</a></li>{{else}}<li>No public rooms yet.</li>{{end}}
 </ul></body></html>{{end}}
 {{define "room"}}{{template "head" .Room.Title}}<p><a href="/search/archive/">Archive</a></p><h1>{{.Room.Title}}</h1>
-{{range .Messages}}<div class="meta">{{.From.Name}} · {{time .LogID}}</div><p>{{.Text}}</p>{{else}}<p>No messages yet.</p>{{end}}
+{{range .Messages}}<div class="meta">{{.From.Name}} · {{time .LogID}}</div><p>{{.Body.Text}}</p>{{else}}<p>No messages yet.</p>{{end}}
 </body></html>{{end}}`))
 
 // archiveIndex lists the public rooms.
@@ -238,17 +238,14 @@ func (s *Search) archiveRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.RLock()
-	var messages []aprond.Message
+	var messages []apron.Message
 	for _, m := range s.messages {
 		if m.RoomID == room.ID {
 			messages = append(messages, m)
 		}
 	}
 	s.mu.RUnlock()
-	// A message_id is its first log_id, a decimal string.
-	slices.SortFunc(messages, func(a, b aprond.Message) int {
-		return cmp.Or(cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
-	})
+	slices.SortFunc(messages, func(a, b apron.Message) int { return cmp.Compare(a.MessageID, b.MessageID) })
 	messages = messages[max(0, len(messages)-200):]
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = pages.ExecuteTemplate(w, "room", map[string]any{"Room": room, "Messages": messages})

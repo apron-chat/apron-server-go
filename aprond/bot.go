@@ -6,10 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 
@@ -134,8 +132,7 @@ func (b *Bot) conn() (*Session, error) {
 // it only for what the Bot's own methods do not cover, with package
 // apron's params and results: such as a message request with an
 // apron.MessageParams, or history, whose page has every kind of record,
-// not only messages (MessageOf reads those). It is a bot.Conn, for a
-// bot of package apron/bot.
+// not only messages. It is a bot.Conn, for a bot of package apron/bot.
 func (b *Bot) Conn() (*server.Local, error) {
 	session, err := b.conn()
 	if err != nil {
@@ -172,7 +169,7 @@ func (b *Bot) Join(ctx context.Context, roomID string) error {
 }
 
 // History reads a room's messages on the bot's connection (Session.History).
-func (b *Bot) History(ctx context.Context, roomID string, options HistoryOptions) ([]Message, error) {
+func (b *Bot) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
 	session, err := b.conn()
 	if err != nil {
 		return nil, err
@@ -203,9 +200,9 @@ func (b *Bot) StreamTerminal(ctx context.Context, roomID, title string, options 
 // Session is one in-process connection of a Bot. It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
 // would. Its methods, Post, Join, History, Call, and the streams, are in
-// aprond's terms: message_ids as strings, and Messages. It sends one
-// request at a time, in order; its methods are safe to call from any
-// goroutine.
+// aprond's terms: message_ids as strings, and messages as apron.Messages.
+// It sends one request at a time, in order; its methods are safe to call
+// from any goroutine.
 type Session struct {
 	s    *Server
 	bot  *Bot
@@ -545,7 +542,7 @@ type HistoryOptions struct {
 // first, as the bot may read them (§4.3). A message edited within the page
 // has a record for each snapshot. A history request on Conn reads the
 // page in package apron's terms, with its other records and bounds.
-func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]Message, error) {
+func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
 	params := apron.HistoryParams{RoomID: roomID, Limit: max(options.Limit, 0)}
 	if options.After > 0 {
 		params.After = apron.At(options.After)
@@ -557,62 +554,7 @@ func (b *Session) History(ctx context.Context, roomID string, options HistoryOpt
 	if err != nil {
 		return nil, b.requestErr(err)
 	}
-	messages := make([]Message, len(page.Messages))
-	for i, m := range page.Messages {
-		messages[i] = MessageOf(m)
-	}
-	return messages, nil
-}
-
-// MessageOf is a message as package apron has it, as extensions see
-// messages (Message), for code that reads messages in apron's terms, such
-// as a history page that Conn reads: the same snapshot, with its IDs as
-// Message has them, its body's text, format, and mentions in their own
-// fields, and the whole body, those of its members apron has no field for
-// too, which Body decodes. Host, Bot, Session, and DecodeMessage give
-// Messages already.
-func MessageOf(m apron.Message) Message {
-	message := Message{
-		LogID: m.LogID, RoomID: m.RoomID, PrevLogID: m.PrevLogID, PrevRoomID: m.PrevRoomID,
-		From: Sender{UserID: m.From.UserID, Name: m.From.Name}, Deleted: m.Deleted, Ext: maps.Clone(m.Ext),
-	}
-	if m.MessageID != 0 {
-		message.ID = m.MessageID.String()
-	}
-	if !m.ReplyTo.IsZero() {
-		message.ReplyTo = m.ReplyTo.MessageID.String()
-	}
-	if body := m.Body; !body.IsZero() {
-		message.body = encodeJSON(body)
-		message.Text, message.Format = body.Text, body.Format
-		message.Mentions = slices.Clone(body.Mentions)
-	}
-	return message
-}
-
-// Apron is the message as package apron has it, as MessageOf reads it, for
-// code in apron's terms, such as a post with Conn: its body is Body, or, for
-// a Message made without one, Text, Format, and Mentions, unless it is
-// deleted. An ID that is not a log_id is left out.
-func (m Message) Apron() apron.Message {
-	message := apron.Message{
-		LogID: m.LogID, RoomID: m.RoomID, PrevLogID: m.PrevLogID, PrevRoomID: m.PrevRoomID,
-		From: apron.User{UserID: m.From.UserID, Name: m.From.Name}, Deleted: m.Deleted, Ext: maps.Clone(m.Ext),
-	}
-	message.MessageID, _ = apron.ParseLogID(m.ID)
-	if id, err := apron.ParseLogID(m.ReplyTo); err == nil && id != 0 {
-		message.ReplyTo = apron.MessageRef{MessageID: id}
-	}
-	switch {
-	case m.body != nil:
-		var body apron.Body
-		if json.Unmarshal(m.body, &body) == nil {
-			message.Body = body
-		}
-	case !m.Deleted:
-		message.Body = apron.Body{Text: m.Text, Format: m.Format, Mentions: slices.Clone(m.Mentions)}
-	}
-	return message
+	return page.Messages, nil
 }
 
 // StreamAppend posts a message to the room that starts with opening

@@ -236,11 +236,11 @@ func (c *Client) Command(roomID, line string) (notices []string, err error) {
 // it, and returns it. It fails the test when none comes. Snapshots are
 // sent to the members of a room: a guest is a member of the default room,
 // "general".
-func (c *Client) Message(match func(aprond.Message) bool) aprond.Message {
+func (c *Client) Message(match func(apron.Message) bool) apron.Message {
 	c.t.Helper()
 	ctx, cancel := c.deadline()
 	defer cancel()
-	var found aprond.Message
+	var found apron.Message
 	_, err := c.Conn.Expect(ctx, func(f aprontest.Frame) bool {
 		if f.Method != "message" {
 			return false

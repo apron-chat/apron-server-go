@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
@@ -28,8 +29,8 @@ func TestModeration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bob.Message(func(m aprond.Message) bool { return m.ID == id }); got.Text != "well d***, so much Ä****" {
-		t.Fatalf("masked = %q", got.Text)
+	if got := bob.Message(func(m apron.Message) bool { return m.MessageID.String() == id }); got.Body.Text != "well d***, so much Ä****" {
+		t.Fatalf("masked = %q", got.Body.Text)
 	}
 	if _, err := ada.Command("general", "/slowmode 30"); err == nil {
 		t.Fatal("a guest turned slow mode on")

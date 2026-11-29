@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
@@ -42,9 +43,9 @@ func TestOps(t *testing.T) {
 	if status := post("sha256=" + hex.EncodeToString(mac.Sum(nil))); status != http.StatusNoContent {
 		t.Fatalf("signed webhook = %d", status)
 	}
-	got := ada.Message(func(m aprond.Message) bool { return m.From.UserID == "ops" })
-	if !strings.Contains(got.Text, "**octocat** opened [acme/app#7 Fix it]") {
-		t.Fatalf("webhook message = %q", got.Text)
+	got := ada.Message(func(m apron.Message) bool { return m.From.UserID == "ops" })
+	if !strings.Contains(got.Body.Text, "**octocat** opened [acme/app#7 Fix it]") {
+		t.Fatalf("webhook message = %q", got.Body.Text)
 	}
 
 	// Guests may not deploy.
@@ -62,18 +63,18 @@ func TestDeploy(t *testing.T) {
 	if _, err := lead.Command("general", "/deploy api"); err != nil {
 		t.Fatal(err)
 	}
-	ada.Message(func(m aprond.Message) bool {
+	ada.Message(func(m apron.Message) bool {
 		// The terminal embed shows the program's output.
 		var terminal struct {
 			Output string `json:"output"`
 		}
-		body := m.Body()
+		body := m.Body
 		return len(body.Embeds) == 1 && json.Unmarshal(body.Embeds[0], &terminal) == nil &&
 			strings.Contains(terminal.Output, "deployed the api")
 	})
-	done := ada.Message(func(m aprond.Message) bool { return strings.HasPrefix(m.Text, "✅") })
-	if done.Text != "✅ deployed api" {
-		t.Fatalf("outcome = %q", done.Text)
+	done := ada.Message(func(m apron.Message) bool { return strings.HasPrefix(m.Body.Text, "✅") })
+	if done.Body.Text != "✅ deployed api" {
+		t.Fatalf("outcome = %q", done.Body.Text)
 	}
 	if _, err := lead.Command("general", "/deploy web"); err == nil {
 		t.Fatal("deployed an unknown service")
