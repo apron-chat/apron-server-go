@@ -492,6 +492,15 @@ func (s *Server) notifyProfileLocked(u *userState, except *client, before userVi
 	s.publishUserLocked(u, except, before)
 }
 
+// rolesChangedLocked follows a change to the roles u holds
+// (grantRolesLocked): the change goes out as notifyProfileLocked sends it,
+// and what u sees is computed again, as a policy may decide it by u's roles
+// (viewChangedLocked).
+func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
+	s.notifyProfileLocked(u, except, before)
+	s.viewChangedLocked(u)
+}
+
 // publishUserLocked tells of a change to u since before (notifyProfileLocked),
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {

@@ -120,7 +120,7 @@ type client struct {
 	// sentView is the view of the server frame the connection was last
 	// sent (frameView). Guarded by server.mu.
 	sentView frameView
-	origin  string
+	origin   string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account
 	// clears. Only the connection's own auth requests use them, one at a

@@ -70,8 +70,16 @@ func (s *Server) signInAsLocked(c *client, reply server.Reply[apron.AuthResult],
 // what follows (signInAsLocked), a bot's session's included
 // (connectSession), and with c nil outside any connection
 // (schemeCore.Issue). It is where the server acts on who signed in, beyond
-// whether user may, which nothing does yet.
-func (s *Server) signedInLocked(c *client, user *userState) {}
+// whether user may: it computes what user sees again, which a policy may
+// decide by who signed in (viewChangedLocked), and sends c a server frame
+// of its view, when that changed (refreshFrameLocked). Each does nothing
+// when nothing changed.
+func (s *Server) signedInLocked(c *client, user *userState) {
+	s.viewChangedLocked(user)
+	if c != nil {
+		s.refreshFrameLocked(c, user)
+	}
+}
 
 // parseRequested parses the name and user_id that an auth request may request
 // for a new account.

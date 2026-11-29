@@ -395,7 +395,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	// The result carries the account as `you`, so its own connection is
 	// told no more.
 	if changed {
-		s.notifyProfileLocked(account, c, before)
+		s.rolesChangedLocked(account, c, before)
 	}
 	if session {
 		now := time.Now()
@@ -468,7 +468,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 		s.users.SetIdentity(owner, id, record)
 	}
 	if before := owner.views(); s.setGrantLocked(owner, id.Scheme, proof.Roles) && s.grantRolesLocked(owner) {
-		s.notifyProfileLocked(owner, nil, before)
+		s.rolesChangedLocked(owner, nil, before)
 	}
 	return owner, false, nil
 }

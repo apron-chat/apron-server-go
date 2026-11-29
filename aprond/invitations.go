@@ -231,7 +231,7 @@ func (s *Server) revokeEnrollmentLocked(u *userState) {
 	u.Enrolled.Admitted = false
 	s.users.Touch(u.id)
 	if before := u.views(); s.setGrantLocked(u, invitationGrant, nil) && s.grantRolesLocked(u) {
-		s.notifyProfileLocked(u, nil, before)
+		s.rolesChangedLocked(u, nil, before)
 	}
 	if s.allowlist != nil && !s.admittedLocked(u) {
 		s.signOutLocked(u)
