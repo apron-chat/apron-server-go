@@ -108,7 +108,8 @@ func TestParseWellFormed(t *testing.T) {
 }
 
 // A well-formed request's params and their values are the frame's own
-// bytes, not copies, which an append to one does not write over.
+// bytes, not copies, which an append to one does not write over; their
+// names are strings of their own, which keep nothing of the frame.
 func TestParseInPlace(t *testing.T) {
 	payload := []byte(`{"id":"1","method":"message","params":{"room_id":"general","body":{"text":"hi"}},"z":1}`)
 	req, perr := ParseRequest(payload)
@@ -122,7 +123,7 @@ func TestParseInPlace(t *testing.T) {
 		t.Fatalf("fields %v", req.Fields)
 	}
 	roomID, body := req.Fields[0].Value, req.Fields[1].Value
-	if !within(req.Params) || !within(body) || !within(roomID) || unsafe.StringData(req.Fields[0].Name) != &payload[bytes.Index(payload, []byte("room_id"))] {
+	if !within(req.Params) || !within(body) || !within(roomID) || unsafe.StringData(req.Fields[0].Name) == &payload[bytes.Index(payload, []byte("room_id"))] {
 		t.Fatalf("params %s, fields %v: not the frame's own bytes", req.Params, req.Fields)
 	}
 	if string(roomID) != `"general"` || string(req.Params) != `{"room_id":"general","body":{"text":"hi"}}` {

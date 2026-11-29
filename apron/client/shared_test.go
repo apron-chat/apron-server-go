@@ -14,9 +14,9 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
 
-// TestSharedValuesChecked changes a frame OnFrame was given, and the
-// connection's identity, as a caller must not, and sees each change caught
-// (package sharecheck).
+// TestSharedValuesChecked changes a frame OnFrame was given, which is
+// OnFrame's own, and sees nothing caught, then the connection's identity,
+// as a caller must not, and sees the change caught (package sharecheck).
 func TestSharedValuesChecked(t *testing.T) {
 	if !sharecheck.Enabled() {
 		t.Skip("shared values are not checked in this binary")
@@ -58,7 +58,16 @@ func TestSharedValuesChecked(t *testing.T) {
 	if _, err := ada.Post(ctx, text("hi")); err != nil {
 		t.Fatal(err)
 	}
-	await("a frame given to OnFrame")
+	// The frame changed is OnFrame's own: a request after it is answered,
+	// with nothing caught.
+	if _, err := ada.Post(ctx, text("again")); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(caught) != 0 {
+		t.Fatalf("caught %q for a frame of OnFrame's own", caught)
+	}
+	mu.Unlock()
 
 	if _, err := ada.Me(ctx, apron.MeParams{Ext: apron.Ext{"x": jsontext.Value(`{"a":1}`)}}); err != nil {
 		t.Fatal(err)

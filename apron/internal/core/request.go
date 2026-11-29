@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"sync"
-	"unsafe"
 )
 
 // Error codes of a frame that is not a valid request (§1.1).
@@ -256,9 +255,9 @@ type Field struct {
 	Value jsontext.Value
 }
 
-// Members returns the members of a JSON object, as parts of it, its names
-// too where they have no escapes: the object is kept as it is, and its
-// members read with it. It reports false for a value that is not an
+// Members returns the members of a JSON object, their values as parts of
+// it, and their names as strings of their own: the object is kept as it
+// is, and its values read with it. It reports false for a value that is not an
 // object, null included, or not valid JSON.
 func Members(object jsontext.Value) ([]Field, bool) {
 	if object.Kind() != '{' {
@@ -301,15 +300,12 @@ func readMembers(dec *jsontext.Decoder, payload []byte) ([]Field, bool) {
 	return fields, true
 }
 
-// memberName returns a member's name, quoted as it arrived, unquoted: a
-// string of the same bytes, which are never changed, for one without
-// escapes, and else a new string.
+// memberName returns a member's name, quoted as it arrived, unquoted, as
+// a string of its own: one kept, such as a map's key, keeps neither the
+// frame it was read from nor what changes it.
 func memberName(quoted jsontext.Value) string {
 	if bytes.IndexByte(quoted, '\\') < 0 {
-		if len(quoted) == 2 {
-			return ""
-		}
-		return unsafe.String(&quoted[1], len(quoted)-2)
+		return string(quoted[1 : len(quoted)-1])
 	}
 	name, err := jsontext.AppendUnquote(nil, quoted)
 	if err != nil {

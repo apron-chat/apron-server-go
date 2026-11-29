@@ -19,9 +19,10 @@ import (
 // raw value, and whether the request has it. The zero Fields are an empty
 // object.
 //
-// Fields read from a frame are parts of it, its names too, not copies:
-// they are shared, and not changed, and one kept past the request, which
-// keeps the whole frame, is kept as a copy (Map).
+// The values of Fields read from a frame are parts of it, not copies: they
+// are shared, and not changed, and one kept past the request, which keeps
+// the whole frame, is kept as a copy (Map). Their names are strings of
+// their own.
 type Fields struct {
 	members []core.Field
 }
