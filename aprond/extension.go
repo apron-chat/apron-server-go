@@ -954,21 +954,28 @@ func (h *Host) HistoryLogID(roomID string) (apron.LogID, bool) {
 	return apron.LogID(r.Log().HistoryID()), true
 }
 
-// Public reports whether anyone may see the room, without an account: it
-// is not restricted, and the server lets guests in (Config.DisableGuests,
-// Registrar.RestrictSignIn), so that whoever is not signed in could see it
-// by signing in as a guest.
-// An extension that shows messages to people who are not signed in, such as
-// on the web, shows only those of public rooms.
+// Public reports whether anyone may see the room, without an account: a
+// newcomer sees it (newcomerSeesLocked), so that whoever is not signed in
+// could see it by signing in as a guest. An extension that shows messages
+// to people who are not signed in, such as on the web, shows only those of
+// public rooms.
 func (h *Host) Public(roomID string) bool {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
 	r := h.s.rooms.Get(roomID)
-	if r == nil || !h.s.guestsAllowedLocked() {
+	return r != nil && h.s.newcomerSeesLocked(r)
+}
+
+// newcomerSeesLocked reports whether a newcomer sees r: someone who signs
+// in as a guest, which the server lets anyone do (Config.DisableGuests,
+// Registrar.RestrictSignIn), and then sees a room that is not restricted,
+// in the scope the policy limits a newcomer to (policyScopeLocked).
+func (s *Server) newcomerSeesLocked(r *roomState) bool {
+	if !s.guestsAllowedLocked() {
 		return false
 	}
 	everyone, _ := r.Audience()
-	return everyone
+	return everyone && r.InScope(s.policyScopeLocked(nil))
 }
 
 // RoomNotice posts a ~room notice (Appendix A.1), logged, to the room's

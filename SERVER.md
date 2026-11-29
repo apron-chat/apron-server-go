@@ -2414,7 +2414,9 @@ rest of the server does:
 - Events are the log's records in `log_id` order, as clients receive them,
   every room's. A deletion's tombstone is an event; the records it redacts
   are not sent again. A room is public to an extension, such as for a web
-  page, when it is not private and guests may sign in.
+  page, when a newcomer sees it: guests may sign in, and the room is not
+  private, nor a thread of one, nor outside what the server's policy shows
+  a new guest.
 
 ### Room scopes
 
