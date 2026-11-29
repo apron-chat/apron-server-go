@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"crypto/sha256"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 	"strings"
 	"time"
 
@@ -114,6 +115,9 @@ func (s *Server) authenticateToken(c *client, reply server.Reply[apron.AuthResul
 	}
 	if strings.HasPrefix(token, serviceTokenPrefix) {
 		return s.authenticateServiceLocked(c, reply, token)
+	}
+	if strings.HasPrefix(token, webhook.TokenPrefix) {
+		return s.authenticateWebhookLocked(c, reply, token)
 	}
 	s.sessions.Prune(now)
 	key := sha256.Sum256([]byte(token))

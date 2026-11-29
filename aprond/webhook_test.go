@@ -1,0 +1,796 @@
+package aprond
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json/v2"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/apron-chat/apron-server-go/apron/conformance"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
+	"github.com/apron-chat/apron-server-go/store"
+)
+
+// botCall is a request a webhook got: a call, or a verification.
+type botCall struct {
+	path   string
+	header http.Header
+	body   []byte
+	frame  map[string]any
+	params map[string]any
+}
+
+// botAnswer is how a test bot answers a call.
+type botAnswer struct {
+	status int
+	header map[string]string
+	body   string
+}
+
+// testBot is a webhook as a bot serves it (recipes/bot.md): it answers
+// each verification for the endpoint ID it was told of its path, checks
+// every request against Standard Webhooks with the signature_keys the
+// server advertises, and records what it gets.
+type testBot struct {
+	*httptest.Server
+	t    *testing.T
+	keys []ed25519.PublicKey
+
+	mu        sync.Mutex
+	endpoints map[string]string
+	// refuse are the paths that answer no challenge; answers say how a
+	// path answers calls, 202 with no body otherwise.
+	refuse  map[string]bool
+	answers map[string][]botAnswer
+
+	calls, verifications chan botCall
+}
+
+func newTestBot(t *testing.T, signatureKeys []any) *testBot {
+	t.Helper()
+	bot := &testBot{
+		t: t, endpoints: make(map[string]string), refuse: make(map[string]bool), answers: make(map[string][]botAnswer),
+		calls: make(chan botCall, 64), verifications: make(chan botCall, 64),
+	}
+	for _, key := range signatureKeys {
+		public, err := webhook.ParsePublic(key.(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bot.keys = append(bot.keys, public)
+	}
+	bot.Server = httptest.NewServer(http.HandlerFunc(bot.serve))
+	t.Cleanup(bot.Close)
+	return bot
+}
+
+func (bot *testBot) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	// The answer to a challenge needs the endpoint_id, which the
+	// push_register result carries: the bot waits for it (recipes/bot.md).
+	var endpoint string
+	for deadline := time.Now().Add(5 * time.Second); endpoint == "" && time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		bot.mu.Lock()
+		endpoint = bot.endpoints[r.URL.Path]
+		bot.mu.Unlock()
+	}
+	id, stamp := r.Header.Get("webhook-id"), r.Header.Get("webhook-timestamp")
+	timestamp, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil || time.Since(time.Unix(timestamp, 0)).Abs() > 5*time.Minute {
+		bot.t.Errorf("%s: webhook-timestamp %q", r.URL.Path, stamp)
+	}
+	if err := webhook.Verify(r.Header.Get("webhook-signature"), bot.keys, endpoint, id, timestamp, body); err != nil {
+		bot.t.Errorf("%s: %v (endpoint %q, id %q)", r.URL.Path, err, endpoint, id)
+	}
+	if strings.Contains(id, ".") || r.Header.Get("Content-Type") != "application/json" || r.Method != http.MethodPost {
+		bot.t.Errorf("%s: %s with webhook-id %q, Content-Type %q", r.URL.Path, r.Method, id, r.Header.Get("Content-Type"))
+	}
+	call := botCall{path: r.URL.Path, header: r.Header.Clone(), body: body}
+	if err := json.Unmarshal(body, &call.frame); err != nil {
+		bot.t.Errorf("%s: body %s: %v", r.URL.Path, body, err)
+	}
+	call.params, _ = call.frame["params"].(map[string]any)
+	for _, violation := range conformance.ValidateSchema(call.frame, "ServerNotification") {
+		bot.t.Errorf("%s: %s", r.URL.Path, violation)
+	}
+	if challenge := r.Header.Get("webhook-challenge"); challenge != "" {
+		bot.verifications <- call
+		bot.mu.Lock()
+		refuse := bot.refuse[r.URL.Path]
+		bot.mu.Unlock()
+		if !refuse && len(bot.keys) > 0 {
+			w.Header().Set("webhook-challenge-response", webhook.ChallengeResponse(bot.keys[0], endpoint, challenge))
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	bot.calls <- call
+	answer := botAnswer{status: http.StatusAccepted}
+	bot.mu.Lock()
+	if queued := bot.answers[r.URL.Path]; len(queued) > 0 {
+		answer, bot.answers[r.URL.Path] = queued[0], queued[1:]
+	}
+	bot.mu.Unlock()
+	for name, value := range answer.header {
+		w.Header().Set(name, value)
+	}
+	w.WriteHeader(answer.status)
+	_, _ = io.WriteString(w, answer.body)
+}
+
+// serveAs tells the bot the endpoint_id of a path, as a bot saves it when
+// the push_register result comes.
+func (bot *testBot) serveAs(path, endpointID string) {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	bot.endpoints[path] = endpointID
+}
+
+// answer queues answers to a path's next calls.
+func (bot *testBot) answer(path string, answers ...botAnswer) {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	bot.answers[path] = append(bot.answers[path], answers...)
+}
+
+func (bot *testBot) refuseChallenges(path string, refuse bool) {
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	bot.refuse[path] = refuse
+}
+
+// next takes the next request from a channel of the bot's.
+func next(t *testing.T, requests chan botCall, what string) botCall {
+	t.Helper()
+	select {
+	case call := <-requests:
+		return call
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no %s came", what)
+		return botCall{}
+	}
+}
+
+// none checks that no request comes for a moment.
+func none(t *testing.T, requests chan botCall, what string) {
+	t.Helper()
+	select {
+	case call := <-requests:
+		t.Fatalf("an unexpected %s: %s", what, call.body)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// webhookTestServer is a server that accepts internal webhook urls and
+// retries at once, with the extension bot robo, whose own connection is
+// closed so that its webhook is called, and a service token that signs in
+// as it.
+func webhookTestServer(t *testing.T, configure ...func(*Config)) (*Server, *httptest.Server, *Bot, *Host, string) {
+	t.Helper()
+	var bot *Bot
+	var host *Host
+	config := extensionConfig(testExtension{"bots", func(r *Registrar) error {
+		host = r.Host
+		var err error
+		bot, err = r.Bot("robo", BotOptions{Name: "Robo"})
+		return err
+	}})
+	config.AllowInsecurePush = true
+	for _, f := range configure {
+		f(&config)
+	}
+	app, httpServer := newTestServer(t, config)
+	app.hookRetry = []time.Duration{0, 10 * time.Millisecond, 10 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	issued, err := bot.IssueToken(ctx, ServiceTokenOptions{Name: "webhook bot", Lifetime: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bot's in-process connection would get the records itself.
+	bot.mu.Lock()
+	session := bot.session
+	bot.session = nil
+	bot.mu.Unlock()
+	_ = session.Close()
+	waitDisconnected(t, app, "robo")
+	return app, httpServer, bot, host, issued.Token
+}
+
+// signInBot connects as the bot with its service token, and returns the
+// connection and its server frame's push.webhook.
+func signInBot(t *testing.T, httpServer *httptest.Server, token string) (*testClient, map[string]any) {
+	t.Helper()
+	c, frame := dialRaw(t, httpServer)
+	for _, violation := range conformance.ValidateSchema(frame, "ServerFrame") {
+		t.Errorf("server frame: %s", violation)
+	}
+	c.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})
+	c.userID = "robo"
+	c.drain(t)
+	config, _ := frame["params"].(map[string]any)["push"].(map[string]any)["webhook"].(map[string]any)
+	return c, config
+}
+
+// registerHook registers a webhook at the bot's path, and tells the bot its
+// endpoint_id.
+func registerHook(t *testing.T, c *testClient, bot *testBot, path string, more map[string]any) map[string]any {
+	t.Helper()
+	params := map[string]any{"kind": "webhook", "url": bot.URL + path}
+	maps.Copy(params, more)
+	// Request ids deduplicate across the bot's connections (§1.2): each
+	// registration has its own.
+	result := c.result(t, "push_register", "hook-"+strconv.FormatInt(time.Now().UnixNano(), 36), params)
+	for _, violation := range conformance.ValidateSchema(result, "PushRegisterResult") {
+		t.Errorf("push_register result: %s", violation)
+	}
+	bot.serveAs(path, result["endpoint_id"].(string))
+	return result
+}
+
+// hookState is the state of the webhook with the endpoint ID, "" when it is
+// gone.
+func hookState(app *Server, endpointID string) (state, problem string) {
+	app.mu.RLock()
+	defer app.mu.RUnlock()
+	if p := app.pushes.Endpoint(endpointID); p != nil {
+		return p.State(), p.Error
+	}
+	return "", ""
+}
+
+// waitHook waits for a webhook's state.
+func waitHook(t *testing.T, app *Server, endpointID, want string) string {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		state, problem := hookState(app, endpointID)
+		if state == want {
+			return problem
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("webhook %s is %q (%s), not %q", endpointID, state, problem, want)
+		}
+	}
+}
+
+// keysOf lists an object's keys, sorted.
+func keysOf(value any) []string {
+	object, _ := value.(map[string]any)
+	return slices.Sorted(maps.Keys(object))
+}
+
+// A bot registers its webhook, which the server verifies before it calls
+// (§4.9.4), then calls it, signed, with what wakes it, and runs the frames
+// of its answer as the bot.
+func TestWebhookCallsABot(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	if !reflect.DeepEqual(config["wake"], []any{"mentions", "replies", "private", "joined", "records"}) || !reflect.DeepEqual(config["format"], []any{"full", "knock"}) {
+		t.Fatalf("server.push.webhook: %#v", config)
+	}
+	bot := newTestBot(t, config["signature_keys"].([]any))
+
+	// The result carries the endpoint_id, which has no dot, and the state;
+	// the verification comes after it, signed, with only server and you.
+	result := registerHook(t, robo, bot, "/apron", nil)
+	endpointID := result["endpoint_id"].(string)
+	if strings.Contains(endpointID, ".") || !strings.HasPrefix(endpointID, "wh_") || result["state"] != "verifying" || len(result) != 2 {
+		t.Fatalf("push_register result: %#v", result)
+	}
+	verification := next(t, bot.verifications, "verification")
+	if keysOf(verification.params) == nil || !reflect.DeepEqual(keysOf(verification.params), []string{"server", "you"}) || verification.frame["method"] != "webhook" {
+		t.Fatalf("verification: %s", verification.body)
+	}
+	if you := verification.params["you"].(map[string]any); verification.params["server"] != wsURL(httpServer) || you["user_id"] != "robo" || !reflect.DeepEqual(you["roles"], []any{"bot"}) {
+		t.Fatalf("verification: %s", verification.body)
+	}
+	waitHook(t, app, endpointID, "on")
+	// Registering again keeps the endpoint_id, says the state, and verifies
+	// no more once the url passed.
+	again := registerHook(t, robo, bot, "/apron", nil)
+	if again["endpoint_id"] != endpointID || again["state"] != "on" {
+		t.Fatalf("registered again: %#v", again)
+	}
+	none(t, bot.verifications, "verification")
+
+	// While the bot is connected, it gets the records itself: no call.
+	alice := dialTestClient(t, httpServer)
+	save(t, alice, "early", map[string]any{"body": map[string]any{"text": "@robo hi", "mentions": []any{"robo"}}})
+	robo.drain(t)
+	none(t, bot.calls, "call")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+
+	// Text alone mentions nobody; body.mentions does.
+	save(t, alice, "text", map[string]any{"body": map[string]any{"text": "@robo are you there?"}})
+	none(t, bot.calls, "call")
+	bot.answer("/apron", botAnswer{status: http.StatusOK, header: map[string]string{"Content-Type": "application/jsonl"}})
+	mentionID, _ := save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo weather?", "mentions": []any{"robo"}}})
+	call := next(t, bot.calls, "call")
+	p := call.params
+	if !strings.HasPrefix(call.header.Get("webhook-id"), "msg_") || p["attempt"] != float64(1) || p["server"] != wsURL(httpServer) {
+		t.Fatalf("call: %v %s", call.header, call.body)
+	}
+	// It carries the message as a history result does, with from's roles,
+	// the scopes it matched, the room, the user, and a token that signs in.
+	// No earlier call carried a log_id: since is absent.
+	messages := p["messages"].([]any)
+	message := messages[0].(map[string]any)
+	if len(messages) != 1 || message["message_id"] != mentionID || message["log_id"] != mentionID || p["first_log_id"] != mentionID || p["last_log_id"] != mentionID {
+		t.Fatalf("messages: %s", call.body)
+	}
+	if from := message["from"].(map[string]any); from["user_id"] != alice.userID || !reflect.DeepEqual(from["roles"], []any{}) {
+		t.Fatalf("from: %#v", from)
+	}
+	if !reflect.DeepEqual(p["wake"], map[string]any{mentionID: []any{"mentions"}}) {
+		t.Fatalf("wake: %#v", p["wake"])
+	}
+	if rooms := p["rooms"].([]any); len(rooms) != 1 || rooms[0].(map[string]any)["room_id"] != "general" {
+		t.Fatalf("rooms: %#v", p["rooms"])
+	}
+	if users := p["users"].([]any); len(users) != 1 || users[0].(map[string]any)["user_id"] != alice.userID || !reflect.DeepEqual(users[0].(map[string]any)["roles"], []any{}) {
+		t.Fatalf("users: %#v", p["users"])
+	}
+	if _, has := p["since"]; has {
+		t.Fatalf("since without an earlier call: %#v", p["since"])
+	}
+	expires, _ := strconv.ParseInt(p["token_expires"].(string), 10, 64)
+	if until := time.Until(time.UnixMilli(expires)); !strings.HasPrefix(p["token"].(string), webhook.TokenPrefix) || until < 14*time.Minute || until > 15*time.Minute {
+		t.Fatalf("token %v, expires in %v", p["token"], until)
+	}
+
+	// The call's token signs in as the bot, with no token of its own, and
+	// allows only posting, reacting, typing, and reading.
+	back, _ := dialRaw(t, httpServer)
+	auth := back.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": p["token"]})
+	if _, has := auth["token"]; has || auth["you"].(map[string]any)["user_id"] != "robo" {
+		t.Fatalf("auth with the call's token: %#v", auth)
+	}
+	back.userID = "robo"
+	back.drain(t)
+	back.result(t, "history", "read", map[string]any{"room_id": "general", "limit": 5})
+	back.expectError(t, "room_join", "join", map[string]any{"room_id": "general"}, CodeDenied)
+	back.expectError(t, "push_register", "push", map[string]any{"kind": "webhook", "url": bot.URL + "/other"}, CodeDenied)
+	back.expectError(t, "me", "me", map[string]any{"name": "Evil"}, CodeDenied)
+	back.expectError(t, "auth", "again", map[string]any{"scheme": "guest"}, CodeDenied)
+	reply, _ := save(t, back, "reply", map[string]any{"body": map[string]any{"text": "Sunny"}, "reply_to": map[string]any{"message_id": mentionID}})
+	alice.notification(t, "message")
+	_ = back.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+
+	// A reply to the bot's message calls with the reply's reply_to as a
+	// full snapshot, and since, where the last call ended; the answer's
+	// frames run as the bot, in order.
+	frames := `{"method":"reactions","id":"r-x","params":{"message_id":"MID","emojis":["👀"]}}` + "\n" +
+		`{"method":"activity","params":{"room_id":"general","typing":3}}` + "\n\n" +
+		`{"method":"message","id":"a-x","params":{"room_id":"general","body":{"text":"Rain tomorrow"},"reply_to":{"message_id":"MID"}}}` + "\n"
+	replyToBot, _ := save(t, alice, "reply-to-bot", map[string]any{"body": map[string]any{"text": "and tomorrow?"}, "reply_to": map[string]any{"message_id": reply}})
+	call = next(t, bot.calls, "call")
+	_ = replyToBot
+	p = call.params
+	if p["since"] != mentionID || !reflect.DeepEqual(p["wake"], map[string]any{replyToBot: []any{"replies"}}) {
+		t.Fatalf("since %v, wake %v", p["since"], p["wake"])
+	}
+	snapshot := p["messages"].([]any)[0].(map[string]any)["reply_to"].(map[string]any)
+	if snapshot["message_id"] != reply || snapshot["log_id"] != reply || snapshot["body"].(map[string]any)["text"] != "Sunny" || !reflect.DeepEqual(snapshot["from"].(map[string]any)["roles"], []any{"bot"}) {
+		t.Fatalf("reply_to: %#v", snapshot)
+	}
+	// This call was answered 202: nothing ran. The next one runs frames.
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.ReplaceAll(frames, "MID", replyToBot)})
+	again2, _ := save(t, alice, "mention-again", map[string]any{"body": map[string]any{"text": "@robo?", "mentions": []any{"robo"}}})
+	next(t, bot.calls, "call")
+	_ = again2
+	alice.notification(t, "reactions")
+	alice.notification(t, "activity")
+	posted := alice.notification(t, "message")
+	if posted["from"].(map[string]any)["user_id"] != "robo" || posted["body"].(map[string]any)["text"] != "Rain tomorrow" {
+		t.Fatalf("the answer's message: %#v", posted)
+	}
+	// The same frames again are duplicates (§1.2): nothing posts twice. A
+	// frame the token does not allow sets the webhook's error.
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.ReplaceAll(frames, "MID", replyToBot) + `{"method":"room_leave","id":"l-1","params":{"room_id":"general"}}` + "\n"})
+	save(t, alice, "mention-third", map[string]any{"body": map[string]any{"text": "@robo!", "mentions": []any{"robo"}}})
+	next(t, bot.calls, "call")
+	alice.notification(t, "activity")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, problem := hookState(app, endpointID); strings.Contains(problem, "room_leave") {
+			break
+		}
+		if time.Now().After(deadline) {
+			_, problem := hookState(app, endpointID)
+			t.Fatalf("error after a refused frame: %q", problem)
+		}
+	}
+	alice.expectQuiet(t)
+	robo, _ = signInBot(t, httpServer, token)
+	if result := registerHook(t, robo, bot, "/apron", nil); result["state"] != "on" || !strings.Contains(result["error"].(string), `room_leave "l-1" failed`) {
+		t.Fatalf("result after a refused frame: %#v", result)
+	}
+}
+
+// Who may register a webhook, and with what (§4.9.1, §4.9.2): only an
+// account with the role bot, here; a wake that selects no scope the server
+// supports is invalid_params; one registration for each url, of any kind.
+func TestWebhookRegistration(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	guest := dialTestClient(t, httpServer)
+	robo.drain(t)
+	guest.expectError(t, "push_register", "guest", map[string]any{"kind": "webhook", "url": bot.URL + "/g"}, CodeDenied)
+	for i, params := range []map[string]any{
+		{"kind": "webhook", "url": bot.URL + "/a", "wake": []any{}},
+		{"kind": "webhook", "url": bot.URL + "/a", "wake": []any{"badge", "ext:later"}},
+		{"kind": "webhook", "url": bot.URL + "/a", "format": "jsonl"},
+		{"kind": "webhook", "url": bot.URL + "/a", "format": 5},
+		{"kind": "webhook", "url": "ftp://bot.example/a"},
+	} {
+		robo.expectError(t, "push_register", "bad-"+strconv.Itoa(i), params, CodeInvalidParams)
+	}
+	none(t, bot.verifications, "verification")
+	// A service token's connection registers only a webhook.
+	robo.expectError(t, "push_register", "webpush", webpushParams(t, bot.URL+"/a"), CodeDenied)
+
+	// Unknown scopes are ignored; without wake, the defaults are mentions,
+	// replies, and private (§4.9.2).
+	defaults := registerHook(t, robo, bot, "/defaults", nil)
+	next(t, bot.verifications, "verification")
+	knock := registerHook(t, robo, bot, "/knock", map[string]any{"wake": []any{"records", "ext:later"}, "format": "knock"})
+	next(t, bot.verifications, "verification")
+	app.mu.RLock()
+	d, k := app.pushes.Endpoint(defaults["endpoint_id"].(string)), app.pushes.Endpoint(knock["endpoint_id"].(string))
+	app.mu.RUnlock()
+	if d.Wake != wakeMentions|wakeReplies|wakePrivate || d.Format != "full" || k.Wake != wakeRecords || k.Format != "knock" || d.EndpointID == k.EndpointID {
+		t.Fatalf("registrations: %#v %#v", d, k)
+	}
+	// Registering again while verifying verifies again, keeping the
+	// endpoint_id.
+	bot.refuseChallenges("/slow", true)
+	slow := registerHook(t, robo, bot, "/slow", nil)
+	next(t, bot.verifications, "verification")
+	again := registerHook(t, robo, bot, "/slow", map[string]any{"wake": []any{"joined"}})
+	if again["endpoint_id"] != slow["endpoint_id"] || again["state"] != "verifying" {
+		t.Fatalf("registered again: %#v", again)
+	}
+	next(t, bot.verifications, "verification")
+
+	// One registration for each url, of any kind: a webhook replaces the
+	// caller's webpush registration of its url, and push_unregister
+	// removes it.
+	owner := addAccount(t, app, "owner", guest, robo)
+	addPush(app, owner, pushRegistration{URL: bot.URL + "/shared", Wake: defaultWake})
+	robo.result(t, "push_unregister", "gone", map[string]any{"url": bot.URL + "/defaults"})
+	if state, _ := hookState(app, d.EndpointID); state != "" {
+		t.Fatalf("an unregistered webhook is %s", state)
+	}
+	app.mu.Lock()
+	robot := app.users.Get("robo")
+	addPushLocked := func(p pushRegistration) {
+		p.User = robot.id
+		app.pushes.Add(&p)
+	}
+	addPushLocked(pushRegistration{Kind: "webpush", URL: bot.URL + "/mixed", Keys: newTestKeys(), Wake: defaultWake, Renewed: time.Now()})
+	app.unlock()
+	mixed := registerHook(t, robo, bot, "/mixed", nil)
+	app.mu.RLock()
+	kind, count := app.pushes.Get("robo", bot.URL+"/mixed").Kind, app.pushes.Count("owner")
+	app.mu.RUnlock()
+	if kind != "webhook" || mixed["state"] != "verifying" || count != 1 {
+		t.Fatalf("kind %s, state %v, owner's %d", kind, mixed["state"], count)
+	}
+}
+
+// A verification that keeps failing makes the webhook failing, with an
+// error; registering again verifies again (§4.9.4). A url that answers 410
+// loses its registration (§4.9.1).
+func TestWebhookVerificationFails(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	bot.refuseChallenges("/apron", true)
+	result := registerHook(t, robo, bot, "/apron", nil)
+	endpointID := result["endpoint_id"].(string)
+	for range len(app.hookRetry) + 1 {
+		next(t, bot.verifications, "verification")
+	}
+	problem := waitHook(t, app, endpointID, "failing")
+	if !strings.Contains(problem, "webhook-challenge-response") {
+		t.Fatalf("error: %q", problem)
+	}
+	none(t, bot.verifications, "verification")
+	// While it never passed, nothing calls it.
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	alice := dialTestClient(t, httpServer)
+	save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	none(t, bot.calls, "call")
+	robo, _ = signInBot(t, httpServer, token)
+	bot.refuseChallenges("/apron", false)
+	again := registerHook(t, robo, bot, "/apron", nil)
+	if again["endpoint_id"] != endpointID || again["state"] != "verifying" || !strings.Contains(again["error"].(string), "verification") {
+		t.Fatalf("registered again: %#v", again)
+	}
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	// A url that answers a verification 410 is removed.
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGone) }))
+	defer gone.Close()
+	removed := robo.result(t, "push_register", "gone", map[string]any{"kind": "webhook", "url": gone.URL + "/x"})
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		if state, _ := hookState(app, removed["endpoint_id"].(string)); state == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a url that answered 410 kept its registration")
+		}
+	}
+}
+
+// A call that fails is retried with the same webhook-id while the url
+// times out or answers 429 or 5xx; one answered 4xx is not. Once the server
+// gives up the webhook is failing, which alone does not stop calls; after
+// failing for long enough they stop until the bot registers again. A 410
+// removes the registration.
+func TestWebhookCallFailures(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	alice := dialTestClient(t, httpServer)
+	mention := func(id string) string {
+		t.Helper()
+		messageID, _ := save(t, alice, id, map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+		return messageID
+	}
+
+	bot.answer("/apron", botAnswer{status: 500}, botAnswer{status: 429, header: map[string]string{"Retry-After": "0"}}, botAnswer{status: 503}, botAnswer{status: 200})
+	mention("retried")
+	var ids []string
+	for i := range 4 {
+		call := next(t, bot.calls, "attempt")
+		if call.params["attempt"] != float64(i+1) {
+			t.Fatalf("attempt %v, want %d", call.params["attempt"], i+1)
+		}
+		ids = append(ids, call.header.Get("webhook-id"))
+	}
+	if ids[0] != ids[1] || ids[1] != ids[2] || ids[2] != ids[3] {
+		t.Fatalf("webhook-ids of the retries: %v", ids)
+	}
+	waitHook(t, app, endpointID, "on")
+
+	bot.answer("/apron", botAnswer{status: 400})
+	first := mention("refused")
+	next(t, bot.calls, "call")
+	if problem := waitHook(t, app, endpointID, "failing"); !strings.Contains(problem, "400") {
+		t.Fatalf("error: %q", problem)
+	}
+	none(t, bot.calls, "retry")
+	// failing alone does not stop calls; a success turns it on, keeping the
+	// last error.
+	mention("after")
+	call := next(t, bot.calls, "call")
+	if call.params["since"] != first {
+		t.Fatalf("since after a failed call: %v, want %s", call.params["since"], first)
+	}
+	if problem := waitHook(t, app, endpointID, "on"); !strings.Contains(problem, "400") {
+		t.Fatalf("error after a success: %q", problem)
+	}
+
+	// Calls that fail for webhookStopAfter stop.
+	app.mu.Lock()
+	app.hookStopAfter = 0
+	app.unlock()
+	bot.answer("/apron", botAnswer{status: 404})
+	mention("stop")
+	next(t, bot.calls, "call")
+	if problem := waitHook(t, app, endpointID, "failing"); !strings.Contains(problem, "stopped calling") {
+		t.Fatalf("error once stopped: %q", problem)
+	}
+	mention("stopped")
+	none(t, bot.calls, "call")
+	robo, _ = signInBot(t, httpServer, token)
+	registerHook(t, robo, bot, "/apron", nil)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	bot.answer("/apron", botAnswer{status: http.StatusGone})
+	mention("gone")
+	next(t, bot.calls, "call")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		if state, _ := hookState(app, endpointID); state == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a url that answered 410 kept its registration")
+		}
+	}
+}
+
+// records wakes for every record of the bot's rooms, its own included
+// (§4.9.2); a knock carries none of them, only latest_log_id (§4.9.4);
+// joins and leaves always call.
+func TestWebhookRecordsAndKnocks(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	full := registerHook(t, robo, bot, "/full", map[string]any{"wake": []any{"records"}})["endpoint_id"].(string)
+	knock := registerHook(t, robo, bot, "/knock", map[string]any{"wake": []any{"mentions"}, "format": "knock"})["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, full, "on")
+	waitHook(t, app, knock, "on")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	alice := dialTestClient(t, httpServer)
+	// Alice's join is a record of the bot's room.
+	if call := next(t, bot.calls, "call"); call.path != "/full" || len(call.params["memberships"].([]any)) != 1 {
+		t.Fatalf("join call: %s", call.body)
+	}
+	callsTo := func(n int) map[string]botCall {
+		t.Helper()
+		got := make(map[string]botCall)
+		for range n {
+			call := next(t, bot.calls, "call")
+			got[call.path] = call
+		}
+		none(t, bot.calls, "call")
+		return got
+	}
+
+	// A message that does not mention the bot reaches only records.
+	id, _ := save(t, alice, "chatter", map[string]any{"body": map[string]any{"text": "chatter"}})
+	got := callsTo(1)
+	if call := got["/full"]; !reflect.DeepEqual(call.params["wake"], map[string]any{id: []any{"records"}}) || len(call.params["messages"].([]any)) != 1 {
+		t.Fatalf("records call: %s", call.body)
+	}
+	// A reaction and an edit are records too.
+	alice.request(t, "reactions", "react", map[string]any{"message_id": id, "emojis": []any{"👍"}})
+	if call := callsTo(1)["/full"]; len(call.params["reactions"].([]any)) != 1 || call.params["reactions"].([]any)[0].(map[string]any)["reactions"].([]any)[0].(map[string]any)["from"].(map[string]any)["roles"] == nil {
+		t.Fatalf("reaction call: %s", call.body)
+	}
+	// A mention knocks: no records, wake, rooms, or users; latest_log_id is
+	// the newest record that matched.
+	mention, _ := save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	got = callsTo(2)
+	if call := got["/knock"]; call.params["latest_log_id"] != mention || !reflect.DeepEqual(keysOf(call.params), []string{"attempt", "latest_log_id", "server", "token", "token_expires", "you"}) {
+		t.Fatalf("knock: %s", call.body)
+	}
+	if call := got["/full"]; !reflect.DeepEqual(call.params["wake"], map[string]any{mention: []any{"records"}}) {
+		t.Fatalf("records call of a mention: %s", call.body)
+	}
+	// Being added to a room calls both: full with joined and the membership
+	// record, knock with latest_log_id of no record it matched.
+	ops, _ := saveRoom(t, alice, "ops", map[string]any{"title": "Ops", "private": true})
+	callsTo(0)
+	alice.request(t, "room_join", "add-robo", map[string]any{"room_id": ops, "user_id": "robo"})
+	got = callsTo(2)
+	if call := got["/full"]; len(call.params["joined"].([]any)) != 1 || len(call.params["memberships"].([]any)) != 1 || call.params["joined"].([]any)[0].(map[string]any)["room_id"] != ops {
+		t.Fatalf("joined call: %s", call.body)
+	}
+	if call := got["/knock"]; call.params["since"] != mention || call.params["latest_log_id"] != nil {
+		t.Fatalf("knock of a join: %s", call.body)
+	}
+	// Its own records come too, under records.
+	before := alice.drain(t)
+	_ = before
+	alice.request(t, "room_leave", "remove-robo", map[string]any{"room_id": ops, "user_id": "robo"})
+	got = callsTo(2)
+	if call := got["/full"]; !reflect.DeepEqual(call.params["left"], []any{map[string]any{"room_id": ops}}) || len(call.params["memberships"].([]any)) != 1 {
+		t.Fatalf("left call: %s", call.body)
+	}
+}
+
+// A webhook registered over a service token goes with the token, and
+// moves to its replacement (recipes/bot.md); the owner pauses, resumes,
+// and removes it (/webhook).
+func TestWebhookOwnerControls(t *testing.T) {
+	app, httpServer, robot, host, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+
+	_, reply := runCommand(t, robo, "/webhook pause")
+	if reply["error"] != nil {
+		t.Fatalf("/webhook pause: %#v", reply)
+	}
+	if hooks := host.Webhooks("robo"); len(hooks) != 1 || hooks[0].State != "paused" || hooks[0].EndpointID != endpointID {
+		t.Fatalf("webhooks: %#v", hooks)
+	}
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	alice := dialTestClient(t, httpServer)
+	save(t, alice, "paused", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	none(t, bot.calls, "call")
+	if !host.PauseWebhook("robo", endpointID, false) {
+		t.Fatal("no webhook to resume")
+	}
+	save(t, alice, "resumed", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	next(t, bot.calls, "call")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tokens := robot.ServiceTokens()
+	rotated, err := robot.RotateToken(ctx, tokens[0].ID, 0, ServiceTokenOptions{Lifetime: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := hookState(app, endpointID); state != "on" {
+		t.Fatalf("after a rotation: %q", state)
+	}
+	if ok, err := robot.RevokeToken(ctx, rotated.ID); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if state, _ := hookState(app, endpointID); state != "" {
+		t.Fatalf("after the token's revocation: %q", state)
+	}
+}
+
+// The signing key the server made, and webhooks with their state, survive a
+// restart; a configured key replaces the stored one, all configured keys
+// sign, and a malformed one stops the server from starting. Without
+// webhooks, server.push has none, and push_register refuses the kind.
+func TestWebhookKeysAndRestart(t *testing.T) {
+	memory := store.NewMemory()
+	app, httpServer, stop := startWithStore(t, memory, t.TempDir())
+	_, frame := dialRaw(t, httpServer)
+	keys := frame["params"].(map[string]any)["push"].(map[string]any)["webhook"].(map[string]any)["signature_keys"]
+	app.mu.Lock()
+	u := newUserState("robo", "Robo")
+	u.Bot = "bots"
+	app.users.Add(u)
+	app.pushes.Add(&pushRegistration{User: "robo", Kind: "webhook", URL: "https://bot.example/apron", EndpointID: "wh_KEPT", Format: "knock", Wake: wakeRecords, Verified: true, Error: "x"})
+	app.unlock()
+	stop()
+	app, httpServer, _ = startWithStore(t, memory, t.TempDir())
+	_, frame = dialRaw(t, httpServer)
+	if again := frame["params"].(map[string]any)["push"].(map[string]any)["webhook"].(map[string]any)["signature_keys"]; !reflect.DeepEqual(again, keys) {
+		t.Fatalf("signature_keys changed across a restart: %v then %v", keys, again)
+	}
+	app.mu.RLock()
+	kept := app.pushes.Endpoint("wh_KEPT")
+	app.mu.RUnlock()
+	if kept == nil || kept.State() != "on" || kept.Format != "knock" || kept.Wake != wakeRecords || kept.Error != "x" {
+		t.Fatalf("webhook after a restart: %#v", kept)
+	}
+
+	current, _ := webhook.NewKey()
+	old, _ := webhook.NewKey()
+	config := DefaultConfig()
+	config.WebhookSigningKeys = []string{current.String(), old.String()}
+	_, configured := newTestServer(t, config)
+	_, frame = dialRaw(t, configured)
+	if got := frame["params"].(map[string]any)["push"].(map[string]any)["webhook"].(map[string]any)["signature_keys"]; !reflect.DeepEqual(got, []any{current.Public(), old.Public()}) {
+		t.Fatalf("configured signature_keys: %v", got)
+	}
+	config.WebhookSigningKeys = []string{"whsk_nope"}
+	if _, err := Open(config); err == nil {
+		t.Fatal("a malformed webhook key was accepted")
+	}
+
+	disabled := DefaultConfig()
+	disabled.DisableWebhooks = true
+	_, off := newTestServer(t, disabled)
+	c, frame := dialRaw(t, off)
+	if _, has := frame["params"].(map[string]any)["push"].(map[string]any)["webhook"]; has {
+		t.Fatal("server.push offers webhook while disabled")
+	}
+	guestAuth(t, c)
+	c.expectError(t, "push_register", "hook", map[string]any{"kind": "webhook", "url": "https://bot.example/apron"}, CodeInvalidParams)
+}

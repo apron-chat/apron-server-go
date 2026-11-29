@@ -106,6 +106,8 @@ func TestServerConfig(t *testing.T) {
 		{"VAPID", []string{"--push.vapid-private-key", "key", "--push.vapid-subject", "mailto:ops@chat.example"},
 			func(c aprond.Config) any { return []string{c.VAPIDPrivateKey, c.VAPIDSubject} }, []string{"key", "mailto:ops@chat.example"}},
 		{"insecure push", []string{"--push.allow-insecure"}, func(c aprond.Config) any { return c.AllowInsecurePush }, true},
+		{"webhooks", []string{"--push.disable-webhooks", "--push.webhook-key", "whsk_new", "--push.webhook-key", "whsk_old"},
+			func(c aprond.Config) any { return []any{c.DisableWebhooks, c.WebhookSigningKeys} }, []any{true, []string{"whsk_new", "whsk_old"}}},
 		{"welcome", []string{"--welcome", "Sign in with **email**."}, func(c aprond.Config) any { return c.Welcome }, "Sign in with **email**."},
 		{"roles", []string{"--role", "admin=ada", "--role", "Moderator = bob", "--role", "admin=carol"},
 			func(c aprond.Config) any { return c.Roles }, map[string][]string{"admin": {"ada", "carol"}, "moderator": {"bob"}}},

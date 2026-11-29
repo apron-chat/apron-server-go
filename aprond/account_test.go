@@ -187,8 +187,8 @@ func TestSigningOutRemovesWhatTheSessionsMade(t *testing.T) {
 	keep, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
 	loginTestPasskey(t, keep, a)
 	keep.drain(t)
-	other.result(t, "push_register", "other-push", map[string]any{"kind": "relay", "url": "https://push.example/other"})
-	keep.result(t, "push_register", "keep-push", map[string]any{"kind": "relay", "url": "https://push.example/keep"})
+	other.result(t, "push_register", "other-push", webpushParams(t, "https://push.example/other"))
+	keep.result(t, "push_register", "keep-push", webpushParams(t, "https://push.example/keep"))
 
 	keep.result(t, "account.sign_out", "others", map[string]any{"others": true})
 	expectClosed(t, other)

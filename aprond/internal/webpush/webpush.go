@@ -28,7 +28,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 )
 
-// Web Push (§4.9, push kind webpush, and relay with keys), with the
+// Web Push (§4.9.3, push kind webpush), with the
 // standard library only.
 
 const (

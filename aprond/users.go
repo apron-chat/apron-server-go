@@ -325,7 +325,7 @@ func (s *Server) switchUserLocked(c *client, reply server.Reply[apron.AuthResult
 	if joinDefault {
 		s.joinDefaultRoomLocked(user)
 	}
-	if signIn {
+	if signIn && !c.answer {
 		s.sendAfterAuthLocked(c)
 	}
 }
@@ -346,14 +346,21 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	if previous == user {
 		return
 	}
+	// A webhook answer's connection is signed in, but none of its user's
+	// connections (webhook.go): it counts in signedIn, not in online.
 	if previous != nil {
-		delete(previous.clients, c)
-		if len(previous.clients) == 0 {
-			s.online--
+		if !c.answer {
+			delete(previous.clients, c)
+			if len(previous.clients) == 0 {
+				s.online--
+			}
 		}
 	} else {
 		s.signedIn++
 	}
+	// Each sign-in decides anew what the connection may do: a call's
+	// token's sets its grant after this (authenticateWebhookLocked).
+	c.grant = nil
 	// A pending email proposal was made by the previous identity: it is
 	// dropped, so the connection cannot approve it as the next one
 	// (§4.11.3).
@@ -366,6 +373,11 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	c.authStates = nil
 	c.user = user
 	c.conn.SetIdentity(apron.User{UserID: user.id})
+	if c.answer {
+		// A webhook answer's connection is no connection of the user's: it
+		// receives no broadcast, and changes no status (webhook.go).
+		return
+	}
 	if len(user.clients) == 0 {
 		s.online++
 	}
@@ -392,10 +404,16 @@ func (s *Server) detachLocked(c *client) {
 	delete(user.clients, c)
 	c.user = nil
 	s.signedIn--
-	if len(user.clients) == 0 {
+	if len(user.clients) == 0 && !c.answer {
 		s.online--
 	}
 	c.conn.SignOut()
+	if c.grant != nil && c.grant.expiry != nil {
+		c.grant.expiry.Stop()
+	}
+	if c.answer {
+		return
+	}
 	if len(user.clients) == 0 && !user.Account() {
 		s.retireLocked(user)
 		return

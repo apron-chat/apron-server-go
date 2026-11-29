@@ -223,7 +223,7 @@ func TestRotatingAServiceTokenAtTheLimit(t *testing.T) {
 	agent, _ := dialRaw(t, httpServer)
 	agent.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": rotated.Token})
 	agent.drain(t)
-	agent.expectError(t, "push_register", "push", map[string]any{"kind": "relay", "url": "https://push.example/agent"}, CodeDenied)
+	agent.expectError(t, "push_register", "push", webpushParams(t, "https://push.example/agent"), CodeDenied)
 }
 
 // Lifting a scope, or widening one, tells the account's connections of the

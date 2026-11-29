@@ -192,7 +192,7 @@ func TestCommandList(t *testing.T) {
 	admin, _ := dialRaw(t, httpServer)
 	signInAdmin(t, admin, mailbox)
 	adminCommands := []string{"help", "avatar", "embed-terminal", "embed-append", "invite-device", "emoji add", "emoji remove",
-		"server", "server title", "server description", "server avatar", "kick", "echo", "quiet"}
+		"server", "server title", "server description", "server avatar", "kick", "webhook", "webhook pause", "webhook resume", "webhook remove", "echo", "quiet"}
 	commands = expectCommands(t, admin, "an admin", adminCommands...)
 	expectHelp(t, admin, "general", "an admin", adminCommands...)
 	for name, want := range map[string]map[string]any{

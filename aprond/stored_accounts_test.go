@@ -93,7 +93,7 @@ func storedAccountsScenario(t *testing.T) []store.Entry {
 	ada.request(t, "status", "mute-general", map[string]any{"room_id": defaultRoomID, "mute": 3600})
 	ada.request(t, "me", "dnd", map[string]any{"status": "dnd"})
 	ada.drain(t)
-	ada.result(t, "push_register", "push", map[string]any{"kind": "relay", "url": "https://push.example/ada", "token": "t", "push_id": "p1", "wake": []any{"mentions", "badge"}})
+	ada.result(t, "push_register", "push", webpushParams(t, "https://push.example/ada", map[string]any{"push_id": "p1", "wake": []any{"mentions", "badge"}}))
 	avatar := ada.result(t, "command", "avatar", map[string]any{"body": map[string]any{"text": "/avatar", "embeds": []any{map[string]any{"kind": "upload"}}}})
 	if status, _, _ := httpDo(t, http.MethodPut, avatar["embeds"].([]any)[0].(map[string]any)["write_url"].(string), bytes.NewReader(testPNG(t)), "image/png"); status != http.StatusCreated {
 		t.Fatalf("avatar upload: %d", status)
@@ -247,11 +247,11 @@ func TestStoredAccountsAreStoredAgain(t *testing.T) {
 
 	expectUsersStoredAgain(t, stored[entryUser], stored[entryUser])
 
-	pushTable := push.NewTable(nil, nil)
+	pushTable := push.NewTable(nil)
 	if err := pushTable.Restore(stored[push.EntryKind], func(*push.Registration) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	expectStoredAgain(t, push.EntryKind, stored[push.EntryKind], pushTable.Snapshot())
+	expectStoredAgain(t, push.EntryKind, withoutRetiredPushes(stored[push.EntryKind]), pushTable.Snapshot())
 
 	var vapid webpush.StoredKey
 	if _, err := vapid.Restore(stored[webpush.StoreKind][webpush.StoreID]); err != nil {

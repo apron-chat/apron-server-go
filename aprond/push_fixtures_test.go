@@ -1,0 +1,263 @@
+package aprond
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"maps"
+	"net"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/apron-chat/apron-server-go/apron/conformance"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
+)
+
+// The protocol's push fixtures (testdata/apron/tests/fixtures/push.json):
+// webpush payloads, push_register params, server frames that advertise
+// push, and the bodies of webhook calls and verifications (§4.9), each
+// valid or breaking one rule.
+const pushFixtureFile = "../testdata/apron/tests/fixtures/push.json"
+
+type pushFixtureCase struct {
+	Name    string         `json:"name"`
+	Valid   bool           `json:"valid"`
+	Why     string         `json:"why"`
+	Payload map[string]any `json:"payload"`
+	Params  map[string]any `json:"params"`
+	Frame   map[string]any `json:"frame"`
+}
+
+type pushFixtures struct {
+	Payloads      []pushFixtureCase `json:"payloads"`
+	Registrations []pushFixtureCase `json:"registrations"`
+	Servers       []pushFixtureCase `json:"servers"`
+	Webhooks      []pushFixtureCase `json:"webhooks"`
+}
+
+func loadPushFixtures(t *testing.T) pushFixtures {
+	t.Helper()
+	raw, err := os.ReadFile(pushFixtureFile)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("no testdata/apron: run git submodule update --init testdata/apron")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures pushFixtures
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixtures.Registrations) == 0 || len(fixtures.Servers) == 0 || len(fixtures.Webhooks) == 0 {
+		t.Fatalf("push.json of version 10: %d registrations, %d servers, %d webhooks", len(fixtures.Registrations), len(fixtures.Servers), len(fixtures.Webhooks))
+	}
+	return fixtures
+}
+
+// The fixtures conform to the schema the conformance checks use, or break
+// it, as they say: so the schema that checks this server's frames below is
+// the protocol's.
+func TestPushFixturesAgainstTheSchema(t *testing.T) {
+	fixtures := loadPushFixtures(t)
+	check := func(what string, c pushFixtureCase, value any, definition string) {
+		t.Helper()
+		violations := conformance.ValidateSchema(value, definition)
+		if c.Valid && len(violations) > 0 {
+			t.Errorf("%s %s: %v", what, c.Name, violations)
+		}
+		// Some cases break a rule the schema cannot state, which
+		// tests/schema/validate.py checks: a payload over 2048 bytes, and a
+		// name that the protocol retired. TestPushFixtureRegistrations
+		// checks that the server refuses the latter.
+		if !c.Valid && len(violations) == 0 && !strings.Contains(c.Why, "bytes") && !strings.Contains(c.Why, "no longer") {
+			t.Errorf("%s %s conforms, but %s", what, c.Name, c.Why)
+		}
+	}
+	for _, c := range fixtures.Payloads {
+		check("payload", c, c.Payload, "PushPayload")
+		if size := len(encodeJSON(c.Payload)); c.Valid && size > maxPushPayloadBytes {
+			t.Errorf("payload %s: %d bytes", c.Name, size)
+		}
+	}
+	for _, c := range fixtures.Registrations {
+		check("registration", c, c.Params, "PushRegisterParams")
+	}
+	for _, c := range fixtures.Servers {
+		check("server", c, c.Frame, "ServerFrame")
+	}
+	for _, c := range fixtures.Webhooks {
+		check("webhook", c, c.Frame, "ServerNotification")
+	}
+}
+
+// The server takes each valid registration of a kind it offers, as it says
+// it does, and refuses each invalid one with invalid_params (§4.9.1,
+// §4.9.2). A kind it does not offer, such as an extension's, is
+// invalid_params too (§1). The fixtures' keys are placeholders, so a
+// webpush registration gets a real subscription's.
+func TestPushFixtureRegistrations(t *testing.T) {
+	fixtures := loadPushFixtures(t)
+	app, httpServer, _, _, token := webhookTestServer(t)
+	// The fixtures' urls are on hosts that do not exist: their
+	// verifications go nowhere.
+	app.hookClient.DialWith(func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no network in this test")
+	})
+	robo, _ := signInBot(t, httpServer, token)
+	guest := dialTestClient(t, httpServer)
+	robo.drain(t)
+	for i, c := range fixtures.Registrations {
+		params := maps.Clone(c.Params)
+		if _, has := params["keys"]; has {
+			_, keys := testSubscription(t)
+			params["keys"] = keys
+		}
+		// A service token's connection registers only a webhook: other
+		// kinds go from a guest's.
+		client := guest
+		if params["kind"] == "webhook" {
+			client = robo
+		}
+		id := "fixture-" + c.Name + "-" + formatID(int64(i))
+		offered := params["kind"] == "webpush" || params["kind"] == "webhook"
+		if !c.Valid || !offered {
+			client.expectError(t, "push_register", id, params, CodeInvalidParams)
+			continue
+		}
+		result := client.result(t, "push_register", id, params)
+		for _, violation := range conformance.ValidateSchema(result, "PushRegisterResult") {
+			t.Errorf("%s: %s", c.Name, violation)
+		}
+		switch params["kind"] {
+		case "webpush":
+			if len(result) != 0 {
+				t.Errorf("%s: webpush result %#v", c.Name, result)
+			}
+		case "webhook":
+			if result["state"] != "verifying" || !strings.HasPrefix(result["endpoint_id"].(string), "wh_") {
+				t.Errorf("%s: webhook result %#v", c.Name, result)
+			}
+		}
+	}
+	// The valid webhook registrations were the bot's, with the fixtures'
+	// wake and format.
+	app.mu.RLock()
+	defer app.mu.RUnlock()
+	hook := app.pushes.Get("robo", "https://bot.example/apron")
+	if hook == nil || hook.Format != "full" || hook.Wake != wakeMentions|wakeReplies|wakePrivate {
+		t.Fatalf("the defaults registration, registered last of its url: %#v", hook)
+	}
+}
+
+// The server frame advertises push as the fixtures do (§4.9): each kind's
+// configuration with its wake, and webpush's version 10 fields too.
+func TestPushFixtureServers(t *testing.T) {
+	fixtures := loadPushFixtures(t)
+	_, httpServer := newTestServer(t, DefaultConfig())
+	_, frame := dialRaw(t, httpServer)
+	for _, violation := range conformance.ValidateSchema(frame, "ServerFrame") {
+		t.Errorf("server frame: %s", violation)
+	}
+	ours := frame["params"].(map[string]any)["push"].(map[string]any)
+	byName := make(map[string]map[string]any)
+	for _, c := range fixtures.Servers {
+		byName[c.Name] = c.Frame["params"].(map[string]any)["push"].(map[string]any)
+	}
+	both, compatible := byName["webpush-and-webhook"], byName["fields-for-version-10"]
+	if !reflect.DeepEqual(keysOf(ours["webhook"]), keysOf(both["webhook"])) || !reflect.DeepEqual(keysOf(ours["webpush"]), keysOf(compatible["webpush"])) {
+		t.Fatalf("push.webhook %v, push.webpush %v", keysOf(ours["webhook"]), keysOf(ours["webpush"]))
+	}
+	if !reflect.DeepEqual(keysOf(ours), []string{"wake", "webhook", "webpush"}) || !reflect.DeepEqual(ours["wake"], ours["webpush"].(map[string]any)["wake"]) {
+		t.Fatalf("push: %#v", ours)
+	}
+}
+
+// The calls and verifications the server makes carry what the fixtures'
+// do (§4.9.4), and conform to the schema, which the test bot checks of
+// every request.
+func TestPushFixtureWebhooks(t *testing.T) {
+	fixtures := loadPushFixtures(t)
+	cases := make(map[string]map[string]any)
+	for _, c := range fixtures.Webhooks {
+		cases[c.Name] = c.Frame["params"].(map[string]any)
+	}
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	full := registerHook(t, robo, bot, "/full", map[string]any{"wake": []any{"mentions", "replies"}})["endpoint_id"].(string)
+	verification := next(t, bot.verifications, "verification")
+	if !reflect.DeepEqual(keysOf(verification.params), keysOf(cases["verification"])) {
+		t.Fatalf("verification %v, fixture %v", keysOf(verification.params), keysOf(cases["verification"]))
+	}
+	knock := registerHook(t, robo, bot, "/knock", map[string]any{"wake": []any{"mentions"}, "format": "knock"})["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, full, "on")
+	waitHook(t, app, knock, "on")
+	// The fixture's call: Alice replies to the bot's message, mentioning
+	// it.
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	sunny, _ := save(t, robo, "sunny", map[string]any{"body": map[string]any{"text": "Sunny today, 21°C."}})
+	alice.notification(t, "message")
+	_ = robo.ws.CloseNow()
+	waitDisconnected(t, app, "robo")
+	// One earlier call carried a log_id, so the next has since.
+	save(t, alice, "first", map[string]any{"body": map[string]any{"text": "@robo hello", "mentions": []any{"robo"}}})
+	next(t, bot.calls, "call")
+	next(t, bot.calls, "call")
+	save(t, alice, "reply", map[string]any{"body": map[string]any{"text": "@robo and tomorrow?", "mentions": []any{"robo"}}, "reply_to": map[string]any{"message_id": sunny}})
+	calls := map[string]botCall{}
+	for range 2 {
+		call := next(t, bot.calls, "call")
+		calls[call.path] = call
+	}
+	// Every key of the fixture's full call, and rooms, which the fixture
+	// leaves out; the message and its reply_to with the same keys.
+	got, want := calls["/full"].params, cases["full"]
+	extra := slices.DeleteFunc(keysOf(got), func(k string) bool { return slices.Contains(keysOf(want), k) })
+	missing := slices.DeleteFunc(keysOf(want), func(k string) bool { return slices.Contains(keysOf(got), k) })
+	if len(missing) > 0 || !reflect.DeepEqual(extra, []string{"rooms"}) {
+		t.Fatalf("full call: missing %v, extra %v", missing, extra)
+	}
+	message, wantMessage := got["messages"].([]any)[0].(map[string]any), want["messages"].([]any)[0].(map[string]any)
+	if !reflect.DeepEqual(keysOf(message), keysOf(wantMessage)) || !reflect.DeepEqual(keysOf(message["reply_to"]), keysOf(wantMessage["reply_to"])) {
+		t.Fatalf("message %v, fixture %v", keysOf(message), keysOf(wantMessage))
+	}
+	if !reflect.DeepEqual(got["wake"].(map[string]any)[message["message_id"].(string)], []any{"mentions", "replies"}) {
+		t.Fatalf("wake: %#v", got["wake"])
+	}
+	// A knock carries the fixture's keys, and since and a token.
+	gotKnock := keysOf(calls["/knock"].params)
+	if wantKnock := append(keysOf(cases["knock"]), "since", "token", "token_expires"); !reflect.DeepEqual(gotKnock, slices.Sorted(slices.Values(wantKnock))) {
+		t.Fatalf("knock %v, fixture %v", gotKnock, keysOf(cases["knock"]))
+	}
+}
+
+// The payloads the server pushes conform to the schema of a webpush
+// payload (§4.9.3), as the fixtures do, and fit.
+func TestPushFixturePayloads(t *testing.T) {
+	fixtures := loadPushFixtures(t)
+	for _, c := range fixtures.Payloads {
+		if !c.Valid {
+			continue
+		}
+		message := maps.Clone(c.Payload["message"].(map[string]any))
+		message["log_id"] = message["message_id"]
+		message["body"] = maps.Clone(map[string]any{"text": "x", "format": "markdown"})
+		if body, ok := c.Payload["message"].(map[string]any)["body"].(map[string]any); ok {
+			maps.Copy(message["body"].(map[string]any), body)
+		}
+		pushID, _ := c.Payload["push_id"].(string)
+		payload := pushPayload(pushID, 2, roomlog.DecodeMessage(encodeJSON(message)))
+		var decoded map[string]any
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if violations := conformance.ValidateSchema(decoded, "PushPayload"); len(violations) > 0 || len(payload) > maxPushPayloadBytes {
+			t.Errorf("%s: %d bytes, %v", c.Name, len(payload), violations)
+		}
+	}
+}

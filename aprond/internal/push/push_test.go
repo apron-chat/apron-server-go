@@ -8,48 +8,59 @@ import (
 )
 
 func TestWake(t *testing.T) {
-	if got := (Urgent | Badge).Names(); !slices.Equal(got, []string{"mentions", "replies", "private", "badge"}) {
+	if got := (Urgent | Records).Names(); !slices.Equal(got, []string{"mentions", "replies", "private", "records"}) {
 		t.Fatalf("Names = %v", got)
 	}
 	if got := Wake(0).Names(); got == nil || len(got) != 0 {
 		t.Fatalf("no scopes = %#v, want []", got)
 	}
-	if ParseWake([]string{"joined", "ext:later", "replies"}) != Joined|Replies {
+	if ParseWake([]string{"joined", "ext:later", "badge", "replies"}) != Joined|Replies {
 		t.Fatal("ParseWake")
+	}
+	if Supported(WebPush)&Records != 0 || Supported(Webhook)&Records == 0 || Supported("relay") != 0 {
+		t.Fatal("Supported")
+	}
+	if Default(WebPush) != Mentions|Replies || Default(Webhook) != Mentions|Replies|Private {
+		t.Fatal("Default")
 	}
 }
 
 func TestTable(t *testing.T) {
 	now := time.Now()
-	table := NewTable(nil, nil)
-	a := New(Registration{User: "ada", Kind: "relay", URL: "https://b.example", Renewed: now})
-	b := New(Registration{User: "ada", Kind: "relay", URL: "https://a.example", Renewed: now.Add(-Expiry)})
-	c := New(Registration{User: "bob", Kind: "webpush", URL: "https://a.example", Wake: Badge, Renewed: now})
-	for _, p := range []*Registration{a, b, c} {
+	table := NewTable(nil)
+	a := New(Registration{User: "ada", Kind: WebPush, URL: "https://b.example", Renewed: now})
+	b := New(Registration{User: "ada", Kind: WebPush, URL: "https://a.example", Renewed: now.Add(-Expiry)})
+	c := New(Registration{User: "bob", Kind: WebPush, URL: "https://a.example", Renewed: now})
+	hook := New(Registration{User: "bot", Kind: Webhook, URL: "https://bot.example", EndpointID: "wh_1", Renewed: now.Add(-2 * Expiry)})
+	for _, p := range []*Registration{a, b, c, hook} {
 		table.Add(p)
 	}
-	if table.Len() != 3 || table.Count("ada") != 2 || table.Get("bob", "https://a.example") != c {
+	if table.Len() != 4 || table.Count("ada") != 2 || table.Get("bob", "https://a.example") != c || table.Endpoint("wh_1") != hook {
 		t.Fatal("lookups")
 	}
 	if got := table.Of("ada"); !slices.Equal(got, []*Registration{b, a}) {
 		t.Fatalf("Of sorts by url: %v", got)
 	}
+	// A webhook never expires.
 	if table.Oldest("ada") != b || !slices.Equal(table.Expired(now), []*Registration{b}) {
 		t.Fatal("Oldest, Expired")
 	}
-	if c.TakesBadges() {
-		t.Fatal("webpush takes badges")
-	}
-	again := New(Registration{User: "ada", Kind: "relay", URL: "https://b.example", Renewed: now})
+	again := New(Registration{User: "ada", Kind: WebPush, URL: "https://b.example", Renewed: now})
 	table.Add(again)
 	if table.Remove(a) || table.Get("ada", a.URL) != again {
 		t.Fatal("a replaced registration is removed")
+	}
+	// One registration for each url, of any kind (§4.9.1).
+	other := New(Registration{User: "bot", Kind: WebPush, URL: "https://bot.example", Renewed: now})
+	table.Add(other)
+	if table.Endpoint("wh_1") != nil || table.Get("bot", "https://bot.example") != other {
+		t.Fatal("a webpush registration did not replace the webhook of its url")
 	}
 	if !table.Remove(c) || table.Count("bob") != 0 {
 		t.Fatal("Remove")
 	}
 	entries := table.Entries()
-	if len(entries) != 3 {
+	if len(entries) != 4 {
 		t.Fatalf("entries %v", entries)
 	}
 	for _, e := range entries {
@@ -59,28 +70,22 @@ func TestTable(t *testing.T) {
 	}
 }
 
-// A badge push goes out for a count the endpoint did not accept last, and
-// not for the count of a push in flight; a push accepted late records no
-// older count.
-func TestDeliveries(t *testing.T) {
-	p := New(Registration{User: "ada", Kind: "relay", URL: "https://a.example", Wake: Badge})
-	if !p.WantsBadge(0) {
-		t.Fatal("a new registration wants its count")
-	}
-	first := p.Sending(1)
-	if p.WantsBadge(1) || !p.WantsBadge(2) {
-		t.Fatal("in flight")
-	}
-	second := p.Sending(2)
-	p.Delivered(second, 2, true)
-	p.Delivered(first, 1, true)
-	if p.WantsBadge(2) || !p.WantsBadge(1) {
-		t.Fatal("a push accepted late recorded its older count")
-	}
-	third := p.Sending(3)
-	p.Delivered(third, 3, false)
-	if !p.WantsBadge(3) {
-		t.Fatal("a refused push recorded its count")
+func TestState(t *testing.T) {
+	p := Registration{Kind: Webhook}
+	for _, step := range []struct {
+		change func()
+		state  string
+	}{
+		{func() {}, "verifying"},
+		{func() { p.Failing = true }, "failing"},
+		{func() { p.Failing, p.Verified = false, true }, "on"},
+		{func() { p.Failing = true }, "failing"},
+		{func() { p.Paused = true }, "paused"},
+	} {
+		step.change()
+		if got := p.State(); got != step.state {
+			t.Fatalf("state %s, want %s", got, step.state)
+		}
 	}
 }
 
@@ -95,19 +100,28 @@ func TestDay(t *testing.T) {
 }
 
 // Restore keeps what keep accepts, deletes the others from the store, and
-// keeps a registration stored by its url alone by its key.
+// keeps a registration stored by its url alone by its key. It drops what
+// version 11 retired: relay registrations, and those that woke only for
+// badge.
 func TestRestore(t *testing.T) {
-	table := NewTable(nil, nil)
+	table := NewTable(nil)
+	keys := `"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"`
 	err := table.Restore(map[string]jsontext.Value{
-		"https://old.example":     jsontext.Value(`{"user":"ada","kind":"relay","url":"https://old.example","wake":["mentions"]}`),
-		"gone https://x.example":  jsontext.Value(`{"user":"gone","kind":"relay","url":"https://x.example","wake":[]}`),
-		"ada https://web.example": jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://web.example","device":"zz","wake":[]}`),
-	}, func(p *Registration) bool { return p.User == "ada" })
+		"https://old.example":       jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://old.example","wake":["mentions"],` + keys + `}`),
+		"gone https://x.example":    jsontext.Value(`{"user":"gone","kind":"webpush","url":"https://x.example","wake":["mentions"],` + keys + `}`),
+		"ada https://web.example":   jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://web.example","device":"zz","wake":["replies"],` + keys + `}`),
+		"ada https://relay.example": jsontext.Value(`{"user":"ada","kind":"relay","url":"https://relay.example","token":"t","wake":["mentions"]}`),
+		"ada https://badge.example": jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://badge.example","wake":["badge"],` + keys + `}`),
+		"bot https://bot.example":   jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://bot.example","wake":["records"],"format":"knock","endpoint_id":"wh_1","verified":true,"error":"x"}`),
+	}, func(p *Registration) bool { return p.User != "gone" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := table.Get("ada", "https://old.example"); p == nil || p.Wake != Mentions || !p.WantsBadge(0) {
+	if p := table.Get("ada", "https://old.example"); p == nil || p.Wake != Mentions {
 		t.Fatalf("restored %#v", p)
+	}
+	if p := table.Endpoint("wh_1"); p == nil || p.Format != FormatKnock || p.Wake != Records || p.State() != "on" || p.Error != "x" {
+		t.Fatalf("restored webhook %#v", p)
 	}
 	var put, deleted []string
 	for _, e := range table.Entries() {
@@ -118,10 +132,12 @@ func TestRestore(t *testing.T) {
 		}
 	}
 	slices.Sort(put)
-	if !slices.Equal(put, []string{"ada https://old.example", "ada https://web.example"}) || !slices.Equal(deleted, []string{"gone https://x.example"}) {
+	slices.Sort(deleted)
+	if !slices.Equal(put, []string{"ada https://old.example", "ada https://web.example", "bot https://bot.example"}) ||
+		!slices.Equal(deleted, []string{"ada https://badge.example", "ada https://relay.example", "gone https://x.example"}) {
 		t.Fatalf("put %v, deleted %v", put, deleted)
 	}
-	if table.Restore(map[string]jsontext.Value{"k": jsontext.Value(`{"user":"ada","p256dh":"x","auth":"y","wake":[]}`)}, func(*Registration) bool { return true }) == nil {
+	if table.Restore(map[string]jsontext.Value{"k": jsontext.Value(`{"user":"ada","kind":"webpush","p256dh":"x","auth":"y","wake":[]}`)}, func(*Registration) bool { return true }) == nil {
 		t.Fatal("bad keys restore")
 	}
 }

@@ -136,6 +136,7 @@ func (s *Server) flushLocked() {
 		s.emoji.Entries(),
 		s.embeds.Entries(avatarOwner),
 		s.storedVAPID.Entries(),
+		s.webhookKeyEntries(false),
 		s.profile.Entries(),
 	)
 	if meta := s.metaLocked(); meta != s.storedMeta {
@@ -217,6 +218,10 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 			return nil, err
 		}
 	}
+	// The webhook signing key (§4.9.4) too.
+	if err := s.openWebhookKeysLocked(entries[webhookKeyKind][webhookKeyID]); err != nil {
+		return nil, err
+	}
 	s.ids.Restore(entries[accounts.UsedKind])
 
 	if err := s.rooms.Restore(entries[rooms.EntryKind]); err != nil {
@@ -271,9 +276,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 
 	// With push disabled, stored registrations stay in the store, unused,
 	// for when push is enabled again, and so do those of a kind the server
-	// does not implement (pushKinds), such as one a newer server stored,
-	// for a server that implements it again: a kind that retires drops its
-	// registrations itself.
+	// neither implements nor retired (knownPushKinds), such as one a newer
+	// server stored, for a server that implements it again: a kind that
+	// retires drops its registrations itself, as relay's are (push.Retired).
 	storedPushes := knownPushKinds(entries[entryPush])
 	if s.config.DisablePush {
 		storedPushes = nil
@@ -304,6 +309,7 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	}); err != nil {
 		return nil, err
 	}
+	s.restoredWebhooksLocked()
 
 	// Nothing is connected yet (users.Table.Restore): guests are retired as
 	// if their last connections had just closed, and writes that had not
@@ -326,8 +332,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 }
 
 // knownPushKinds returns the stored push registrations of the kinds the
-// server implements (pushKinds), and leaves out the others, which stay in
-// the store as they are.
+// server implements or retired (push.Known), and leaves out the others,
+// which stay in the store as they are. Restore deletes those of a retired
+// kind, such as relay.
 func knownPushKinds(stored map[string]jsontext.Value) map[string]jsontext.Value {
 	known := make(map[string]jsontext.Value, len(stored))
 	for id, raw := range stored {
@@ -335,7 +342,7 @@ func knownPushKinds(stored map[string]jsontext.Value) map[string]jsontext.Value 
 			Kind string `json:"kind"`
 		}
 		if json.Unmarshal(raw, &p) == nil {
-			if _, ok := pushKindNamed(p.Kind); !ok {
+			if !push.Known(p.Kind) {
 				continue
 			}
 		}

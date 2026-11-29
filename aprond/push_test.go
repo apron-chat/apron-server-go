@@ -22,7 +22,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/coder/websocket"
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -33,6 +32,9 @@ import (
 	"github.com/apron-chat/apron-server-go/store"
 )
 
+// defaultWake is a webpush registration's scopes without wake (§4.9.2).
+const defaultWake = push.Mentions | push.Replies
+
 type relayRequest struct {
 	path    string
 	header  http.Header
@@ -40,8 +42,9 @@ type relayRequest struct {
 	payload map[string]any
 }
 
-// testRelay records the push deliveries it receives. A path ending in /gone
-// answers 410 and one ending in /missing 404.
+// testRelay is a push service that records the deliveries it receives,
+// with their payloads decrypted for the subscriptions the tests made. A
+// path ending in /gone answers 410 and one ending in /missing 404.
 type testRelay struct {
 	*httptest.Server
 	received chan relayRequest
@@ -78,8 +81,8 @@ func (relay *testRelay) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		request := relayRequest{path: r.URL.Path, header: r.Header.Clone(), body: body}
-		if r.Header.Get("Content-Encoding") == "" {
-			_ = json.Unmarshal(body, &request.payload)
+		if payload, ok := readPush(body); ok {
+			_ = json.Unmarshal(payload, &request.payload)
 		}
 		relay.received <- request
 		switch {
@@ -97,26 +100,23 @@ func (relay *testRelay) handler() http.Handler {
 
 // pushes returns the deliveries made so far, sorted by path, after the
 // requests c sent before, and any request whose notification the test has
-// read, have finished waking users and their badge pushes have gone out.
+// read, have finished waking users.
 func (relay *testRelay) pushes(t *testing.T, app *Server, c *testClient) []relayRequest {
 	t.Helper()
 	// A handler sends its notifications holding app.mu, and goes on before
-	// it unlocks, as activity relays a read to the room and schedules its
-	// badge after it sends the reader theirs: a notification the test has
-	// read can come before the others, and before the push it goes with is
-	// scheduled. Taking app.mu waits for such a handler to finish, and the
-	// drain, which a Server answers after c's requests, takes what it sent
-	// c.
+	// it unlocks: a notification the test has read can come before the
+	// push it goes with is handed over. Taking app.mu waits for such a
+	// handler to finish, and the drain, which a Server answers after c's
+	// requests, takes what it sent c.
 	app.mu.Lock()
 	//lint:ignore SA2001 the critical section orders what the server did before it.
 	app.mu.Unlock()
 	c.drain(t)
-	app.pushes.Wait()
 	app.push.Wait()
-	// A later Add to either WaitGroup must happen after these Waits, and a
+	// A later Add to the WaitGroup must happen after this Wait, and a
 	// server timer, such as a mute running out, can add one at any time. The
 	// server adds only holding app.mu, so taking it here orders those Adds
-	// after the Waits.
+	// after the Wait.
 	app.mu.Lock()
 	//lint:ignore SA2001 the critical section orders the Adds after the Waits.
 	app.mu.Unlock()
@@ -137,15 +137,12 @@ func paths(requests []relayRequest) []string {
 	return list
 }
 
-// pushTestServer accepts internal push endpoints and sends badge pushes
-// without waiting to coalesce them.
+// pushTestServer accepts internal push endpoints.
 func pushTestServer(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
 	config := DefaultConfig()
 	config.AllowInsecurePush = true
-	app, httpServer := newTestServer(t, config)
-	app.pushes.SetBadgeDelay(0)
-	return app, httpServer
+	return newTestServer(t, config)
 }
 
 // addAccount adds an account that has joined general and has no connection,
@@ -164,14 +161,19 @@ func addAccount(t *testing.T, app *Server, id string, others ...*testClient) *us
 	return u
 }
 
-// addPush registers an endpoint for a user without a connection.
+// addPush registers an endpoint for a user without a connection: a
+// webpush subscription, with new keys readPush reads, unless p says
+// otherwise.
 func addPush(app *Server, u *userState, p pushRegistration) *pushRegistration {
+	if p.Kind == "" {
+		p.Kind = "webpush"
+	}
+	if p.Kind == "webpush" && p.Keys == nil {
+		p.Keys = newTestKeys()
+	}
 	app.mu.Lock()
 	defer app.unlock()
 	p.User = u.id
-	if p.Kind == "" {
-		p.Kind = "relay"
-	}
 	if p.Renewed.IsZero() {
 		p.Renewed = time.Now()
 	}
@@ -182,7 +184,7 @@ func addPush(app *Server, u *userState, p pushRegistration) *pushRegistration {
 
 // pushEntries are the store entries of registrations.
 func pushEntries(registrations ...*pushRegistration) []store.Entry {
-	table := push.NewTable(nil, nil)
+	table := push.NewTable(nil)
 	for _, p := range registrations {
 		table.Add(p)
 	}
@@ -203,7 +205,7 @@ func TestPushWakesMentionsAndRepliesOfIdleUsers(t *testing.T) {
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
 	alice := addAccount(t, app, "alice", a, b)
-	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice", Token: "tok", PushID: "alice-phone", Wake: defaultWake})
+	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice", PushID: "alice-phone", Wake: defaultWake})
 	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice/gone", Wake: defaultWake})
 	post := func(id string, params map[string]any) string {
 		t.Helper()
@@ -224,17 +226,18 @@ func TestPushWakesMentionsAndRepliesOfIdleUsers(t *testing.T) {
 	if !reflect.DeepEqual(paths(got), []string{"/alice", "/alice/gone"}) {
 		t.Fatalf("deliveries: %v", paths(got))
 	}
-	// The payload is the envelope (§4.9): push_id, unread, and the message
-	// without log_id, format, or embeds; the token is the bearer.
+	// The payload is the envelope (§4.9.3): push_id, unread, and the
+	// message without log_id, format, or embeds, encrypted for the
+	// subscription and signed with VAPID.
 	message := map[string]any{"message_id": id, "room_id": "general", "from": map[string]any{"user_id": "guest_1"}, "body": map[string]any{"text": text, "mentions": []any{"alice"}}}
 	if want := map[string]any{"push_id": "alice-phone", "unread": float64(1), "message": message}; !reflect.DeepEqual(got[0].payload, want) {
 		t.Fatalf("payload: %#v", got[0].payload)
 	}
-	if got[0].header.Get("Authorization") != "Bearer tok" || got[0].header.Get("Content-Type") != "application/json" || got[0].header.Get("Content-Encoding") != "" {
-		t.Fatalf("relay headers: %v", got[0].header)
+	if !strings.HasPrefix(got[0].header.Get("Authorization"), "vapid t=") || got[0].header.Get("Content-Type") != "application/octet-stream" || got[0].header.Get("Content-Encoding") != "aes128gcm" {
+		t.Fatalf("webpush headers: %v", got[0].header)
 	}
-	if want := map[string]any{"unread": float64(1), "message": message}; !reflect.DeepEqual(got[1].payload, want) || got[1].header.Get("Authorization") != "" {
-		t.Fatalf("payload without push_id or token: %#v %v", got[1].payload, got[1].header)
+	if want := map[string]any{"unread": float64(1), "message": message}; !reflect.DeepEqual(got[1].payload, want) {
+		t.Fatalf("payload without push_id: %#v %v", got[1].payload, got[1].header)
 	}
 	// An endpoint that answers 410 loses its registration.
 	app.mu.RLock()
@@ -250,7 +253,7 @@ func TestPushWakesMentionsAndRepliesOfIdleUsers(t *testing.T) {
 
 	// A connected user is woken only when no connection of theirs is
 	// attended (§4.5).
-	b.result(t, "push_register", "b", map[string]any{"kind": "relay", "url": relay.URL + "/b"})
+	b.result(t, "push_register", "b", webpushParams(t, relay.URL+"/b"))
 	mentionB := map[string]any{"body": map[string]any{"text": "@guest_2 ping", "mentions": []any{"guest_2"}}}
 	post("attended", maps.Clone(mentionB))
 	if got := relay.pushes(t, app, a); len(got) != 0 {
@@ -258,7 +261,7 @@ func TestPushWakesMentionsAndRepliesOfIdleUsers(t *testing.T) {
 	}
 	goIdle(t, b)
 	post("idle", maps.Clone(mentionB))
-	if got := relay.pushes(t, app, a); !reflect.DeepEqual(paths(got), []string{"/b"}) || got[0].header.Get("Authorization") != "" {
+	if got := relay.pushes(t, app, a); !reflect.DeepEqual(paths(got), []string{"/b"}) {
 		t.Fatalf("idle user: %#v", got)
 	}
 	// Neither typing nor a message from the connection ends idle; only
@@ -319,30 +322,40 @@ func TestPushRegistration(t *testing.T) {
 	endpoint := "https://push.example.net/s/abc"
 	for i, params := range []map[string]any{
 		{"kind": "ext:other", "url": endpoint},
-		{"kind": "relay"},
-		{"kind": "relay", "url": "ftp://relay.example/a"},
-		{"kind": "relay", "url": "/relative"},
-		{"kind": "relay", "url": "https://user:pass@relay.example/a"},
-		{"kind": "relay", "url": "https://relay.example/a b"},
-		{"kind": "relay", "url": endpoint, "token": 5},
-		{"kind": "relay", "url": endpoint, "push_id": ""},
-		{"kind": "relay", "url": endpoint, "push_id": "has space"},
-		{"kind": "relay", "url": endpoint, "push_id": "dot.ted"},
-		{"kind": "relay", "url": endpoint, "push_id": strings.Repeat("a", 65)},
-		{"kind": "relay", "url": endpoint, "push_id": 7},
-		{"kind": "relay", "url": endpoint, "keys": "abc"},
-		{"kind": "relay", "url": endpoint, "keys": map[string]any{"p256dh": keys["p256dh"]}},
-		{"kind": "relay", "url": endpoint, "keys": map[string]any{"p256dh": "AAAA", "auth": keys["auth"]}},
+		// relay retired in version 11 (§4.9).
+		{"kind": "relay", "url": endpoint, "token": "t"},
+		{"kind": "webpush"},
+		{"kind": "webpush", "url": "ftp://relay.example/a", "keys": keys},
+		{"kind": "webpush", "url": "/relative", "keys": keys},
+		{"kind": "webpush", "url": "https://user:pass@relay.example/a", "keys": keys},
+		{"kind": "webpush", "url": "https://relay.example/a b", "keys": keys},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": ""},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "has space"},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "dot.ted"},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": strings.Repeat("a", 65)},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": 7},
+		{"kind": "webpush", "url": endpoint, "keys": "abc"},
+		{"kind": "webpush", "url": endpoint, "keys": map[string]any{"p256dh": keys["p256dh"]}},
+		{"kind": "webpush", "url": endpoint, "keys": map[string]any{"p256dh": "AAAA", "auth": keys["auth"]}},
 		{"kind": "webpush", "url": endpoint},
 		{"kind": "webpush", "url": endpoint, "keys": map[string]any{"p256dh": keys["p256dh"], "auth": "AAAA"}},
-		{"kind": "relay", "url": endpoint, "wake": "mentions"},
-		{"kind": "relay", "url": endpoint, "wake": []any{"mentions", 5}},
-		{"kind": "relay", "url": endpoint, "wake": nil},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": "mentions"},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"mentions", 5}},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": nil},
+		// A wake that selects no scope the server supports for the kind,
+		// an empty one included, is invalid_params (§4.9.2): badge retired,
+		// and webpush has no records.
+		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{}},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"badge"}},
+		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"records", "ext:later"}},
 	} {
 		a.expectError(t, "push_register", "bad-"+formatID(int64(i)), params, CodeInvalidParams)
 	}
 	// A url rejected for its size is too_large (§1.1).
-	a.expectError(t, "push_register", "long-url", map[string]any{"kind": "relay", "url": "https://relay.example/" + strings.Repeat("a", maxPushURLBytes)}, CodeTooLarge)
+	a.expectError(t, "push_register", "long-url", map[string]any{"kind": "webpush", "url": "https://relay.example/" + strings.Repeat("a", maxPushURLBytes), "keys": keys}, CodeTooLarge)
+	// A guest may not register a webhook: only an account with the role
+	// bot may, as this server's policy (§4.9.1).
+	a.expectError(t, "push_register", "guest-webhook", map[string]any{"kind": "webhook", "url": "https://bot.example/apron"}, CodeDenied)
 	registration := func(u string) *pushRegistration {
 		app.mu.RLock()
 		defer app.mu.RUnlock()
@@ -351,28 +364,28 @@ func TestPushRegistration(t *testing.T) {
 	// A registration belongs to its user and url: another user's of the
 	// same url is their own, and re-registering replaces only the caller's.
 	// Scopes the server does not implement are ignored.
-	a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "t65S5XBst9bSDpjJ", "wake": []any{"mentions", "private", "ext:later", "unknown"}, "token": "ignored"})
-	b.result(t, "push_register", "relay", map[string]any{"kind": "relay", "url": endpoint, "token": "tok"})
+	a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "t65S5XBst9bSDpjJ", "wake": []any{"mentions", "private", "ext:later", "unknown", "badge"}, "token": "ignored"})
+	b.result(t, "push_register", "other", webpushParams(t, endpoint))
 	first := registration(a.userID)
-	if first.Kind != "webpush" || first.Token != "" || first.PushID != "t65S5XBst9bSDpjJ" || first.Wake != wakeMentions|wakePrivate || first.Keys == nil {
+	if first.Kind != "webpush" || first.PushID != "t65S5XBst9bSDpjJ" || first.Wake != wakeMentions|wakePrivate || first.Keys == nil {
 		t.Fatalf("webpush registration: %#v", first)
 	}
-	if other := registration(b.userID); other.Kind != "relay" || other.Token != "tok" || other.Wake != defaultWake || other.Keys != nil {
-		t.Fatalf("relay registration: %#v", other)
+	if other := registration(b.userID); other.Kind != "webpush" || other.Wake != defaultWake || other.Keys == nil || other.Keys == first.Keys {
+		t.Fatalf("other registration: %#v", other)
 	}
-	a.result(t, "push_register", "again", map[string]any{"kind": "relay", "url": endpoint, "keys": keys, "wake": []any{}})
-	if again := registration(a.userID); again == first || again.Kind != "relay" || again.Keys == nil || again.PushID != "" || again.Wake != 0 || again.Renewed.Before(first.Renewed) {
+	a.result(t, "push_register", "again", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"joined"}})
+	if again := registration(a.userID); again == first || again.Kind != "webpush" || again.Keys == nil || again.PushID != "" || again.Wake != wakeJoined || again.Renewed.Before(first.Renewed) {
 		t.Fatalf("re-registration: %#v", again)
 	}
 	// Another spelling of the same endpoint is the same registration.
-	a.result(t, "push_register", "spelling", map[string]any{"kind": "relay", "url": "HTTPS://Push.Example.NET:443/s/abc", "keys": keys, "wake": []any{}})
+	a.result(t, "push_register", "spelling", map[string]any{"kind": "webpush", "url": "HTTPS://Push.Example.NET:443/s/abc", "keys": keys, "wake": []any{"replies"}})
 	app.mu.RLock()
 	spellings := app.pushes.Count(a.userID)
 	app.mu.RUnlock()
 	if spellings != 1 {
 		t.Fatalf("registrations of one endpoint under two spellings: %d", spellings)
 	}
-	a.expectError(t, "push_register", "long", map[string]any{"kind": "relay", "url": "https://push.example.net/" + strings.Repeat("a", maxPushURLBytes-len("https://push.example.net/")+1)}, CodeTooLarge)
+	a.expectError(t, "push_register", "long", map[string]any{"kind": "webpush", "keys": keys, "url": "https://push.example.net/" + strings.Repeat("a", maxPushURLBytes-len("https://push.example.net/")+1)}, CodeTooLarge)
 	// Unregistering removes only the caller's; an unknown url succeeds.
 	a.result(t, "push_unregister", "unregister", map[string]any{"url": "https://PUSH.example.net/s/abc"})
 	a.result(t, "push_unregister", "unknown", map[string]any{"url": "https://push.example.net/never"})
@@ -384,11 +397,11 @@ func TestPushRegistration(t *testing.T) {
 	// A user holds at most ten; another replaces the least recently
 	// registered, and registering a url again renews it.
 	for i := range maxPushesPerUser {
-		a.result(t, "push_register", "many-"+formatID(int64(i)), map[string]any{"kind": "relay", "url": endpoint + formatID(int64(i))})
+		a.result(t, "push_register", "many-"+formatID(int64(i)), webpushParams(t, endpoint+formatID(int64(i))))
 		time.Sleep(time.Millisecond)
 	}
-	a.result(t, "push_register", "renew", map[string]any{"kind": "relay", "url": endpoint + "0"})
-	a.result(t, "push_register", "eleventh", map[string]any{"kind": "relay", "url": endpoint + "new"})
+	a.result(t, "push_register", "renew", webpushParams(t, endpoint+"0"))
+	a.result(t, "push_register", "eleventh", webpushParams(t, endpoint+"new"))
 	app.mu.RLock()
 	var urls []string
 	for _, p := range app.pushes.Of(a.userID) {
@@ -402,15 +415,15 @@ func TestPushRegistration(t *testing.T) {
 	b.expectQuiet(t)
 }
 
-// Wake scopes (§4.9): mentions, replies, private, joined; [] wakes for
-// nothing, and without wake the default is mentions and replies.
+// Wake scopes (§4.9.2): mentions, replies, private, joined; without wake
+// the default is mentions and replies.
 func TestPushWakeScopes(t *testing.T) {
 	relay := newTestRelay(t)
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
 	for name, wake := range map[string]wakeScope{
-		"default": defaultWake, "joined": wakeJoined, "private": wakePrivate, "replies": wakeReplies, "mentions": wakeMentions, "nothing": 0,
+		"default": defaultWake, "joined": wakeJoined, "private": wakePrivate, "replies": wakeReplies, "mentions": wakeMentions,
 	} {
 		addPush(app, carol, pushRegistration{URL: relay.URL + "/" + name, Wake: wake})
 	}
@@ -489,7 +502,7 @@ func TestPushRespectsMutes(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "all", map[string]any{"kind": "relay", "url": relay.URL + "/b", "wake": []any{"joined", "mentions"}})
+	b.result(t, "push_register", "all", webpushParams(t, relay.URL+"/b", map[string]any{"wake": []any{"joined", "mentions"}}))
 	goIdle(t, b)
 	post := func(params map[string]any) {
 		t.Helper()
@@ -594,66 +607,9 @@ func serverMessage(t *testing.T, app *Server, userID string) int64 {
 	return logID
 }
 
-// Badge pushes wait push.BadgeDelay, so one push carries the count after a burst
-// of changes; a guest's retirement sends none.
-func TestBadgePushesCoalesce(t *testing.T) {
-	relay := newTestRelay(t)
-	app, httpServer := pushTestServer(t)
-	app.pushes.SetBadgeDelay(300 * time.Millisecond)
-	clients := dialGroup(t, httpServer, 2)
-	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "phone", map[string]any{"kind": "relay", "url": relay.URL + "/phone", "wake": []any{"badge"}})
-	var ids []string
-	for i := range 3 {
-		id, _ := save(t, a, a.nextID("post"), map[string]any{"body": map[string]any{"text": formatID(int64(i))}})
-		b.notification(t, "message")
-		ids = append(ids, id)
-	}
-	for _, id := range ids[:2] {
-		b.write(t, map[string]any{"method": "activity", "params": map[string]any{"room_id": "general", "read_message_id": id}})
-		a.notification(t, "activity")
-		b.notification(t, "activity")
-	}
-	got := relay.pushes(t, app, a)
-	if len(got) != 1 || got[0].payload["unread"] != float64(1) {
-		t.Fatalf("coalesced badge pushes: %#v", got)
-	}
-	// A guest that leaves takes its registrations with it: its leaves send
-	// nothing.
-	save(t, a, "more", map[string]any{"body": map[string]any{"text": "more"}})
-	b.notification(t, "message")
-	_ = b.ws.Close(websocket.StatusNormalClosure, "bye")
-	expectMembership(t, a, "general", b.userID, false)
-	if got := relay.pushes(t, app, a); len(got) != 0 {
-		t.Fatalf("pushes after a guest left: %#v", got)
-	}
-}
-
-// Shutdown cancels pending badge pushes rather than waiting out
-// push.BadgeDelay.
-func TestShutdownCancelsPendingBadges(t *testing.T) {
-	relay := newTestRelay(t)
-	app, httpServer := pushTestServer(t)
-	app.pushes.SetBadgeDelay(time.Hour)
-	a := dialTestClient(t, httpServer)
-	dora := addAccount(t, app, "dora", a)
-	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Wake: wakeBadge})
-	save(t, a, "post", map[string]any{"body": map[string]any{"text": "hi"}})
-	app.mu.Lock()
-	pending := app.pushes.BadgePending(dora.id)
-	app.mu.Unlock()
-	if !pending {
-		t.Fatal("no badge push pending")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := app.Shutdown(ctx); err != nil {
-		t.Fatalf("shutdown with a pending badge: %v", err)
-	}
-}
-
 // webpush deliveries are RFC 8291 ciphertext signed with VAPID (RFC 8292),
-// and so are relay deliveries with keys, with the relay's token.
+// with the key server.push.webpush advertises as vapid_key, and as key for
+// clients of version 10 (§4.9).
 func TestWebPushDelivery(t *testing.T) {
 	relay := newTestRelay(t)
 	config := DefaultConfig()
@@ -662,18 +618,21 @@ func TestWebPushDelivery(t *testing.T) {
 	app, httpServer := newTestServer(t, config)
 	c, frame := dialRaw(t, httpServer)
 	guestAuth(t, c)
-	key := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)["key"].(string)
+	webpushConfig := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)
+	key := webpushConfig["vapid_key"].(string)
+	if webpushConfig["key"] != key || !reflect.DeepEqual(webpushConfig["wake"], []any{"mentions", "replies", "private", "joined"}) {
+		t.Fatalf("server.push.webpush: %#v", webpushConfig)
+	}
 	browser, keys := testSubscription(t)
 	auth := mustDecode(t, keys["auth"].(string))
 	c.result(t, "push_register", "web", map[string]any{"kind": "webpush", "url": relay.URL + "/web", "keys": keys, "push_id": "web-1"})
-	c.result(t, "push_register", "relay", map[string]any{"kind": "relay", "url": relay.URL + "/relay", "keys": keys, "token": "tok", "push_id": "relay-1"})
 	goIdle(t, c)
 	poster := dialTestClient(t, httpServer)
 	expectMembership(t, c, "general", poster.userID, true)
 	save(t, poster, "mention", map[string]any{"body": map[string]any{"text": "hi @guest_1", "format": "markdown", "mentions": []any{"guest_1"}}})
 	c.notification(t, "message")
 	got := relay.pushes(t, app, poster)
-	if !reflect.DeepEqual(paths(got), []string{"/relay", "/web"}) {
+	if !reflect.DeepEqual(paths(got), []string{"/web"}) {
 		t.Fatalf("deliveries: %v", paths(got))
 	}
 	for _, request := range got {
@@ -693,11 +652,7 @@ func TestWebPushDelivery(t *testing.T) {
 			t.Fatalf("%s payload: %#v", request.path, payload)
 		}
 	}
-	// Relays get TTL and Urgency too (§4.9).
-	if relayHeader := got[0].header; relayHeader.Get("Authorization") != "Bearer tok" || relayHeader.Get("TTL") != "86400" || relayHeader.Get("Urgency") != "high" {
-		t.Fatalf("relay headers: %v", relayHeader)
-	}
-	header := got[1].header
+	header := got[0].header
 	if header.Get("TTL") != "86400" || header.Get("Urgency") != "high" {
 		t.Fatalf("webpush headers: %v", header)
 	}
@@ -722,13 +677,13 @@ func TestWebPushDelivery(t *testing.T) {
 	signature := mustDecode(t, parts[2])
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if !ecdsa.Verify(public, digest[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])) {
-		t.Fatal("VAPID signature does not verify with server.push.webpush.key")
+		t.Fatal("VAPID signature does not verify with server.push.webpush.vapid_key")
 	}
-	// A subscription that answers 404 is removed, for any kind.
+	// A subscription that answers 404 is removed.
 	c.result(t, "push_register", "missing", map[string]any{"kind": "webpush", "url": relay.URL + "/web/missing", "keys": keys})
 	save(t, poster, "again", map[string]any{"body": map[string]any{"text": "again", "mentions": []any{"guest_1"}}})
 	c.notification(t, "message")
-	if got := paths(relay.pushes(t, app, poster)); !reflect.DeepEqual(got, []string{"/relay", "/web", "/web/missing"}) {
+	if got := paths(relay.pushes(t, app, poster)); !reflect.DeepEqual(got, []string{"/web", "/web/missing"}) {
 		t.Fatalf("deliveries: %v", got)
 	}
 	app.mu.RLock()
@@ -818,46 +773,38 @@ func TestPushRegistrationsExpire(t *testing.T) {
 }
 
 // unread is the user's one count of messages after their read positions,
-// the same in every registration's pushes, and badge pushes, without a
-// message and with Urgency low, send each change of it to the relay
-// registrations with scope badge (§4.9).
-func TestPushUnreadAndBadge(t *testing.T) {
+// the same in every registration's pushes (§4.9.3). No push carries unread
+// alone: a change of the count that no scope selects pushes nothing, as
+// badge retired in version 11.
+func TestPushUnread(t *testing.T) {
 	relay := newTestRelay(t)
 	app, httpServer := pushTestServer(t)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "phone", map[string]any{"kind": "relay", "url": relay.URL + "/phone", "push_id": "phone", "wake": []any{"joined", "badge"}})
-	b.result(t, "push_register", "web", map[string]any{"kind": "relay", "url": relay.URL + "/mentions", "wake": []any{"mentions", "badge"}})
-	_, keys := testSubscription(t)
-	b.result(t, "push_register", "browser", map[string]any{"kind": "webpush", "url": relay.URL + "/browser", "keys": keys, "wake": []any{"joined", "badge"}})
+	b.result(t, "push_register", "phone", webpushParams(t, relay.URL+"/phone", map[string]any{"push_id": "phone", "wake": []any{"joined"}}))
+	b.result(t, "push_register", "web", webpushParams(t, relay.URL+"/mentions", map[string]any{"wake": []any{"mentions"}}))
 	goIdle(t, b)
-	// expect checks each delivery: its path, unread, Urgency, and whether
-	// it carries a message.
+	// expect checks each delivery: its path, unread, Urgency, and that it
+	// carries a message.
 	type delivery struct {
 		path    string
 		unread  any
 		urgency string
-		message bool
 	}
 	expect := func(want ...delivery) {
 		t.Helper()
 		got := relay.pushes(t, app, a)
 		var deliveries []delivery
 		for _, request := range got {
-			d := delivery{path: request.path, urgency: request.header.Get("Urgency")}
-			if request.payload != nil {
-				d.unread = request.payload["unread"]
-				_, d.message = request.payload["message"]
-			} else {
-				d.unread, d.message = "encrypted", true
+			if _, ok := request.payload["message"]; !ok {
+				t.Fatalf("a push without message: %#v", request.payload)
 			}
-			deliveries = append(deliveries, d)
+			deliveries = append(deliveries, delivery{path: request.path, unread: request.payload["unread"], urgency: request.header.Get("Urgency")})
 		}
 		if !reflect.DeepEqual(deliveries, want) {
 			t.Fatalf("deliveries %+v, want %+v", deliveries, want)
 		}
 	}
-	browser := delivery{"/browser", "encrypted", "normal", true}
 	post := func(params map[string]any) string {
 		t.Helper()
 		id, _ := save(t, a, a.nextID("post"), params)
@@ -871,66 +818,50 @@ func TestPushUnreadAndBadge(t *testing.T) {
 			c.notification(t, "activity")
 		}
 	}
-	// A message no scope of /mentions selects still changes the count it
-	// shows: it gets a badge push.
 	first := post(map[string]any{"body": map[string]any{"text": "one"}})
-	expect(browser, delivery{"/mentions", float64(1), "low", false}, delivery{"/phone", float64(1), "normal", true})
+	expect(delivery{"/phone", float64(1), "normal"})
 	second := post(map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
-	expect(delivery{"/browser", "encrypted", "normal", true}, delivery{"/mentions", float64(2), "high", true}, delivery{"/phone", float64(2), "normal", true})
-	// Reading on another connection sends badge pushes to relay
-	// registrations whose count changed; webpush ignores badge.
+	expect(delivery{"/mentions", float64(2), "high"}, delivery{"/phone", float64(2), "normal"})
+	// Reading on another connection changes the count, and pushes nothing.
 	read("general", first, a)
-	expect(delivery{"/mentions", float64(1), "low", false}, delivery{"/phone", float64(1), "low", false})
+	expect()
 	read("general", second, a)
-	expect(delivery{"/mentions", float64(0), "low", false}, delivery{"/phone", float64(0), "low", false})
-	// Deleting a counted message lowers the count.
+	expect()
 	third := post(map[string]any{"body": map[string]any{"text": "three"}})
-	expect(browser, delivery{"/mentions", float64(1), "low", false}, delivery{"/phone", float64(1), "normal", true})
+	expect(delivery{"/phone", float64(1), "normal"})
+	// Deleting a counted message lowers the count.
 	a.request(t, "message", "delete", map[string]any{"room_id": "general", "message_id": third, "deleted": true})
 	b.notification(t, "message")
-	expect(delivery{"/mentions", float64(0), "low", false}, delivery{"/phone", float64(0), "low", false})
-	// The user's own message moves their read position.
+	expect()
 	post(map[string]any{"body": map[string]any{"text": "four"}})
-	expect(browser, delivery{"/mentions", float64(1), "low", false}, delivery{"/phone", float64(1), "normal", true})
+	expect(delivery{"/phone", float64(1), "normal"})
+	// The user's own message moves their read position.
 	save(t, b, "own", map[string]any{"body": map[string]any{"text": "mine"}})
 	a.notification(t, "message")
-	expect(delivery{"/mentions", float64(0), "low", false}, delivery{"/phone", float64(0), "low", false})
+	post(map[string]any{"body": map[string]any{"text": "five"}})
+	expect(delivery{"/phone", float64(1), "normal"})
 	// A mention in a room the user has not joined counts until read there.
 	ops, _ := saveRoom(t, a, "ops", map[string]any{"title": "Ops"})
 	elsewhere, _ := save(t, a, "elsewhere", map[string]any{"room_id": ops, "body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
-	expect(delivery{"/mentions", float64(1), "high", true}, delivery{"/phone", float64(1), "low", false})
+	expect(delivery{"/mentions", float64(2), "high"})
 	read(ops, elsewhere)
-	expect(delivery{"/mentions", float64(0), "low", false}, delivery{"/phone", float64(0), "low", false})
-	// A message moved into a joined room counts there from its move.
-	moved, _ := save(t, a, "to-move", map[string]any{"room_id": ops, "body": map[string]any{"text": "moving"}})
 	expect()
-	before, _ := a.request(t, "message", "move", map[string]any{"message_id": moved, "room_id": "general", "body": map[string]any{"text": "moving"}})
-	if len(before) != 1 {
-		t.Fatalf("frames before the move result: %#v", before)
-	}
-	b.notification(t, "message")
-	expect(delivery{"/mentions", float64(1), "low", false}, delivery{"/phone", float64(1), "low", false})
-	read("general", moved, a)
-	expect(delivery{"/mentions", float64(0), "low", false}, delivery{"/phone", float64(0), "low", false})
-	// What a mute silences reaches only registrations with scope badge,
-	// without a message.
+	// What a mute or a dnd status silences pushes nothing at all.
 	b.status(t, map[string]any{"mute": true})
 	post(map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
-	expect(delivery{"/mentions", float64(1), "low", false}, delivery{"/phone", float64(1), "low", false})
-	// So does what a dnd status silences.
+	expect()
 	b.status(t, map[string]any{"mute": false})
 	b.result(t, "me", "dnd", map[string]any{"status": "dnd"})
 	post(map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
-	expect(delivery{"/mentions", float64(2), "low", false}, delivery{"/phone", float64(2), "low", false})
+	expect()
 	// A room's mute leaves what it silences out of unread, but not mentions,
 	// which still wake.
 	b.result(t, "me", "online", map[string]any{"status": "online"})
 	b.status(t, map[string]any{"room_id": "general", "mute": true})
-	expect()
 	post(map[string]any{"body": map[string]any{"text": "chatter"}})
 	expect()
 	post(map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
-	expect(delivery{"/mentions", float64(3), "high", true}, delivery{"/phone", float64(3), "low", false})
+	expect(delivery{"/mentions", float64(3), "high"})
 }
 
 // Registrations, with their keys, push_id, and scopes, survive a restart,
@@ -946,23 +877,23 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.Apply(pushEntries(&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Token: "tok", Wake: defaultWake, Renewed: time.Now()})); err != nil {
+	// A relay registration of version 10 is dropped (§4.9).
+	if err := memory.Apply([]store.Entry{{Kind: entryPush, ID: "erin https://relay.example/erin", Value: []byte(`{"user":"erin","kind":"relay","url":"https://relay.example/erin","token":"tok","wake":["mentions","replies"]}`)}}); err != nil {
 		t.Fatal(err)
 	}
 	app, httpServer, stop := startWithStore(t, memory, t.TempDir())
 	_, frame := dialRaw(t, httpServer)
-	key := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)["key"]
+	key := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)["vapid_key"]
 	app.mu.Lock()
 	erin := app.users.Get("erin")
-	relay := app.pushes.Get("erin", "https://relay.example/erin")
-	if relay == nil || relay.Token != "tok" || relay.Wake != defaultWake || !relay.Live(time.Now()) {
+	if relay := app.pushes.Get("erin", "https://relay.example/erin"); relay != nil {
 		app.mu.Unlock()
 		t.Fatalf("relay registration: %#v", relay)
 	}
 	subscription, _ := webpush.ParseKeys(keys["p256dh"].(string), keys["auth"].(string))
 	app.pushes.Add(push.New(pushRegistration{
 		User: "erin", Kind: "webpush", URL: "https://push.example/s", PushID: "p1", Keys: &subscription,
-		Wake: wakeJoined | wakeBadge, Renewed: time.Now(),
+		Wake: wakeJoined | wakeMentions, Renewed: time.Now(),
 	}))
 	if finn, gail := app.users.Get("finn"), app.users.Get("gail"); finn.Presence.Chosen != statusInvisible || gail.Presence.Chosen != statusNone || erin.Presence.Chosen != statusOnline {
 		app.mu.Unlock()
@@ -979,16 +910,16 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 
 	app, httpServer, _ = startWithStore(t, memory, t.TempDir())
 	_, frame = dialRaw(t, httpServer)
-	if again := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)["key"]; again != key {
+	if again := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)["vapid_key"]; again != key {
 		t.Fatalf("VAPID key changed across a restart: %v then %v", key, again)
 	}
 	app.mu.RLock()
 	erin = app.users.Get("erin")
 	web := app.pushes.Get("erin", "https://push.example/s")
-	if web == nil || web.Kind != "webpush" || web.PushID != "p1" || web.Wake != wakeJoined|wakeBadge || web.Keys == nil || webpush.EncodeBase64URL(web.Keys.Auth) != keys["auth"] {
+	if web == nil || web.Kind != "webpush" || web.PushID != "p1" || web.Wake != wakeJoined|wakeMentions || web.Keys == nil || webpush.EncodeBase64URL(web.Keys.Auth) != keys["auth"] {
 		t.Fatalf("webpush registration after restart: %#v", web)
 	}
-	if app.pushes.Get("erin", "https://relay.example/erin") == nil || app.pushes.Len() != 2 {
+	if app.pushes.Len() != 1 {
 		t.Fatalf("registrations after restart: %v", app.pushes)
 	}
 	if erin.Presence.Chosen != statusDND || app.users.Get("finn").Presence.Chosen != statusNone || !erin.Mute.Active(time.Now()) || !erin.RoomMutes["general"].Forever {
@@ -1003,7 +934,7 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 		return nil
 	})
 	slices.Sort(stored)
-	if !reflect.DeepEqual(stored, []string{"erin https://push.example/s", "erin https://relay.example/erin"}) {
+	if !reflect.DeepEqual(stored, []string{"erin https://push.example/s"}) {
 		t.Fatalf("stored registrations: %v", stored)
 	}
 	// A configured VAPID key replaces the stored one, and a malformed one
@@ -1072,13 +1003,13 @@ func TestPushesPerUserDay(t *testing.T) {
 // enabled again, they apply.
 func TestDisabledPushIgnoresStoredRegistrations(t *testing.T) {
 	memory := store.NewMemory()
-	url := "https://relay.example/erin"
+	url := "https://push.example/erin"
 	if err := memory.Apply([]store.Entry{
 		{Kind: entryUser, ID: "erin", Value: encodeJSON(users.Stored{Name: "Erin", Passkey: jsontext.Value(`{"handle":"aA=="}`)})},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.Apply(pushEntries(&pushRegistration{User: "erin", Kind: "relay", URL: url, Renewed: time.Now()})); err != nil {
+	if err := memory.Apply(pushEntries(&pushRegistration{User: "erin", Kind: "webpush", URL: url, Keys: newTestKeys(), Wake: defaultWake, Renewed: time.Now()})); err != nil {
 		t.Fatal(err)
 	}
 	pushesOf := func(app *Server) int {
@@ -1097,70 +1028,39 @@ func TestDisabledPushIgnoresStoredRegistrations(t *testing.T) {
 	}
 }
 
-// A count is recorded as an endpoint's only once it accepts the push with a
-// 2xx: a badge push that failed is sent again at the next change, even one
-// that leaves the count where it was (§4.9).
-func TestBadgeCountRecordedOnlyWhenAccepted(t *testing.T) {
-	relay := newTestRelay(t)
-	app, httpServer := pushTestServer(t)
-	a := dialTestClient(t, httpServer)
-	alice := addAccount(t, app, "alice", a)
-	addPush(app, alice, pushRegistration{URL: relay.URL + "/flaky", Wake: wakeBadge})
-	relay.failing.Store(true)
-	save(t, a, "post", map[string]any{"body": map[string]any{"text": "hi"}})
-	if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(1) {
-		t.Fatalf("first badge: %#v", got)
-	}
-	relay.failing.Store(false)
-	recount := func() {
-		app.mu.Lock()
-		app.unreadChangedLocked(alice, "")
-		app.unlock()
-	}
-	recount()
-	if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(1) {
-		t.Fatalf("badge after a failed one: %#v", got)
-	}
-	// Accepted, the same count is not sent again.
-	recount()
-	if got := relay.pushes(t, app, a); len(got) != 0 {
-		t.Fatalf("badge of an accepted count: %#v", got)
-	}
-}
-
 // A timed room mute that runs out changes what counts, so the count is
-// taken again and a badge push sent (§4.9, §4.5).
-func TestRoomMuteExpiryUpdatesBadge(t *testing.T) {
-	synctest.Test(t, testRoomMuteExpiryUpdatesBadge)
+// taken again (§4.9.3, §4.5).
+func TestRoomMuteExpiryRecounts(t *testing.T) {
+	synctest.Test(t, testRoomMuteExpiryRecounts)
 }
 
-func testRoomMuteExpiryUpdatesBadge(t *testing.T) {
+func testRoomMuteExpiryRecounts(t *testing.T) {
 	config := DefaultConfig()
 	config.AllowInsecurePush = true
 	app, httpServer := newMemoryServer(t, config)
-	app.pushes.SetBadgeDelay(0)
 	relay := newMemoryRelay(t, app)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "badge", map[string]any{"kind": "relay", "url": relay.URL + "/b", "wake": []any{"badge"}})
+	b.result(t, "push_register", "joined", webpushParams(t, relay.URL+"/b", map[string]any{"wake": []any{"joined", "mentions"}}))
+	goIdle(t, b)
 	if frames := b.status(t, map[string]any{"room_id": "general", "mute": 1}); len(frames) != 1 {
 		t.Fatalf("room mute echo: %#v", frames)
 	}
 	save(t, a, "post", map[string]any{"body": map[string]any{"text": "hi"}})
 	b.notification(t, "message")
-	for _, got := range relay.pushes(t, app, a) {
-		if got.payload["unread"] != float64(0) {
-			t.Fatalf("badge while the room is muted: %#v", got)
-		}
+	if got := relay.pushes(t, app, a); len(got) != 0 {
+		t.Fatalf("pushes while the room is muted: %#v", got)
 	}
 	time.Sleep(1200 * time.Millisecond)
 	synctest.Wait()
-	if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(1) {
-		t.Fatalf("badge after the room mute ran out: %#v", got)
-	}
 	// Its end is sent to the user's connections (§4.5).
 	expectMute(t, b, "general", false)
 	b.expectQuiet(t)
+	save(t, a, "mention", map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
+	b.notification(t, "message")
+	if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(2) {
+		t.Fatalf("push after the room mute ran out: %#v", got)
+	}
 }
 
 // A wake list's names past the first maxWakeScopes, and names longer than
@@ -1171,7 +1071,7 @@ func TestWakeNamesPastTheBoundsAreIgnored(t *testing.T) {
 	endpoint := "http://127.0.0.1:1/p"
 	wakeOf := func(id string, wake []any) wakeScope {
 		t.Helper()
-		a.result(t, "push_register", id, map[string]any{"kind": "relay", "url": endpoint, "wake": wake})
+		a.result(t, "push_register", id, webpushParams(t, endpoint, map[string]any{"wake": wake}))
 		app.mu.RLock()
 		defer app.mu.RUnlock()
 		return app.pushes.Get(a.userID, endpoint).Wake
@@ -1264,7 +1164,7 @@ func TestRoomMuteRecountsThreads(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/badge", Wake: wakeBadge})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Wake: wakeMentions})
 	thread, _ := saveRoom(t, a, "thread", map[string]any{"parent_room_id": "general", "title": "T"})
 	a.request(t, "room_join", "add-carol", map[string]any{"room_id": thread, "user_id": "carol"})
 	save(t, a, "p1", map[string]any{"room_id": thread, "body": map[string]any{"text": "one"}})
@@ -1281,8 +1181,8 @@ func TestRoomMuteRecountsThreads(t *testing.T) {
 		if mute.State == apron.Muted {
 			want = 0
 		}
-		if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(want) {
-			t.Fatalf("badge after mute %v: %#v", mute, got)
+		if got := relay.pushes(t, app, a); len(got) != 0 {
+			t.Fatalf("pushes after mute %v: %#v", mute, got)
 		}
 		if kept, fresh := unreadState(app, carol); kept != want || fresh != want {
 			t.Fatalf("after mute %v: kept %d, counted %d, want %d", mute, kept, fresh, want)
@@ -1298,7 +1198,7 @@ func TestLeavingPrivateRoomRecountsThreads(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/badge", Wake: wakeBadge})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Wake: wakeReplies})
 	secret, _ := saveRoom(t, a, "secret", map[string]any{"title": "Secret", "private": true})
 	a.request(t, "room_join", "add-carol", map[string]any{"room_id": secret, "user_id": "carol"})
 	thread, _ := saveRoom(t, a, "thread", map[string]any{"parent_room_id": secret, "private": false})
@@ -1308,8 +1208,8 @@ func TestLeavingPrivateRoomRecountsThreads(t *testing.T) {
 		t.Fatalf("before leaving: kept %d, counted %d", kept, fresh)
 	}
 	a.request(t, "room_leave", "remove-carol", map[string]any{"room_id": secret, "user_id": "carol"})
-	if got := relay.pushes(t, app, a); len(got) != 1 || got[0].payload["unread"] != float64(0) {
-		t.Fatalf("badge after leaving: %#v", got)
+	if got := relay.pushes(t, app, a); len(got) != 0 {
+		t.Fatalf("pushes after leaving: %#v", got)
 	}
 	if kept, fresh := unreadState(app, carol); kept != 0 || fresh != 0 {
 		t.Fatalf("after leaving: kept %d, counted %d", kept, fresh)
@@ -1317,14 +1217,13 @@ func TestLeavingPrivateRoomRecountsThreads(t *testing.T) {
 }
 
 // Shutdown stops the timers that end timed mutes and send coalesced
-// statuses, and no badge push is scheduled after it.
+// statuses.
 func TestShutdownStopsTimers(t *testing.T) {
 	relay := newTestRelay(t)
 	app, httpServer := pushTestServer(t)
-	app.pushes.SetBadgeDelay(time.Hour)
 	a := dialTestClient(t, httpServer)
 	dora := addAccount(t, app, "dora", a)
-	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Wake: wakeBadge})
+	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Wake: wakeMentions})
 	app.mu.Lock()
 	now := time.Now()
 	app.users.SetMute(dora, "", muteState{Until: now.Add(time.Hour)})
@@ -1344,9 +1243,50 @@ func TestShutdownStopsTimers(t *testing.T) {
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	app.scheduleBadgeLocked(dora)
 	app.users.ScheduleMutes(dora)
-	if pending, badge := app.users.Pending(dora.id), app.pushes.BadgePending(dora.id); pending != 0 || badge {
-		t.Fatalf("timers after shutdown: %d, badge %v", pending, badge)
+	if pending := app.users.Pending(dora.id); pending != 0 {
+		t.Fatalf("timers after shutdown: %d", pending)
+	}
+}
+
+// A stored registration of a kind the server does not implement, such as
+// one a newer server stored, is not loaded, and stays in the store for a
+// server that implements it again; one of a kind the server retired,
+// relay, is deleted.
+func TestStoredRegistrationOfUnknownKind(t *testing.T) {
+	memory := store.NewMemory()
+	if err := memory.Apply([]store.Entry{
+		{Kind: entryUser, ID: "erin", Value: encodeJSON(users.Stored{Name: "Erin", Passkey: jsontext.Value(`{"handle":"aA=="}`)})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := memory.Apply(pushEntries(
+		&pushRegistration{User: "erin", Kind: push.WebPush, URL: "https://push.example/erin", Keys: newTestKeys(), Wake: defaultWake, Renewed: time.Now()},
+		&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Wake: defaultWake, Renewed: time.Now()},
+		&pushRegistration{User: "erin", Kind: "future", URL: "https://future.example/erin", Wake: defaultWake, Renewed: time.Now()},
+	)); err != nil {
+		t.Fatal(err)
+	}
+	app, _, stop := startWith(t, memory, t.TempDir(), func(*Config) {})
+	app.mu.RLock()
+	loaded := app.pushes.Len()
+	app.mu.RUnlock()
+	if loaded != 1 {
+		t.Fatalf("%d registrations loaded", loaded)
+	}
+	stop()
+	var stored []string
+	if err := memory.Load(func(e store.Entry) error {
+		if e.Kind == entryPush {
+			stored = append(stored, e.ID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(stored)
+	want := []string{push.Key("erin", "https://future.example/erin"), push.Key("erin", "https://push.example/erin")}
+	if !slices.Equal(stored, want) {
+		t.Fatalf("stored registrations: %v, want %v", stored, want)
 	}
 }

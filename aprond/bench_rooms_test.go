@@ -64,7 +64,7 @@ func BenchmarkRoomFanoutPush(b *testing.B) {
 			bs, poster, recipients := quietRoom(b, Config{OutgoingQueue: 1024, AllowInsecurePush: true}, n)
 			for i, r := range recipients[:pushers] {
 				r.t.replies = make(chan []byte, 64)
-				r.call(b, "push_register", map[string]any{"kind": "relay", "url": fmt.Sprintf("%s/%d", relay.URL, i), "token": "t", "wake": []string{"joined"}})
+				r.call(b, "push_register", webpushParams(b, fmt.Sprintf("%s/%d", relay.URL, i), map[string]any{"wake": []string{"joined"}}))
 			}
 			delivered := countFrames(`{"method":"message"`, recipients...)
 			params := map[string]any{"room_id": defaultRoomID, "body": map[string]any{"text": "hello, everyone in the room"}}

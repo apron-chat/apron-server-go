@@ -248,8 +248,7 @@ func (s *Server) sendAfterAuthLocked(c *client) {
 // roomID is "", set until until, when its time passes (users.Timers),
 // unless it changed since, telling the user's connections it is now false
 // (§4.5). What counts toward u's unread changes with a room's mute in the
-// room and its threads, so the counts are taken again and a badge push
-// sent (§4.9).
+// room and its threads, so the counts are taken again (§4.9.3).
 func (s *Server) muteEnded(u *userState, roomID string, until time.Time) {
 	s.mu.Lock()
 	defer s.unlock()

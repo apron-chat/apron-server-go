@@ -1,0 +1,1365 @@
+package aprond
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
+	"github.com/apron-chat/apron-server-go/store"
+)
+
+// Webhooks (PROTOCOL.md §4.9.4) call an account that keeps no connection
+// open, such as a bot on a serverless host, with the records that concern
+// it, in HTTPS POSTs that follow Standard Webhooks, signed with v2a
+// (Ed25519). Package webhook signs, verifies, and sends; this file decides
+// who may register one, when the server calls it with what, and what the
+// answer's frames may do.
+//
+// Each webhook has its state here, by endpoint ID (webhookState): the
+// records waiting for a call, and the one goroutine at a time that calls
+// (runWebhook), so that calls to one webhook go out one at a time, in
+// log_id order, and the records that come while one is out ride in the
+// next. A record reaches the queues as it is logged, holding s.mu: from
+// the log (webhookRecordLocked, scope records), from wakeLocked (the
+// other scopes), and from joins and leaves of the account
+// (webhookJoinedLocked, webhookLeftLocked), which always call.
+
+const (
+	// webhookRole is the role an account needs to register a webhook: the
+	// server's policy (§4.9.1).
+	webhookRole = RoleBot
+	// webhookTokenLifetime is how long a call's token signs in (§4.9.4).
+	webhookTokenLifetime = 15 * time.Minute
+	// maxWebhookCallBytes bounds a call's body, as a frame (§1).
+	maxWebhookCallBytes = 256 << 10
+	// maxWebhookCallRecords bounds the records one call carries; the rest
+	// wait for the next call.
+	maxWebhookCallRecords = 100
+	// maxWebhookQueue bounds the records waiting for one webhook: past
+	// it, they are dropped, and the next call carries no since.
+	maxWebhookQueue = 1000
+	// maxWebhookCallsPerDay bounds the calls to one webhook in a UTC day,
+	// and maxServerWebhookCallsPerDay those to every webhook. Past either,
+	// calls are skipped, and the next one counts them in skipped.
+	maxWebhookCallsPerDay       = 10_000
+	maxServerWebhookCallsPerDay = 100_000
+	// maxConcurrentWebhookCalls bounds the calls and verifications out at
+	// once, server-wide.
+	maxConcurrentWebhookCalls = 32
+	// webhookStopAfter is how long calls go on failing before the server
+	// stops calling, until the account registers again.
+	webhookStopAfter = time.Hour
+	// maxWebhookRetryAfter bounds how long a Retry-After delays a retry.
+	maxWebhookRetryAfter = time.Hour
+	// maxAnswerFrames bounds the frames of one answer that run, and
+	// maxAnswerFrameBytes each frame.
+	maxAnswerFrames     = 10
+	maxAnswerFrameBytes = 256 << 10
+	// maxWebhookErrorRunes bounds a registration's error.
+	maxWebhookErrorRunes = 300
+)
+
+// webhookRetryDelays are the waits before each retry of a call, or of a
+// verification, that failed: at once, after 5 seconds, and after 5
+// minutes; then the server gives up.
+var webhookRetryDelays = []time.Duration{0, 5 * time.Second, 5 * time.Minute}
+
+// webhookGrantMethods are what a call's token allows (§4.9.4), and so the
+// frames of an answer: posting and saving the account's messages,
+// reacting, typing and read cursors, and reading history and the room
+// list, in the rooms the account can see.
+var webhookGrantMethods = map[string]bool{"message": true, "reactions": true, "activity": true, "history": true, "room_list": true}
+
+// webhookState is what the server keeps of a webhook beyond its
+// registration, in memory, by its endpoint ID. Guarded by s.mu.
+type webhookState struct {
+	endpointID string
+	// queue are the records and room changes waiting for a call, in the
+	// order they were logged; running is set while a goroutine calls.
+	queue   []webhookItem
+	running bool
+	// since is the last_log_id or latest_log_id of the last call that
+	// carried one (§4.9.4), "" when there was none since the server
+	// started, or when records were dropped since.
+	since string
+	// skipped counts the calls left out for a limit since the last call.
+	skipped int
+	// calls counts the calls made today, for maxWebhookCallsPerDay.
+	calls push.Day
+	// verification numbers the latest verification: an older one that is
+	// still retrying gives up when it sees a newer one (§4.9.4).
+	verification uint64
+	// failingSince is when calls began to fail, zero while they succeed;
+	// stopped is set once they failed for webhookStopAfter, which stops the
+	// calls until the account registers again.
+	failingSince time.Time
+	stopped      bool
+	// seq numbers the calls, for their webhook-id.
+	seq uint64
+}
+
+// webhookItem is one entry of a webhook's queue: a logged record that
+// matched scopes, or a change to the account's rooms.
+type webhookItem struct {
+	logID int64
+	// record is the record, whose Raw is read when the call is made, so
+	// that a deletion's redaction reaches a call still waiting; scopes are
+	// the scopes it matched.
+	record *roomlog.Record
+	scopes wakeScope
+	// joined is a room the account joined, as room_update joined carries
+	// it, with its members, whose user_ids are members; left the room_id
+	// of one it is no longer in.
+	joined  jsontext.Value
+	members []string
+	left    string
+}
+
+// webhookConfig is server.push.webhook (§4.9.4).
+type webhookConfig struct {
+	SignatureKeys []string `json:"signature_keys"`
+	Wake          []string `json:"wake"`
+	Format        []string `json:"format"`
+}
+
+// webhookResult is a webhook registration's result (§4.9.4).
+type webhookResult struct {
+	EndpointID string `json:"endpoint_id"`
+	State      string `json:"state"`
+	Error      string `json:"error,omitzero"`
+}
+
+// webhookGrant is what a connection signed in with a call's token may do,
+// and until when (§4.9.4); expiry closes the connection then, unless it
+// closed first.
+type webhookGrant struct {
+	webhook.Grant
+	expiry *time.Timer
+}
+
+// webhookParams are the params of a webhook notification (§4.9.4), in
+// the order of their names.
+type webhookParams struct {
+	Attempt      int                 `json:"attempt,omitzero"`
+	FirstLogID   string              `json:"first_log_id,omitzero"`
+	Joined       []jsontext.Value    `json:"joined,omitempty"`
+	LastLogID    string              `json:"last_log_id,omitzero"`
+	LatestLogID  string              `json:"latest_log_id,omitzero"`
+	Left         []apron.RoomRef     `json:"left,omitempty"`
+	Memberships  []jsontext.Value    `json:"memberships,omitempty"`
+	Messages     []jsontext.Value    `json:"messages,omitempty"`
+	Reactions    []jsontext.Value    `json:"reactions,omitempty"`
+	Rooms        []jsontext.Value    `json:"rooms,omitempty"`
+	Server       string              `json:"server"`
+	Since        string              `json:"since,omitzero"`
+	Skipped      int                 `json:"skipped,omitzero"`
+	Token        string              `json:"token,omitzero"`
+	TokenExpires string              `json:"token_expires,omitzero"`
+	Users        []apron.CurrentUser `json:"users,omitempty"`
+	Wake         map[string][]string `json:"wake,omitempty"`
+	You          apron.CurrentUser   `json:"you"`
+}
+
+// webhookCall is a call built from a webhook's queue, sent with each
+// attempt's number and token.
+type webhookCall struct {
+	url, endpointID, msgID string
+	user                   string
+	params                 webhookParams
+}
+
+// body encodes the call for an attempt, with a token minted for it.
+func (s *Server) webhookBody(call *webhookCall, attempt int, now time.Time) []byte {
+	params := call.params
+	params.Attempt = attempt
+	expires := now.Add(webhookTokenLifetime)
+	params.Token = s.hookTokens.Mint(webhook.Grant{User: call.user, Endpoint: call.endpointID, Expires: expires})
+	params.TokenExpires = formatID(expires.UnixMilli())
+	return notification("webhook", params)
+}
+
+// webhookStateLocked returns the state of the webhook with the endpoint
+// ID, made if it has none.
+func (s *Server) webhookStateLocked(endpointID string) *webhookState {
+	h := s.hooks[endpointID]
+	if h == nil {
+		h = &webhookState{endpointID: endpointID}
+		s.hooks[endpointID] = h
+	}
+	return h
+}
+
+// webhookKeys are the keys calls are signed with, current first. They do
+// not change once the server is open.
+func (s *Server) webhookKeys() []*webhook.Key { return s.hookKeys }
+
+// webhookConfigLocked is server.push.webhook.
+func (s *Server) webhookConfigLocked() webhookConfig {
+	public := make([]string, len(s.hookKeys))
+	for i, k := range s.hookKeys {
+		public[i] = k.Public()
+	}
+	return webhookConfig{SignatureKeys: public, Wake: push.Supported(push.Webhook).Names(), Format: []string{push.FormatFull, push.FormatKnock}}
+}
+
+// mayRegisterWebhook reports whether c's account may register a webhook:
+// an account with the role bot, as the server's policy (§4.9.1).
+func mayRegisterWebhook(c *client) bool {
+	return c.user != nil && c.user.Account() && c.user.hasRole(webhookRole)
+}
+
+// registerWebhook registers a webhook for the caller (§4.9.4): its url, its
+// scopes, and its format. A new one gets an endpoint ID, and its url is
+// verified after the result, which carries the endpoint ID that the
+// answer needs. Registering the url again keeps the endpoint ID and the
+// state, and verifies the url again while it is verifying or failing.
+func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Reply[any], endpoint string, wake wakeScope) *Error {
+	d := r.Decoder()
+	format := d.String("format", optional)
+	if err := paramError(d.Err()); err != nil {
+		return err
+	}
+	if !d.Has("format") {
+		format = push.FormatFull
+	}
+	if format != push.FormatFull && format != push.FormatKnock {
+		return invalidParams("Unknown webhook format %q; this server offers full and knock", format)
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	if c.conn.Closing() {
+		return connectionClosing()
+	}
+	u := c.user
+	if !mayRegisterWebhook(c) {
+		return &Error{Code: CodeDenied, Message: "Only an account with the role bot may register a webhook on this server"}
+	}
+	now := time.Now()
+	s.expirePushesLocked(u, now)
+	p := push.New(pushRegistration{
+		User: u.id, Kind: push.Webhook, URL: endpoint, Wake: wake, Format: format,
+		Server: webSocketURL(c.baseURL), Device: c.device, Session: c.sessionKeyLocked(), Service: c.service, Renewed: now,
+	})
+	verify := true
+	if old := s.pushes.Get(u.id, endpoint); old != nil && old.Kind == push.Webhook {
+		p.EndpointID, p.Verified, p.Paused, p.Failing, p.Error = old.EndpointID, old.Verified, old.Paused, old.Failing, old.Error
+		if p.Server == "" {
+			p.Server = old.Server
+		}
+		verify = !old.Verified || old.Failing
+		// A url that never passed starts verifying again; one whose calls
+		// fail stays failing until it passes.
+		if !old.Verified {
+			p.Failing = false
+		}
+		s.pushes.Add(p)
+	} else {
+		s.makeRoomForPushLocked(u, endpoint)
+		if old != nil {
+			s.removePushLocked(old)
+		}
+		p.EndpointID = s.newEndpointIDLocked()
+		s.pushes.Add(p)
+	}
+	_ = reply.Send(webhookResult{EndpointID: p.EndpointID, State: p.State(), Error: p.Error})
+	if verify {
+		s.verifyWebhookLocked(p)
+	}
+	return nil
+}
+
+// newEndpointIDLocked is a new webhook's endpoint ID: "wh_" and 16 random
+// characters, unique among the server's webhooks, without a dot.
+func (s *Server) newEndpointIDLocked() string {
+	for {
+		id := "wh_" + rand.Text()[:16]
+		if s.pushes.Endpoint(id) == nil && s.hooks[id] == nil {
+			return id
+		}
+	}
+}
+
+// webhookRemovedLocked follows a webhook's removal: its queue and state go,
+// a verification still retrying gives up, and the connections its call
+// tokens signed in close, as their tokens no longer sign in.
+func (s *Server) webhookRemovedLocked(p *pushRegistration) {
+	if p.EndpointID == "" || s.pushes.Endpoint(p.EndpointID) != nil {
+		return
+	}
+	if h := s.hooks[p.EndpointID]; h != nil {
+		h.queue, h.verification = nil, h.verification+1
+		delete(s.hooks, p.EndpointID)
+	}
+	s.closeGrantsLocked(p, "This webhook was removed")
+}
+
+// closeGrantsLocked closes the connections that the call tokens of a
+// webhook signed in.
+func (s *Server) closeGrantsLocked(p *pushRegistration, why string) {
+	u := s.users.Get(p.User)
+	if u == nil {
+		return
+	}
+	for c := range u.clients {
+		if c.grant != nil && c.grant.Endpoint == p.EndpointID {
+			c.closeWithError(&Error{Code: CodeDenied, Message: why})
+		}
+	}
+}
+
+// verifyWebhookLocked starts a verification of a webhook's url (§4.9.4),
+// which replaces one still retrying.
+func (s *Server) verifyWebhookLocked(p *pushRegistration) {
+	if s.closed {
+		return
+	}
+	u := s.users.Get(p.User)
+	if u == nil {
+		return
+	}
+	h := s.webhookStateLocked(p.EndpointID)
+	h.verification++
+	body := notification("webhook", webhookParams{Server: p.Server, You: withRoles(u.you())})
+	s.hookWork.Go(func() { s.verifyWebhook(h, h.verification, p.URL, p.EndpointID, body) })
+}
+
+// verifyWebhook sends a verification, and retries it on webhookRetryDelays
+// until the url passes, a newer verification replaces it, or the server
+// gives up: the webhook is then failing. A url that answers 410 loses its
+// registration (§4.9.1).
+func (s *Server) verifyWebhook(h *webhookState, generation uint64, url, endpointID string, body []byte) {
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 && !s.sleepWebhook(s.hookRetry[attempt-1]) {
+			return
+		}
+		s.mu.RLock()
+		current := h.verification == generation && !s.closed
+		s.mu.RUnlock()
+		if !current {
+			return
+		}
+		challenge := webhook.NewChallenge()
+		response := s.sendWebhook(webhook.Request{
+			URL: url, Keys: s.webhookKeys(), EndpointID: endpointID, MsgID: "verify_" + rand.Text()[:20],
+			Body: body, Challenge: challenge, Now: time.Now(),
+		})
+		passed := response.OK() && webhook.CheckChallengeResponse(response.ChallengeResponse, s.webhookKeys(), endpointID, challenge)
+		s.mu.Lock()
+		p := s.pushes.Endpoint(endpointID)
+		if h.verification != generation || p == nil || p.URL != url {
+			s.unlock()
+			return
+		}
+		switch {
+		case passed:
+			p.Verified, p.Failing = true, false
+			h.stopped, h.failingSince = false, time.Time{}
+			s.pushes.Changed(p)
+			s.startWebhookLocked(h)
+			s.unlock()
+			return
+		case response.Status == http.StatusGone:
+			s.removePushLocked(p)
+			s.unlock()
+			return
+		case attempt >= len(s.hookRetry):
+			p.Failing = true
+			p.Error = webhookError("the verification failed: " + verificationProblem(response))
+			s.pushes.Changed(p)
+			s.unlock()
+			return
+		}
+		s.unlock()
+	}
+}
+
+// verificationProblem says why a verification's answer did not pass.
+func verificationProblem(r webhook.Response) string {
+	switch {
+	case r.Status == 0:
+		return fmt.Sprintf("no answer (%v)", r.Err)
+	case !r.OK():
+		return fmt.Sprintf("the url answered %d", r.Status)
+	case r.ChallengeResponse == "":
+		return "the answer has no webhook-challenge-response"
+	}
+	return "the webhook-challenge-response does not match the endpoint_id and the signature_keys"
+}
+
+// webhookError is an error as a registration keeps it, cut to
+// maxWebhookErrorRunes.
+func webhookError(text string) string {
+	if runes := []rune(text); len(runes) > maxWebhookErrorRunes {
+		return string(runes[:maxWebhookErrorRunes-1]) + "…"
+	}
+	return text
+}
+
+// sleepWebhook waits d, and reports false if the server shut down first.
+func (s *Server) sleepWebhook(d time.Duration) bool {
+	if d <= 0 {
+		select {
+		case <-s.stopped:
+			return false
+		default:
+			return true
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-s.stopped:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// sendWebhook sends a request, at most maxConcurrentWebhookCalls at once,
+// and cancels it when the server shuts down.
+func (s *Server) sendWebhook(r webhook.Request) webhook.Response {
+	select {
+	case s.hookSlots <- struct{}{}:
+	case <-s.stopped:
+		return webhook.Response{Err: ErrServerClosed}
+	}
+	defer func() { <-s.hookSlots }()
+	return s.hookClient.Send(s.extContext, r)
+}
+
+// Wake.
+
+// webhookOpenLocked reports whether calls to p may go out now: it passed
+// a verification, is not paused or stopped, and its account has no
+// connection open, which receives the records itself (§4.9.4).
+func (s *Server) webhookOpenLocked(p *pushRegistration, h *webhookState) bool {
+	if !p.Verified || p.Paused || h.stopped || s.closed {
+		return false
+	}
+	u := s.users.Get(p.User)
+	return u != nil && len(u.clients) == 0
+}
+
+// enqueueWebhookLocked queues an item for a webhook, merging the scopes of
+// a record queued already, and starts the call. An item for a webhook
+// that may not be called now is dropped, and the next call carries no
+// since, so that the account reads history (§4.9.4).
+func (s *Server) enqueueWebhookLocked(p *pushRegistration, item webhookItem) {
+	h := s.webhookStateLocked(p.EndpointID)
+	if !s.webhookOpenLocked(p, h) {
+		h.since = ""
+		return
+	}
+	if item.record != nil {
+		for i := len(h.queue) - 1; i >= 0 && h.queue[i].logID >= item.logID; i-- {
+			if h.queue[i].record == item.record {
+				h.queue[i].scopes |= item.scopes
+				return
+			}
+		}
+	}
+	if len(h.queue) >= maxWebhookQueue {
+		h.queue, h.since = nil, ""
+		s.logger.Warn("a webhook's queue is full; its records are dropped", "endpoint_id", p.EndpointID, "user_id", p.User)
+	}
+	h.queue = append(h.queue, item)
+	s.startWebhookLocked(h)
+}
+
+// startWebhookLocked starts the goroutine that calls a webhook, unless it
+// runs, or nothing waits.
+func (s *Server) startWebhookLocked(h *webhookState) {
+	if h.running || len(h.queue) == 0 || s.closed {
+		return
+	}
+	h.running = true
+	s.hookWork.Go(func() { s.runWebhook(h) })
+}
+
+// webhooksOfLocked lists u's webhooks.
+func (s *Server) webhooksOfLocked(id string) []*pushRegistration {
+	var hooks []*pushRegistration
+	for _, p := range s.pushes.Of(id) {
+		if p.Kind == push.Webhook {
+			hooks = append(hooks, p)
+		}
+	}
+	return hooks
+}
+
+// wakeWebhooksLocked queues a new or edited message's record for u's
+// webhooks whose scopes select it (wakeLocked), whoever attends them.
+func (s *Server) wakeWebhooksLocked(u *userState, record *roomlog.Record, why wakeScope) {
+	for _, p := range s.webhooksOfLocked(u.id) {
+		if scopes := why & p.Wake; scopes != 0 {
+			s.enqueueWebhookLocked(p, webhookItem{logID: record.ID, record: record, scopes: scopes})
+		}
+	}
+}
+
+// webhookRecordLocked queues each record as it is logged for the webhooks
+// with the scope records whose accounts joined a room of its (§4.9.2):
+// message snapshots, reactions, memberships, and room records, the
+// account's own included. A membership record also goes to the webhooks
+// of the users it lists, so that the account's own leave reaches it.
+func (s *Server) webhookRecordLocked(record *roomlog.Record) {
+	if s.pushes == nil || s.pushes.Len() == 0 {
+		return
+	}
+	var listed []string
+	for p := range s.pushes.Webhooks() {
+		if p.Wake&wakeRecords == 0 {
+			continue
+		}
+		u := s.users.Get(p.User)
+		if u == nil {
+			continue
+		}
+		in := false
+		for _, id := range record.Rooms {
+			if r := u.joined[id]; r != nil && r.VisibleTo(u) {
+				in = true
+				break
+			}
+		}
+		if !in && record.Kind == roomlog.KindMembership {
+			if listed == nil {
+				listed = membershipUsers(record.Raw)
+			}
+			in = slices.Contains(listed, u.id)
+		}
+		if in {
+			s.enqueueWebhookLocked(p, webhookItem{logID: record.ID, record: record, scopes: wakeRecords})
+		}
+	}
+}
+
+// membershipUsers lists the user_ids a membership record lists.
+func membershipUsers(raw jsontext.Value) []string {
+	var m roomlog.Membership
+	_ = json.Unmarshal(raw, &m)
+	ids := make([]string, 0, len(m.Members))
+	for _, member := range m.Members {
+		ids = append(ids, member.User.UserID)
+	}
+	return ids
+}
+
+// webhookJoinedLocked queues u's join of r for u's webhooks, which always
+// call for it (§4.9.4): r's record with its members, as room_update joined
+// carries it.
+func (s *Server) webhookJoinedLocked(u *userState, r *roomState) {
+	hooks := s.webhooksOfLocked(u.id)
+	if len(hooks) == 0 {
+		return
+	}
+	view := s.roomViewOfLocked(r)
+	members, listed := s.membersLocked(&view, r)
+	joined := encodeJSON(encodedRoomView{RoomView: view, Members: members})
+	ids := slices.Sorted(func(yield func(string) bool) {
+		for id := range listed {
+			if !yield(id) {
+				return
+			}
+		}
+	})
+	for _, p := range hooks {
+		s.enqueueWebhookLocked(p, webhookItem{logID: s.log.Last(), joined: joined, members: ids})
+	}
+}
+
+// webhookLeftLocked queues u's leave of a room for u's webhooks.
+func (s *Server) webhookLeftLocked(u *userState, roomID string) {
+	for _, p := range s.webhooksOfLocked(u.id) {
+		s.enqueueWebhookLocked(p, webhookItem{logID: s.log.Last(), left: roomID})
+	}
+}
+
+// Calls.
+
+// runWebhook calls a webhook until its queue is empty: one call at a time,
+// each with what waited when it was built.
+func (s *Server) runWebhook(h *webhookState) {
+	for {
+		s.mu.Lock()
+		call := s.nextWebhookCallLocked(h)
+		if call == nil {
+			h.running = false
+			s.unlock()
+			return
+		}
+		s.unlock()
+		s.callWebhook(h, call)
+	}
+}
+
+// nextWebhookCallLocked takes the next call from a webhook's queue, or
+// returns nil when there is none to make. A webhook that may not be called
+// now drops its queue; one past a limit on calls drops it too, and counts
+// the call in skipped.
+func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
+	p := s.pushes.Endpoint(h.endpointID)
+	if p == nil || len(h.queue) == 0 {
+		h.queue = nil
+		return nil
+	}
+	if !s.webhookOpenLocked(p, h) {
+		h.queue, h.since = nil, ""
+		return nil
+	}
+	now := time.Now()
+	if h.calls.Count(now) >= maxWebhookCallsPerDay || s.hookCalls.Count(now) >= maxServerWebhookCallsPerDay {
+		h.queue, h.since = nil, ""
+		h.skipped++
+		return nil
+	}
+	u := s.users.Get(p.User)
+	call := &webhookCall{url: p.URL, endpointID: p.EndpointID, user: p.User}
+	base := webhookParams{Server: p.Server, You: withRoles(u.you()), Since: h.since, Skipped: h.skipped}
+	items := h.queue
+	if p.Format == push.FormatKnock {
+		h.queue = nil
+		call.params = base
+		var latest int64
+		for _, item := range items {
+			if item.record != nil {
+				latest = max(latest, item.record.ID)
+			}
+		}
+		if latest > 0 {
+			call.params.LatestLogID = formatID(latest)
+		}
+	} else {
+		params, taken := s.fullCallLocked(base, u, items)
+		h.queue = slices.Clone(items[taken:])
+		call.params = params
+		if taken == 0 {
+			return s.nextWebhookCallLocked(h)
+		}
+	}
+	if since := cmp.Or(call.params.LastLogID, call.params.LatestLogID); since != "" {
+		h.since = since
+	}
+	h.skipped = 0
+	h.seq++
+	h.calls.Accepted(now)
+	s.hookCalls.Accepted(now)
+	// A webhook-id is unique for each call, the same on each retry, and
+	// has no dot (§4.9.4).
+	first := cmp.Or(call.params.FirstLogID, call.params.LatestLogID, formatID(s.log.Last()))
+	call.msgID = fmt.Sprintf("msg_%s_%d_%s", first, h.seq, strings.TrimPrefix(p.EndpointID, "wh_"))
+	return call
+}
+
+// fullCallLocked builds a "full" call (§4.9.4) of as many items from the
+// front of the queue as fit within maxWebhookCallBytes and
+// maxWebhookCallRecords, and returns how many it took. To fit, it first
+// sends reply_to bare, then leaves out the rooms and users, then takes
+// fewer items. An item that fits in no call is dropped, and so is the
+// since of the next.
+func (s *Server) fullCallLocked(base webhookParams, u *userState, items []webhookItem) (webhookParams, int) {
+	n := min(len(items), maxWebhookCallRecords)
+	for n > 0 {
+		for _, lean := range []struct{ bareReplies, noExtras bool }{{false, false}, {true, false}, {true, true}} {
+			params := s.buildFullCallLocked(base, u, items[:n], lean.bareReplies, lean.noExtras)
+			// The token and attempt the body gets later take a few hundred
+			// bytes.
+			if len(notification("webhook", params))+512 <= maxWebhookCallBytes {
+				return params, n
+			}
+		}
+		if n == 1 {
+			s.logger.Warn("a record is too large for a webhook call; it is left out", "user_id", u.id, "log_id", items[0].logID)
+			// The next call carries no since, so that the account reads
+			// history.
+			return base, 1
+		}
+		n /= 2
+	}
+	return base, 0
+}
+
+// buildFullCallLocked is a "full" call of items: the records in log_id
+// order, split by kind as in a history result (§4.3), with the user
+// objects they hold carrying their roles (§3.3.4); wake, the scopes each
+// message matched; the rooms the records refer to; the account's room
+// changes; and the users the call refers to. Each reply_to is the full
+// snapshot of the message it refers to, unless bareReplies, and rooms and
+// users are left out with noExtras.
+func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items []webhookItem, bareReplies, noExtras bool) webhookParams {
+	items = slices.Clone(items)
+	slices.SortStableFunc(items, func(a, b webhookItem) int { return cmp.Compare(a.logID, b.logID) })
+	users := make(map[string]bool)
+	rooms := make(map[string]bool)
+	var roomRecords []string
+	for _, item := range items {
+		switch {
+		case item.joined != nil:
+			params.Joined = append(params.Joined, item.joined)
+			for _, id := range item.members {
+				users[id] = true
+			}
+			continue
+		case item.left != "":
+			params.Left = append(params.Left, apron.RoomRef{RoomID: item.left})
+			continue
+		}
+		record := item.record
+		id := formatID(record.ID)
+		if params.FirstLogID == "" {
+			params.FirstLogID = id
+		}
+		params.LastLogID = id
+		for _, roomID := range record.Rooms {
+			if !slices.Contains(roomRecords, roomID) {
+				roomRecords = append(roomRecords, roomID)
+			}
+		}
+		raw := s.withRolesLocked(record, users, bareReplies, u)
+		switch record.Kind {
+		case roomlog.KindRoom:
+			params.Rooms = append(params.Rooms, raw)
+			rooms[decodeRecord[apron.Room](record.Raw).RoomID] = true
+		case roomlog.KindMessage:
+			params.Messages = append(params.Messages, raw)
+			if item.scopes != 0 && record.Message != "" {
+				if params.Wake == nil {
+					params.Wake = make(map[string][]string)
+				}
+				scopes := push.ParseWake(params.Wake[record.Message]) | item.scopes
+				params.Wake[record.Message] = scopes.Names()
+			}
+		case roomlog.KindReactions:
+			params.Reactions = append(params.Reactions, raw)
+		case roomlog.KindMembership:
+			params.Memberships = append(params.Memberships, raw)
+		}
+	}
+	if noExtras {
+		return params
+	}
+	for _, roomID := range roomRecords {
+		r := s.rooms.Get(roomID)
+		if rooms[roomID] || r == nil || !r.VisibleTo(u) {
+			continue
+		}
+		params.Rooms = append(params.Rooms, encodeJSON(r.Record()))
+	}
+	delete(users, u.id)
+	for _, id := range slices.Sorted(func(yield func(string) bool) {
+		for id := range users {
+			if !yield(id) {
+				return
+			}
+		}
+	}) {
+		if other := s.users.Get(id); other != nil {
+			params.Users = append(params.Users, withRoles(other.profile()))
+		}
+	}
+	return params
+}
+
+// withRolesLocked is a record as a call carries it: each user object in it
+// with its user's current roles, [] for none (§4.9.4), and a message's
+// reply_to as the full snapshot of the message it refers to, its from with
+// its roles too, unless bare or the account cannot see it. It notes the
+// user_ids it holds in users.
+func (s *Server) withRolesLocked(record *roomlog.Record, users map[string]bool, bare bool, u *userState) jsontext.Value {
+	var fields map[string]jsontext.Value
+	if json.Unmarshal(record.Raw, &fields) != nil {
+		return record.Raw
+	}
+	switch record.Kind {
+	case roomlog.KindMessage:
+		fields["from"] = s.userWithRolesLocked(fields["from"], users)
+		if replyID := (roomlog.Ref{}); json.Unmarshal(fields["reply_to"], &replyID) == nil && replyID.MessageID != "" && !bare {
+			if target := s.rooms.Message(replyID.MessageID); target != nil {
+				if r := s.rooms.Get(target.RoomID()); r != nil && r.VisibleTo(u) {
+					records := target.Records()
+					var snapshot map[string]jsontext.Value
+					if json.Unmarshal(records[len(records)-1].Raw, &snapshot) == nil {
+						snapshot["from"] = s.userWithRolesLocked(snapshot["from"], users)
+						fields["reply_to"] = encodeJSON(snapshot)
+					}
+				}
+			}
+		}
+	case roomlog.KindReactions:
+		var sets []map[string]jsontext.Value
+		if json.Unmarshal(fields["reactions"], &sets) == nil {
+			for _, set := range sets {
+				set["from"] = s.userWithRolesLocked(set["from"], users)
+			}
+			fields["reactions"] = encodeJSON(sets)
+		}
+	case roomlog.KindMembership:
+		var members []map[string]jsontext.Value
+		if json.Unmarshal(fields["members"], &members) == nil {
+			for _, member := range members {
+				member["user"] = s.userWithRolesLocked(member["user"], users)
+			}
+			fields["members"] = encodeJSON(members)
+		}
+	default:
+		return record.Raw
+	}
+	return encodeJSON(fields)
+}
+
+// withRoles is a current user object that carries its roles, [] for none,
+// as every user object of a call does (§4.9.4).
+func withRoles(u apron.CurrentUser) apron.CurrentUser {
+	if len(u.Roles) == 0 && !slices.Contains(u.Cleared, "roles") {
+		u.Cleared = append(u.Cleared, "roles")
+	}
+	return u
+}
+
+// userWithRolesLocked is a recorded user object with its user's current
+// roles, [] for none or a user the server no longer has.
+func (s *Server) userWithRolesLocked(raw jsontext.Value, users map[string]bool) jsontext.Value {
+	var fields map[string]jsontext.Value
+	if raw == nil || json.Unmarshal(raw, &fields) != nil {
+		return raw
+	}
+	var id string
+	if json.Unmarshal(fields["user_id"], &id) != nil || id == "" {
+		return raw
+	}
+	users[id] = true
+	roles := []string{}
+	if u := s.users.Get(id); u != nil && len(u.roles) > 0 {
+		roles = slices.Clone(u.roles)
+	}
+	fields["roles"] = encodeJSON(roles)
+	return encodeJSON(fields)
+}
+
+// callWebhook sends a call, retrying it on webhookRetryDelays while it
+// times out, cannot connect, or gets 429 or 5xx, honoring Retry-After. A
+// 2xx runs the frames its body holds. Any other answer, or the last
+// failure, gives up: the webhook is failing, and once calls failed for
+// webhookStopAfter the server stops calling until the account registers
+// again. A 410 removes the registration (§4.9.1).
+func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
+	var response webhook.Response
+	var token string
+	for attempt := 1; ; attempt++ {
+		now := time.Now()
+		body := s.webhookBody(call, attempt, now)
+		response = s.sendWebhook(webhook.Request{
+			URL: call.url, Keys: s.webhookKeys(), EndpointID: call.endpointID, MsgID: call.msgID, Body: body, Now: now,
+		})
+		if response.OK() {
+			var sent struct {
+				Params struct {
+					Token string `json:"token"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(body, &sent)
+			token = sent.Params.Token
+			break
+		}
+		retryable := response.Status == 0 || response.Status == http.StatusTooManyRequests || response.Status >= 500
+		if !retryable || attempt > len(s.hookRetry) || errors.Is(response.Err, ErrServerClosed) {
+			break
+		}
+		if !s.sleepWebhook(max(s.hookRetry[attempt-1], min(response.RetryAfter, maxWebhookRetryAfter))) {
+			return
+		}
+	}
+	s.mu.Lock()
+	p := s.pushes.Endpoint(call.endpointID)
+	if p == nil || p.URL != call.url {
+		s.unlock()
+		return
+	}
+	switch {
+	case response.OK():
+		h.failingSince = time.Time{}
+		if p.Failing && p.Verified {
+			p.Failing = false
+			s.pushes.Changed(p)
+		}
+		if response.TooLarge {
+			p.Error = webhookError(fmt.Sprintf("the answer is over %d bytes; its frames did not run", webhook.MaxAnswerBytes))
+			s.pushes.Changed(p)
+		}
+	case response.Status == http.StatusGone:
+		s.removePushLocked(p)
+	default:
+		now := time.Now()
+		if h.failingSince.IsZero() {
+			h.failingSince = now
+		}
+		p.Failing = true
+		p.Error = webhookError("a call failed: " + callProblem(response))
+		if now.Sub(h.failingSince) >= s.hookStopAfter {
+			h.stopped = true
+			p.Error = webhookError(fmt.Sprintf("calls failed for %v, so the server stopped calling until the webhook is registered again; the last: %s", s.hookStopAfter, callProblem(response)))
+			s.logger.Warn("a webhook's calls fail; the server stopped calling it", "endpoint_id", p.EndpointID, "user_id", p.User)
+		}
+		s.pushes.Changed(p)
+	}
+	s.unlock()
+	if response.OK() && len(bytes.TrimSpace(response.Body)) > 0 {
+		s.runAnswer(call.endpointID, call.url, token, response.Body)
+	}
+}
+
+// callProblem says why a call failed.
+func callProblem(r webhook.Response) string {
+	if r.Status == 0 {
+		return fmt.Sprintf("no answer within %v (%v)", webhook.Timeout, r.Err)
+	}
+	return fmt.Sprintf("the url answered %d", r.Status)
+}
+
+// Answers.
+
+// runAnswer runs the frames that a call's 2xx answer holds, one a line
+// (§4.9.4), in order, as the account, within what the call's token
+// allows: on a connection that signs in with the token, which no
+// broadcast reaches and which shows the account to nobody. Requests are
+// deduplicated as any request (§1.2); their results go nowhere. A frame
+// that is not one, that the token does not allow, or that fails sets the
+// webhook's error.
+func (s *Server) runAnswer(endpointID, url, token string, body []byte) {
+	var problems []string
+	var frames [][]byte
+	for i, line := range bytes.Split(body, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		if len(frames) == maxAnswerFrames {
+			problems = append(problems, fmt.Sprintf("the answer holds more than %d frames; the rest did not run", maxAnswerFrames))
+			break
+		}
+		if len(line) > maxAnswerFrameBytes {
+			problems = append(problems, fmt.Sprintf("line %d is over %d bytes", i+1, maxAnswerFrameBytes))
+			continue
+		}
+		var frame struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(line, &frame) != nil || frame.Method == "" {
+			problems = append(problems, fmt.Sprintf("line %d is not a request or notification", i+1))
+			continue
+		}
+		frames = append(frames, line)
+	}
+	if len(frames) > 0 {
+		problems = append(problems, s.runAnswerFrames(token, frames)...)
+	}
+	if len(problems) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	if p := s.pushes.Endpoint(endpointID); p != nil && p.URL == url {
+		p.Error = webhookError("the answer: " + strings.Join(problems, "; "))
+		s.pushes.Changed(p)
+	}
+}
+
+// answerAddr is the remote address of the connection an answer's frames
+// run on, which tells it from a client's (backend.connected).
+type answerAddr struct{}
+
+func (answerAddr) Network() string { return "webhook" }
+func (answerAddr) String() string  { return "webhook answer" }
+
+// runAnswerFrames runs frames on a connection of their own that signs in
+// with token, and returns what failed.
+func (s *Server) runAnswerFrames(token string, frames [][]byte) []string {
+	ctx, cancel := context.WithTimeout(s.extContext, webhook.Timeout)
+	defer cancel()
+	t := &answerTransport{done: make(chan struct{}), requests: make(map[string]string)}
+	t.authID, t.endID = "webhook-auth-"+rand.Text()[:12], "webhook-end-"+rand.Text()[:12]
+	t.feed = append(t.feed, encodeJSON(map[string]any{"method": "auth", "id": t.authID, "params": map[string]any{"scheme": "token", "token": token}}))
+	for _, frame := range frames {
+		var envelope struct {
+			Method string         `json:"method"`
+			ID     jsontext.Value `json:"id"`
+		}
+		_ = json.Unmarshal(frame, &envelope)
+		var id string
+		if json.Unmarshal(envelope.ID, &id) == nil && id != "" {
+			t.requests[id] = envelope.Method
+		}
+		t.feed = append(t.feed, frame)
+	}
+	// A request no server has, last: its error comes once every frame
+	// before it ran.
+	t.feed = append(t.feed, encodeJSON(map[string]any{"method": "ext:webhook_answer_end", "id": t.endID}))
+	s.srv.ServeTransport(ctx, server.OwnedFrames(t), answerAddr{}, nil)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.ended && ctx.Err() != nil {
+		t.problems = append(t.problems, fmt.Sprintf("the frames did not finish within %v", webhook.Timeout))
+	}
+	return t.problems
+}
+
+// answerTransport carries an answer's frames to the server, then waits for
+// the reply to the last, and notes the errors the frames got.
+type answerTransport struct {
+	authID, endID string
+	feed          [][]byte
+	next          int
+	// requests are the methods of the frames' requests, by id.
+	requests map[string]string
+
+	mu       sync.Mutex
+	problems []string
+	ended    bool
+	done     chan struct{}
+	once     sync.Once
+}
+
+func (t *answerTransport) Read(ctx context.Context) ([]byte, error) {
+	if t.next < len(t.feed) {
+		frame := t.feed[t.next]
+		t.next++
+		return frame, nil
+	}
+	select {
+	case <-t.done:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (t *answerTransport) Write(_ context.Context, frame []byte) error {
+	var reply struct {
+		ID    jsontext.Value `json:"id"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(frame, &reply) != nil {
+		return nil
+	}
+	var id string
+	_ = json.Unmarshal(reply.ID, &id)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case id == t.endID:
+		t.ended = true
+		t.once.Do(func() { close(t.done) })
+	case id == t.authID && reply.Error != nil:
+		t.problems = append(t.problems, "the call's token did not sign in: "+reply.Error.Message)
+	case reply.Error != nil && id != "":
+		if method, ok := t.requests[id]; ok {
+			t.problems = append(t.problems, fmt.Sprintf("%s %q failed: %s", method, id, reply.Error.Message))
+		}
+	case reply.Error != nil && reply.ID == nil:
+		// An error about the connection as a whole.
+		t.problems = append(t.problems, reply.Error.Message)
+	}
+	return nil
+}
+
+func (t *answerTransport) Ping(context.Context) error { return nil }
+
+func (t *answerTransport) Close() error {
+	t.once.Do(func() { close(t.done) })
+	return nil
+}
+
+// Call tokens.
+
+// authenticateWebhookLocked signs the connection in with a call's token
+// (§4.9.4), from any origin, while the webhook whose call carried it is
+// registered and not paused: the result carries no token, and the
+// connection may do only what webhookGrantMethods allow, and closes when
+// the token expires.
+func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.AuthResult], token string) *Error {
+	now := time.Now()
+	g, ok := s.hookTokens.Parse(token, now)
+	var u *userState
+	if ok {
+		p := s.pushes.Endpoint(g.Endpoint)
+		u = s.users.Get(g.User)
+		ok = p != nil && p.User == g.User && !p.Paused && u != nil
+	}
+	if !ok {
+		return &Error{Code: CodeDenied, Message: "This webhook token is not valid"}
+	}
+	if err := s.admitLocked(u); err != nil {
+		return err
+	}
+	grant := &webhookGrant{Grant: g}
+	c.setService([32]byte{}, false)
+	c.token, c.device, c.credential = [32]byte{}, [32]byte{}, ""
+	s.switchUserLocked(c, reply, u, "", c.user != u, false)
+	c.grant = grant
+	grant.expiry = time.AfterFunc(time.Until(g.Expires), func() {
+		s.mu.Lock()
+		defer s.unlock()
+		if c.grant == grant {
+			c.closeWithError(&Error{Code: CodeDenied, Message: "This webhook call's token expired"})
+		}
+	})
+	return nil
+}
+
+// grantRefuses reports whether c signed in with a call's token, which does
+// not allow the method. It takes s.mu to read the grant.
+func (s *Server) grantRefuses(c *client, method string) bool {
+	s.mu.RLock()
+	grant := c.grant
+	s.mu.RUnlock()
+	return grant != nil && !webhookGrantMethods[method]
+}
+
+// grantRefusal refuses what a call's token does not allow.
+func grantRefusal(method string) *Error {
+	return &Error{Code: CodeDenied, Message: fmt.Sprintf("A webhook call's token does not allow %s", method)}
+}
+
+// Service tokens.
+
+// webhooksRevokedLocked removes the webhooks a revoked service token
+// registered: their calls would hand out tokens past its revocation.
+func (s *Server) webhooksRevokedLocked(u *userState, key [32]byte) {
+	for _, p := range s.webhooksOfLocked(u.id) {
+		if p.Service == key {
+			s.removePushLocked(p)
+		}
+	}
+}
+
+// webhooksRotatedLocked hands the webhooks a service token registered to
+// its replacement, so that a new token does not drop them.
+func (s *Server) webhooksRotatedLocked(u *userState, from, to [32]byte) {
+	for _, p := range s.webhooksOfLocked(u.id) {
+		if p.Service == from {
+			p.Service = to
+			s.pushes.Changed(p)
+		}
+	}
+}
+
+// Owner controls.
+
+// Webhook describes a webhook registration (§4.9.4), as its owner sees it.
+type Webhook struct {
+	UserID, URL, EndpointID string
+	// State is "verifying", "on", "paused", or "failing", and Error the
+	// last failure, if any.
+	State, Error string
+	Wake         []string
+	Format       string
+}
+
+func describeWebhook(p *pushRegistration) Webhook {
+	return Webhook{UserID: p.User, URL: p.URL, EndpointID: p.EndpointID, State: p.State(), Error: p.Error, Wake: p.Wake.Names(), Format: p.Format}
+}
+
+// Webhooks lists the webhooks of the account userID, by url.
+func (h *Host) Webhooks(userID string) []Webhook {
+	s := h.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var list []Webhook
+	for _, p := range s.webhooksOfLocked(userID) {
+		list = append(list, describeWebhook(p))
+	}
+	return list
+}
+
+// PauseWebhook pauses or resumes the calls to the account's webhook with
+// the endpoint ID, keeping its settings: a paused webhook's state is
+// "paused", and its call tokens no longer sign in. It reports whether
+// there is such a webhook.
+func (h *Host) PauseWebhook(userID, endpointID string, paused bool) bool {
+	s := h.s
+	s.mu.Lock()
+	defer s.unlock()
+	p := s.pushes.Endpoint(endpointID)
+	if p == nil || p.User != userID {
+		return false
+	}
+	s.pauseWebhookLocked(p, paused)
+	return true
+}
+
+// RemoveWebhook removes the account's webhook with the endpoint ID, and
+// reports whether there was one.
+func (h *Host) RemoveWebhook(userID, endpointID string) bool {
+	s := h.s
+	s.mu.Lock()
+	defer s.unlock()
+	p := s.pushes.Endpoint(endpointID)
+	if p == nil || p.User != userID {
+		return false
+	}
+	s.removePushLocked(p)
+	return true
+}
+
+// pauseWebhookLocked pauses or resumes a webhook's calls. A pause drops
+// what waits, and closes the connections its call tokens signed in.
+func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
+	if p.Paused == paused {
+		return
+	}
+	p.Paused = paused
+	s.pushes.Changed(p)
+	h := s.webhookStateLocked(p.EndpointID)
+	if paused {
+		h.queue, h.since = nil, ""
+		s.closeGrantsLocked(p, "This webhook was paused")
+		return
+	}
+	h.stopped, h.failingSince = false, time.Time{}
+	if !p.Verified {
+		s.verifyWebhookLocked(p)
+	}
+}
+
+// mayWebhookLocked reports whether c may use /webhook: an admin, or an
+// account that may register a webhook, not over a call's token.
+func (s *Server) mayWebhookLocked(c *client, _ *roomState) bool {
+	return c.grant == nil && (c.user.hasRole(RoleAdmin) || mayRegisterWebhook(c))
+}
+
+// webhookCommand is /webhook (bot.md's owner controls): it lists the
+// webhooks of a bot, the caller's own without a mention, and pauses,
+// resumes, or removes them. An admin may name any account; others only
+// their own.
+func (s *Server) webhookCommand(c *client, r *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
+	action, _ := cutWord(args)
+	if strings.HasPrefix(action, "@") {
+		action = ""
+	}
+	target := c.user
+	if len(body.Mentions) > 1 {
+		return apron.CommandResult{}, invalidParams("Usage: /webhook [pause|resume|remove] [@bot], mentioning at most one account")
+	}
+	if len(body.Mentions) == 1 {
+		target = s.users.Get(body.Mentions[0])
+		if target == nil {
+			return apron.CommandResult{}, invalidParams("Unknown user @%s", body.Mentions[0])
+		}
+	}
+	if !s.mayWebhookLocked(c, r) {
+		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only a bot or an admin can see or change webhooks"}
+	}
+	if target != c.user && !c.user.hasRole(RoleAdmin) {
+		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"}
+	}
+	hooks := s.webhooksOfLocked(target.id)
+	switch action {
+	case "":
+	case "pause", "resume":
+		for _, p := range hooks {
+			s.pauseWebhookLocked(p, action == "pause")
+		}
+	case "remove":
+		for _, p := range hooks {
+			s.removePushLocked(p)
+		}
+		c.enqueue(privateNotice(r.ID(), fmt.Sprintf("Removed %d webhooks of @%s", len(hooks), target.id)))
+		return apron.CommandResult{}, nil
+	default:
+		return apron.CommandResult{}, invalidParams("Usage: /webhook [pause|resume|remove] [@bot]")
+	}
+	if len(hooks) == 0 {
+		c.enqueue(privateNotice(r.ID(), fmt.Sprintf("@%s has no webhook", target.id)))
+		return apron.CommandResult{}, nil
+	}
+	var lines []string
+	for _, p := range hooks {
+		line := fmt.Sprintf("- `%s` (%s): %s, wakes for %s, format %s", p.URL, p.EndpointID, p.State(), strings.Join(p.Wake.Names(), ", "), p.Format)
+		if p.Error != "" {
+			line += "; last error: " + p.Error
+		}
+		lines = append(lines, line)
+	}
+	c.enqueue(privateNotice(r.ID(), fmt.Sprintf("Webhooks of @%s:\n%s", target.id, strings.Join(lines, "\n"))))
+	return apron.CommandResult{}, nil
+}
+
+// Signing keys.
+
+// webhookKeyEntry names the store entry of the signing key the server made
+// itself, kept in the same form as the flag takes.
+const webhookKeyKind, webhookKeyID = "meta", "webhook_key"
+
+// openWebhookKeys sets the keys calls are signed with: Config's, else the
+// one in the store, else a new one, which the next batch stores.
+func (s *Server) openWebhookKeysLocked(stored jsontext.Value) error {
+	for _, text := range s.config.WebhookSigningKeys {
+		key, err := webhook.ParseKey(text)
+		if err != nil {
+			return fmt.Errorf("Config.WebhookSigningKeys: %w", err)
+		}
+		s.hookKeys = append(s.hookKeys, key)
+	}
+	if len(s.hookKeys) > 0 {
+		return nil
+	}
+	if stored != nil {
+		var text string
+		if err := json.Unmarshal(stored, &text); err != nil {
+			return fmt.Errorf("stored webhook signing key: %w", err)
+		}
+		key, err := webhook.ParseKey(text)
+		if err != nil {
+			return fmt.Errorf("stored webhook signing key: %w", err)
+		}
+		s.hookKeys = []*webhook.Key{key}
+		return nil
+	}
+	key, err := webhook.NewKey()
+	if err != nil {
+		return err
+	}
+	s.hookKeys, s.hookKeyDirty = []*webhook.Key{key}, true
+	return nil
+}
+
+// webhookKeyEntries is the entry of the signing key the server made, once
+// it made one (or always, for a snapshot).
+func (s *Server) webhookKeyEntries(snapshot bool) []store.Entry {
+	if !s.hookKeyDirty && !(snapshot && len(s.config.WebhookSigningKeys) == 0 && len(s.hookKeys) > 0) {
+		return nil
+	}
+	s.hookKeyDirty = false
+	return []store.Entry{{Kind: webhookKeyKind, ID: webhookKeyID, Value: encodeJSON(s.hookKeys[0].String())}}
+}
+
+// restoredWebhooksLocked drops the restored webhooks whose service token is
+// gone.
+func (s *Server) restoredWebhooksLocked() {
+	for p := range s.pushes.Webhooks() {
+		if p.Service != [32]byte{} && s.services.Get(p.Service) == nil {
+			defer s.removePushLocked(p)
+		}
+	}
+}
+
+var _ net.Addr = answerAddr{}

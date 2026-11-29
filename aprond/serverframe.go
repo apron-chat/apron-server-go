@@ -1,12 +1,14 @@
 package aprond
 
 import (
+	"encoding/json/jsontext"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
 	"github.com/apron-chat/apron-server-go/internal/auth/passkey"
 	"github.com/apron-chat/apron-server-go/internal/authn"
@@ -142,7 +144,19 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		ext = ext.With("emoji", emoji)
 	}
 	if !s.config.DisablePush {
-		info.Push = s.pushConfig()
+		// Each kind's configuration carries the scopes the server supports
+		// for it (§4.9). For clients of version 10, which read the scopes
+		// from server.push.wake and the VAPID key from webpush.key, the
+		// frame carries both too, with webpush's.
+		scopes := push.Supported(push.WebPush).Names()
+		kinds := map[string]jsontext.Value{"wake": encodeJSON(scopes)}
+		if s.offersKind(push.WebPush) {
+			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Key: s.push.VAPID.Public, Wake: scopes})
+		}
+		if s.offersKind(push.Webhook) {
+			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
+		}
+		info.Push = kinds
 	}
 	if s.config.Welcome != "" {
 		info.Welcome = s.config.Welcome
@@ -184,4 +198,12 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Signup = signup
 	}
 	return info
+}
+
+// webpushConfig is the server frame's push.webpush (§4.9.3): vapid_key,
+// and key, its version 10 name, for clients of that version.
+type webpushConfig struct {
+	VAPIDKey string   `json:"vapid_key"`
+	Key      string   `json:"key"`
+	Wake     []string `json:"wake"`
 }

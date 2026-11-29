@@ -111,10 +111,12 @@ type Options struct {
 	} `group:"External sign-in" namespace:"external"`
 
 	Push struct {
-		Disable         bool   `long:"disable" description:"Do not offer push registration"`
-		AllowInsecure   bool   `long:"allow-insecure" description:"Accept http push endpoints and ones on internal addresses, so any client can make the server POST into its network (tests only; refused with --public-url or --tls.domain)"`
-		VAPIDPrivateKey string `long:"vapid-private-key" description:"Web Push VAPID private key, the P-256 scalar in base64url as web-push tools print it (default: one generated at the first start and kept in the store)"`
-		VAPIDSubject    string `long:"vapid-subject" description:"Contact push services may use, a mailto: or https: URL, sent with Web Push (default: --public-url)"`
+		Disable         bool     `long:"disable" description:"Do not offer push registration"`
+		AllowInsecure   bool     `long:"allow-insecure" description:"Accept http push endpoints and ones on internal addresses, so any client can make the server POST into its network (tests only; refused with --public-url or --tls.domain)"`
+		VAPIDPrivateKey string   `long:"vapid-private-key" description:"Web Push VAPID private key, the P-256 scalar in base64url as web-push tools print it (default: one generated at the first start and kept in the store)"`
+		VAPIDSubject    string   `long:"vapid-subject" description:"Contact push services may use, a mailto: or https: URL, sent with Web Push (default: --public-url)"`
+		DisableWebhooks bool     `long:"disable-webhooks" description:"Do not offer the push kind webhook, which bots register"`
+		WebhookKeys     []string `long:"webhook-key" description:"Ed25519 key webhook calls are signed with, whsk_ and the base64 of its 32-byte seed; repeat to sign with each while rotating, newest first (default: one generated at the first start and kept in the store)"`
 	} `group:"Push" namespace:"push"`
 
 	TLS struct {
@@ -282,6 +284,8 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.AllowInsecurePush = options.Push.AllowInsecure
 	config.VAPIDPrivateKey = options.Push.VAPIDPrivateKey
 	config.VAPIDSubject = options.Push.VAPIDSubject
+	config.DisableWebhooks = options.Push.DisableWebhooks
+	config.WebhookSigningKeys = options.Push.WebhookKeys
 	if subject := config.VAPIDSubject; subject != "" && !strings.HasPrefix(subject, "mailto:") && !strings.HasPrefix(subject, "https://") {
 		return config, fmt.Errorf("invalid --push.vapid-subject %q: use a mailto: or https: URL", subject)
 	}

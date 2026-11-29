@@ -188,6 +188,16 @@ type Config struct {
 	// VAPIDSubject is the contact push services may use, a mailto: or
 	// https: URL, sent in VAPID tokens. Empty uses PublicURL, if any.
 	VAPIDSubject string
+	// DisableWebhooks leaves the push kind webhook (§4.9.4) out of
+	// server.push, so that no account registers one.
+	DisableWebhooks bool
+	// WebhookSigningKeys are the Ed25519 keys webhook calls are signed
+	// with (§4.9.4), each "whsk_" and the base64 of its 32-byte seed, as
+	// Standard Webhooks serializes them. Each call carries a signature by
+	// every key, and server.push.webhook lists every public key: to rotate,
+	// list the new key and the old one for a while, then the new one alone.
+	// Empty uses the key kept in Store, generated at the first start.
+	WebhookSigningKeys []string
 	// MaxConnections bounds concurrent WebSockets, not extensions' bots; 0
 	// is unlimited.
 	MaxConnections int
