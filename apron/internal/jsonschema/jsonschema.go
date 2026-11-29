@@ -6,7 +6,7 @@
 //
 // The assertions and applicators it knows are type, const, enum, minimum,
 // exclusiveMinimum, maxLength, pattern, required, properties,
-// additionalProperties, propertyNames, dependentRequired,
+// patternProperties, additionalProperties, propertyNames, dependentRequired,
 // dependentSchemas, items, minItems, contains (with minContains and
 // maxContains), allOf, anyOf, oneOf, not, if, then, else, and $ref to a
 // definition of the same document (#/$defs/Name). The annotations
@@ -73,6 +73,7 @@ type node struct {
 
 	required             []string
 	properties           map[string]*node
+	patternProperties    []patternProperty
 	additionalProperties *node
 	propertyNames        *node
 	dependentRequired    map[string][]string
@@ -86,6 +87,14 @@ type node struct {
 	allOf, anyOf, oneOf []*node
 	not                 *node
 	ifNode, then, els   *node
+}
+
+// patternProperty is one member of patternProperties: the schema of the
+// members whose names match a pattern.
+type patternProperty struct {
+	source  string
+	pattern *regexp.Regexp
+	schema  *node
 }
 
 // annotations are the keywords that assert nothing, which are ignored.
@@ -285,6 +294,18 @@ func (c *compiler) compile(v any, at string) (*node, error) {
 			n.required, err = strs(key, value)
 		case "properties":
 			n.properties, err = schemaMap(key)
+		case "patternProperties":
+			var nodes map[string]*node
+			if nodes, err = schemaMap(key); err != nil {
+				break
+			}
+			for _, source := range slices.Sorted(maps.Keys(nodes)) {
+				pattern, perr := translate(source)
+				if perr != nil {
+					return nil, fmt.Errorf("jsonschema: %s/patternProperties/%s: %w", orRoot(at), source, perr)
+				}
+				n.patternProperties = append(n.patternProperties, patternProperty{source: source, pattern: pattern, schema: nodes[source]})
+			}
 		case "additionalProperties":
 			n.additionalProperties, err = sub(key)
 		case "propertyNames":
@@ -400,9 +421,18 @@ func (n *node) validate(value any, path string, errs *[]Error) {
 		for _, key := range slices.Sorted(maps.Keys(value)) {
 			member := value[key]
 			at := path + "/" + key
-			if sn, ok := n.properties[key]; ok {
+			sn, named := n.properties[key]
+			if named {
 				sn.validate(member, at, errs)
-			} else if n.additionalProperties != nil {
+			}
+			patterned := false
+			for _, pp := range n.patternProperties {
+				if pp.pattern.MatchString(key) {
+					pp.schema.validate(member, at, errs)
+					patterned = true
+				}
+			}
+			if !named && !patterned && n.additionalProperties != nil {
 				n.additionalProperties.validate(member, at, errs)
 			}
 			if n.propertyNames != nil && !n.propertyNames.valid(key) {

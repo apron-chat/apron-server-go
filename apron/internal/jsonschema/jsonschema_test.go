@@ -43,6 +43,9 @@ func TestKeywords(t *testing.T) {
 		{`{"required":["a","b"]}`, []string{`{"a":1,"b":null}`, `[]`, `"x"`}, []string{`{}`, `{"a":1}`, `{"b":1}`}},
 		{`{"properties":{"a":{"type":"string"}}}`, []string{`{}`, `{"a":"x"}`, `{"b":1}`, `5`}, []string{`{"a":1}`, `{"a":null}`}},
 		{`{"properties":{"a":{}},"additionalProperties":{"type":"string"}}`, []string{`{"a":1,"b":"x"}`, `{}`}, []string{`{"b":1}`, `{"a":1,"c":null}`}},
+		// patternProperties applies to every member whose name matches, a
+		// named one too, and additionalProperties to the others.
+		{`{"properties":{"ext:a":{"type":"number"}},"patternProperties":{"^ext:":{"minimum":1}},"additionalProperties":false}`, []string{`{"ext:a":1,"ext:b":"x"}`, `{}`}, []string{`{"ext:a":0}`, `{"ext:b":0}`, `{"c":1}`}},
 		{`{"propertyNames":{"not":{"pattern":"^ext:"}}}`, []string{`{}`, `{"x":1,"text:":2}`, `[]`}, []string{`{"ext:x":1}`}},
 		{`{"propertyNames":{"const":"method"}}`, []string{`{"method":"ping"}`, `{}`}, []string{`{"method":"ping","params":{}}`}},
 		{`{"dependentRequired":{"room_id":["mute"]}}`, []string{`{}`, `{"mute":true}`, `{"room_id":"r","mute":true}`}, []string{`{"room_id":"r"}`}},

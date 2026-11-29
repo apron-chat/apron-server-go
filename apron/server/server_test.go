@@ -533,7 +533,9 @@ func TestLineTransport(t *testing.T) {
 	serverEnd, conn := net.Pipe()
 	defer conn.Close()
 	transport := server.LineTransport(serverEnd, 16)
-	go func() { _, _ = io.WriteString(conn, "\n\n{\"a\":1}\n") }()
+	// Empty lines are skipped (§1), with a line feed or a carriage return
+	// and a line feed.
+	go func() { _, _ = io.WriteString(conn, "\n\r\n{\"a\":1}\r\n") }()
 	frame, err := transport.Read(context.Background())
 	if err != nil || string(frame) != `{"a":1}` {
 		t.Fatalf("Read = %q, %v; want blank lines skipped", frame, err)
