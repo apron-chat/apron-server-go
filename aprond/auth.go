@@ -277,8 +277,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 	user := newUserState(s.assignUserIDLocked(requested), normalizeName(name))
 	s.users.Add(user)
 	// A new guest joins the default room, so their room list is not empty.
-	s.switchUserLocked(c, reply, user, "", true, true)
-	return nil
+	return s.signInAsLocked(c, reply, user, signInWith{}, true)
 }
 
 // authRequestLocked is the copy of an auth request a scheme sees.
@@ -400,7 +399,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	}
 	if session {
 		now := time.Now()
-		err := s.signInLocked(c, reply, account, now, false, false, anyOrigin)
+		err := s.signInAsLocked(c, reply, account, signInWith{issue: true, anyOrigin: anyOrigin}, false)
 		if err == nil {
 			s.provedLocked(c, scheme, proof, now, wasGuest)
 		}
@@ -426,7 +425,7 @@ func (s *Server) signInProvenLocked(c *client, reply server.Reply[apron.AuthResu
 	// the result (§3.2.2). Signing in again as the user the connection is
 	// signed in as changes no user: it is no sign-in (§4.5), but it is a
 	// reauthentication.
-	err = s.signInLocked(c, reply, user, now, created || c.user != user, created, anyOrigin)
+	err = s.signInAsLocked(c, reply, user, signInWith{issue: true, anyOrigin: anyOrigin}, created)
 	if err == nil {
 		s.provedLocked(c, scheme, proof, now, true)
 	}
@@ -769,10 +768,8 @@ func (sc schemeCore) Issue(proof authn.Proof, create bool) (string, error) {
 	if s.closed {
 		return "", authn.RetryAfter("The server is shutting down", retryAfterSeconds*time.Second)
 	}
+	// provenAccountLocked admits the account, or makes one it would admit.
 	user, created, err := s.provenAccountLocked(sc.scheme, proof, create)
-	if err == nil {
-		err = s.admitLocked(user)
-	}
 	if err != nil {
 		return "", &authn.Error{Code: err.Code, Message: err.Message, Data: err.Data}
 	}
@@ -784,6 +781,7 @@ func (sc schemeCore) Issue(proof authn.Proof, create bool) (string, error) {
 	if created {
 		s.joinDefaultRoomLocked(user)
 	}
+	s.signedInLocked(nil, user)
 	return token, nil
 }
 

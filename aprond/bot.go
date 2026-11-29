@@ -276,6 +276,7 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 	s.sessionCount++
 	s.attachLocked(c, u)
 	s.sendAfterAuthLocked(c)
+	s.signedInLocked(c, u)
 	return nil
 }
 

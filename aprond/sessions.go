@@ -17,30 +17,61 @@ import (
 // the credential the sign-in proved, if any (account.go).
 type session = sessions.Session[*userState]
 
-// signInLocked makes an account the connection's identity after a scheme
-// proved it (applyProvenLocked), with a new bearer token for later
-// connections in the result (§3.2). The connection's previous token
-// is forgotten. signIn is whether the auth signed the connection in as a
-// user it was not signed in as, rather than adding a passkey to it or
-// authenticating it again as the same user, which alone sends what follows
-// a sign-in (§4.5). joinDefault joins a new account to the default room.
-// The token resumes from the connection's origin, or with anyOrigin from
-// any.
-func (s *Server) signInLocked(c *client, reply server.Reply[apron.AuthResult], user *userState, now time.Time, signIn, joinDefault, anyOrigin bool) *Error {
+// signInWith is what a connection signs in with, which it keeps so that
+// revoking it closes the connection (signInAsLocked): with issue, a new
+// session token, which resumes from its origin, or with anyOrigin from any;
+// token, a session token it resumes, whose key is session; or the key of a
+// device token, or of a service token, which with manage may manage its
+// account. A guest signs in with none.
+type signInWith struct {
+	issue, anyOrigin, manage bool
+	token                    string
+	session, device, service [32]byte
+}
+
+// signInAsLocked signs the connection in as user, as every auth that signs
+// one in does (§3.2): it refuses an account the allowlist does not admit
+// before anything changes (§3.2.2), keeps what the connection signs in
+// with, replies with user as you and any session token, then sends what
+// follows (switchUserLocked), and does what follows every sign-in
+// (signedInLocked). joinDefault joins a new identity to the default room.
+func (s *Server) signInAsLocked(c *client, reply server.Reply[apron.AuthResult], user *userState, with signInWith, joinDefault bool) *Error {
 	if err := s.admitLocked(user); err != nil {
 		return err
 	}
-	s.sessions.Delete(c.token)
-	token, key := s.sessions.Issue(user, c.origin, anyOrigin, now)
-	c.token = key
-	c.setService([32]byte{}, false)
 	// A sign-in that proved a credential notes it after (provedLocked). A
-	// device token the connection signed in with stays its own, so that
-	// replacing that token still closes it.
+	// device token the connection signed in with stays its own through a
+	// session's, so that replacing that token still closes it.
 	c.credential = ""
-	s.switchUserLocked(c, reply, user, token, signIn, joinDefault)
+	switch {
+	case with.issue:
+		s.sessions.Delete(c.token)
+		with.token, c.token = s.sessions.Issue(user, c.origin, with.anyOrigin, time.Now())
+	case with.token != "":
+		// Each resume renews the session for a full lifetime, so an active
+		// user is never forced back through a ceremony. The token itself is
+		// not rotated, since several tabs may share one persisted token:
+		// the result carries the presented token, which clients keep as the
+		// latest.
+		session, _ := s.sessions.Get(with.session)
+		session.Expires = time.Now().Add(sessions.Lifetime)
+		s.sessions.Put(with.session, session)
+		c.token, c.credential = with.session, session.Credential
+	default:
+		c.token, c.device = [32]byte{}, with.device
+	}
+	c.setService(with.service, with.manage)
+	s.switchUserLocked(c, reply, user, with.token, c.user != user, joinDefault)
+	s.signedInLocked(c, user)
 	return nil
 }
+
+// signedInLocked follows every sign-in: on c, once it has its result and
+// what follows (signInAsLocked), a bot's session's included
+// (connectSession), and with c nil outside any connection
+// (schemeCore.Issue). It is where the server acts on who signed in, beyond
+// whether user may, which nothing does yet.
+func (s *Server) signedInLocked(c *client, user *userState) {}
 
 // parseRequested parses the name and user_id that an auth request may request
 // for a new account.
@@ -96,21 +127,5 @@ func (s *Server) authenticateToken(c *client, reply server.Reply[apron.AuthResul
 		}
 		return &Error{Code: CodeDenied, Message: "Session expired; sign in again"}
 	}
-	// Each successful resume renews the session for a full lifetime, so an
-	// active user is never forced back through a ceremony. The token itself is
-	// not rotated, since several tabs may share one persisted token: the
-	// result carries the presented token, which clients keep as the latest.
-	// A refused sign-in changes nothing (§3.2.2).
-	if err := s.admitLocked(session.User); err != nil {
-		return err
-	}
-	session.Expires = now.Add(sessions.Lifetime)
-	s.sessions.Put(key, session)
-	c.token = key
-	c.credential = session.Credential
-	c.setService([32]byte{}, false)
-	// Resuming the user the connection is signed in as is no sign-in
-	// (§4.5), and sends nothing after its result.
-	s.switchUserLocked(c, reply, session.User, token, c.user != session.User, false)
-	return nil
+	return s.signInAsLocked(c, reply, session.User, signInWith{session: key, token: token}, false)
 }

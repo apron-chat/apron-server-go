@@ -282,7 +282,7 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	// Nothing the connection is sent from here on goes before the account
 	// and the used invitation are stored.
 	c.fenceLocked()
-	if err := s.signInLocked(c, reply, user, now, true, true, anyOrigin); err != nil {
+	if err := s.signInAsLocked(c, reply, user, signInWith{issue: true, anyOrigin: anyOrigin}, true); err != nil {
 		return err
 	}
 	s.provedLocked(c, scheme, proof, now, true)

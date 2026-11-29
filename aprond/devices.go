@@ -109,15 +109,7 @@ func (s *Server) authenticateDeviceLocked(c *client, reply server.Reply[apron.Au
 	if !ok {
 		return &Error{Code: CodeDenied, Message: "This device token is not valid; get a new one with /invite-device on a signed-in device"}
 	}
-	// A refused sign-in changes nothing (§3.2.2).
-	if err := s.admitLocked(device.User); err != nil {
-		return err
-	}
-	c.device = key
-	c.setService([32]byte{}, false)
-	c.token, c.credential = [32]byte{}, ""
-	s.switchUserLocked(c, reply, device.User, "", c.user != device.User, false)
-	return nil
+	return s.signInAsLocked(c, reply, device.User, signInWith{device: key}, false)
 }
 
 // apronLink is a link that any Apron app opens to sign in to server with
