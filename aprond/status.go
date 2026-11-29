@@ -55,7 +55,13 @@ const (
 
 // optionalStatuses are the optional statuses the server accepts, which the
 // server frame lists as server.status (§3.1, §4.5).
-var optionalStatuses = presence.Optional
+var optionalStatuses = func() []apron.Status {
+	statuses := make([]apron.Status, len(presence.Optional))
+	for i, s := range presence.Optional {
+		statuses[i] = apron.Status(s)
+	}
+	return statuses
+}()
 
 // settableStatus reports whether the server supports value as a status a
 // user sets (§4.5); it stores "" for any other.

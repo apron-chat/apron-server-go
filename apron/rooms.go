@@ -141,8 +141,8 @@ type RoomSetParams struct {
 	RoomID       string
 	ParentRoomID string
 	// Title and Description are not Set when the request leaves them out.
-	Title       Change
-	Description Change
+	Title       Change[string]
+	Description Change[string]
 	// Private is PrivacyDefault when the request leaves it out.
 	Private Privacy
 	// Ext is nil when the request leaves it out.

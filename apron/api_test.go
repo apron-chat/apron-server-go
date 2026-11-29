@@ -27,7 +27,6 @@ var apiPointers = map[string]string{
 	"commands.Call.Form":          "nil selects no form; the zero Form is a bare form",
 	"aprontest.Frame.Error":       "*apron.Error is the error type: nil is none",
 	"conformance.Config.Server":   "a server, by identity",
-	"apron.Change.Apply#field":    "the field it sets",
 }
 
 // TestAPIPointers fails on a pointer in the module's exported API that is

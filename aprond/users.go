@@ -468,7 +468,7 @@ func withRemoved(profile apron.CurrentUser, removed []string) apron.CurrentUser 
 func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[apron.CurrentUser]) *Error {
 	name, hasName := p.Name.Value, p.Name.Set
 	avatar, hasAvatar := p.Avatar.Value, p.Avatar.Set
-	status, hasStatus := p.Status.Value, p.Status.Set
+	status, hasStatus := string(p.Status.Value), p.Status.Set
 	extWrite, hasExt := p.Ext, p.Ext != nil
 
 	s.mu.Lock()
