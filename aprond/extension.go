@@ -338,8 +338,8 @@ type CommandCall struct {
 	// Args is the command line after the form's name, trimmed, such as
 	// "30" of "/slowmode 30", and "" of "/slowmode off".
 	Args string
-	// ReplyTo is the message_id the command replied to, if any.
-	ReplyTo string
+	// ReplyTo is the message_id the command replied to, 0 for none.
+	ReplyTo apron.LogID
 	// Mentions are the user_ids the command line mentions (§3.5.5).
 	Mentions []string
 	// Body is a copy of the command's message body, as the request sent
@@ -538,7 +538,7 @@ func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Err
 		return nil, invalidParams("Unknown room %q", call.Params.RoomID)
 	}
 	return &CommandCall{
-		User: userViewOf(c.user), Room: s.roomViewLocked(r), Args: call.Rest(), ReplyTo: replyIDOf(call.Params),
+		User: userViewOf(c.user), Room: s.roomViewLocked(r), Args: call.Rest(), ReplyTo: call.Params.ReplyTo.MessageID,
 		Mentions: slices.Clone(body.Mentions), Body: body, call: call,
 	}, nil
 }
@@ -686,8 +686,10 @@ type Draft struct {
 	// From is the author.
 	From User
 	// RoomID is the room the message is saved to, MessageID the message an
-	// edit saves, and ReplyTo the message it replies to.
-	RoomID, MessageID, ReplyTo string
+	// edit saves, 0 for a new message, and ReplyTo the message it replies
+	// to, 0 for none.
+	RoomID             string
+	MessageID, ReplyTo apron.LogID
 	// Body is the message's body (§3.5), which a filter may change: the
 	// request's own, its embeds and the members package apron has no field
 	// for as they arrived, numbers exactly. The server checks it again
@@ -778,15 +780,15 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	u := c.user
 	d.From = userViewOf(u)
 	allowed := s.visibleRoomLocked(u, d.RoomID) != nil
-	if allowed && d.MessageID != "" {
-		m := s.visibleMessageLocked(u, d.MessageID)
+	if allowed && d.MessageID != 0 {
+		m := s.visibleMessageLocked(u, d.MessageID.String())
 		switch {
 		case m == nil:
 			allowed = false
 		case m.Owner() == u.id:
 		case sharesText(m.Current(), u.id):
 			snapshot := m.Current()
-			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), snapshot.ReplyID(), nil
+			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
 			d.Body = sharedTextBody(snapshot, d.Body)
 			d.shared = len(filters) > 0
 		default:

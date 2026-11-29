@@ -404,7 +404,7 @@ func TestExtensionBotsEventsAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := notificationParams(t, c.read(t), "message")
-	if got["message_id"] != id || got["from"].(map[string]any)["user_id"] != "helper" {
+	if got["message_id"] != id.String() || got["from"].(map[string]any)["user_id"] != "helper" {
 		t.Fatalf("guest got %#v", got)
 	}
 	m := waitMessageEvent(t, events, id)
@@ -415,24 +415,24 @@ func TestExtensionBotsEventsAndViews(t *testing.T) {
 	// The guest's message reaches the watching session as a frame, and
 	// extensions as an event.
 	guestID, _ := save(t, c, "m1", map[string]any{"body": map[string]any{"text": "hi helper"}})
-	waitMessageEvent(t, events, guestID)
+	waitMessageEvent(t, events, logIDOf(guestID))
 	for frame := range frames {
 		if strings.Contains(string(frame), `"message_id":"`+guestID+`"`) {
 			break
 		}
 	}
-	replyID, err := bot.Post(ctx, "general", "hi yourself", ReplyTo(guestID))
+	replyID, err := bot.Post(ctx, "general", "hi yourself", ReplyTo(logIDOf(guestID)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := notificationParams(t, c.read(t), "message"); got["message_id"] != replyID {
+	if got := notificationParams(t, c.read(t), "message"); got["message_id"] != replyID.String() {
 		t.Fatalf("guest got %#v, want the reply", got)
 	}
-	if reply := waitMessageEvent(t, events, replyID); reply.ReplyTo.MessageID.String() != guestID {
+	if reply := waitMessageEvent(t, events, replyID); reply.ReplyTo.MessageID != logIDOf(guestID) {
 		t.Fatalf("reply = %#v", reply)
 	}
 	history, err := bot.History(ctx, "general", HistoryOptions{Limit: 10})
-	if err != nil || len(history) != 3 || history[0].MessageID.String() != id || history[1].Body.Text != "hi helper" || history[2].ReplyTo.MessageID.String() != guestID {
+	if err != nil || len(history) != 3 || history[0].MessageID != id || history[1].Body.Text != "hi helper" || history[2].ReplyTo.MessageID != logIDOf(guestID) {
 		t.Fatalf("history = %#v, %v", history, err)
 	}
 
@@ -595,13 +595,13 @@ func TestSlowCommandKeepsItsConnection(t *testing.T) {
 	}
 }
 
-func waitMessageEvent(t *testing.T, events chan Event, messageID string) apron.Message {
+func waitMessageEvent(t *testing.T, events chan Event, messageID apron.LogID) apron.Message {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
 		case e := <-events:
-			if m, ok := DecodeMessage(e); ok && m.MessageID.String() == messageID {
+			if m, ok := DecodeMessage(e); ok && m.MessageID == messageID {
 				return m
 			}
 		case <-timeout:
@@ -631,7 +631,7 @@ func TestExtensionStreamAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := notificationParams(t, c.read(t), "message")
-	if posted["message_id"] != w.MessageID() || len(embedsOf(t, posted)) != 1 {
+	if posted["message_id"] != w.MessageID().String() || len(embedsOf(t, posted)) != 1 {
 		t.Fatalf("posted = %#v", posted)
 	}
 	if embed := embedsOf(t, posted)[0]; !strings.HasPrefix(embed["url"].(string), httpServer.URL+livePath) {
@@ -709,16 +709,16 @@ func TestExtensionEventsReplayAndKV(t *testing.T) {
 	if first.Kind != EventRoom || !slices.Equal(first.Rooms, []string{"general"}) {
 		t.Fatalf("first event = %#v, want general's creation", first)
 	}
-	waitMessageEvent(t, replayed, id)
+	waitMessageEvent(t, replayed, logIDOf(id))
 	c = dialTestClient(t, httpServer)
 	save(t, c, "m2", map[string]any{"body": map[string]any{"text": "poison"}})
 	after, _ := save(t, c, "m3", map[string]any{"body": map[string]any{"text": "after"}})
 	for e := range followed {
 		if m, ok := DecodeMessage(e); ok {
-			if m.MessageID.String() == id {
+			if m.MessageID == logIDOf(id) {
 				t.Fatal("Follow handled an event from before the restart again")
 			}
-			if m.MessageID.String() == after {
+			if m.MessageID == logIDOf(after) {
 				break
 			}
 		}
@@ -754,19 +754,20 @@ func TestBotPostErrorsAreTheServers(t *testing.T) {
 	}}))
 	ctx := context.Background()
 	for _, test := range []struct {
-		roomID, replyTo string
-		params          map[string]any
+		roomID  string
+		replyTo apron.LogID
+		params  map[string]any
 	}{
-		{"", "", map[string]any{"room_id": "", "body": map[string]any{"text": "x"}}},
-		{"a room", "", map[string]any{"room_id": "a room", "body": map[string]any{"text": "x"}}},
-		{"general", "x1", map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "x1"}}},
-		{"general", "0", map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "0"}}},
-		{"", "x1", map[string]any{"room_id": "", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "x1"}}},
+		{"", 0, map[string]any{"room_id": "", "body": map[string]any{"text": "x"}}},
+		{"a room", 0, map[string]any{"room_id": "a room", "body": map[string]any{"text": "x"}}},
+		{"general", -1, map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "-1"}}},
+		{"general", apron.MaxLogID + 1, map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "9007199254740992"}}},
+		{"", -1, map[string]any{"room_id": "", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "-1"}}},
 	} {
 		_, want := bot.Call(ctx, "message", test.params)
 		_, got := bot.Post(ctx, test.roomID, "x", ReplyTo(test.replyTo))
 		if want == nil || got == nil || got.Error() != want.Error() {
-			t.Errorf("Post(%q, ReplyTo(%q)) = %v, want %v", test.roomID, test.replyTo, got, want)
+			t.Errorf("Post(%q, ReplyTo(%d)) = %v, want %v", test.roomID, test.replyTo, got, want)
 		}
 	}
 }

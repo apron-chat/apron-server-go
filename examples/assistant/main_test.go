@@ -19,7 +19,7 @@ func TestAssistantAnswersMentions(t *testing.T) {
 	// The reply grows as an append embed, then its final snapshot has the
 	// whole text.
 	reply := ada.Message(func(m apron.Message) bool {
-		return m.From.UserID == "assistant" && m.ReplyTo.MessageID.String() == question && len(m.Body.Embeds) == 0
+		return m.From.UserID == "assistant" && m.ReplyTo.MessageID == question && len(m.Body.Embeds) == 0
 	})
 	if reply.Body.Text != "You asked: @assistant what is up?" {
 		t.Fatalf("reply = %q", reply.Body.Text)

@@ -117,7 +117,7 @@ func TestExport(t *testing.T) {
 	if got := a.Messages(thread.RoomID); len(got) != 4 || got[3].Body.Text != "four" {
 		t.Fatalf("the thread's messages %+v", got)
 	}
-	if got := a.Log.Reactions(mustID(t, first)); len(got) != 1 {
+	if got := a.Log.Reactions(first); len(got) != 1 {
 		t.Fatalf("reactions %+v", got)
 	}
 
@@ -183,7 +183,7 @@ func TestExport(t *testing.T) {
 	if start, _, _ := b.Stretch("general"); start != a.Rooms["general"].HistoryLogID.ID {
 		t.Fatalf("the resumed stretch starts at %v, the first at %v", start, a.Rooms["general"].HistoryLogID.ID)
 	}
-	if m, _ := b.Log.Message(mustID(t, first)); m.Body.Text != "hello, everyone" {
+	if m, _ := b.Log.Message(first); m.Body.Text != "hello, everyone" {
 		t.Fatalf("the edited message %+v", m.Body)
 	}
 
@@ -228,13 +228,4 @@ func TestExportRoom(t *testing.T) {
 	if _, _, err := aproncli(t, server, "", "--token", ada.Token, "export", "--room", "nowhere"); err == nil {
 		t.Fatal("exported a room that is not")
 	}
-}
-
-func mustID(t *testing.T, s string) apron.LogID {
-	t.Helper()
-	id, err := apron.ParseLogID(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
 }

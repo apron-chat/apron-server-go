@@ -92,13 +92,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// change it or refuse it (Registrar.FilterMessage).
 	sharedFiltered := false
 	if !deleted {
-		draft := &Draft{RoomID: roomID, Body: *body, ext: extWrite}
-		if replacing {
-			draft.MessageID = messageID
-		}
-		if hasReply {
-			draft.ReplyTo = replyID
-		}
+		draft := &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
 		if err := s.filterMessage(c, draft); err != nil {
 			return err
 		}

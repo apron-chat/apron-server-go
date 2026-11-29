@@ -151,10 +151,10 @@ func (b *Bot) Call(ctx context.Context, method string, params any) (jsontext.Val
 }
 
 // Post posts a message on the bot's connection (Session.Post).
-func (b *Bot) Post(ctx context.Context, roomID, text string, options ...PostOption) (string, error) {
+func (b *Bot) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
 	session, err := b.conn()
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	return session.Post(ctx, roomID, text, options...)
 }
@@ -199,10 +199,10 @@ func (b *Bot) StreamTerminal(ctx context.Context, roomID, title string, options 
 
 // Session is one in-process connection of a Bot. It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
-// would. Its methods, Post, Join, History, Call, and the streams, are in
-// aprond's terms: message_ids as strings, and messages as apron.Messages.
-// It sends one request at a time, in order; its methods are safe to call
-// from any goroutine.
+// would. Its methods, Post, Join, History, Call, and the streams, take
+// aprond's options and give package apron's message_ids (apron.LogID) and
+// messages (apron.Message). It sends one request at a time, in order; its
+// methods are safe to call from any goroutine.
 type Session struct {
 	s    *Server
 	bot  *Bot
@@ -449,26 +449,25 @@ type postFunc func(p *postRequest)
 
 func (f postFunc) applyPost(p *postRequest) { f(p) }
 
-type replyTo string
+type replyTo apron.LogID
 
 func (r replyTo) applyPost(p *postRequest) {
-	if r == "" {
-		return
-	}
-	// The server's own error for a reply_to that names no message_id.
-	id, err := apron.ParseLogID(string(r))
-	if err != nil || id == 0 {
+	// The server's own errors for a reply_to that names no message_id.
+	switch id := apron.LogID(r); {
+	case id < 0:
 		p.replyErr = InvalidParams("reply_to.message_id must be a positive decimal string")
-		return
+	case id > apron.MaxLogID:
+		p.replyErr = InvalidParams("reply_to.message_id must be below 2^53")
+	case id != 0:
+		p.params.ReplyTo = apron.MessageRef{MessageID: id}
 	}
-	p.params.ReplyTo = apron.MessageRef{MessageID: id}
 }
 
 func (r replyTo) applyStream(p *postRequest) { r.applyPost(p) }
 
-// ReplyTo makes the message a reply to messageID (§3.5.4); "" leaves it no
+// ReplyTo makes the message a reply to messageID (§3.5.4); 0 leaves it no
 // reply.
-func ReplyTo(messageID string) ReplyOption { return replyTo(messageID) }
+func ReplyTo(messageID apron.LogID) ReplyOption { return replyTo(messageID) }
 
 // Markdown renders the message's text as Markdown (§3.5.2).
 func Markdown() PostOption {
@@ -499,19 +498,19 @@ func WithExt(value any) PostOption {
 }
 
 // Post posts a message with text to the room and returns its message_id.
-func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (string, error) {
+func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
 	p := b.post(roomID, text)
 	for _, option := range options {
 		option.applyPost(p)
 	}
 	if err := p.check(); err != nil {
-		return "", err
+		return 0, err
 	}
 	result, err := callAs[apron.MessageResult](ctx, b.conn, "message", p.params)
-	if err != nil || result.MessageID == 0 {
-		return "", b.requestErr(err)
+	if err != nil {
+		return 0, b.requestErr(err)
 	}
-	return result.MessageID.String(), nil
+	return result.MessageID, nil
 }
 
 // post starts a message with text to the room.
@@ -651,17 +650,18 @@ func (w *LiveWriter) startLocked() error {
 	return nil
 }
 
-// MessageID is the message the text is in, once the first Write posted it.
-func (w *LiveWriter) MessageID() string {
+// MessageID is the message the text is in, once the first Write posted
+// it, and 0 before.
+func (w *LiveWriter) MessageID() apron.LogID {
 	w.mu.Lock()
 	e := w.e
 	w.mu.Unlock()
 	if e == nil {
-		return ""
+		return 0
 	}
 	w.s.mu.RLock()
 	defer w.s.mu.RUnlock()
-	return e.MessageID
+	return logIDOf(e.MessageID)
 }
 
 // Write adds p to the text. Once the text ended, by Close or otherwise,

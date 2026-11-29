@@ -338,7 +338,7 @@ func (s *Server) checkCommand(c *client, call *commands.Call) *Error {
 	}
 	replyID := replyIDOf(*p)
 	if call.Name == "embed-append" {
-		draft := &Draft{RoomID: roomID, Body: apron.Body{Text: call.Args, Format: apron.Markdown}, ReplyTo: replyID}
+		draft := &Draft{RoomID: roomID, Body: apron.Body{Text: call.Args, Format: apron.Markdown}, ReplyTo: p.ReplyTo.MessageID}
 		if err := s.filterMessage(c, draft); err != nil {
 			return err
 		}

@@ -246,7 +246,7 @@ func TestRooms(t *testing.T) {
 func TestHistory(t *testing.T) {
 	server := aprondtest.Serve(t, aprond.DefaultConfig())
 	ada := server.Guest("Ada")
-	var ids []string
+	var ids []apron.LogID
 	for i := range 30 {
 		id, err := ada.Post("general", fmt.Sprintf("message %d", i))
 		if err != nil {

@@ -66,7 +66,7 @@ func TestClients(t *testing.T) {
 	if err != nil || len(notices) != 2 || notices[0] != "hi" || notices[1] != "again: hi" {
 		t.Fatalf("/echo = %q, %v", notices, err)
 	}
-	if got := ada.Message(func(m apron.Message) bool { return m.From.UserID == "echo" }); got.MessageID.String() != posted || got.Body.Text != "from the bot" {
+	if got := ada.Message(func(m apron.Message) bool { return m.From.UserID == "echo" }); got.MessageID != posted || got.Body.Text != "from the bot" {
 		t.Fatalf("message = %+v, want %s", got, posted)
 	}
 	if _, err := ada.Command("general", "/echo"); apron.CodeOf(err) != aprond.CodeInvalidParams {
@@ -77,7 +77,7 @@ func TestClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == id }); got.From.UserID != bob.UserID || got.Body.Text != "hello" {
+	if got := ada.Message(func(m apron.Message) bool { return m.MessageID == id }); got.From.UserID != bob.UserID || got.Body.Text != "hello" {
 		t.Fatalf("message = %+v", got)
 	}
 
@@ -152,7 +152,7 @@ func TestMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := bob.Message(func(m apron.Message) bool { return m.MessageID.String() == asked })
+	got := bob.Message(func(m apron.Message) bool { return m.MessageID == asked })
 	if !slices.Contains(got.Body.Mentions, bob.UserID) || got.Body.Format != "markdown" || string(got.Ext["counter"]) != `{"n":1}` {
 		t.Fatalf("message = %+v", got)
 	}
@@ -160,17 +160,17 @@ func TestMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == reply }); got.ReplyTo.MessageID.String() != asked {
+	if got := ada.Message(func(m apron.Message) bool { return m.MessageID == reply }); got.ReplyTo.MessageID != asked {
 		t.Fatalf("reply = %+v", got)
 	}
-	if _, err := ada.Post("general", "x", aprond.ReplyTo("nope")); apron.CodeOf(err) != aprond.CodeInvalidParams {
+	if _, err := ada.Post("general", "x", aprond.ReplyTo(-1)); apron.CodeOf(err) != aprond.CodeInvalidParams {
 		t.Fatalf("a reply to no message_id = %v", err)
 	}
 
 	if err := ada.Edit("general", asked, "edited"); err != nil {
 		t.Fatal(err)
 	}
-	if got := bob.Message(func(m apron.Message) bool { return m.MessageID.String() == asked }); got.Body.Text != "edited" || got.PrevLogID == 0 {
+	if got := bob.Message(func(m apron.Message) bool { return m.MessageID == asked }); got.Body.Text != "edited" || got.PrevLogID == 0 {
 		t.Fatalf("edit = %+v", got)
 	}
 	if err := bob.Edit("general", asked, "mine now"); apron.CodeOf(err) == 0 {
@@ -179,7 +179,7 @@ func TestMessages(t *testing.T) {
 	if err := ada.Delete("general", asked); err != nil {
 		t.Fatal(err)
 	}
-	if got := bob.Message(func(m apron.Message) bool { return m.MessageID.String() == asked }); !got.Deleted {
+	if got := bob.Message(func(m apron.Message) bool { return m.MessageID == asked }); !got.Deleted {
 		t.Fatalf("deletion = %+v", got)
 	}
 }

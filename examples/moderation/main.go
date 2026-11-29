@@ -95,7 +95,7 @@ func (m *Moderation) filter(_ context.Context, d *aprond.Draft) error {
 	if linkPattern.MatchString(d.Text()) && !m.mayLink(d.From) {
 		return aprond.Denied(fmt.Sprintf("New accounts can post links once they are %s old", m.Settings.LinkAge))
 	}
-	if d.MessageID == "" && !moderates(d.From) {
+	if d.MessageID == 0 && !moderates(d.From) {
 		if wait := m.slowed(d.RoomID, d.From.ID); wait > 0 {
 			return aprond.RetryAfter("Slow mode is on in this room", wait)
 		}

@@ -87,7 +87,7 @@ func (a *Assistant) answer(ctx context.Context, question apron.Message) {
 		a.host.Logger().Error("reading the conversation", "error", err)
 		return
 	}
-	w, err := a.bot.StreamAppend(ctx, question.RoomID, "", aprond.ReplyTo(question.MessageID.String()))
+	w, err := a.bot.StreamAppend(ctx, question.RoomID, "", aprond.ReplyTo(question.MessageID))
 	if err != nil {
 		a.host.Logger().Error("starting a reply", "error", err)
 		return

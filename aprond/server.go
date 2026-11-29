@@ -94,6 +94,13 @@ func formatID(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
 
+// logIDOf is a message_id or log_id as the log keeps it, a decimal string,
+// as an apron.LogID: 0 for "", none.
+func logIDOf(id string) apron.LogID {
+	n, _ := strconv.ParseInt(id, 10, 64)
+	return apron.LogID(n)
+}
+
 type client struct {
 	server *Server
 	// conn is the connection as package apron/server serves it, and session the
