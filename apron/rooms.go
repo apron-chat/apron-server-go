@@ -175,7 +175,7 @@ type RoomJoinParams struct {
 	RoomID string `json:"room_id"`
 	UserID string `json:"user_id,omitempty"`
 	// Ext is the request's ext (§4.13), which a membership record keeps
-	// none of: an extension reads it, as ReactParams.Ext.
+	// none of: an extension reads it, as ReactionsParams.Ext.
 	Ext Ext `json:"ext,omitempty"`
 }
 

@@ -366,7 +366,7 @@ func admitActionLocked(u *userState) *Error {
 // react replaces the caller's complete reaction set on one message
 // (§4.7). Entries are kept fully qualified, and duplicates collapse; an
 // unchanged set logs nothing. The broadcast precedes the result (§1).
-func (s *Server) react(c *client, p apron.ReactParams, reply server.Reply[apron.OK]) *Error {
+func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[apron.OK]) *Error {
 	messageID := p.MessageID.String()
 	emojis, err := messages.Emojis(p.Emojis)
 	if err != nil {

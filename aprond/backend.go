@@ -263,7 +263,7 @@ func (b backend) Activity(ctx context.Context, wc *server.Conn, p apron.Activity
 
 // Reactions (§4.7).
 
-func (b backend) React(ctx context.Context, wc *server.Conn, p apron.ReactParams, reply server.Reply[apron.OK]) error {
+func (b backend) Reactions(ctx context.Context, wc *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
 	return b.serve(ctx, wc, func(c *client) *Error { return b.s.react(c, p, reply) })
 }
 

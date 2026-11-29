@@ -219,9 +219,9 @@ func parseStatus(r *Request) (apron.StatusParams, error) {
 // parseReact reads the params of reactions (§4.7): message_id, and emojis,
 // an array of non-empty strings, empty to clear the set. Whether each is
 // an emoji the server takes is the backend's.
-func parseReact(r *Request) (apron.ReactParams, error) {
+func parseReact(r *Request) (apron.ReactionsParams, error) {
 	d := r.Decoder()
-	p := apron.ReactParams{MessageID: d.MessageID("message_id", Required), Ext: d.Ext("ext", Optional)}
+	p := apron.ReactionsParams{MessageID: d.MessageID("message_id", Required), Ext: d.Ext("ext", Optional)}
 	raw, ok := r.fields.Get("emojis")
 	switch {
 	case d.Err() != nil:

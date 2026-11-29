@@ -283,8 +283,8 @@ func otherStatus(s string) string {
 	return "away"
 }
 
-// React sets the user's reactions, and tells the room.
-func (c *Chat) React(_ context.Context, conn *server.Conn, p apron.ReactParams, _ server.Reply[apron.OK]) error {
+// Reactions sets the user's reactions, and tells the room.
+func (c *Chat) Reactions(_ context.Context, conn *server.Conn, p apron.ReactionsParams, _ server.Reply[apron.OK]) error {
 	m := roomOf(conn)
 	c.mu.Lock()
 	defer c.mu.Unlock()

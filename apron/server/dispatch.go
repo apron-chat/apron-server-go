@@ -536,7 +536,7 @@ func (s *Server) builtins() map[string]method {
 		methods["status"] = typed(parseStatus, st.Status).with("status", false)
 	}
 	if reactions := s.config.Reactions; reactions != nil {
-		methods["reactions"] = typed(parseReact, reactions.React).with("reactions", false)
+		methods["reactions"] = typed(parseReact, reactions.Reactions).with("reactions", false)
 	}
 	if a := s.config.Activity; a != nil {
 		methods["activity"] = method{capability: "activity", notify: func(ctx context.Context, c *Conn, r *Request) {

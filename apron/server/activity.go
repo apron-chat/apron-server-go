@@ -9,7 +9,7 @@ import (
 // ReactionHandler handles reactions, and adds capability reactions (§4.7).
 // It broadcasts the reaction set, including to c, before it replies.
 type ReactionHandler interface {
-	React(ctx context.Context, c *Conn, p apron.ReactParams, reply Reply[apron.OK]) error
+	Reactions(ctx context.Context, c *Conn, p apron.ReactionsParams, reply Reply[apron.OK]) error
 }
 
 // ActivityHandler handles activity notifications, and adds capability
