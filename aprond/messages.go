@@ -374,7 +374,7 @@ func (s *Server) react(c *client, p apron.ReactParams, reply server.Reply[apron.
 	}
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.actorLocked(nil)
+	u := c.actorLocked(p.Ext)
 	m := s.visibleMessageLocked(u, messageID)
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)
