@@ -197,17 +197,21 @@ func (b *Bot) StreamTerminal(ctx context.Context, roomID, title string, options 
 	return session.StreamTerminal(ctx, roomID, title, options...)
 }
 
-// Session is one in-process connection of a Bot. It speaks the protocol
+// Session is one in-process connection of a Bot, or of an account
+// (Host.ConnectAs). It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
 // would. Its methods, Post, Join, History, Call, and the streams, take
 // aprond's options and give package apron's message_ids (apron.LogID) and
 // messages (apron.Message). It sends one request at a time, in order; its
 // methods are safe to call from any goroutine.
 type Session struct {
-	s    *Server
-	bot  *Bot
-	c    *client
-	conn *server.Local
+	s   *Server
+	bot *Bot
+	// puppet marks a session of an account that is not the extension's bot
+	// (Host.ConnectAs); bot then only names the account and the extension.
+	puppet bool
+	c      *client
+	conn   *server.Local
 	// done is closed once the server has forgotten the connection, with
 	// err set.
 	done  chan struct{}
@@ -232,9 +236,24 @@ const sessionFrameQueue = 1024
 // frames with OnFrame, which Close ends. The bot's own requests use a
 // connection of their own.
 func (b *Bot) Connect(options SessionOptions) (*Session, error) {
+	return b.connect(false, options)
+}
+
+// ConnectAs opens a connection signed in as an account that is not a bot,
+// such as the person whose messages in another chat system a bridge posts
+// here. The session gets the checks, limits, and scope of that account, as
+// a client of theirs does, and Close ends it. What it posts is the
+// account's own, so the extension marks it in ext (WithExt) to tell it
+// from what the person wrote here. It is refused for a guest, a bot, and a
+// user_id no one has.
+func (h *Host) ConnectAs(userID string, options SessionOptions) (*Session, error) {
+	return (&Bot{s: h.s, host: h, userID: userID}).connect(true, options)
+}
+
+func (b *Bot) connect(puppet bool, options SessionOptions) (*Session, error) {
 	s := b.s
 	c := &client{server: s}
-	session := &Session{s: s, bot: b, c: c, done: make(chan struct{})}
+	session := &Session{s: s, bot: b, puppet: puppet, c: c, done: make(chan struct{})}
 	c.session = session
 	local := server.LocalOptions{
 		User:  apron.User{UserID: b.userID},
@@ -269,7 +288,9 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 	switch {
 	case s.closed:
 		return ErrServerClosed
-	case u == nil || u.Bot != b.host.name:
+	case c.session.puppet && (u == nil || u.Bot != "" || !u.Account()):
+		return fmt.Errorf("apron: %s is not an account extension %s can connect as", b.userID, b.host.name)
+	case !c.session.puppet && (u == nil || u.Bot != b.host.name):
 		return fmt.Errorf("apron: %s is not extension %s's bot", b.userID, b.host.name)
 	}
 	c.conn = wc
@@ -330,7 +351,7 @@ func (s *Server) streamBaseURLLocked() (string, error) {
 	return "", errors.New("apron: a bot's live text needs Config.PublicURL (aprond --public-url), the address people open it at")
 }
 
-// UserID is the bot's user_id.
+// UserID is the user_id the session is signed in as.
 func (b *Session) UserID() string { return b.bot.userID }
 
 // Conn is the session's connection in package apron/server's terms, as
