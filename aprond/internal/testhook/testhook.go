@@ -18,6 +18,10 @@ var (
 	// every event logged before it returns (aprond's settle).
 	Settle func(server any, ctx context.Context) error
 
+	// Retain runs history retention's passes now, until nothing is due
+	// (aprond's retainLocked), as the server does once a minute.
+	Retain func(server any)
+
 	// Member makes an account as one an invitation with options makes
 	// (aprond.InvitationOptions), with address as its email identity, and
 	// returns its user_id and a session token that signs it in from any

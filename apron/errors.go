@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 )
 
@@ -38,11 +39,88 @@ const (
 type Error struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
-	// Data is details for clients, such as retry_after, or nil.
+	// Data is details for clients, such as retry_after, or nil: any value
+	// that encodes as JSON. An Error decoded has its data as it arrived, a
+	// jsontext.Value, not a map[string]any, so that its numbers, an ID or a
+	// time too, keep every digit rather than become float64s: DecodeData
+	// reads it into a type of the caller's, and RetryDelay its retry_after.
 	Data any `json:"data,omitzero"`
 }
 
+// DecodeData decodes e's Data into v, a pointer, as json.Unmarshal does:
+// the data as it arrived for an Error decoded, and as it encodes for one
+// made in Go. An Error without data, nil too, is an error.
+func (e *Error) DecodeData(v any) error {
+	if e == nil || e.Data == nil {
+		return errors.New("apron: the error has no data")
+	}
+	raw, ok := e.Data.(jsontext.Value)
+	if !ok {
+		encoded, err := json.Marshal(e.Data)
+		if err != nil {
+			return err
+		}
+		raw = encoded
+	}
+	return json.Unmarshal(raw, v)
+}
+
 func (e *Error) Error() string { return fmt.Sprintf("apron error %d: %s", e.Code, e.Message) }
+
+// Is reports whether target is an *Error of e's code, as the sentinels
+// below are: errors.Is(err, apron.ErrDenied) for an error that is, or
+// wraps, an error/denied. A nil error, and a nil *Error, is none of them,
+// so that errors.Is(e, apron.ErrDenied) needs no e != nil before it.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t != nil && e != nil && t.Code == e.Code
+}
+
+// The errors of each code, for errors.Is, which matches any *Error of the
+// code, whatever its message and data.
+var (
+	ErrParseError     = &Error{Code: CodeParseError, Message: "parse_error"}
+	ErrInvalidRequest = &Error{Code: CodeInvalidRequest, Message: "invalid_request"}
+	ErrUnsupported    = &Error{Code: CodeUnsupported, Message: "unsupported"}
+	ErrInvalidParams  = &Error{Code: CodeInvalidParams, Message: "invalid_params"}
+	ErrInternalError  = &Error{Code: CodeInternalError, Message: "internal_error"}
+	ErrDenied         = &Error{Code: CodeDenied, Message: "denied"}
+	ErrRetryAfter     = &Error{Code: CodeRetryAfter, Message: "retry_after"}
+	ErrTooLarge       = &Error{Code: CodeTooLarge, Message: "too_large"}
+)
+
+// CodeName is the name of an error code, as the protocol writes it after
+// error/, such as "denied" (§1.1), or the code in decimal for one it does
+// not name.
+func CodeName(code int) string {
+	for _, e := range []*Error{ErrParseError, ErrInvalidRequest, ErrUnsupported, ErrInvalidParams, ErrInternalError, ErrDenied, ErrRetryAfter, ErrTooLarge} {
+		if e.Code == code {
+			return e.Message
+		}
+	}
+	return strconv.Itoa(code)
+}
+
+// errorJSON is an Error as it decodes, its data raw.
+type errorJSON struct {
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    jsontext.Value `json:"data,omitzero"`
+}
+
+// UnmarshalJSONFrom reads an error, with Data the jsontext.Value it
+// arrived as, nil when it has none.
+func (e *Error) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var in errorJSON
+	if err := json.UnmarshalDecode(dec, &in); err != nil {
+		return err
+	}
+	*e = Error{Code: in.Code, Message: in.Message}
+	if in.Data != nil {
+		e.Data = in.Data
+	}
+	return nil
+}
 
 // Denied is a CodeDenied error.
 func Denied(message string) *Error { return &Error{Code: CodeDenied, Message: message} }

@@ -35,7 +35,7 @@ func isASCIIAlphanumeric(b byte) bool {
 // with it close and its push registrations go. A passkey or session token
 // someone got while signed in with the old token stays. The token goes to
 // this connection only, in a ~private notice before the result (§1).
-func (s *Server) inviteDeviceCommand(c *client, r *roomState, _ map[string]any, args, _ string) (apron.CommandResult, *Error) {
+func (s *Server) inviteDeviceCommand(c *client, r *roomState, _ *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	u := c.user
 	if !u.Account() {
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Sign in with an account to use /invite-device"}

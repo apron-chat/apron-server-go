@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/internal/embeds"
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
@@ -41,12 +43,19 @@ func (e *embedState) liveURL() string {
 const terminalDescription = "Terminal output. Open it to watch."
 
 // terminalOG is a terminal embed's og, titled as the embed is.
-func (e *embedState) terminalOG() map[string]any {
+func (e *embedState) terminalOG() ogCard {
 	title := e.Title
 	if title == "" {
 		title = "Terminal"
 	}
-	return map[string]any{"title": title, "description": terminalDescription}
+	return ogCard{Title: title, Description: terminalDescription}
+}
+
+// ogCard is an og (§4.8.1) of a title and a description, members in the
+// order of their names.
+type ogCard struct {
+	Description string `json:"description"`
+	Title       string `json:"title"`
 }
 
 // pendingPost is the message a /embed-terminal or /embed-append command
@@ -70,9 +79,9 @@ func (s *Server) startLiveLocked(e *embedState, opening string) {
 		keep := max(0, min(s.config.AppendMaxBytes, int(s.config.ReadLimit)-len(opening)))
 		e.live = livetext.New(false, keep, s.config.LiveTextMaxBytes)
 	}
-	e.Owned = map[string]any{}
+	e.Owned = embeds.Object{}
 	if e.Kind == kindTerminal {
-		e.Owned["og"] = e.terminalOG()
+		e.Owned.Set("og", e.terminalOG())
 	}
 }
 
@@ -89,9 +98,10 @@ func (s *Server) startWriterLocked(e *embedState) (int, string) {
 		s.failWriteLocked(e)
 		return http.StatusForbidden, writeRevokedMessage
 	}
-	e.Owned = map[string]any{"url": e.liveURL()}
+	e.Owned = embeds.Object{}
+	e.Owned.Set("url", e.liveURL())
 	if e.Kind == kindTerminal {
-		e.Owned["og"] = e.terminalOG()
+		e.Owned.Set("og", e.terminalOG())
 	}
 	if e.post != nil {
 		if !s.postPendingLocked(e) {
@@ -101,7 +111,7 @@ func (s *Server) startWriterLocked(e *embedState) (int, string) {
 	} else if m := s.rooms.Message(e.MessageID); m != nil {
 		s.embeds.Touch(e.ID)
 		s.republishLocked(m, func(body *roomlog.Body) bool {
-			return replaceEmbed(body, e.ID, func(embed map[string]any) { maps.Copy(embed, cloneObject(e.Owned)) })
+			return replaceEmbed(body, e.ID, func(embed embedObject) { maps.Copy(embed, e.Owned) })
 		})
 	}
 	e.started = true
@@ -134,20 +144,23 @@ func (s *Server) postPendingLocked(e *embedState) bool {
 	if r == nil {
 		return false
 	}
-	embed := map[string]any{"embed_id": e.ID, "kind": e.Kind}
-	maps.Copy(embed, cloneObject(e.Owned))
-	body := map[string]any{"text": "", "embeds": []any{embed}}
+	embed := embedObject{}
+	embed.Set("embed_id", e.ID)
+	embed.Set("kind", e.Kind)
+	maps.Copy(embed, e.Owned)
+	var body apron.Body
 	if e.Kind == kindTerminal {
 		if e.Title != "" {
-			embed["title"] = e.Title
+			embed.Set("title", e.Title)
 		}
 	} else {
-		body["text"], body["format"] = p.text, "markdown"
+		body.Text, body.Format = p.text, apron.Markdown
 	}
+	body.Embeds = []jsontext.Value{embed.Encode()}
 	logID := s.log.NextID()
 	messageID := formatID(logID)
 	from := u.from()
-	snapshot := &roomlog.Message{MessageID: messageID, LogID: messageID, RoomID: r.ID(), From: from, Body: storedBody(body)}
+	snapshot := &roomlog.Message{MessageID: messageID, LogID: messageID, RoomID: r.ID(), From: from, Body: &roomlog.Body{Body: body}}
 	if target := s.visibleMessageLocked(u, p.replyTo); target != nil && !r.RevealsTo(s.rooms.Get(target.RoomID())) {
 		snapshot.ReplyTo = &roomlog.Ref{MessageID: p.replyTo}
 	}
@@ -293,12 +306,14 @@ func (s *Server) finishLiveLocked(e *embedState) {
 	text := e.live.String()
 	e.live = nil
 	if e.Kind == kindTerminal {
-		e.Owned = map[string]any{"output": text, "og": e.terminalOG()}
+		e.Owned = embeds.Object{}
+		e.Owned.Set("output", text)
+		e.Owned.Set("og", e.terminalOG())
 		if m != nil {
 			s.republishLocked(m, func(body *roomlog.Body) bool {
-				return replaceEmbed(body, e.ID, func(embed map[string]any) {
+				return replaceEmbed(body, e.ID, func(embed embedObject) {
 					delete(embed, "url")
-					maps.Copy(embed, cloneObject(e.Owned))
+					maps.Copy(embed, e.Owned)
 				})
 			})
 		}
@@ -346,7 +361,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live := e.live
-	output, _ := e.Owned["output"].(string)
+	output := e.Owned.Text("output")
 	finished := e.Finished
 	liveURL := e.liveURL()
 	terminal := e.Kind == kindTerminal
@@ -437,7 +452,7 @@ const maxLiveTitleRunes = 200
 
 // embedTerminalCommand prepares a terminal embed titled by the rest of the
 // line, if any: see liveCommand.
-func (s *Server) embedTerminalCommand(c *client, r *roomState, body map[string]any, args, replyTo string) (apron.CommandResult, *Error) {
+func (s *Server) embedTerminalCommand(c *client, r *roomState, body *apron.Body, args, replyTo string) (apron.CommandResult, *Error) {
 	title, _, _ := strings.Cut(args, "\n")
 	title = strings.TrimSpace(title)
 	if runes := []rune(title); len(runes) > maxLiveTitleRunes {
@@ -449,7 +464,7 @@ func (s *Server) embedTerminalCommand(c *client, r *roomState, body map[string]a
 // embedAppendCommand prepares an append embed whose message starts with the
 // rest of the line, as Markdown: see liveCommand. A paragraph break follows
 // opening text, so that the streamed text starts a paragraph of its own.
-func (s *Server) embedAppendCommand(c *client, r *roomState, body map[string]any, args, replyTo string) (apron.CommandResult, *Error) {
+func (s *Server) embedAppendCommand(c *client, r *roomState, body *apron.Body, args, replyTo string) (apron.CommandResult, *Error) {
 	if args != "" {
 		args += "\n\n"
 	}
@@ -462,8 +477,8 @@ func (s *Server) embedAppendCommand(c *client, r *roomState, body map[string]any
 // URL (§4.8.3), and a ~private notice shows it with ways to use it. A write
 // that does not start in time expires, and nothing is posted. It counts as
 // a new message toward MessagesPerMinute.
-func (s *Server) liveCommand(c *client, r *roomState, body map[string]any, kind, text, replyTo string) (apron.CommandResult, *Error) {
-	if len(asList(body["embeds"])) > 0 {
+func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, text, replyTo string) (apron.CommandResult, *Error) {
+	if len(body.Embeds) > 0 {
 		return apron.CommandResult{}, invalidParams("/embed-%s takes no embeds: it makes its own", kind)
 	}
 	if replyTo != "" {

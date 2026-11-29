@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -66,60 +65,46 @@ func settableStatus(value string) bool { return presence.Settable(value) }
 type muteState = users.Mute
 
 // muteValue is a mute as a `status` notification carries it (apron.Mute):
-// true, the seconds left, rounded up, or false when there is none.
+// until unmuted, for the seconds left, rounded up, or Unmuted when there
+// is none.
 func muteValue(m muteState, now time.Time) apron.Mute {
 	switch {
 	case m.Forever:
-		return apron.Mute{On: true}
+		return apron.MuteFor(0)
 	case !m.Active(now):
-		return apron.Mute{}
+		return apron.Mute{State: apron.Unmuted}
 	}
-	return apron.Mute{On: true, Seconds: int64((m.Until.Sub(now) + time.Second - 1) / time.Second)}
+	return apron.MuteFor(m.Until.Sub(now))
 }
 
-// statusUpdate is one parsed `status` request. A nil field was absent.
+// statusUpdate is one parsed `status` request: its idle and mute, each
+// at its zero when absent, and the room the mute is of, when scoped. A
+// mute longer than maxMuteSeconds is shortened to it.
 type statusUpdate struct {
-	// roomID, when scoped, is the room the mute is of.
 	roomID string
 	scoped bool
-	idle   *bool
-	// mute is present when hasMute: forever, a positive number of seconds,
-	// or, when neither, false, which ends it.
-	hasMute     bool
-	muteForever bool
-	muteSeconds int64
+	idle   apron.IdleReport
+	set    apron.Mute
 }
 
-// statusUpdateOf is a status request (§4.5.3), as package apron/server reads it,
-// with a mute longer than maxMuteSeconds shortened to it.
+// statusUpdateOf is a status request (§4.5.3), as package apron/server
+// reads it.
 func statusUpdateOf(p apron.StatusParams) statusUpdate {
-	update := statusUpdate{roomID: p.RoomID, scoped: p.RoomID != ""}
-	if p.Idle != nil {
-		idle := !p.Idle.Attended
-		update.idle = &idle
-	}
-	if p.Mute != nil {
-		update.hasMute = true
-		switch {
-		case p.Mute.On && p.Mute.Seconds == 0:
-			update.muteForever = true
-		case p.Mute.On:
-			update.muteSeconds = min(p.Mute.Seconds, maxMuteSeconds)
-		}
-	}
+	update := statusUpdate{roomID: p.RoomID, scoped: p.RoomID != "", idle: p.Idle, set: p.Mute}
+	update.set.Seconds = min(update.set.Seconds, maxMuteSeconds)
 	return update
 }
 
-// mute returns the mute an update sets, starting at now.
+// mute returns the mute an update sets, starting at now: none for
+// Unmuted.
 func (update statusUpdate) mute(now time.Time) muteState {
-	if update.muteForever {
+	switch {
+	case update.set.State != apron.Muted:
+		return muteState{}
+	case update.set.Seconds == 0:
 		return muteState{Forever: true}
 	}
-	if update.muteSeconds == 0 {
-		// mute: false
-		return muteState{}
-	}
-	return muteState{Until: now.Add(time.Duration(update.muteSeconds) * time.Second)}
+	return muteState{Until: now.Add(update.set.Duration())}
 }
 
 // status applies a `status` request (§4.5) and answers {} once it has: the
@@ -138,11 +123,12 @@ func (s *Server) status(c *client, p apron.StatusParams, reply server.Reply[apro
 	// visible to them, such as a private room they left, so it does not keep
 	// counting toward maxRoomMutes, or come back if they are added again.
 	_, hasRoomMute := u.RoomMutes[update.roomID]
-	clearing := hasRoomMute && update.muteSeconds == 0 && !update.muteForever
-	if update.hasMute && update.scoped && !clearing && s.visibleRoomLocked(u, update.roomID) == nil {
+	hasMute := update.set.State != apron.MuteUnchanged
+	clearing := hasRoomMute && update.set.State == apron.Unmuted
+	if hasMute && update.scoped && !clearing && s.visibleRoomLocked(u, update.roomID) == nil {
 		return invalidParams("Unknown room %q", update.roomID)
 	}
-	if now := time.Now(); update.hasMute && update.scoped && update.mute(now).Active(now) {
+	if now := time.Now(); hasMute && update.scoped && update.mute(now).Active(now) {
 		if _, muted := u.RoomMutes[update.roomID]; !muted && len(u.RoomMutes) >= maxRoomMutes {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("At most %d rooms can be muted; unmute one first", maxRoomMutes)}
 		}
@@ -173,11 +159,12 @@ func admitStatusLocked(u *userState) *Error {
 // announces what changed. A scoped mute's room is visible to u, unless
 // the update clears a mute u has.
 func (s *Server) applyStatusLocked(c *client, u *userState, update statusUpdate) {
-	if update.idle != nil && c.idle != *update.idle {
-		c.idle = *update.idle
+	s.mustHoldLock()
+	if idle := update.idle.Attention == apron.Unattended; update.idle.Attention != apron.AttentionUnchanged && c.idle != idle {
+		c.idle = idle
 		s.announceStatusLocked(u)
 	}
-	if !update.hasMute {
+	if update.set.State == apron.MuteUnchanged {
 		return
 	}
 	now := time.Now()
@@ -232,23 +219,19 @@ func (s *Server) sendAfterAuthLocked(c *client) {
 			frames = append(frames, muteFrame(id, mute, now))
 		}
 	}
-	listed := make(map[string]*userState)
+	// Only the members shown other than offline or "" are sent, so only
+	// they are told apart and sorted: in a large room, often a few.
+	shown := make(map[string]*userState)
 	for _, r := range u.joined {
 		ids, _ := r.ListedMemberIDs(s.config.MaxListedMembers)
 		for _, id := range ids {
-			if id != u.id {
-				listed[id] = r.Member(id)
+			if other := r.Member(id); id != u.id && other.Presence.Status != statusOffline && other.Presence.Status != statusNone {
+				shown[id] = other
 			}
 		}
 	}
-	var shown []*userState
-	for _, id := range slices.Sorted(maps.Keys(listed)) {
-		if other := listed[id]; other.Presence.Status != statusOffline && other.Presence.Status != statusNone {
-			shown = append(shown, other)
-		}
-	}
-	for _, other := range shown {
-		frames = append(frames, statusFrame(other))
+	for _, id := range slices.Sorted(maps.Keys(shown)) {
+		frames = append(frames, statusFrame(shown[id]))
 	}
 	if len(frames) > 0 {
 		c.enqueueBatch(frames...)
@@ -349,12 +332,12 @@ func (s *Server) publishLocked(u *userState) bool {
 // is known (§4.5.2).
 func (u *userState) shownObject() apron.CurrentUser {
 	status, seen := u.Presence.Status, u.Presence.Seen
-	object := apron.CurrentUser{UserID: u.id, Status: status}
+	object := apron.CurrentUser{UserID: u.id, Status: apron.Status(status)}
 	switch {
 	case status == statusNone:
 		object.Cleared = []string{"status"}
 	case status == statusOffline && seen > 0:
-		object.Seen = strconv.FormatInt(seen, 10)
+		object.Seen = apron.LogID(seen)
 	}
 	return object
 }
@@ -401,17 +384,22 @@ func (s *Server) statusDue(u *userState) {
 // status, such as those of a room u just joined, who share it with u for
 // the first time.
 func (s *Server) sendStatusLocked(u *userState, users []*userState) {
-	frame := statusFrame(u)
-	for _, other := range users {
-		other.send(frame)
-	}
+	s.srv.BroadcastTo(apron.Frame(statusFrame(u)), usersConns(slices.Values(users)))
 }
 
 // statusFrame is the `user` notification of u's published shown status:
-// `{new: {user_id, status}}`, with seen when it is offline (§4.5.2).
+// `{new: {user_id, status}}`, with seen when it is offline (§4.5.2). It is
+// rendered once for each status and seen, as every sign-in sends it of
+// each member listed in the user's rooms. Called holding s.mu.
 func statusFrame(u *userState) jsontext.Value {
+	status, seen := u.Presence.Status, u.Presence.Seen
+	if cached := u.shownFrame; cached.frame != nil && cached.status == status && cached.seen == seen {
+		return cached.frame
+	}
 	shown := u.shownObject()
-	return notification("user", apron.UserUpdate{New: &shown})
+	frame := notification("user", apron.UserUpdate{New: shown})
+	u.shownFrame = shownFrame{status: status, seen: seen, frame: frame}
+	return frame
 }
 
 // announceJoinStatusLocked tells the other members of r the published

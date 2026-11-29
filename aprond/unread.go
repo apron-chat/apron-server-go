@@ -142,6 +142,7 @@ func (s *Server) unreadLocked(u *userState, now time.Time) int {
 // roomID is empty, after something that may change it, and schedules a
 // badge push.
 func (s *Server) unreadChangedLocked(u *userState, roomID string) {
+	s.mustHoldLock()
 	if roomID == "" {
 		u.unread = nil
 	} else {
@@ -168,7 +169,7 @@ func (s *Server) messageUnreadLocked(m *messageState, previous *roomlog.Message,
 		if room == nil {
 			continue
 		}
-		for _, u := range room.Members() {
+		for u := range s.pushedMembersLocked(room) {
 			add(u)
 		}
 	}

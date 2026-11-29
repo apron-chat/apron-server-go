@@ -1,17 +1,23 @@
 package aprond
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -166,12 +172,33 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 			r.Follow(follow)
 			return nil
 		},
-		"bad advertise": func(r *Registrar) error { return r.Advertise(map[string]any{"f": func() {}}) },
+		"bad advertise":    func(r *Registrar) error { return r.Advertise(map[string]any{"f": func() {}}) },
+		"capital name":     func(r *Registrar) error { r.Command(Command{Name: "Bad", Run: run}); return nil },
+		"form without Run": func(r *Registrar) error { r.Command(Command{Name: "x", Forms: []Form{{}}}); return nil },
+		"Run and Forms": func(r *Registrar) error {
+			r.Command(Command{Name: "x", Run: run, Forms: []Form{{Run: run}}})
+			return nil
+		},
+		"another's form": func(r *Registrar) error {
+			r.Command(Command{Name: "x", Forms: []Form{{Name: "y", Run: run}}})
+			return nil
+		},
+		"form twice": func(r *Registrar) error {
+			r.Command(Command{Name: "x", Forms: []Form{{Run: run}, {Name: "x", Run: run}}})
+			return nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if app, err := Open(extensionConfig(testExtension{"demo", init})); err == nil {
+			// A failed Open closes the store it was given, once.
+			counted := &closeCounter{Store: store.NewMemory()}
+			config := extensionConfig(testExtension{"demo", init})
+			config.Store = counted
+			if app, err := Open(config); err == nil {
 				_ = app.Shutdown(context.Background())
 				t.Fatal("Open succeeded")
+			}
+			if n := counted.closes.Load(); n != 1 {
+				t.Fatalf("the store closed %d times, want once", n)
 			}
 		})
 	}
@@ -217,18 +244,6 @@ type closeCounter struct {
 func (c *closeCounter) Close() error {
 	c.closes.Add(1)
 	return c.Store.Close()
-}
-
-func TestOpenClosesTheStoreWhenItFails(t *testing.T) {
-	counted := &closeCounter{Store: store.NewMemory()}
-	config := extensionConfig(testExtension{"demo", func(*Registrar) error { return errors.New("broken") }})
-	config.Store = counted
-	if _, err := Open(config); err == nil {
-		t.Fatal("Open succeeded")
-	}
-	if n := counted.closes.Load(); n != 1 {
-		t.Fatalf("the store closed %d times, want once", n)
-	}
 }
 
 func TestExtensionMethodAdvertiseAndRoute(t *testing.T) {
@@ -294,14 +309,15 @@ func TestExtensionFilter(t *testing.T) {
 			case strings.Contains(d.Text(), "spam"):
 				return Denied("No spam, " + d.From.ID)
 			case strings.Contains(d.Text(), "break the body"):
-				d.Body["text"] = func() {}
+				// An embed that is not JSON cannot be encoded.
+				d.Body.Embeds = []jsontext.Value{jsontext.Value("{")}
 				return nil
 			case strings.Contains(d.Text(), "html"):
 				// What a filter makes is checked as a client's body is.
-				d.Body["format"] = "html"
+				d.Body.Format = "html"
 				return nil
 			case strings.Contains(d.Text(), "mention all"):
-				d.Body["mentions"] = slices.Repeat([]any{"ada"}, messages.MaxMentions+1)
+				d.Body.Mentions = slices.Repeat([]string{"ada"}, messages.MaxMentions+1)
 				return nil
 			case strings.Contains(d.Text(), "tag"):
 				if err := d.SetExt(map[string]any{"checked": true}); err != nil {
@@ -388,35 +404,35 @@ func TestExtensionBotsEventsAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := notificationParams(t, c.read(t), "message")
-	if got["message_id"] != id || got["from"].(map[string]any)["user_id"] != "helper" {
+	if got["message_id"] != id.String() || got["from"].(map[string]any)["user_id"] != "helper" {
 		t.Fatalf("guest got %#v", got)
 	}
 	m := waitMessageEvent(t, events, id)
-	if m.From.UserID != "helper" || !m.MentionsUser(c.userID) || m.Format != "markdown" || string(m.Ext["helper"]) != `{"n":1}` || !m.New() {
+	if m.From.UserID != "helper" || !slices.Contains(m.Body.Mentions, c.userID) || m.Body.Format != "markdown" || string(m.Ext["helper"]) != `{"n":1}` || m.PrevLogID != 0 {
 		t.Fatalf("event message = %#v", m)
 	}
 
 	// The guest's message reaches the watching session as a frame, and
 	// extensions as an event.
 	guestID, _ := save(t, c, "m1", map[string]any{"body": map[string]any{"text": "hi helper"}})
-	waitMessageEvent(t, events, guestID)
+	waitMessageEvent(t, events, logIDOf(guestID))
 	for frame := range frames {
 		if strings.Contains(string(frame), `"message_id":"`+guestID+`"`) {
 			break
 		}
 	}
-	replyID, err := bot.Post(ctx, "general", "hi yourself", ReplyTo(guestID))
+	replyID, err := bot.Post(ctx, "general", "hi yourself", ReplyTo(logIDOf(guestID)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := notificationParams(t, c.read(t), "message"); got["message_id"] != replyID {
+	if got := notificationParams(t, c.read(t), "message"); got["message_id"] != replyID.String() {
 		t.Fatalf("guest got %#v, want the reply", got)
 	}
-	if reply := waitMessageEvent(t, events, replyID); reply.ReplyTo != guestID {
+	if reply := waitMessageEvent(t, events, replyID); reply.ReplyTo.MessageID != logIDOf(guestID) {
 		t.Fatalf("reply = %#v", reply)
 	}
 	history, err := bot.History(ctx, "general", HistoryOptions{Limit: 10})
-	if err != nil || len(history) != 3 || history[0].ID != id || history[1].Text != "hi helper" || history[2].ReplyTo != guestID {
+	if err != nil || len(history) != 3 || history[0].MessageID != id || history[1].Body.Text != "hi helper" || history[2].ReplyTo.MessageID != logIDOf(guestID) {
 		t.Fatalf("history = %#v, %v", history, err)
 	}
 
@@ -474,10 +490,8 @@ func TestBotIDs(t *testing.T) {
 
 func TestSessionThatFallsBehindIsForgotten(t *testing.T) {
 	block := make(chan struct{})
-	var host *Host
 	var session *Session
 	app, httpServer := newTestServer(t, extensionConfig(testExtension{"slow", func(r *Registrar) error {
-		host = r.Host
 		bot, err := r.Bot("slow", BotOptions{})
 		if err != nil {
 			return err
@@ -514,7 +528,6 @@ func TestSessionThatFallsBehindIsForgotten(t *testing.T) {
 	if kept || sessions != 1 || connected != 1 {
 		t.Fatalf("kept %v, sessions %d, bot connections %d after the session closed", kept, sessions, connected)
 	}
-	_ = host
 }
 
 func TestSessionRefusesReentrantCalls(t *testing.T) {
@@ -546,11 +559,13 @@ func TestSessionRefusesReentrantCalls(t *testing.T) {
 	}
 }
 
+// A command that runs past several of the server's ping timeouts keeps
+// its connection, whose client answers the pings meanwhile.
 func TestSlowCommandKeepsItsConnection(t *testing.T) {
 	config := extensionConfig(testExtension{"slow", func(r *Registrar) error {
 		r.Command(Command{Name: "slow", Run: func(ctx context.Context, call *CommandCall) (map[string]any, error) {
 			select {
-			case <-time.After(time.Second):
+			case <-time.After(500 * time.Millisecond):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -580,13 +595,13 @@ func TestSlowCommandKeepsItsConnection(t *testing.T) {
 	}
 }
 
-func waitMessageEvent(t *testing.T, events chan Event, messageID string) Message {
+func waitMessageEvent(t *testing.T, events chan Event, messageID apron.LogID) apron.Message {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
 		case e := <-events:
-			if m, ok := DecodeMessage(e); ok && m.ID == messageID {
+			if m, ok := DecodeMessage(e); ok && m.MessageID == messageID {
 				return m
 			}
 		case <-timeout:
@@ -616,7 +631,7 @@ func TestExtensionStreamAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := notificationParams(t, c.read(t), "message")
-	if posted["message_id"] != w.MessageID() || len(embedsOf(t, posted)) != 1 {
+	if posted["message_id"] != w.MessageID().String() || len(embedsOf(t, posted)) != 1 {
 		t.Fatalf("posted = %#v", posted)
 	}
 	if embed := embedsOf(t, posted)[0]; !strings.HasPrefix(embed["url"].(string), httpServer.URL+livePath) {
@@ -676,7 +691,7 @@ func TestExtensionEventsReplayAndKV(t *testing.T) {
 		// Follow takes up after the last event handled before the
 		// restart; an event it can never handle is skipped.
 		r.Follow(func(_ context.Context, e Event) error {
-			if m, ok := DecodeMessage(e); ok && m.Text == "poison" {
+			if m, ok := DecodeMessage(e); ok && m.Body.Text == "poison" {
 				attempts++
 				return SkipEvent(errors.New("cannot use it"))
 			}
@@ -694,16 +709,16 @@ func TestExtensionEventsReplayAndKV(t *testing.T) {
 	if first.Kind != EventRoom || !slices.Equal(first.Rooms, []string{"general"}) {
 		t.Fatalf("first event = %#v, want general's creation", first)
 	}
-	waitMessageEvent(t, replayed, id)
+	waitMessageEvent(t, replayed, logIDOf(id))
 	c = dialTestClient(t, httpServer)
 	save(t, c, "m2", map[string]any{"body": map[string]any{"text": "poison"}})
 	after, _ := save(t, c, "m3", map[string]any{"body": map[string]any{"text": "after"}})
 	for e := range followed {
 		if m, ok := DecodeMessage(e); ok {
-			if m.ID == id {
+			if m.MessageID == logIDOf(id) {
 				t.Fatal("Follow handled an event from before the restart again")
 			}
-			if m.ID == after {
+			if m.MessageID == logIDOf(after) {
 				break
 			}
 		}
@@ -739,19 +754,129 @@ func TestBotPostErrorsAreTheServers(t *testing.T) {
 	}}))
 	ctx := context.Background()
 	for _, test := range []struct {
-		roomID, replyTo string
-		params          map[string]any
+		roomID  string
+		replyTo apron.LogID
+		params  map[string]any
 	}{
-		{"", "", map[string]any{"room_id": "", "body": map[string]any{"text": "x"}}},
-		{"a room", "", map[string]any{"room_id": "a room", "body": map[string]any{"text": "x"}}},
-		{"general", "x1", map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "x1"}}},
-		{"general", "0", map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "0"}}},
-		{"", "x1", map[string]any{"room_id": "", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "x1"}}},
+		{"", 0, map[string]any{"room_id": "", "body": map[string]any{"text": "x"}}},
+		{"a room", 0, map[string]any{"room_id": "a room", "body": map[string]any{"text": "x"}}},
+		{"general", -1, map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "-1"}}},
+		{"general", apron.MaxLogID + 1, map[string]any{"room_id": "general", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "9007199254740992"}}},
+		{"", -1, map[string]any{"room_id": "", "body": map[string]any{"text": "x"}, "reply_to": map[string]any{"message_id": "-1"}}},
 	} {
 		_, want := bot.Call(ctx, "message", test.params)
 		_, got := bot.Post(ctx, test.roomID, "x", ReplyTo(test.replyTo))
 		if want == nil || got == nil || got.Error() != want.Error() {
-			t.Errorf("Post(%q, ReplyTo(%q)) = %v, want %v", test.roomID, test.replyTo, got, want)
+			t.Errorf("Post(%q, ReplyTo(%d)) = %v, want %v", test.roomID, test.replyTo, got, want)
 		}
+	}
+}
+
+// A body's numbers are saved and sent as they were written, integers past
+// 2^53 too, through the filters and a command's CommandCall.Body: no step
+// reads them as a float64.
+func TestBodyNumbersExact(t *testing.T) {
+	var commandBody apron.Body
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"numbers", func(r *Registrar) error {
+		r.FilterMessage(func(_ context.Context, d *Draft) error {
+			d.SetText(d.Text() + "!")
+			return nil
+		})
+		r.Command(Command{Name: "count", Usage: "/count", Run: func(_ context.Context, call *CommandCall) (map[string]any, error) {
+			commandBody = call.Body
+			return nil, nil
+		}})
+		return nil
+	}}))
+	c := dialTestClient(t, httpServer)
+	numbers := `"big":12345678901234567891,"e":1e2,"f":1.0,"seq":9007199254740993`
+	request := `{"method":"message","id":"m1","params":{"room_id":"general","body":{"text":"n","x":{` + numbers + `},"embeds":[{"kind":"link","url":"https://example.com/",` + numbers + `}]}}}`
+	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	defer cancel()
+	if err := c.ws.Write(ctx, websocket.MessageText, []byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, payload, err := c.ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(payload, []byte(`{"method":"message"`)) {
+			continue
+		}
+		// Each twice: in the embed, and in the unknown member x.
+		for _, number := range strings.Split(numbers, ",") {
+			if bytes.Count(payload, []byte(number)) != 2 || !bytes.Contains(payload, []byte(`"text":"n!"`)) {
+				t.Fatalf("message sent as %s", payload)
+			}
+		}
+		break
+	}
+	command := `{"method":"command","id":"c1","params":{"room_id":"general","body":{"text":"/count","x":{` + numbers + `}}}}`
+	if err := c.ws.Write(ctx, websocket.MessageText, []byte(command)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, payload, err := c.ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.HasPrefix(payload, []byte(`{"id":"c1"`)) {
+			break
+		}
+	}
+	if got := string(commandBody.Unknown); got != `{"x":{`+numbers+`}}` {
+		t.Fatalf("CommandCall.Body.Unknown = %s", got)
+	}
+}
+
+// A method reads one param of its call with Fields.
+func TestMethodCallFields(t *testing.T) {
+	call := MethodCall{Params: jsontext.Value(`{"q":"cats","n":12345678901234567891}`)}
+	if q, ok := call.Fields().Get("q"); !ok || string(q) != `"cats"` {
+		t.Errorf("q = %s, %v", q, ok)
+	}
+	if d := call.Fields().Decoder(); d.String("q", server.Required) != "cats" || d.Err() != nil {
+		t.Errorf("decoded q: %v", d.Err())
+	}
+}
+
+// What a filter keeps of its draft past its call, which it should not,
+// does not reach what the server saved.
+func TestExtensionFilterKeepsNothing(t *testing.T) {
+	kept := make(chan *Draft, 1)
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"keeper", func(r *Registrar) error {
+		r.FilterMessage(func(_ context.Context, d *Draft) error {
+			d.Body.Mentions = append(d.Body.Mentions, "ada")
+			if err := d.SetExt(map[string]any{"kept": true}); err != nil {
+				return err
+			}
+			kept <- d
+			return nil
+		})
+		return nil
+	}}))
+	c := dialTestClient(t, httpServer)
+	_, snapshot := save(t, c, "m1", map[string]any{"body": map[string]any{
+		"text": "hello", "mentions": []string{"bob"}, "embeds": []any{map[string]any{"kind": "x", "n": 1}},
+	}})
+	d := <-kept
+	d.SetText("changed")
+	d.Body.Mentions[0] = "eve"
+	for i := range d.Body.Embeds[0] {
+		d.Body.Embeds[0][i] = ' '
+	}
+	if err := d.SetExt(map[string]any{"kept": false}); err != nil {
+		t.Fatal(err)
+	}
+	page := historyPage(t, c, "general", map[string]any{})
+	saved := records(t, page, "messages")
+	last := saved[len(saved)-1].(map[string]any)
+	if !reflect.DeepEqual(last["body"], snapshot["body"]) || !reflect.DeepEqual(last["ext"], snapshot["ext"]) {
+		t.Fatalf("saved %#v, then %#v", snapshot, last)
+	}
+	body := last["body"].(map[string]any)
+	if body["text"] != "hello" || !reflect.DeepEqual(body["mentions"], []any{"bob", "ada"}) || last["ext"].(map[string]any)["keeper"].(map[string]any)["kept"] != true {
+		t.Fatalf("saved %#v", last)
 	}
 }

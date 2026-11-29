@@ -105,7 +105,7 @@ func TestEditorsFilteredAsSaved(t *testing.T) {
 	_, httpServer := newTestServer(t, extensionConfig(testExtension{"guard", func(r *Registrar) error {
 		r.FilterMessage(func(_ context.Context, d *Draft) error {
 			mu.Lock()
-			seen = append(seen, fmt.Sprint(d.RoomID, "|", d.ReplyTo, "|", d.Body["format"]))
+			seen = append(seen, fmt.Sprint(d.RoomID, "|", d.ReplyTo, "|", d.Body.Format))
 			mu.Unlock()
 			if d.RoomID == "general" && strings.Contains(d.Text(), "spam") {
 				return Denied("No spam in general")

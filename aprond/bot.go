@@ -1,16 +1,13 @@
 package aprond
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 
@@ -58,7 +55,7 @@ type BotOptions struct {
 	// Scope, if set, limits the bot to some rooms (Server.SetScope), from
 	// this start on: it sees no other, and leaves those it was in. A new
 	// bot joins the default room only if the scope lists it. Nil keeps the
-	// scope the bot had, if any; lift it with Host.SetScope.
+	// scope the bot had, if any; lift it with Host.ClearScope.
 	Scope *RoomScope
 }
 
@@ -135,8 +132,7 @@ func (b *Bot) conn() (*Session, error) {
 // it only for what the Bot's own methods do not cover, with package
 // apron's params and results: such as a message request with an
 // apron.MessageParams, or history, whose page has every kind of record,
-// not only messages (MessageOf reads those). It is a bot.Conn, for a
-// bot of package apron/bot.
+// not only messages. It is a bot.Conn, for a bot of package apron/bot.
 func (b *Bot) Conn() (*server.Local, error) {
 	session, err := b.conn()
 	if err != nil {
@@ -155,10 +151,10 @@ func (b *Bot) Call(ctx context.Context, method string, params any) (jsontext.Val
 }
 
 // Post posts a message on the bot's connection (Session.Post).
-func (b *Bot) Post(ctx context.Context, roomID, text string, options ...PostOption) (string, error) {
+func (b *Bot) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
 	session, err := b.conn()
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	return session.Post(ctx, roomID, text, options...)
 }
@@ -173,7 +169,7 @@ func (b *Bot) Join(ctx context.Context, roomID string) error {
 }
 
 // History reads a room's messages on the bot's connection (Session.History).
-func (b *Bot) History(ctx context.Context, roomID string, options HistoryOptions) ([]Message, error) {
+func (b *Bot) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
 	session, err := b.conn()
 	if err != nil {
 		return nil, err
@@ -203,10 +199,10 @@ func (b *Bot) StreamTerminal(ctx context.Context, roomID, title string, options 
 
 // Session is one in-process connection of a Bot. It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
-// would. Its methods, Post, Join, History, Call, and the streams, are in
-// aprond's terms: message_ids as strings, and Messages. It sends one
-// request at a time, in order; its methods are safe to call from any
-// goroutine.
+// would. Its methods, Post, Join, History, Call, and the streams, take
+// aprond's options and give package apron's message_ids (apron.LogID) and
+// messages (apron.Message). It sends one request at a time, in order; its
+// methods are safe to call from any goroutine.
 type Session struct {
 	s    *Server
 	bot  *Bot
@@ -453,26 +449,25 @@ type postFunc func(p *postRequest)
 
 func (f postFunc) applyPost(p *postRequest) { f(p) }
 
-type replyTo string
+type replyTo apron.LogID
 
 func (r replyTo) applyPost(p *postRequest) {
-	if r == "" {
-		return
-	}
-	// The server's own error for a reply_to that names no message_id.
-	id, err := apron.ParseLogID(string(r))
-	if err != nil || id == 0 {
+	// The server's own errors for a reply_to that names no message_id.
+	switch id := apron.LogID(r); {
+	case id < 0:
 		p.replyErr = InvalidParams("reply_to.message_id must be a positive decimal string")
-		return
+	case id > apron.MaxLogID:
+		p.replyErr = InvalidParams("reply_to.message_id must be below 2^53")
+	case id != 0:
+		p.params.ReplyTo = apron.MessageRef{MessageID: id}
 	}
-	p.params.ReplyTo = &apron.MessageRef{MessageID: id}
 }
 
 func (r replyTo) applyStream(p *postRequest) { r.applyPost(p) }
 
-// ReplyTo makes the message a reply to messageID (§3.5.4); "" leaves it no
+// ReplyTo makes the message a reply to messageID (§3.5.4); 0 leaves it no
 // reply.
-func ReplyTo(messageID string) ReplyOption { return replyTo(messageID) }
+func ReplyTo(messageID apron.LogID) ReplyOption { return replyTo(messageID) }
 
 // Markdown renders the message's text as Markdown (§3.5.2).
 func Markdown() PostOption {
@@ -503,19 +498,19 @@ func WithExt(value any) PostOption {
 }
 
 // Post posts a message with text to the room and returns its message_id.
-func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (string, error) {
+func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
 	p := b.post(roomID, text)
 	for _, option := range options {
 		option.applyPost(p)
 	}
 	if err := p.check(); err != nil {
-		return "", err
+		return 0, err
 	}
 	result, err := callAs[apron.MessageResult](ctx, b.conn, "message", p.params)
-	if err != nil || result.MessageID == 0 {
-		return "", b.requestErr(err)
+	if err != nil {
+		return 0, b.requestErr(err)
 	}
-	return result.MessageID.String(), nil
+	return result.MessageID, nil
 }
 
 // post starts a message with text to the room.
@@ -526,7 +521,7 @@ func (b *Session) post(roomID, text string) *postRequest {
 // newPost starts a message with text to the room, whose WithExt writes
 // under extension's name.
 func newPost(roomID, text, extension string) *postRequest {
-	return &postRequest{params: apron.MessageParams{RoomID: roomID, Body: &apron.Body{Text: text}}, extension: extension}
+	return &postRequest{params: apron.MessageParams{RoomID: roomID, Body: apron.Body{Text: text}}, extension: extension}
 }
 
 // Join joins the room (§4.2.2).
@@ -538,7 +533,7 @@ func (b *Session) Join(ctx context.Context, roomID string) error {
 // HistoryOptions bound a History page (§4.3): records after After, before
 // Before, at most Limit (0 for the server's default page).
 type HistoryOptions struct {
-	After, Before int64
+	After, Before apron.LogID
 	Limit         int
 }
 
@@ -546,76 +541,19 @@ type HistoryOptions struct {
 // first, as the bot may read them (§4.3). A message edited within the page
 // has a record for each snapshot. A history request on Conn reads the
 // page in package apron's terms, with its other records and bounds.
-func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]Message, error) {
+func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
 	params := apron.HistoryParams{RoomID: roomID, Limit: max(options.Limit, 0)}
 	if options.After > 0 {
-		after := apron.LogID(options.After)
-		params.After = &after
+		params.After = apron.At(options.After)
 	}
 	if options.Before > 0 {
-		before := apron.LogID(options.Before)
-		params.Before = &before
+		params.Before = apron.At(options.Before)
 	}
 	page, err := callAs[apron.HistoryResult](ctx, b.conn, "history", params)
 	if err != nil {
 		return nil, b.requestErr(err)
 	}
-	messages := make([]Message, len(page.Messages))
-	for i, m := range page.Messages {
-		messages[i] = MessageOf(m)
-	}
-	return messages, nil
-}
-
-// MessageOf is a message as package apron has it, as extensions see
-// messages (Message), for code that reads messages in apron's terms, such
-// as a history page that Conn reads: the same snapshot, with its IDs as
-// Message has them, its body's text, format, and mentions in their own
-// fields, and the whole body, those of its members apron has no field for
-// too, decoded into Body. Host, Bot, Session, and DecodeMessage give
-// Messages already.
-func MessageOf(m apron.Message) Message {
-	message := Message{
-		LogID: int64(m.LogID), RoomID: m.RoomID, PrevLogID: int64(m.PrevLogID), PrevRoomID: m.PrevRoomID,
-		From: Sender{UserID: m.From.UserID, Name: m.From.Name}, Deleted: m.Deleted, Ext: maps.Clone(m.Ext),
-	}
-	if m.MessageID != 0 {
-		message.ID = m.MessageID.String()
-	}
-	if m.ReplyTo != nil {
-		message.ReplyTo = m.ReplyTo.MessageID.String()
-	}
-	if body := m.Body; body != nil {
-		message.Body = bodyObject(body)
-		message.Text, message.Format = body.Text, cmp.Or(body.Format, apron.Plain)
-		message.Mentions = slices.Clone(body.Mentions)
-	}
-	return message
-}
-
-// Apron is the message as package apron has it, as MessageOf reads it, for
-// code in apron's terms, such as a post with Conn: its body is Body, or, for
-// a Message made without one, Text, Format, and Mentions, unless it is
-// deleted. An ID that is not a log_id is left out.
-func (m Message) Apron() apron.Message {
-	message := apron.Message{
-		LogID: apron.LogID(m.LogID), RoomID: m.RoomID, PrevLogID: apron.LogID(m.PrevLogID), PrevRoomID: m.PrevRoomID,
-		From: apron.User{UserID: m.From.UserID, Name: m.From.Name}, Deleted: m.Deleted, Ext: maps.Clone(m.Ext),
-	}
-	message.MessageID, _ = apron.ParseLogID(m.ID)
-	if id, err := apron.ParseLogID(m.ReplyTo); err == nil && id != 0 {
-		message.ReplyTo = &apron.MessageRef{MessageID: id}
-	}
-	switch {
-	case m.Body != nil:
-		var body apron.Body
-		if json.Unmarshal(encodeJSON(m.Body), &body) == nil {
-			message.Body = &body
-		}
-	case !m.Deleted:
-		message.Body = &apron.Body{Text: m.Text, Format: m.Format, Mentions: slices.Clone(m.Mentions)}
-	}
-	return message
+	return page.Messages, nil
 }
 
 // StreamAppend posts a message to the room that starts with opening
@@ -712,17 +650,18 @@ func (w *LiveWriter) startLocked() error {
 	return nil
 }
 
-// MessageID is the message the text is in, once the first Write posted it.
-func (w *LiveWriter) MessageID() string {
+// MessageID is the message the text is in, once the first Write posted
+// it, and 0 before.
+func (w *LiveWriter) MessageID() apron.LogID {
 	w.mu.Lock()
 	e := w.e
 	w.mu.Unlock()
 	if e == nil {
-		return ""
+		return 0
 	}
 	w.s.mu.RLock()
 	defer w.s.mu.RUnlock()
-	return e.MessageID
+	return logIDOf(e.MessageID)
 }
 
 // Write adds p to the text. Once the text ended, by Close or otherwise,

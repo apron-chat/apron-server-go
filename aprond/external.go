@@ -90,7 +90,8 @@ type Identity struct {
 }
 
 // ExternalSignIn offers external sign-in (§4.12), which start begins: it
-// is called as an app opens the server's page, and again when the person
+// is called in the path of the HTTP request as an app opens the server's
+// page, and again when the person
 // chooses to sign in as someone else, and typically redirects to an
 // identity provider, whose answer comes back to a route of the extension's
 // (Handle) that calls the returned ExternalSignIn's Complete, Deny, or

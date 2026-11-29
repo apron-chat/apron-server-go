@@ -18,6 +18,17 @@ func init() {
 	testhook.Settle = func(server any, ctx context.Context) error {
 		return server.(*Server).settle(ctx)
 	}
+	testhook.Retain = func(server any) {
+		s := server.(*Server)
+		for {
+			s.mu.Lock()
+			backlog := s.retainLocked(time.Now())
+			s.unlock()
+			if backlog == 0 {
+				return
+			}
+		}
+	}
 	testhook.Member = func(server any, ctx context.Context, options any, address string) (string, string, error) {
 		return server.(*Server).member(ctx, options.(InvitationOptions), address)
 	}

@@ -45,6 +45,17 @@ type Member struct {
 }
 
 // NewMembership is the record of user joining or leaving room.
+// NewMembers is the membership record of every current member of room,
+// each joined (§4.3.3), which goes before a part of its log that holds
+// memberships is discarded.
+func NewMembers(id int64, room string, users []Author) *Record {
+	members := make([]Member, len(users))
+	for i, user := range users {
+		members[i] = Member{User: user, Joined: true}
+	}
+	return New(id, KindMembership, Membership{LogID: FormatID(id), RoomID: room, Members: members})
+}
+
 func NewMembership(id int64, room string, user Author, joined bool) *Record {
 	return New(id, KindMembership, Membership{
 		LogID: FormatID(id), RoomID: room, Members: []Member{{User: user, Joined: joined}},
@@ -143,20 +154,25 @@ func (m *Message) Mentions() []string {
 
 // Body is a message body (§3.5) as a snapshot holds it: a apron.Body, which
 // keeps a member the sender left out out, one it sent empty empty, and
-// those it has no field for (Unknown). Its members encode in the order of
-// their names, Unknown's among them, as the maps the server kept bodies in
-// did.
+// those it has no field for (Unknown), with its embeds as they were sent.
+// It encodes canonically: its members sorted by name, an embed's and an
+// unknown member's too at any depth, as the maps the server kept bodies in
+// did, but with every number as it was sent, never read as a float64.
 type Body struct{ apron.Body }
 
-// MarshalJSONTo writes the body's members, sorted by name.
-func (b Body) MarshalJSONTo(enc *jsontext.Encoder) error {
-	raw, err := json.Marshal(b.Body)
+// canonical are the options a body is canonicalized with: RFC 8785, but
+// for numbers, which keep their digits.
+var canonical = []jsontext.Options{jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)}
+
+// MarshalJSONTo writes the body's members, sorted by name at every depth.
+func (b *Body) MarshalJSONTo(enc *jsontext.Encoder) error {
+	raw, err := json.Marshal(&b.Body)
 	if err != nil {
 		return err
 	}
-	var members map[string]jsontext.Value
-	if err := json.Unmarshal(raw, &members); err != nil {
+	value := jsontext.Value(raw)
+	if err := value.Canonicalize(canonical...); err != nil {
 		return err
 	}
-	return json.MarshalEncode(enc, members, json.Deterministic(true))
+	return enc.WriteValue(value)
 }

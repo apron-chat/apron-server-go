@@ -1,13 +1,15 @@
 package aprond
 
 import (
-	"encoding/json/v2"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/aprond/internal/embeds"
 )
 
 // Error codes (PROTOCOL.md §1.1). Extensions return them in an *Error to
@@ -28,6 +30,18 @@ const (
 	CodeRetryAfter = apron.CodeRetryAfter
 	// CodeTooLarge is a request over a size limit.
 	CodeTooLarge = apron.CodeTooLarge
+)
+
+// The errors of each code, for errors.Is, package apron's (apron.ErrDenied
+// and the others): errors.Is(err, aprond.ErrDenied) for an error that is,
+// or wraps, an error/denied, whatever its message.
+var (
+	ErrUnsupported   = apron.ErrUnsupported
+	ErrInvalidParams = apron.ErrInvalidParams
+	ErrInternalError = apron.ErrInternalError
+	ErrDenied        = apron.ErrDenied
+	ErrRetryAfter    = apron.ErrRetryAfter
+	ErrTooLarge      = apron.ErrTooLarge
 )
 
 // Error is a protocol error reply (PROTOCOL.md §1.1): package apron's, so
@@ -66,16 +80,47 @@ func RetryAfter(message string, wait time.Duration) *Error { return apron.RetryA
 // size limit.
 func TooLarge(message string) *Error { return apron.TooLarge(message) }
 
-// bodyObject decodes a body package apron read, as the server keeps it:
-// every field as it was sent, those apron does not know too (Body.Unknown),
-// as a apron.Body encodes as it was decoded. It is nil for no body.
-func bodyObject(b *apron.Body) map[string]any {
-	if b == nil {
-		return nil
+// embedObject is an embed object as the server edits one (embeds.Object).
+type embedObject = embeds.Object
+
+// decodeEmbed reads an embed object, nil for a value that is no object.
+func decodeEmbed(raw jsontext.Value) embedObject { return embeds.DecodeObject(raw) }
+
+// cloneBody is a copy of b that shares nothing with it.
+func cloneBody(b apron.Body) apron.Body {
+	b.Mentions = slices.Clone(b.Mentions)
+	if b.Embeds != nil {
+		embeds := make([]jsontext.Value, len(b.Embeds))
+		for i, embed := range b.Embeds {
+			embeds[i] = slices.Clone(embed)
+		}
+		b.Embeds = embeds
 	}
-	var body map[string]any
-	_ = json.Unmarshal(encodeJSON(b), &body)
-	return body
+	b.Unknown = slices.Clone(b.Unknown)
+	return b
+}
+
+// soleUpload is the one embed of body, when it has one and it is an
+// upload, as /avatar, /emoji add, and /server avatar take.
+func soleUpload(body *apron.Body) (embedObject, bool) {
+	if len(body.Embeds) != 1 {
+		return nil, false
+	}
+	embed := decodeEmbed(body.Embeds[0])
+	return embed, embed.Text("kind") == "upload"
+}
+
+// embedOf reads the embed_id and kind of an embed object, "" for either
+// that is not a string.
+func embedOf(raw jsontext.Value) embedRef {
+	embed := decodeEmbed(raw)
+	return embedRef{EmbedID: embed.Text("embed_id"), Kind: embed.Text("kind")}
+}
+
+// embedRef is what the server reads of an embed object in a snapshot.
+type embedRef struct {
+	EmbedID string
+	Kind    string
 }
 
 func invalidParams(format string, args ...any) *Error {
@@ -127,30 +172,4 @@ func mergeExt(kept, write extObject) extObject { return apron.MergeExt(kept, wri
 // encodedSize is the size of a value encoded as JSON.
 func encodedSize(value any) int {
 	return len(encodeJSON(value))
-}
-
-func cloneValue(value any) any {
-	switch value := value.(type) {
-	case map[string]any:
-		copyValue := make(map[string]any, len(value))
-		for key, child := range value {
-			copyValue[key] = cloneValue(child)
-		}
-		return copyValue
-	case []any:
-		copyValue := make([]any, len(value))
-		for i, child := range value {
-			copyValue[i] = cloneValue(child)
-		}
-		return copyValue
-	default:
-		return value
-	}
-}
-
-func cloneObject(value map[string]any) map[string]any {
-	if value == nil {
-		return nil
-	}
-	return cloneValue(value).(map[string]any)
 }

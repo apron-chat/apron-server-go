@@ -190,7 +190,7 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 
 	result, schemeErr := scheme.Auth(s.requestContext(c), r)
 	if schemeErr != nil {
-		return authError(schemeErr)
+		return s.authError(schemeErr)
 	}
 	if own, ok := result.(*authn.Reply); ok && own != nil {
 		// A scheme's own result, such as a ceremony's options, signs
@@ -232,11 +232,8 @@ func authParams(reply server.Reply[apron.AuthResult]) server.Fields {
 
 // resultFields are the fields of a scheme's own result, an object, which
 // an auth result sends beside you and token (apron.AuthResult.Extra).
-func resultFields(result any) map[string]any {
-	if fields, ok := result.(map[string]any); ok {
-		return fields
-	}
-	var fields map[string]any
+func resultFields(result any) map[string]jsontext.Value {
+	var fields map[string]jsontext.Value
 	_ = json.Unmarshal(encodeJSON(result), &fields)
 	return fields
 }
@@ -273,7 +270,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 		// has. It signs the connection in as no other user, so it is no
 		// sign-in and sends nothing after its result (§4.5).
 		you := c.user.you()
-		result := apron.AuthResult{You: &you}
+		result := apron.AuthResult{You: you}
 		_ = reply.Send(result)
 		return nil
 	}
@@ -288,7 +285,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 func (s *Server) authRequestLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, name, requested string) *authn.Request {
 	now := time.Now()
 	r := &authn.Request{
-		Params: maps.Clone(authParams(reply)), Name: normalizeName(name), UserID: requested,
+		Params: authParams(reply).Map(), Name: normalizeName(name), UserID: requested,
 		Origin: c.origin, BaseURL: c.baseURL, ClientKey: c.clientKey, Now: now,
 		Conn:   &schemeConn{s: s, c: c, scheme: scheme, name: name, userID: requested, now: now},
 		Guests: s.guestsAllowedLocked(),
@@ -310,19 +307,19 @@ func (s *Server) authRequestLocked(c *client, reply server.Reply[apron.AuthResul
 }
 
 // authError turns a scheme's error into a reply.
-func authError(err error) *Error {
+func (s *Server) authError(err error) *Error {
 	if e, ok := errors.AsType[*authn.Error](err); ok && e != nil {
 		return &Error{Code: e.Code, Message: e.Message, Data: e.Data}
 	}
-	slog.Error("sign-in failed", "error", err)
+	s.logger.Error("sign-in failed", "error", err)
 	return internalError()
 }
 
 // identityOf names the identity a scheme proved, by the scheme's own name,
 // so that a scheme proves none of another's.
-func identityOf(scheme authn.Scheme, proof authn.Proof) (authn.Identity, *Error) {
+func (s *Server) identityOf(scheme authn.Scheme, proof authn.Proof) (authn.Identity, *Error) {
 	if proof.Subject == "" {
-		slog.Error("a sign-in scheme proved an empty subject", "scheme", scheme.Name())
+		s.logger.Error("a sign-in scheme proved an empty subject", "scheme", scheme.Name())
 		return authn.Identity{}, internalError()
 	}
 	return authn.Identity{Scheme: scheme.Name(), Subject: proof.Subject}, nil
@@ -330,13 +327,13 @@ func identityOf(scheme authn.Scheme, proof authn.Proof) (authn.Identity, *Error)
 
 // commit runs a proof's Commit, which returns the record its scheme keeps
 // with the identity.
-func commit(proof authn.Proof) (jsontext.Value, *Error) {
+func (s *Server) commit(proof authn.Proof) (jsontext.Value, *Error) {
 	if proof.Commit == nil {
 		return nil, nil
 	}
 	record, err := proof.Commit()
 	if err != nil {
-		return nil, authError(err)
+		return nil, s.authError(err)
 	}
 	return record, nil
 }
@@ -349,7 +346,7 @@ func commit(proof authn.Proof) (jsontext.Value, *Error) {
 // with the account as you. Every check, the allowlist's included, comes
 // before anything changes (§3.2.2).
 func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, proof authn.Proof, session, anyOrigin bool) *Error {
-	id, err := identityOf(scheme, proof)
+	id, err := s.identityOf(scheme, proof)
 	if err != nil {
 		return err
 	}
@@ -376,7 +373,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	// Only a guest's first identity counts as proof of the account: it is
 	// the account's only one.
 	wasGuest := !account.Account()
-	record, err := commit(proof)
+	record, err := s.commit(proof)
 	if err != nil {
 		return err
 	}
@@ -406,7 +403,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	}
 	s.provedLocked(c, scheme, proof, time.Now(), wasGuest)
 	you := account.you()
-	_ = reply.Send(apron.AuthResult{You: &you})
+	_ = reply.Send(apron.AuthResult{You: you})
 	return nil
 }
 
@@ -437,7 +434,7 @@ func (s *Server) signInProvenLocked(c *client, reply server.Reply[apron.AuthResu
 // requested as guests do, or user_<n>; created reports a new one. It
 // changes nothing it refuses.
 func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, create bool) (user *userState, created bool, err *Error) {
-	id, err := identityOf(scheme, proof)
+	id, err := s.identityOf(scheme, proof)
 	if err != nil {
 		return nil, false, err
 	}
@@ -449,7 +446,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 		case !s.admitsNewLocked(id):
 			return nil, false, notAdmitted()
 		}
-		record, err := commit(proof)
+		record, err := s.commit(proof)
 		if err != nil {
 			return nil, false, err
 		}
@@ -463,7 +460,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 	if err := s.admitLocked(owner); err != nil {
 		return nil, false, err
 	}
-	record, err := commit(proof)
+	record, err := s.commit(proof)
 	if err != nil {
 		return nil, false, err
 	}

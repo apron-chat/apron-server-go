@@ -24,6 +24,12 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 )
 
+// identity is a connection's identity, its user once signed in.
+func identity(c *server.Conn) apron.User {
+	u := c.Identity()
+	return u
+}
+
 // *client.Conn is the network bot.Conn.
 var _ bot.Conn = (*client.Conn)(nil)
 
@@ -58,7 +64,7 @@ func newChat(config server.Config) *chat {
 	c := &chat{release: make(chan struct{})}
 	c.commands.MustAdd(commands.Command{Name: "rename", Run: func(_ context.Context, call *commands.Call) error {
 		c.mu.Lock()
-		old := *call.Conn.User()
+		old := identity(call.Conn)
 		renamed := old
 		renamed.Name = call.Args
 		c.server.PublishUser(server.UserChange{Old: old, New: renamed}, nil)
@@ -153,7 +159,7 @@ func (c *chat) Auth(_ context.Context, _ *server.Conn, p apron.AuthParams, reply
 	case p.Token != "ada":
 		return apron.Denied("Unknown token")
 	}
-	return reply.Send(apron.AuthResult{You: &apron.CurrentUser{User: you}})
+	return reply.Send(apron.AuthResult{You: apron.CurrentUser{User: you}})
 }
 
 func (c *chat) Message(_ context.Context, conn *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
@@ -165,7 +171,7 @@ func (c *chat) Message(_ context.Context, conn *server.Conn, p apron.MessagePara
 		return c.refusal
 	}
 	id := c.clock.Next()
-	m := apron.Message{MessageID: id, LogID: id, RoomID: "general", From: *conn.User(), Body: p.Body, ReplyTo: p.ReplyTo}
+	m := apron.Message{MessageID: id, LogID: id, RoomID: "general", From: identity(conn), Body: p.Body, ReplyTo: p.ReplyTo}
 	frame, err := apron.Encode(m)
 	if err != nil {
 		return err
@@ -199,7 +205,7 @@ func (r rooms) RoomList(_ context.Context, _ *server.Conn, p apron.RoomListParam
 	if len(r.records) > 0 {
 		lower = r.records[0].LogID
 	}
-	general := apron.RoomView{Room: apron.Room{RoomID: "general", Title: "General"}, LatestLogID: r.clock.Last(), HistoryLogID: &lower}
+	general := apron.RoomView{Room: apron.Room{RoomID: "general", Title: "General"}, LatestLogID: r.clock.Last(), HistoryLogID: apron.At(lower)}
 	return reply.Send(apron.RoomListResult{Joined: []apron.RoomView{general}})
 }
 
@@ -225,7 +231,7 @@ func (rooms) RoomSet(context.Context, *server.Conn, apron.RoomSetParams, server.
 func (c *chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	old := *conn.User()
+	old := identity(conn)
 	cur := server.ApplyMe(old, p)
 	c.server.PublishUser(server.UserChange{Old: old, New: cur, Except: conn}, nil)
 	return reply.Send(cur.Complete(old))
@@ -279,7 +285,7 @@ func dial(t *testing.T, url string, auth apron.AuthParams, opts ...client.Option
 }
 
 func text(s string) apron.MessageParams {
-	return apron.MessageParams{Body: &apron.Body{Text: s}}
+	return apron.MessageParams{Body: apron.Body{Text: s}}
 }
 
 func TestRequests(t *testing.T) {
@@ -291,7 +297,7 @@ func TestRequests(t *testing.T) {
 	if hello := ada.Hello(); hello.Apron != apron.Version || hello.Title != "Test" {
 		t.Fatalf("hello %+v", hello)
 	}
-	if u := ada.User(); u.UserID != "ada" || u.Name != "Ada" {
+	if u := ada.Identity(); u.UserID != "ada" || u.Name != "Ada" {
 		t.Fatalf("user %+v", u)
 	}
 	// OnFrame gets the server frame first.
@@ -312,21 +318,21 @@ func TestRequests(t *testing.T) {
 	}
 
 	// Error replies are *apron.Error.
-	if _, err := ada.Post(ctx, apron.MessageParams{}); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, apron.MessageParams{}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("post without a body: %v", err)
 	}
 	_, err = ada.Call(ctx, "nonsense", nil)
 	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeUnsupported {
 		t.Fatalf("unknown method: %v", err)
 	}
-	if _, err := ada.Command(ctx, apron.CommandParams{Body: &apron.Body{Text: "/nonsense"}}); err == nil {
+	if _, err := ada.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/nonsense"}}); err == nil {
 		t.Fatal("unknown command: no error")
 	}
 
 	// Another connection gets the message too, through its own OnFrame.
 	others := make(frames, 64)
 	guest := dial(t, url, apron.AuthParams{Scheme: "guest", Name: "Bob"}, others.option())
-	if u := guest.User(); u.UserID != "guest_1" || u.Name != "Bob" {
+	if u := guest.Identity(); u.UserID != "guest_1" || u.Name != "Bob" {
 		t.Fatalf("guest %+v", u)
 	}
 	if _, err := ada.Post(ctx, text("bob?")); err != nil {
@@ -347,26 +353,26 @@ func TestUser(t *testing.T) {
 	ada := dial(t, url, apron.AuthParams{Scheme: "token", Token: "ada"}, got.option())
 
 	avatar := "https://example.com/ada.png"
-	you, err := ada.Me(ctx, apron.MeParams{Avatar: &avatar})
-	if err != nil || you.Avatar != avatar || ada.User().Avatar != avatar || ada.User().Name != "Ada" {
-		t.Fatalf("me: %+v %v; user %+v", you, err, ada.User())
+	you, err := ada.Me(ctx, apron.MeParams{Avatar: apron.To(avatar)})
+	if err != nil || you.Avatar != avatar || ada.Identity().Avatar != avatar || ada.Identity().Name != "Ada" {
+		t.Fatalf("me: %+v %v; user %+v", you, err, ada.Identity())
 	}
 	// A change the server makes is a patch, which merges.
-	if _, err := ada.Command(ctx, apron.CommandParams{Body: &apron.Body{Text: "/rename Ada L"}}); err != nil {
+	if _, err := ada.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/rename Ada L"}}); err != nil {
 		t.Fatal(err)
 	}
-	update := next(t, got, func(u apron.UserUpdate) bool { return u.You != nil })
+	update := next(t, got, func(u apron.UserUpdate) bool { return u.You.UserID != "" })
 	if update.You.Avatar != "" {
 		t.Fatalf("patch %+v carries the avatar", update.You)
 	}
-	if u := ada.User(); u.Name != "Ada L" || u.Avatar != avatar {
+	if u := ada.Identity(); u.Name != "Ada L" || u.Avatar != avatar {
 		t.Fatalf("user after the rename %+v", u)
 	}
 	empty := ""
-	if _, err := ada.Me(ctx, apron.MeParams{Avatar: &empty}); err != nil {
+	if _, err := ada.Me(ctx, apron.MeParams{Avatar: apron.To(empty)}); err != nil {
 		t.Fatal(err)
 	}
-	if u := ada.User(); u.Name != "Ada L" || u.Avatar != "" {
+	if u := ada.Identity(); u.Name != "Ada L" || u.Avatar != "" {
 		t.Fatalf("user after clearing the avatar %+v", u)
 	}
 }
@@ -380,11 +386,11 @@ func TestDialErrors(t *testing.T) {
 		// An auth error reply is returned as it is. Once all is still, the
 		// server has let go of the connection, which leaves room for the next.
 		_, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "token", Token: "eve"}, memory)
-		if apron.CodeOf(err) != apron.CodeDenied || errors.Is(err, apron.ErrClosed) {
+		if !errors.Is(err, apron.ErrDenied) || errors.Is(err, apron.ErrClosed) {
 			t.Fatalf("bad token: %v", err)
 		}
 		synctest.Wait()
-		if _, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "passkey"}, memory); apron.CodeOf(err) != apron.CodeUnsupported {
+		if _, err := client.Dial(ctx, url, apron.AuthParams{Scheme: "passkey"}, memory); !errors.Is(err, apron.ErrUnsupported) {
 			t.Fatalf("unknown scheme: %v", err)
 		}
 		synctest.Wait()
@@ -393,7 +399,7 @@ func TestDialErrors(t *testing.T) {
 		// good.
 		dial(t, url, apron.AuthParams{Scheme: "guest"}, memory)
 		_, err = client.Dial(ctx, url, apron.AuthParams{Scheme: "guest"}, memory)
-		if apron.CodeOf(err) != apron.CodeRetryAfter || errors.Is(err, apron.ErrClosed) {
+		if !errors.Is(err, apron.ErrRetryAfter) || errors.Is(err, apron.ErrClosed) {
 			t.Fatalf("at capacity: %v", err)
 		}
 
@@ -434,7 +440,7 @@ func TestClose(t *testing.T) {
 	if err := conn.Close(); !errors.Is(err, apron.ErrClosed) {
 		t.Fatalf("second close: %v", err)
 	}
-	if conn.User().UserID == "" {
+	if conn.Identity().UserID == "" {
 		t.Fatal("no user once closed")
 	}
 }
@@ -448,7 +454,7 @@ func TestServerEnds(t *testing.T) {
 		conn := dial(t, url, apron.AuthParams{Scheme: "guest"}, memory)
 		failed := make(chan error, 1)
 		go func() {
-			_, err := conn.Command(ctx, apron.CommandParams{Body: &apron.Body{Text: "/wait"}})
+			_, err := conn.Command(ctx, apron.CommandParams{Body: apron.Body{Text: "/wait"}})
 			failed <- err
 		}()
 		synctest.Wait() // The command waits.
@@ -478,7 +484,7 @@ func TestCallContext(t *testing.T) {
 		conn := dial(t, url, apron.AuthParams{Scheme: "guest"}, memory)
 		short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		if _, err := conn.Command(short, apron.CommandParams{Body: &apron.Body{Text: "/wait"}}); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := conn.Command(short, apron.CommandParams{Body: apron.Body{Text: "/wait"}}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("call: %v", err)
 		}
 		close(c.release)
@@ -502,7 +508,7 @@ func TestCallFromOnFrame(t *testing.T) {
 		var m struct {
 			Params apron.Message `json:"params"`
 		}
-		if json.Unmarshal(frame, &m) != nil || m.Params.Body == nil || m.Params.From.UserID == echo.User().UserID {
+		if json.Unmarshal(frame, &m) != nil || m.Params.Body.IsZero() || m.Params.From.UserID == echo.Identity().UserID {
 			return
 		}
 		_, err := echo.Post(ctx, text("echo: "+m.Params.Body.Text))
@@ -629,8 +635,8 @@ func TestBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer echo.Close()
-	if echo.User().Name != "echo" {
-		t.Fatalf("bot user %+v", echo.User())
+	if echo.Identity().Name != "echo" {
+		t.Fatalf("bot user %+v", echo.Identity())
 	}
 	got := make(frames, 64)
 	ada := dial(t, url, apron.AuthParams{Scheme: "token", Token: "ada"}, got.option())
@@ -639,7 +645,7 @@ func TestBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := next(t, got, func(m apron.Message) bool { return m.From.UserID == echo.UserID() })
-	if reply.Body.Text != "You said: echo: hi" || reply.ReplyTo == nil || reply.ReplyTo.MessageID != sent.MessageID {
+	if reply.Body.Text != "You said: echo: hi" || reply.ReplyTo.MessageID != sent.MessageID {
 		t.Fatalf("reply %+v", reply)
 	}
 }

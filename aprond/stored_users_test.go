@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"regexp"
@@ -93,7 +94,7 @@ func TestStoredPushesAreStoredAgain(t *testing.T) {
 	if len(entries) == 0 {
 		t.Fatal("no registrations")
 	}
-	table := push.NewTable(nil)
+	table := push.NewTable(nil, nil)
 	if err := table.Restore(entries, func(*push.Registration) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestStoredUsersAreStoredAgain(t *testing.T) {
 func expectUsersStoredAgain(t *testing.T, entries, want map[string]jsontext.Value) {
 	t.Helper()
 	now := time.UnixMilli(1795400000000)
-	table := users.NewTable[*userState](users.Timers[*userState]{})
+	table := users.NewTable[*userState](slog.Default(), users.Timers[*userState]{})
 	avatars, err := table.Restore(entries, restoredUser, now)
 	if err != nil {
 		t.Fatal(err)

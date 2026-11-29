@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -15,12 +16,12 @@ func TestDecoder(t *testing.T) {
 	d := req(`{"kind":"web","n":3,"on":true,"ext":{"a":{"b": 1}},"after":"7"}`).Decoder()
 	kind := d.String("kind", Required)
 	n := d.Count("n", Required)
-	on := IfPresent(d, "on", d.Bool)
-	off := IfPresent(d, "off", d.Bool)
-	after := IfPresent(d, "after", d.LogID)
+	on := d.Bool("on", Optional)
+	title, off := d.Change("kind"), d.Change("off")
+	after, before := d.Bound("after"), d.Bound("before")
 	ext := d.Ext("ext", Optional)
-	if err := d.Err(); err != nil || kind != "web" || n != 3 || on == nil || !*on || off != nil || after == nil || *after != 7 || string(ext["a"]) != `{"b":1}` {
-		t.Fatalf("got %q %d %v %v %v %s, %v", kind, n, on, off, after, ext["a"], d.Err())
+	if err := d.Err(); err != nil || kind != "web" || n != 3 || !on || title != apron.To("web") || off.Set || after != apron.At(7) || before.Set || string(ext["a"]) != `{"b":1}` {
+		t.Fatalf("got %q %d %v %v %v %v %v %s, %v", kind, n, on, title, off, after, before, ext["a"], d.Err())
 	}
 
 	d = req(`{"kind":5,"n":0}`).Decoder()
@@ -33,11 +34,11 @@ func TestDecoder(t *testing.T) {
 	var none *apron.Error
 	d.Fail(none)
 	d.Fail(apron.InvalidParams("later"))
-	if err := d.Err(); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "kind must be a string") {
+	if err := d.Err(); !errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), "kind must be a string") {
 		t.Fatalf("Err = %v, want the first", err)
 	}
-	if got := IfPresent(d, "n", d.Count); got != nil {
-		t.Fatalf("Opt after an error = %v", got)
+	if got := d.Bound("n"); got.Set {
+		t.Fatalf("Bound after an error = %v", got)
 	}
 
 	d = req(`{}`).Decoder()
@@ -82,7 +83,7 @@ func TestParsers(t *testing.T) {
 		switch {
 		case tc.want == "" && err != nil:
 			t.Errorf("%s %s: %v", tc.name, tc.params, err)
-		case tc.want != "" && (apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), tc.want)):
+		case tc.want != "" && (!errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), tc.want)):
 			t.Errorf("%s %s: %v, want %q", tc.name, tc.params, err, tc.want)
 		}
 	}
@@ -146,7 +147,7 @@ func TestNewReply(t *testing.T) {
 		t.Fatalf("another method: %s", rec.raw)
 	}
 	rec = send("auth", `{"scheme":"guest"}`, func(r *Request) {
-		if err := replyFor[apron.AuthResult](r, nil).Send(apron.AuthResult{You: &apron.CurrentUser{UserID: "a b"}}); apron.CodeOf(err) != apron.CodeInternalError {
+		if err := replyFor[apron.AuthResult](r, nil).Send(apron.AuthResult{You: apron.CurrentUser{UserID: "a b"}}); apron.CodeOf(err) != apron.CodeInternalError {
 			t.Errorf("an invalid user_id: %v", err)
 		}
 	})
@@ -180,4 +181,26 @@ func TestFieldsShared(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// Object reads an object, the zero Fields when it is left out, which Has
+// tells from one sent empty.
+func TestDecoderObject(t *testing.T) {
+	f, _ := ParseFields(jsontext.Value(`{"empty":{},"full":{"a":1},"bad":[]}`))
+	d := f.Decoder()
+	if missing := d.Object("missing", Optional); missing.Len() != 0 || d.Has("missing") {
+		t.Error("an object left out is there")
+	}
+	if empty := d.Object("empty", Optional); empty.Len() != 0 || !d.Has("empty") {
+		t.Errorf("empty: %v", empty)
+	}
+	if full := d.Object("full", Optional); full.Len() != 1 {
+		t.Errorf("full: %v", full)
+	}
+	if d.Object("bad", Optional); d.Err() == nil {
+		t.Error("an array is an object")
+	}
+	if d := f.Decoder(); d.Object("missing", Required).Len() != 0 || d.Err() == nil {
+		t.Error("a required object left out is no error")
+	}
 }

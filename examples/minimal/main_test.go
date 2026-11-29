@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func signIn(t *testing.T, ctx context.Context, chat *Chat, name string) (*apront
 
 // text is a message request's params with text.
 func text(s string) apron.MessageParams {
-	return apron.MessageParams{Body: &apron.Body{Text: s}}
+	return apron.MessageParams{Body: apron.Body{Text: s}}
 }
 
 func TestChat(t *testing.T) {
@@ -48,23 +49,22 @@ func TestChat(t *testing.T) {
 	}
 	elsewhere := text("x")
 	elsewhere.RoomID = "elsewhere"
-	if _, err := ada.Post(ctx, elsewhere); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, elsewhere); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("another room: %v", err)
 	}
 	toNothing := text("x")
-	toNothing.ReplyTo = &apron.MessageRef{MessageID: 999}
-	if _, err := ada.Post(ctx, toNothing); apron.CodeOf(err) != apron.CodeInvalidParams {
+	toNothing.ReplyTo = apron.MessageRef{MessageID: 999}
+	if _, err := ada.Post(ctx, toNothing); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("a reply to nothing: %v", err)
 	}
 
 	// A profile change is the result, complete, with what it clears as its
 	// empty value (§3.3.2), and goes to the others as new (§3.3.3).
-	empty := ""
-	you, err := bob.Me(ctx, apron.MeParams{Name: &empty})
+	you, err := bob.Me(ctx, apron.MeParams{Name: apron.To("")})
 	if err != nil || you.UserID != bobUser.UserID || !slices.Equal(you.Cleared, []string{"name"}) {
 		t.Fatalf("me: %+v %v", you, err)
 	}
-	update, err := aprontest.Expect(ctx, ada, func(u apron.UserUpdate) bool { return u.New != nil })
+	update, err := aprontest.Expect(ctx, ada, func(u apron.UserUpdate) bool { return u.New.UserID != "" })
 	if err != nil || update.New.UserID != bobUser.UserID || !slices.Equal(update.New.Cleared, []string{"name"}) {
 		t.Fatalf("ada's user frame: %+v %v", update, err)
 	}
@@ -79,20 +79,20 @@ func TestChat(t *testing.T) {
 	if notices, err := ada.Command(ctx, "", "/help"); err != nil || len(notices) != 1 || !strings.Contains(notices[0], "/help") || !strings.Contains(notices[0], "/nick <name>") {
 		t.Fatalf("/help: %q %v", notices, err)
 	}
-	if _, err := ada.Command(ctx, "", "/nope"); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Command(ctx, "", "/nope"); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("an unknown command: %v", err)
 	}
-	if _, err := ada.Command(ctx, "", "/nick"); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Command(ctx, "", "/nick"); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("/nick without a name: %v", err)
 	}
 
 	// /nick renames, as me does: the user update comes before the result.
-	_, before, err := ada.CallFrames(ctx, "command", apron.CommandParams{Body: &apron.Body{Text: "/nick Ada L."}})
+	_, before, err := ada.CallFrames(ctx, "command", apron.CommandParams{Body: apron.Body{Text: "/nick Ada L."}})
 	var renamed apron.UserUpdate
-	if err != nil || len(before) != 1 || before[0].Decode(&renamed) != nil || renamed.You == nil || renamed.You.Name != "Ada L." {
+	if err != nil || len(before) != 1 || before[0].Decode(&renamed) != nil || renamed.You.UserID == "" || renamed.You.Name != "Ada L." {
 		t.Fatalf("/nick: %v %v", before, err)
 	}
-	if update, err := aprontest.Expect[apron.UserUpdate](ctx, bob, nil); err != nil || update.New == nil || update.New.Name != "Ada L." {
+	if update, err := aprontest.Expect[apron.UserUpdate](ctx, bob, nil); err != nil || update.New.UserID == "" || update.New.Name != "Ada L." {
 		t.Fatalf("bob's user frame: %+v %v", update, err)
 	}
 	if raw, err := ada.Call(ctx, "ext:command_list", nil); err != nil || string(raw) != `{"commands":[{"description":"list the commands you can use here","group":"all","name":"help"},{"description":"change your name","hint":"<name>","name":"nick"}]}` {
@@ -112,13 +112,13 @@ func TestEcho(t *testing.T) {
 		{Text: "@echo hi", Mentions: []string{"echo"}},
 		{Text: "echo: hi"},
 	} {
-		asked, err := ada.Post(ctx, apron.MessageParams{Body: &body})
+		asked, err := ada.Post(ctx, apron.MessageParams{Body: body})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, c := range []*aprontest.Client{ada, bob} {
 			m, err := aprontest.Expect(ctx, c, func(m apron.Message) bool { return m.From.UserID == "echo" })
-			if err != nil || m.Body.Text != "Ada said: "+body.Text || m.ReplyTo == nil || m.ReplyTo.MessageID != asked.MessageID {
+			if err != nil || m.Body.Text != "Ada said: "+body.Text || m.ReplyTo.MessageID != asked.MessageID {
 				t.Fatalf("the bot's reply %+v: %v", m, err)
 			}
 		}

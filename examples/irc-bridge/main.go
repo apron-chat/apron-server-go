@@ -67,7 +67,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 // bridge is disconnected it fails, and Follow sends the event again later.
 func (b *Bridge) outbound(_ context.Context, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
-	if ok && m.New() && !m.Deleted && m.RoomID == b.Settings.Room && m.From.UserID != b.relay.UserID() && !strings.HasPrefix(m.From.UserID, "~") {
+	if ok && m.PrevLogID == 0 && !m.Deleted && m.RoomID == b.Settings.Room && m.From.UserID != b.relay.UserID() && !strings.HasPrefix(m.From.UserID, "~") {
 		b.mu.Lock()
 		conn := b.conn
 		b.mu.Unlock()
@@ -78,7 +78,7 @@ func (b *Bridge) outbound(_ context.Context, e aprond.Event) error {
 		if name == "" {
 			name = m.From.UserID
 		}
-		for line := range strings.SplitSeq(strings.TrimSpace(m.Text), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(m.Body.Text), "\n") {
 			if line = strings.TrimSpace(line); line != "" {
 				if err := conn.send("PRIVMSG", b.Settings.Channel, truncate("<"+name+"> "+line, 400)); err != nil {
 					return err

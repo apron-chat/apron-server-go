@@ -239,14 +239,14 @@ func (s *Server) revokeEnrollmentLocked(u *userState) {
 // expired, or presented on a connection signed in already.
 func (s *Server) presentedInvitationLocked(c *client, reply server.Reply[apron.AuthResult]) (*invitation, *Error) {
 	d := authParams(reply).Decoder()
-	token := server.IfPresent(d, "invitation", d.String)
-	if err := paramError(d.Err()); err != nil || token == nil {
+	token := d.String("invitation", server.Optional)
+	if err := paramError(d.Err()); err != nil || !d.Has("invitation") {
 		return nil, err
 	}
 	if c.user != nil {
 		return nil, &Error{Code: CodeDenied, Message: "An invitation makes a new account; sign out first"}
 	}
-	inv := s.invitations.Presented(*token, time.Now())
+	inv := s.invitations.Presented(token, time.Now())
 	if inv == nil {
 		return nil, &Error{Code: CodeDenied, Message: "This invitation is invalid, used, or expired"}
 	}
@@ -266,14 +266,14 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	if inv == nil || inv.ID != invitationID {
 		return &Error{Code: CodeDenied, Message: "This invitation is invalid, used, or expired"}
 	}
-	id, err := identityOf(scheme, proof)
+	id, err := s.identityOf(scheme, proof)
 	if err != nil {
 		return err
 	}
 	if s.users.ByIdentity(id) != nil {
 		return &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to an account"}
 	}
-	record, err := commit(proof)
+	record, err := s.commit(proof)
 	if err != nil {
 		return err
 	}
@@ -318,7 +318,7 @@ func (s *Server) joinInvitedLocked(user *userState, inv *invitation) {
 }
 
 // mustString is a string param that parsing found already.
-func mustString(params map[string]jsontext.Value, name string) string {
+func mustString(params server.Fields, name string) string {
 	value, _ := parseString(params, name, required)
 	return value
 }

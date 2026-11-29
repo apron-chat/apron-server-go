@@ -1,9 +1,12 @@
 package apron
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
@@ -55,7 +58,40 @@ func (id LogID) MarshalJSON() ([]byte, error) {
 	case id > MaxLogID:
 		return nil, errors.New("apron: a log_id is below 2^53: " + id.String())
 	}
-	return strconv.AppendQuote(nil, id.String()), nil
+	return jsontext.AppendQuote(nil, id.String())
+}
+
+// MarshalJSONTo writes the log_id as MarshalJSON does.
+func (id LogID) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if id <= 0 || id > MaxLogID {
+		if id == 0 {
+			return enc.WriteToken(jsontext.Null)
+		}
+		_, err := id.MarshalJSON()
+		return err
+	}
+	var buf [20]byte
+	quoted := strconv.AppendInt(append(buf[:0], '"'), int64(id), 10)
+	return enc.WriteValue(append(quoted, '"'))
+}
+
+// UnmarshalJSONFrom reads a log_id as UnmarshalJSON does.
+func (id *LogID) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	if raw.Kind() != '"' || bytes.IndexByte(raw, '\\') >= 0 {
+		return id.UnmarshalJSON(raw)
+	}
+	parsed, err := core.ParseLogID([]byte(raw[1 : len(raw)-1]))
+	if err != nil {
+		// Worded as ParseLogID words it.
+		_, err = ParseLogID(string(raw[1 : len(raw)-1]))
+		return err
+	}
+	*id = LogID(parsed)
+	return nil
 }
 
 // UnmarshalJSON reads a log_id from a decimal string, as ParseLogID does,
@@ -76,3 +112,12 @@ func (id *LogID) UnmarshalJSON(data []byte) error {
 	*id = parsed
 	return nil
 }
+
+// Time is when the log_id was issued, to the millisecond: a log_id is the
+// milliseconds since the Unix epoch of the moment it is issued at, or the
+// one before it plus one when two come in the same millisecond (§2.1).
+func (id LogID) Time() time.Time { return time.UnixMilli(int64(id)) }
+
+// LogIDAt is the log_id of t, its milliseconds since the Unix epoch,
+// truncated to the millisecond, as a bound such as a history's after.
+func LogIDAt(t time.Time) LogID { return LogID(t.UnixMilli()) }

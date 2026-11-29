@@ -82,7 +82,7 @@ func (r *Replay) ApplyMessage(m Message) bool {
 	if m.MessageID == 0 || m.LogID == 0 {
 		return false
 	}
-	if kept, ok := r.messages[m.MessageID]; ok && !m.Replaces(kept) {
+	if kept, ok := r.keptMessage(m.MessageID); ok && !m.Replaces(kept) {
 		return false
 	}
 	if r.messages == nil {
@@ -91,6 +91,12 @@ func (r *Replay) ApplyMessage(m Message) bool {
 	r.messages[m.MessageID] = m
 	r.saw(m.LogID)
 	return true
+}
+
+// keptMessage returns the snapshot kept of a message.
+func (r *Replay) keptMessage(messageID LogID) (Message, bool) {
+	m, ok := r.messages[messageID]
+	return m, ok
 }
 
 // ApplyReactions applies a reactions record (§4.7): each of its sets
@@ -214,7 +220,18 @@ func (r *Replay) Message(messageID LogID) (Message, bool) {
 // any room for "", tombstones too, in the order of their message_ids,
 // which is the order they were posted in.
 func (r *Replay) Messages(roomID string) []Message {
-	var list []Message
+	// The list is made once, of its size: a room's whole history may be
+	// millions of messages.
+	n := 0
+	for _, m := range r.messages {
+		if roomID == "" || m.RoomID == roomID {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	list := make([]Message, 0, n)
 	for _, m := range r.messages {
 		if roomID == "" || m.RoomID == roomID {
 			list = append(list, m)
@@ -265,6 +282,9 @@ func (r *Replay) Members(roomID string) []User {
 // leave the same state: they are a compacted log (§4.3.4).
 func (r *Replay) Records() []Record {
 	var records []Record
+	if n := len(r.rooms) + len(r.messages); n > 0 {
+		records = make([]Record, 0, n)
+	}
 	for _, room := range r.rooms {
 		records = append(records, Record{LogID: room.LogID, Room: &room})
 	}

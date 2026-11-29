@@ -3,7 +3,6 @@ package aprond
 import (
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -50,9 +49,9 @@ import (
 
 // encodeJSON encodes a value as frames are encoded (apron.Marshal), or
 // returns nil if it cannot: deterministically, sorting object keys, with
-// encoding/json's null for nil slices and maps, and without escaping <, >,
-// and &, which only matter for JSON embedded in HTML and would make stored
-// text up to six times larger than it arrived.
+// nil slices and maps as [] and {}, and without escaping <, >, and &,
+// which only matter for JSON embedded in HTML and would make stored text
+// up to six times larger than it arrived.
 func encodeJSON(value any) []byte {
 	payload, err := apron.Marshal(value)
 	if err != nil {
@@ -62,16 +61,20 @@ func encodeJSON(value any) []byte {
 }
 
 // encodeResult encodes the result of an extension's method or command as
-// encodeJSON does, but for nil slices and maps, which it sends as [] and
-// {}: a field that holds a list is one in Go whether or not it was ever
-// appended to, and a client that reads it expects an array, never null.
-func encodeResult(value any) ([]byte, error) {
-	return json.Marshal(value, json.Deterministic(true))
-}
+// frames are encoded (apron.Marshal).
+func encodeResult(value any) ([]byte, error) { return apron.Marshal(value) }
 
 // notification renders a frame once, for sending to many connections.
 func notification(method string, params any) jsontext.Value {
-	return encodeJSON(map[string]any{"method": method, "params": params})
+	return encodeJSON(&notificationFrame{Method: method, Params: params})
+}
+
+// notificationFrame is a notification (§1.1), its members in the order of
+// their names, as a map of them encodes, without what encoding a map
+// costs.
+type notificationFrame struct {
+	Method string `json:"method"`
+	Params any    `json:"params"`
 }
 
 // rawNotification renders a frame around params that are already JSON, as
@@ -79,7 +82,9 @@ func notification(method string, params any) jsontext.Value {
 func rawNotification(method string, params jsontext.Value) jsontext.Value {
 	payload := make([]byte, 0, len(method)+len(params)+24)
 	payload = append(payload, `{"method":`...)
-	payload = strconv.AppendQuote(payload, method)
+	// A method is the server's own, valid UTF-8, so AppendQuote's error,
+	// which only reports invalid UTF-8 it replaced, cannot occur.
+	payload, _ = jsontext.AppendQuote(payload, method)
 	payload = append(payload, `,"params":`...)
 	payload = append(payload, params...)
 	return append(payload, '}')
@@ -87,6 +92,13 @@ func rawNotification(method string, params jsontext.Value) jsontext.Value {
 
 func formatID(id int64) string {
 	return strconv.FormatInt(id, 10)
+}
+
+// logIDOf is a message_id or log_id as the log keeps it, a decimal string,
+// as an apron.LogID: 0 for "", none.
+func logIDOf(id string) apron.LogID {
+	n, _ := strconv.ParseInt(id, 10, 64)
+	return apron.LogID(n)
 }
 
 type client struct {
@@ -199,8 +211,25 @@ type Server struct {
 
 	// store writes the changes made under mu, in batches, in the
 	// background (persist.go); storedMeta are the counters it last wrote.
-	store      *durable.Writer
-	storedMeta storedMeta
+	// roomEntryTimer writes the entries of large rooms that lag behind
+	// once they are due, and closingStore makes the last batch write them
+	// all (flushLocked).
+	store          *durable.Writer
+	storedMeta     storedMeta
+	roomEntryTimer *time.Timer
+	closingStore   bool
+	// flushAll makes the next batch write every entry that lags behind
+	// (flushLocked), as one that discards history does (retention.go);
+	// logFloor is where the log of several rooms starts once history was
+	// discarded, 0 before.
+	flushAll bool
+	logFloor int64
+	// formatDue is set until the store's format is stored (format.go);
+	// retention is what history retention did, and sweeping its sweep,
+	// which Shutdown waits for (retention.go).
+	formatDue bool
+	retention RetentionStatus
+	sweeping  sync.WaitGroup
 	// pushes are the users' push registrations (push.go).
 	pushes   *push.Table
 	closed   bool
@@ -249,6 +278,10 @@ type Server struct {
 	extensionWork sync.WaitGroup
 	// followers are the event followers' places in the log (events.go).
 	followers followers
+	// floorWatchers are the OnHistory registrations (history_floors.go).
+	floorWatchers []*floorWatcher
+	// faults are what is wrong with the server (health.go).
+	faults faults
 	// allowlist is who may sign in, once an extension restricts sign-in
 	// (allowlist.go); nil lets in anyone.
 	allowlist *allowlist
@@ -275,15 +308,18 @@ type Server struct {
 // tag, such as `long:"timeout" default:"30m"`, set to that default first,
 // when a program or a test sets them in Go: so its Init finds every
 // setting with a default set, as when aproncmd parsed them as flags, which
-// sets every setting, to its default when it is not given. A zero setting
-// set in Go so means its default, but for a pointer, which is unset only
-// while nil (see Extension).
+// sets every setting as given, zero too, or else to its default. A zero
+// setting set in Go so means its default (see Extension).
 func Open(config Config) (*Server, error) {
 	config = config.withDefaults()
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	fail := func(err error) (*Server, error) {
 		if config.Store != nil {
 			if closeErr := config.Store.Close(); closeErr != nil {
-				slog.Error("cannot close the store", "error", closeErr)
+				logger.Error("cannot close the store", "error", closeErr)
 			}
 		}
 		return nil, err
@@ -320,14 +356,12 @@ func Open(config Config) (*Server, error) {
 		commands:   coreCommands(),
 		advertised: make(map[string]jsontext.Value),
 		extData:    kv.New(),
-		logger:     config.Logger,
+		logger:     logger,
 	}
 	s.services = services.New(s.serviceExpired)
-	s.pushes = push.NewTable(s.badgeDue)
-	s.users = users.NewTable(users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
-	if s.logger == nil {
-		s.logger = slog.Default()
-	}
+	s.pushes = push.NewTable(s.logger, s.badgeDue)
+	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
+
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
 	for role, holders := range config.Roles {
 		role = strings.ToLower(strings.TrimSpace(role))
@@ -386,8 +420,14 @@ func Open(config Config) (*Server, error) {
 		}
 		s.externalBy = "Config.ExternalIssuer"
 	}
-	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes)
-	s.store = durable.Start(config.Store, config.OnStoreError, ErrStoreFailed, ErrServerClosed)
+	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes, s.logger)
+	s.faults.logger = s.logger
+	s.store = durable.Start(config.Store, s.logger, func(err error) {
+		s.faults.set("store", err.Error(), 0)
+		if config.OnStoreError != nil {
+			config.OnStoreError(err)
+		}
+	}, ErrStoreFailed, ErrServerClosed)
 	s.mu.Lock()
 	files, err := s.restoreLocked()
 	if err != nil {
@@ -395,6 +435,9 @@ func Open(config Config) (*Server, error) {
 		s.mu.Unlock()
 		return fail(fmt.Errorf("restoring the stored state: %w", err))
 	}
+	// What retention discarded before the restart (retention.go).
+	s.logFloor = s.logFloorLocked()
+	s.log.RestoreDiscarded(s.logFloor - 1)
 	if s.rooms.Get(defaultRoomID) == nil {
 		// The seeded default room has a logged creation record like any
 		// other room, so its history_log_id is never null.
@@ -403,6 +446,13 @@ func Open(config Config) (*Server, error) {
 	s.files.RemoveStale(files)
 	s.unlock()
 	go s.sweepPushes()
+	if s.retaining() {
+		s.mu.Lock()
+		backlog := s.retainLocked(time.Now())
+		s.unlock()
+		s.sweeping.Add(1)
+		go s.sweepHistory(s.nextPass(backlog))
+	}
 	err = s.initExtensions(config.Extensions)
 	if err == nil {
 		s.handler, err = s.buildHandler(s.routes)
@@ -517,6 +567,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 // Shutdown tells active WebSockets to retry later, closes them, ends live
 // text, and waits for the connection handlers to finish.
+//
+// It shuts the server down in this order: it stops taking connections and
+// cancels the extensions' context (Host.Context), which ends their
+// followers of the log (OnEvent, OnEventFrom, Follow), their OnHistory, and
+// what Host.Go runs; it closes the connections, after what is queued for
+// them; it waits for push deliveries, the sign-in schemes' work, and
+// history retention's sweep; then it waits for the extensions' goroutines
+// to return, which may still keep values (Host.Store) as they stop; and
+// only then it writes the last changes and closes the store.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.closed {
@@ -533,6 +592,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.pushes.Stop()
 		s.users.Stop()
 		s.files.Close()
+		s.faults.stop()
 	}
 	s.unlock()
 
@@ -544,6 +604,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			_ = s.srv.Shutdown(ctx)
 		}
 		s.pushes.Wait()
+		s.sweeping.Wait()
 		s.push.Wait()
 		s.schemeWork.Wait()
 		// Extensions may keep values as they stop, so the store closes

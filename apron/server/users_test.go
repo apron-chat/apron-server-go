@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"iter"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,14 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
+
+// userOf is a connection's identity, or nil before it signs in.
+func userOf(c *server.Conn) *apron.User {
+	if u := c.Identity(); u.UserID != "" {
+		return &u
+	}
+	return nil
+}
 
 // helloBackend is a Backend of Local connections only.
 type helloBackend struct{}
@@ -93,14 +102,14 @@ func TestPublishUserViews(t *testing.T) {
 	// A chosen invisible: others see offline, with seen (§4.5.2).
 	invisible := chosen
 	invisible.Status = "invisible"
-	shownOffline := apron.User{UserID: "ada", Name: "Ada", Status: "offline", Seen: "1724803600000"}
+	shownOffline := apron.User{UserID: "ada", Name: "Ada", Status: "offline", Seen: 1724803600000}
 	if !s.PublishUser(server.UserChange{Old: dnd, New: invisible, OldShown: dnd, NewShown: shownOffline}, notEve) {
 		t.Fatal("invisible: no change")
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","status":"invisible"}}}`)
 	ada2.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","status":"invisible"}}}`)
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","status":"offline","seen":"1724803600000"}}}`)
-	if u := ada2.l.Conn().User(); u.Status != "invisible" || u.Seen != "" {
+	if u := userOf(ada2.l.Conn()); u.Status != "invisible" || u.Seen != 0 {
 		t.Fatalf("ada's identity is %+v, want the chosen object", u)
 	}
 	marker("2")
@@ -115,7 +124,7 @@ func TestPublishUserViews(t *testing.T) {
 		t.Fatal("idle: no change")
 	}
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","status":"idle"}}}`)
-	if u := ada.l.Conn().User(); u.Name != "Stale" {
+	if u := userOf(ada.l.Conn()); u.Name != "Stale" {
 		t.Fatalf("a change of others' view set ada's identity: %+v", u)
 	}
 	marker("3")
@@ -131,7 +140,7 @@ func TestPublishUserViews(t *testing.T) {
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","name":"Ada L"}}}`)
 	ada2.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","name":"Ada L"}}}`)
-	if u := ada.l.Conn().User(); u.Name != "Ada L" {
+	if u := userOf(ada.l.Conn()); u.Name != "Ada L" {
 		t.Fatalf("ada's identity is %+v", u)
 	}
 	marker("4")
@@ -152,7 +161,7 @@ func TestPublishUserViews(t *testing.T) {
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada_l","name":"Ada L","status":"invisible"}}}`)
 	ada2.expect(t, `{"method":"user","params":{"you":{"user_id":"ada_l","name":"Ada L","status":"invisible"}}}`)
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada_l","name":"Ada L","status":"offline"},"old":{"user_id":"ada","name":"Ada","status":"offline","seen":"1724803600000"}}}`)
-	if u := ada2.l.Conn().User(); u.UserID != "ada_l" {
+	if u := userOf(ada2.l.Conn()); u.UserID != "ada_l" {
 		t.Fatalf("ada's identity is %+v", u)
 	}
 	marker("6")
@@ -179,7 +188,7 @@ func TestPublishUserViews(t *testing.T) {
 	ada2.expect(t, `{"method":"user","params":{"you":{"user_id":"ada_l","name":"Ada"}}}`)
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada_l","name":"Ada"}}}`)
 	eve.expect(t, `{"method":"user","params":{"new":{"user_id":"ada_l","name":"Ada"}}}`)
-	if u := ada.l.Conn().User(); u.Name != "Ada L" {
+	if u := userOf(ada.l.Conn()); u.Name != "Ada L" {
 		t.Fatalf("the excepted connection's identity is %+v", u)
 	}
 	marker("8")
@@ -191,7 +200,7 @@ func TestPublishUserViews(t *testing.T) {
 func TestApplyMeAndComplete(t *testing.T) {
 	old := apron.User{UserID: "ada", Name: "Ada", Avatar: "https://a/1", Roles: []string{"admin"}, Status: "online", Ext: apron.Ext{"tz": []byte(`"UTC"`), "irc": []byte(`{"nick":"ada_"}`)}}
 	name, empty, status := "Ada L", "", "dnd"
-	cur := server.ApplyMe(old, apron.MeParams{Name: &name, Avatar: &empty, Status: &status, Ext: apron.Ext{"tz": []byte(`""`), "lang": []byte(`"en"`)}})
+	cur := server.ApplyMe(old, apron.MeParams{Name: apron.To(name), Avatar: apron.To(empty), Status: apron.To(status), Ext: apron.Ext{"tz": []byte(`""`), "lang": []byte(`"en"`)}})
 	if cur.Name != "Ada L" || cur.Avatar != "" || cur.Status != "online" || !slices.Equal(cur.Roles, old.Roles) ||
 		len(cur.Ext) != 2 || string(cur.Ext["irc"]) != `{"nick":"ada_"}` || string(cur.Ext["lang"]) != `"en"` {
 		t.Fatalf("ApplyMe: %+v", cur)
@@ -213,7 +222,7 @@ func TestApplyMeAndComplete(t *testing.T) {
 		t.Fatalf("Complete: %+v", complete)
 	}
 	raw, err := apron.Marshal(complete)
-	if err != nil || string(raw) != `{"user_id":"ada","name":"Ada L","status":"online","ext":{"irc":{"nick":"ada_"},"lang":"en"},"avatar":"","roles":[]}` {
+	if err != nil || string(raw) != `{"user_id":"ada","name":"Ada L","avatar":"","roles":[],"status":"online","ext":{"irc":{"nick":"ada_"},"lang":"en"}}` {
 		t.Fatalf("Complete encodes as %s %v", raw, err)
 	}
 	if other := cur.Complete(apron.User{UserID: "bob", Avatar: "x"}); len(other.Cleared) != 0 {
@@ -257,5 +266,78 @@ func TestNoMeWarning(t *testing.T) {
 type profiles struct{}
 
 func (profiles) Me(_ context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
-	return reply.Send(apron.CurrentUser{User: *c.User()})
+	return reply.Send(apron.CurrentUser{User: *userOf(c)})
+}
+
+// PublishUserTo sends the connections the backend names, as PublishUser
+// sends those its filter picks: the user's own its view, and others the
+// shown one, whichever list names them, but Except.
+func TestPublishUserTo(t *testing.T) {
+	s := server.New(helloBackend{}, server.Config{})
+	old := apron.User{UserID: "ada", Name: "Ada"}
+	ada := openViewer(t, s, old)
+	ada2 := openViewer(t, s, old)
+	ada3 := openViewer(t, s, old)
+	bob := openViewer(t, s, apron.User{UserID: "bob"})
+	eve := openViewer(t, s, apron.User{UserID: "eve"})
+	renamed := apron.User{UserID: "ada", Name: "Ada L."}
+	conns := func(vs ...viewer) iter.Seq[*server.Conn] {
+		return func(yield func(*server.Conn) bool) {
+			for _, v := range vs {
+				if !yield(v.l.Conn()) {
+					return
+				}
+			}
+		}
+	}
+	// bob among own, and ada among others, are where they belong.
+	if !s.PublishUserTo(server.UserChange{Old: old, New: renamed, Except: ada3.l.Conn()}, server.Audience{Own: conns(ada, ada2, ada3, bob), Others: conns(bob, ada)}) {
+		t.Fatal("no change")
+	}
+	for _, v := range []viewer{ada, ada2} {
+		v.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","name":"Ada L."}}}`)
+		if got := v.l.Identity(); got.Name != "Ada L." {
+			t.Errorf("identity %+v", got)
+		}
+	}
+	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","name":"Ada L."}}}`)
+	if got := ada3.l.Identity(); got.Name != "Ada" {
+		t.Errorf("Except's identity %+v", got)
+	}
+	if s.PublishUserTo(server.UserChange{Old: renamed, New: renamed}, server.Audience{Own: conns(ada), Others: conns(bob)}) {
+		t.Fatal("a change that changes nothing")
+	}
+	// Nothing more was sent to anyone.
+	for _, v := range []viewer{ada, ada2, ada3, bob, eve} {
+		select {
+		case f := <-v.frames:
+			t.Errorf("%s got %s", v.l.Conn().UserID(), f)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// Identity is the connection's identity without a copy: what User copies,
+// nothing before sign-in, and a new value after SetUser, which the one
+// read before does not see.
+func TestIdentity(t *testing.T) {
+	s := server.New(helloBackend{}, server.Config{})
+	ada := apron.User{UserID: "ada", Name: "Ada", Roles: []string{"admin"}}
+	v := openViewer(t, s, ada)
+	c := v.l.Conn()
+	before := c.Identity()
+	if !reflect.DeepEqual(before, ada) {
+		t.Fatalf("Identity %+v", before)
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _ = c.Identity() }); allocs != 0 {
+		t.Errorf("Identity allocates %v times", allocs)
+	}
+	c.SetUser(apron.User{UserID: "ada", Name: "Ada L."})
+	if after := c.Identity(); after.Name != "Ada L." || before.Name != "Ada" || before.Roles[0] != "admin" {
+		t.Errorf("after SetUser: %+v, before %+v", after, before)
+	}
+	c.SignOut()
+	if u := c.Identity(); !reflect.DeepEqual(u, apron.User{}) || c.UserID() != "" {
+		t.Errorf("signed out: %+v", u)
+	}
 }

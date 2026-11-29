@@ -82,15 +82,15 @@ func export(ctx context.Context, c *cli, args []string) error {
 	if err := e.list(ctx, only); err != nil {
 		return err
 	}
-	you := conn.User()
+	you := conn.Identity()
 	w, err := archive.NewWriter(c.stdout, archive.Header{
-		Server: c.url, ExportedAt: archive.FormatTime(time.Now()), You: &you, Media: media(c.url, conn.Hello()),
+		Server: c.url, ExportedAt: archive.FormatTime(time.Now()), You: you, Media: media(c.url, conn.Hello()),
 	})
 	if err != nil {
 		return err
 	}
 	if old != nil {
-		if old.Header.You != nil && old.Header.You.UserID != you.UserID {
+		if old.Header.You.UserID != "" && old.Header.You.UserID != you.UserID {
 			fmt.Fprintf(c.stderr, "aproncli: %s was written as %s, and this export as %s\n", *resume, old.Header.You.UserID, you.UserID)
 		}
 		if err := copyArchive(w, *resume); err != nil {
@@ -113,7 +113,7 @@ func export(ctx context.Context, c *cli, args []string) error {
 				continue
 			}
 		}
-		parent.HistoryLogID = new(apron.LogID)
+		parent.HistoryLogID = apron.At(0)
 		if err := w.Write(listing(parent, e.joined[parent.RoomID])); err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 	records := 0
 	for after <= h {
 		from, gap := after, false
-		for page, err := range e.conn.HistoryPages(ctx, apron.HistoryParams{RoomID: v.RoomID, After: &from, Before: &h, Limit: e.pageSize}) {
+		for page, err := range e.conn.HistoryPages(ctx, apron.HistoryParams{RoomID: v.RoomID, After: apron.At(from), Before: apron.At(h), Limit: e.pageSize}) {
 			e.requests++
 			if err != nil {
 				return records, fmt.Errorf("reading the history of %s: %s", v.RoomID, describe(err))
@@ -264,11 +264,11 @@ func (e *exporter) room(ctx context.Context, w *archive.Writer, v apron.RoomView
 	}
 	view := v
 	switch {
-	case start > h && (v.HistoryLogID == nil || *v.HistoryLogID == 0):
+	case start > h && v.HistoryLogID.ID == 0:
 		// No log, as a room whose history_log_id is null (§4.3.3).
-		view.HistoryLogID = new(apron.LogID)
+		view.HistoryLogID = apron.At(0)
 	default:
-		view.HistoryLogID = &start
+		view.HistoryLogID = apron.At(start)
 	}
 	return records, w.Write(listing(view, e.joined[v.RoomID]))
 }
@@ -362,8 +362,8 @@ func readArchive(path string) (*archive.Archive, error) {
 	return a, nil
 }
 
-// copyArchive writes the parts of the archive at path, as they decode: a
-// line or record that is not valid is left out.
+// copyArchive writes the parts of the archive at path, as they are: a line
+// or record that is not valid is left out.
 func copyArchive(w *archive.Writer, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -375,6 +375,7 @@ func copyArchive(w *archive.Writer, path string) error {
 		return err
 	}
 	for {
+		skipped := r.Skipped()
 		p, err := r.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -382,7 +383,14 @@ func copyArchive(w *archive.Writer, path string) error {
 		if err != nil {
 			return err
 		}
-		if err := w.Write(p); err != nil {
+		// A part that is valid whole is copied as it is; one with records
+		// left out, as it decodes.
+		if r.Skipped() == skipped {
+			err = w.WriteLine(r.Line())
+		} else {
+			err = w.Write(p)
+		}
+		if err != nil {
 			return err
 		}
 	}

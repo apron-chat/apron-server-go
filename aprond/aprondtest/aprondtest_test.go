@@ -3,6 +3,7 @@ package aprondtest_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -65,7 +66,7 @@ func TestClients(t *testing.T) {
 	if err != nil || len(notices) != 2 || notices[0] != "hi" || notices[1] != "again: hi" {
 		t.Fatalf("/echo = %q, %v", notices, err)
 	}
-	if got := ada.Message(func(m aprond.Message) bool { return m.From.UserID == "echo" }); got.ID != posted || got.Text != "from the bot" {
+	if got := ada.Message(func(m apron.Message) bool { return m.From.UserID == "echo" }); got.MessageID != posted || got.Body.Text != "from the bot" {
 		t.Fatalf("message = %+v, want %s", got, posted)
 	}
 	if _, err := ada.Command("general", "/echo"); apron.CodeOf(err) != aprond.CodeInvalidParams {
@@ -76,7 +77,7 @@ func TestClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ada.Message(func(m aprond.Message) bool { return m.ID == id }); got.From.UserID != bob.UserID || got.Text != "hello" {
+	if got := ada.Message(func(m apron.Message) bool { return m.MessageID == id }); got.From.UserID != bob.UserID || got.Body.Text != "hello" {
 		t.Fatalf("message = %+v", got)
 	}
 
@@ -121,7 +122,7 @@ func (c *counter) Init(r *aprond.Registrar) error {
 	c.counts = make(map[string]int)
 	r.OnEvent(func(ctx context.Context, e aprond.Event) {
 		time.Sleep(5 * time.Millisecond)
-		if m, ok := aprond.DecodeMessage(e); ok && m.New() {
+		if m, ok := aprond.DecodeMessage(e); ok && m.PrevLogID == 0 {
 			c.mu.Lock()
 			c.counts[m.From.UserID]++
 			c.mu.Unlock()
@@ -151,25 +152,25 @@ func TestMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := bob.Message(func(m aprond.Message) bool { return m.ID == asked })
-	if !got.MentionsUser(bob.UserID) || got.Format != "markdown" || string(got.Ext["counter"]) != `{"n":1}` {
+	got := bob.Message(func(m apron.Message) bool { return m.MessageID == asked })
+	if !slices.Contains(got.Body.Mentions, bob.UserID) || got.Body.Format != "markdown" || string(got.Ext["counter"]) != `{"n":1}` {
 		t.Fatalf("message = %+v", got)
 	}
 	reply, err := bob.Post("general", "hello", aprond.ReplyTo(asked))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ada.Message(func(m aprond.Message) bool { return m.ID == reply }); got.ReplyTo != asked {
+	if got := ada.Message(func(m apron.Message) bool { return m.MessageID == reply }); got.ReplyTo.MessageID != asked {
 		t.Fatalf("reply = %+v", got)
 	}
-	if _, err := ada.Post("general", "x", aprond.ReplyTo("nope")); apron.CodeOf(err) != aprond.CodeInvalidParams {
+	if _, err := ada.Post("general", "x", aprond.ReplyTo(-1)); apron.CodeOf(err) != aprond.CodeInvalidParams {
 		t.Fatalf("a reply to no message_id = %v", err)
 	}
 
 	if err := ada.Edit("general", asked, "edited"); err != nil {
 		t.Fatal(err)
 	}
-	if got := bob.Message(func(m aprond.Message) bool { return m.ID == asked }); got.Text != "edited" || got.New() {
+	if got := bob.Message(func(m apron.Message) bool { return m.MessageID == asked }); got.Body.Text != "edited" || got.PrevLogID == 0 {
 		t.Fatalf("edit = %+v", got)
 	}
 	if err := bob.Edit("general", asked, "mine now"); apron.CodeOf(err) == 0 {
@@ -178,7 +179,7 @@ func TestMessages(t *testing.T) {
 	if err := ada.Delete("general", asked); err != nil {
 		t.Fatal(err)
 	}
-	if got := bob.Message(func(m aprond.Message) bool { return m.ID == asked }); !got.Deleted {
+	if got := bob.Message(func(m apron.Message) bool { return m.MessageID == asked }); !got.Deleted {
 		t.Fatalf("deletion = %+v", got)
 	}
 }
@@ -233,7 +234,7 @@ func TestApp(t *testing.T) {
 		t.Fatalf("sign-in page = %d %s", page.Status, page.Body)
 	}
 	result, err := app.Redeem(app.Press(page, "allow"))
-	if err != nil || result.You == nil || result.You.UserID != "octocat" || app.Conn.UserID != "octocat" {
+	if err != nil || result.You.UserID == "" || result.You.UserID != "octocat" || app.Conn.UserID != "octocat" {
 		t.Fatalf("redeemed: %+v, %v", result, err)
 	}
 	declined := server.App()

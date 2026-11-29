@@ -50,26 +50,18 @@ func TestApplyDefaults(t *testing.T) {
 	if err := ApplyDefaults(example{}); err == nil {
 		t.Fatal("applied defaults to a struct that is not a pointer")
 	}
-}
 
-// A pointer option is zero while nil: a pointer to zero is a value of its
-// own, which is kept.
-func TestApplyDefaultsToPointers(t *testing.T) {
+	// Settings are plain values: a pointer is an error.
 	type pointers struct {
-		Limit *int           `long:"limit" default:"100"`
-		Every *time.Duration `long:"every" default:"1m"`
+		Limit *int `long:"limit" default:"100"`
 	}
-	zero := 0
-	settings := pointers{Limit: &zero}
-	if err := ApplyDefaults(&settings); err != nil {
-		t.Fatal(err)
-	}
-	if settings.Limit != &zero || *settings.Limit != 0 || settings.Every == nil || *settings.Every != time.Minute {
-		t.Fatalf("limit %v, every %v", settings.Limit, settings.Every)
+	if err := ApplyDefaults(&pointers{}); err == nil {
+		t.Fatal("applied defaults to a pointer setting")
 	}
 }
 
-// Settings that were parsed keep their zeros.
+// Settings that were parsed keep their zeros; a pointer is an error even
+// so.
 func TestParsed(t *testing.T) {
 	settings := example{Key: "k"}
 	Parsed(&settings)
@@ -85,5 +77,12 @@ func TestParsed(t *testing.T) {
 	}
 	if other.Context != 20 {
 		t.Fatalf("settings not parsed: context %d", other.Context)
+	}
+	pointed := struct {
+		Limit *int `long:"limit" default:"100"`
+	}{}
+	Parsed(&pointed)
+	if err := ApplyDefaults(&pointed); err == nil {
+		t.Fatal("applied defaults to a parsed pointer setting")
 	}
 }

@@ -2,6 +2,7 @@ package apron
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 )
 
 // Room is a room record (§4.2): its server and client fields, as it is
@@ -20,16 +21,20 @@ type Room struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// IsThread reports whether the room is a thread: one with a parent room
+// (§4.2).
+func (r Room) IsThread() bool { return r.ParentRoomID != "" }
+
 // RoomView is a room record as one client sees it, with its delivery fields
 // (§4.2), as room_list and room_update carry it. With capability history,
 // LatestLogID and HistoryLogID are set (§4.3.3).
 type RoomView struct {
 	Room
 	LatestLogID LogID `json:"latest_log_id,omitzero"`
-	// HistoryLogID is the inclusive lower bound of the room's history: nil
-	// leaves the field out, and a pointer to 0 sends null, for no history
-	// (§4.3.3). Decoding, a null is nil, as for any pointer.
-	HistoryLogID *LogID `json:"history_log_id,omitzero"`
+	// HistoryLogID is the inclusive lower bound of the room's history,
+	// set with capability history: At(0) sends null, for no history
+	// (§4.3.3), and a null decodes so; one not set is left out.
+	HistoryLogID Bound `json:"history_log_id,omitzero"`
 	// Members are current user objects (§4.2.1), each with the fields it
 	// carries empty, such as a status of "" (§4.5.2), in its Cleared. With
 	// members, every room has them, empty too (§4.2.1): nil leaves the
@@ -92,8 +97,22 @@ type RoomListParams struct {
 	RoomID       string     `json:"room_id,omitempty"`
 	Members      bool       `json:"members,omitzero"`
 	UserID       string     `json:"user_id,omitempty"`
-	// LatestLogID, if set, lists only the rooms that changed after it.
-	LatestLogID *LogID `json:"latest_log_id,omitzero"`
+	// LatestLogID, if set, lists only the rooms that changed after it, 0
+	// too.
+	LatestLogID Bound `json:"latest_log_id,omitzero"`
+}
+
+// roomListParamsJSON is RoomListParams as encoding/json encodes them,
+// without their MarshalJSONTo.
+type roomListParamsJSON RoomListParams
+
+// MarshalJSONTo writes the params as a client sends them, latest_log_id a
+// decimal string, "0" too.
+func (p *RoomListParams) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, &struct {
+		*roomListParamsJSON
+		LatestLogID *string `json:"latest_log_id,omitzero"`
+	}{(*roomListParamsJSON)(p), p.LatestLogID.param()})
 }
 
 // RoomListResult is the result of room_list. A server.Server sends the
@@ -103,6 +122,11 @@ type RoomListResult struct {
 	Joined    []RoomView `json:"joined,omitzero"`
 	NotJoined []RoomView `json:"not_joined,omitzero"`
 	Left      []RoomRef  `json:"left,omitzero"`
+	// Since reports that the result lists only what changed after the
+	// params' latest_log_id, which the backend applied: it then has left,
+	// empty too (§4.2.1). A result decoded has none; its Left is not nil
+	// when it has left.
+	Since bool `json:"-"`
 	// Users are the members' complete current objects (§3.3.1), each with
 	// the fields it carries empty, such as a status of "" (§4.5.2), in its
 	// Cleared; an empty slice sends [].
@@ -116,14 +140,28 @@ type RoomListResult struct {
 type RoomSetParams struct {
 	RoomID       string
 	ParentRoomID string
-	// Title and Description are nil when the request leaves them out.
-	Title       *string
-	Description *string
-	// Private is nil when the request leaves it out.
-	Private *bool
+	// Title and Description are not Set when the request leaves them out.
+	Title       Change
+	Description Change
+	// Private is PrivacyDefault when the request leaves it out.
+	Private Privacy
 	// Ext is nil when the request leaves it out.
 	Ext Ext
 }
+
+// Privacy is room_set's private (§4.2.4). The zero PrivacyDefault is a
+// request without it: a new room is public, and a new thread takes its
+// parent's.
+type Privacy int8
+
+// The privacies a room is made with.
+const (
+	PrivacyDefault Privacy = iota
+	// Public is private: false.
+	Public
+	// Private is private: true, a room only its members see.
+	Private
+)
 
 // RoomSetResult is the result of room_set: the room made or edited.
 type RoomSetResult struct {

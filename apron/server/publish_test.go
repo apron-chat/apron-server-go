@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -54,7 +55,7 @@ func TestPublishUser(t *testing.T) {
 	expect(ada, `{"method":"user","params":{"you":{"user_id":"ada","roles":[]}}}`)
 	expect(ada2, `{"method":"user","params":{"you":{"user_id":"ada","roles":[]}}}`)
 	expect(bob, `{"method":"user","params":{"new":{"user_id":"ada","roles":[]}}}`)
-	if u := ada2.l.Conn().User(); len(u.Roles) != 0 {
+	if u := userOf(ada2.l.Conn()); len(u.Roles) != 0 {
 		t.Fatalf("the connection's user is %+v", u)
 	}
 	// Unchanged: nothing is done at all, so bob's next frame is eve's
@@ -66,7 +67,7 @@ func TestPublishUser(t *testing.T) {
 	if s.PublishUser(server.UserChange{Old: apron.User{UserID: "ada"}, New: same}, func(*server.Conn) bool { t.Error("shares called with no change"); return true }) {
 		t.Fatal("PublishUser reported a change where there was none")
 	}
-	if u := ada.l.Conn().User(); u.Name != "Stale" {
+	if u := userOf(ada.l.Conn()); u.Name != "Stale" {
 		t.Fatalf("an unchanged PublishUser set the connection's user: %+v", u)
 	}
 	if !s.PublishUser(server.UserChange{Old: apron.User{UserID: "eve"}, New: apron.User{UserID: "eve", Name: "Eve"}}, nil) {
@@ -85,7 +86,7 @@ type typed struct {
 	joins    []apron.RoomJoinParams
 	leaves   []apron.RoomLeaveParams
 	bodies   []apron.Body
-	extra    map[string]any
+	extra    map[string]jsontext.Value
 }
 
 func (b *typed) Auth(_ context.Context, c *server.Conn, p apron.AuthParams, reply server.Reply[apron.AuthResult]) error {
@@ -93,13 +94,13 @@ func (b *typed) Auth(_ context.Context, c *server.Conn, p apron.AuthParams, repl
 	if err != nil {
 		return err
 	}
-	return reply.Send(apron.AuthResult{You: you, Extra: b.extra})
+	return reply.Send(apron.AuthResult{You: *you, Extra: b.extra})
 }
 
 func (b *typed) Message(_ context.Context, _ *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.bodies = append(b.bodies, *p.Body)
+	b.bodies = append(b.bodies, p.Body)
 	return reply.Send(apron.MessageResult{MessageID: 1})
 }
 
@@ -136,7 +137,7 @@ func (b *typed) RoomLeave(_ context.Context, _ *server.Conn, p apron.RoomLeavePa
 }
 
 func (b *typed) RoomSet(_ context.Context, _ *server.Conn, p apron.RoomSetParams, reply server.Reply[apron.RoomSetResult]) error {
-	return reply.Send(apron.RoomSetResult{RoomID: "new_" + *p.Title})
+	return reply.Send(apron.RoomSetResult{RoomID: "new_" + p.Title.Value})
 }
 
 func TestTypedParams(t *testing.T) {
@@ -169,10 +170,10 @@ func TestTypedParams(t *testing.T) {
 	if _, err := call("message", `{"message_id":"8","deleted":true,"body":{"text":"ignored"}}`); err != nil {
 		t.Fatal(err)
 	}
-	if e := b.edits; len(e) != 2 || e[0].MessageID != 7 || e[0].RoomID != "r" || e[0].Body.Text != "x" || string(e[0].Ext["a"]) != "1" || !e[1].Deleted || e[1].Body != nil {
+	if e := b.edits; len(e) != 2 || e[0].MessageID != 7 || e[0].RoomID != "r" || e[0].Body.Text != "x" || string(e[0].Ext["a"]) != "1" || !e[1].Deleted || !e[1].Body.IsZero() {
 		t.Fatalf("edits: %+v", e)
 	}
-	if _, err := call("message", `{"deleted":true}`); apron.CodeOf(err) != apron.CodeInvalidParams || !strings.Contains(err.Error(), "deleted") {
+	if _, err := call("message", `{"deleted":true}`); !errors.Is(err, apron.ErrInvalidParams) || !strings.Contains(err.Error(), "deleted") {
 		t.Fatalf("a deletion without message_id: %v", err)
 	}
 	result, err := call("command", `{"room_id":"r","body":{"text":"/x"}}`)
@@ -199,7 +200,7 @@ func TestTypedParams(t *testing.T) {
 // An auth result's Extra is sent beside you and token, and may not name
 // either.
 func TestAuthExtra(t *testing.T) {
-	b := &typed{extra: map[string]any{"options": map[string]any{"challenge": "c"}}}
+	b := &typed{extra: map[string]jsontext.Value{"options": jsontext.Value(`{"challenge":"c"}`)}}
 	c := aprontest.Connect(t, wired(b, server.Config{}))
 	raw, err := c.Call(wait(t), "auth", map[string]any{"scheme": "guest"})
 	var result map[string]any
@@ -210,7 +211,7 @@ func TestAuthExtra(t *testing.T) {
 		t.Fatalf("after the auth result got %s, want the welcome notice", f.Raw)
 	}
 
-	b2 := &typed{extra: map[string]any{"you": 1}}
+	b2 := &typed{extra: map[string]jsontext.Value{"you": jsontext.Value(`1`)}}
 	c2 := aprontest.Connect(t, wired(b2, server.Config{Logger: slog.New(slog.DiscardHandler)}))
 	if _, err := c2.Auth(wait(t), map[string]any{"scheme": "guest"}); apron.CodeOf(err) != apron.CodeInternalError {
 		t.Fatalf("got %v", err)

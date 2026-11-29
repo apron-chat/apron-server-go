@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"encoding/json/jsontext"
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -103,7 +104,7 @@ func TestHoldBackMax(t *testing.T) {
 		ctx := timeout(t)
 		c, conn := limited(t, 1, refusal(30, apron.LimitWrite), client.HoldBack(10*time.Second))
 		start := time.Now()
-		if _, err := conn.Post(ctx, text("hi")); apron.CodeOf(err) != apron.CodeRetryAfter || time.Since(start) != 0 {
+		if _, err := conn.Post(ctx, text("hi")); !errors.Is(err, apron.ErrRetryAfter) || time.Since(start) != 0 {
 			t.Fatalf("post: %v after %v", err, time.Since(start))
 		}
 		time.Sleep(5 * time.Second)
@@ -123,7 +124,7 @@ func TestHoldBackMax(t *testing.T) {
 func TestNoHoldBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, conn := limited(t, 1, refusal(2, apron.LimitWrite))
-		if _, err := conn.Post(timeout(t), text("hi")); apron.CodeOf(err) != apron.CodeRetryAfter {
+		if _, err := conn.Post(timeout(t), text("hi")); !errors.Is(err, apron.ErrRetryAfter) {
 			t.Fatalf("post: %v", err)
 		}
 		if _, err := conn.Post(timeout(t), text("hi")); err != nil {
@@ -138,7 +139,7 @@ func TestHoldBackUpload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := timeout(t)
 		_, conn := limited(t, 1, refusal(2, apron.LimitUpload), client.HoldBack(time.Minute))
-		upload := apron.MessageParams{Body: &apron.Body{Text: "file", Embeds: []jsontext.Value{jsontext.Value(`{"kind":"upload","title":"a.txt"}`)}}}
+		upload := apron.MessageParams{Body: apron.Body{Text: "file", Embeds: []jsontext.Value{jsontext.Value(`{"kind":"upload","title":"a.txt"}`)}}}
 		start := time.Now()
 		var wg sync.WaitGroup
 		wg.Go(func() {

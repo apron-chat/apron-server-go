@@ -46,23 +46,25 @@ type Dir struct {
 	// arriving counts the bytes written by uploads whose bodies are
 	// arriving, or not yet recorded (Release).
 	arriving atomic.Int64
+	// logger logs what cannot be stored.
+	logger *slog.Logger
 }
 
 // Open prepares the upload directory: dir, or a new temporary one when dir
 // is empty. Bodies arriving at once may hold at most limit bytes.
-func Open(dir string, limit int64) *Dir {
-	d := &Dir{limit: limit}
+func Open(dir string, limit int64, logger *slog.Logger) *Dir {
+	d := &Dir{limit: limit, logger: logger}
 	if dir == "" {
 		temp, err := os.MkdirTemp("", "aprond-uploads-")
 		if err != nil {
-			slog.Error("cannot create a temporary upload directory", "error", err)
+			logger.Error("cannot create a temporary upload directory", "error", err)
 			return d
 		}
 		d.path, d.temp = temp, true
 		return d
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		slog.Error("cannot create the upload directory", "dir", dir, "error", err)
+		logger.Error("cannot create the upload directory", "dir", dir, "error", err)
 	}
 	d.path = dir
 	return d
@@ -106,10 +108,10 @@ func (d *Dir) Receive(w http.ResponseWriter, r *http.Request, limit int64) (*os.
 	}
 	file, err := os.CreateTemp(d.path, "*"+Suffix)
 	if err != nil {
-		slog.Error("cannot store upload", "error", err)
+		d.logger.Error("cannot store upload", "error", err)
 		return nil, 0, ErrStore
 	}
-	written := arrivingWriter{file: file, arriving: &d.arriving, limit: d.limit}
+	written := arrivingWriter{file: file, arriving: &d.arriving, limit: d.limit, logger: d.logger}
 	size, err := io.Copy(written, http.MaxBytesReader(w, r.Body, limit))
 	return file, size, err
 }
@@ -124,6 +126,7 @@ type arrivingWriter struct {
 	file     *os.File
 	arriving *atomic.Int64
 	limit    int64
+	logger   *slog.Logger
 }
 
 func (w arrivingWriter) Write(p []byte) (int, error) {
@@ -135,7 +138,7 @@ func (w arrivingWriter) Write(p []byte) (int, error) {
 	w.arriving.Add(int64(n - len(p)))
 	if err != nil {
 		// Writing the file is the server's failure, such as a full disk.
-		slog.Error("cannot store upload", "error", err)
+		w.logger.Error("cannot store upload", "error", err)
 		return n, ErrStore
 	}
 	return n, nil
@@ -186,30 +189,45 @@ func ImageType(contentType string) bool {
 	return false
 }
 
+// OG is the og the server sets on a finished upload (§4.8.4). Its
+// members encode in the order of their names, as the maps the server kept
+// them in did.
+type OG struct {
+	Audio *Media `json:"audio,omitzero"`
+	Image *Media `json:"image,omitzero"`
+	Title string `json:"title,omitzero"`
+	Video *Media `json:"video,omitzero"`
+}
+
+// Media is an og's image, video, or audio: where it is served, its type,
+// and for an image its size, when known, and alt text.
+type Media struct {
+	Alt    string `json:"alt,omitzero"`
+	Height int    `json:"height,omitzero"`
+	Type   string `json:"type"`
+	URL    string `json:"url"`
+	Width  int    `json:"width,omitzero"`
+}
+
 // Describe builds the og the server sets on a finished upload (§4.8.4),
 // served at url: image for a preview, with alt, or video or audio to play,
-// with title. Other files have none, so clients show a file card.
-func Describe(url, contentType, title, alt string, file *os.File) map[string]any {
-	media := map[string]any{"url": url, "type": contentType}
-	og := map[string]any{}
+// with title. Other files have none, nil, so clients show a file card.
+func Describe(url, contentType, title, alt string, file *os.File) *OG {
+	media := &Media{URL: url, Type: contentType}
+	og := &OG{Title: title}
 	switch {
 	case ImageType(contentType):
 		if config, _, err := image.DecodeConfig(io.NewSectionReader(file, 0, 1<<30)); err == nil {
-			media["width"], media["height"] = config.Width, config.Height
+			media.Width, media.Height = config.Width, config.Height
 		}
-		if alt != "" {
-			media["alt"] = alt
-		}
-		og["image"] = media
+		media.Alt = alt
+		og.Image = media
 	case strings.HasPrefix(contentType, "video/"):
-		og["video"] = media
+		og.Video = media
 	case strings.HasPrefix(contentType, "audio/"):
-		og["audio"] = media
+		og.Audio = media
 	default:
 		return nil
-	}
-	if title != "" {
-		og["title"] = title
 	}
 	return og
 }

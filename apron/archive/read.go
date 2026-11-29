@@ -107,15 +107,15 @@ func (a *Archive) Stretch(roomID string) (start, end apron.LogID, ok bool) {
 		return 0, 0, false
 	}
 	switch {
-	case listing.HistoryLogID == nil:
+	case !listing.HistoryLogID.Set:
 		start, ok = a.oldest[roomID]
 		if !ok {
 			return 0, 0, false
 		}
-	case *listing.HistoryLogID == 0:
+	case listing.HistoryLogID.ID == 0:
 		return 0, 0, false
 	default:
-		start = *listing.HistoryLogID
+		start = listing.HistoryLogID.ID
 	}
 	end = listing.LatestLogID
 	if end == 0 {

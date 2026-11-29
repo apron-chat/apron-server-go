@@ -222,6 +222,13 @@ func NewDeliverer(allowInternal bool) *Deliverer {
 	}
 }
 
+// DialWith makes the deliverer connect to every endpoint with dial, in
+// place of the network, such as an in-memory relay's in a test, which
+// connects to a fake push service without sockets.
+func (p *Deliverer) DialWith(dial func(ctx context.Context, network, address string) (net.Conn, error)) {
+	p.client.Transport.(*http.Transport).DialContext = dial
+}
+
 // Deliver POSTs payload to a target's url. With latest, the key of a
 // badge delivery, a delivery for the same key that has not started takes
 // the registration, as registered now, payload, and done in place of its

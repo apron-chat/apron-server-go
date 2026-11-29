@@ -84,6 +84,10 @@ type Options struct {
 		AppendMaxKB    int    `long:"append-max-kb" default:"64" description:"How much text an append embed adds to its message, in KiB: its first part (at most 256, what a request may carry)"`
 		TerminalViewer string `long:"terminal-viewer" default:"https://terminal.apron.chat/" description:"A page that shows a terminal's live text, where a browser that opens a terminal's url goes (empty serves browsers the plain text)"`
 	} `group:"Live text" namespace:"live"`
+	History struct {
+		Records    int `long:"records" description:"Records each room's history keeps, its newest: older ones are discarded, and history_log_id moves past them (PROTOCOL.md §4.3.3). 0 keeps every record"`
+		MaxAgeDays int `long:"max-age-days" description:"Days each room's history keeps its records for: older ones are discarded, and history_log_id moves past them (§4.3.3). 0 keeps every record"`
+	} `group:"History retention" namespace:"history"`
 
 	Emoji struct {
 		MaxKB        int64 `long:"max-kb" default:"256" description:"Maximum size of one custom emoji image, in KiB"`
@@ -135,21 +139,22 @@ type Options struct {
 // before it starts the server, and so before the extension's Init.
 //
 // Main sets every setting before Init: as given on the command line or in
-// the config file, zero too, as --weather.timeout 0, or else to its
-// default. A list emptied in the config file stays empty.
+// the config file, zero too, as --weather.days 0, or else to its default.
+// A list emptied in the config file stays empty.
 //
-// The defaults apply without Main too: aprond.Open sets each setting that
-// is zero and has a default tag to its default, so that an extension
-// opened by a program or a test of its own, with the settings it sets in
-// Go, finds the others' defaults in Init, as with Main. There a zero
-// setting with a default means its default, as Go cannot tell zero from
-// unset. A setting whose zero is a choice of its own also in Go, such as a
-// limit where 0 means none, is a pointer, nil when unset:
+// Settings are plain values, never pointers (a pointer setting is an
+// error). The defaults apply without Main too: aprond.Open sets each
+// setting that is zero and has a default tag to its default, so that an
+// extension opened by a program or a test of its own, with the settings it
+// sets in Go, finds the others' defaults in Init, as with Main. In Go a
+// zero setting so means its default, as Go cannot tell zero from unset,
+// and a setting whose zero is a choice of its own gives that choice a
+// value of its own for Go, such as aprond.Unlimited for a limit or
+// aprond.None for an amount, which the extension reads as it reads zero:
 //
-//	Limit *int `long:"limit" default:"100" description:"Most posts an hour; 0 is no limit"`
+//	Limit int `long:"limit" default:"100" description:"Most posts an hour; 0 is no limit"`
 //
-// which Main sets as any other, and which Open sets to the default only
-// while nil, so that a program's &zero stays zero.
+//	if limit := settings.Limit; limit > 0 { ... } // 0 from flags, Unlimited from Go
 type Configurable interface {
 	aprond.Extension
 	Flags() any
@@ -284,6 +289,11 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.MaxUploadBytes = options.Upload.MaxMB << 20
 	config.MaxMessageUploadBytes = options.Upload.MaxMessageMB << 20
 	config.MaxUploadStorageBytes = options.Upload.MaxStorageMB << 20
+	config.HistoryRecords = options.History.Records
+	config.HistoryMaxAge = time.Duration(options.History.MaxAgeDays) * 24 * time.Hour
+	if config.HistoryRecords < 0 || config.HistoryMaxAge < 0 {
+		return config, errors.New("--history.records and --history.max-age-days are 0 or more")
+	}
 	config.LiveTextMaxDuration = time.Duration(options.Live.MaxMinutes) * time.Minute
 	config.LiveTextMaxBytes = options.Live.MaxMB << 20
 	config.TerminalKeepBytes = options.Live.TerminalKeepKB << 10
@@ -437,6 +447,11 @@ func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) e
 		if err != nil {
 			return err
 		}
+		// What history retention did, beside the runtime's (SERVER.md,
+		// "History retention"); expvar names are the process's, and Main
+		// opens one server.
+		expvar.Publish("aprond.retention", expvar.Func(func() any { return app.RetentionStatus() }))
+		expvar.Publish("aprond.health", expvar.Func(func() any { return app.Health() }))
 		serve("debug server", newServer(debugHandler()), listener)
 	}
 	logger.Info("serving", "store", options.Store, "static_dir", options.StaticDir, "upload_dir", options.Upload.Dir)

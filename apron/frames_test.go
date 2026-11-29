@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 )
@@ -85,27 +86,32 @@ func TestEncode(t *testing.T) {
 		n    apron.Notification
 		want string
 	}{
-		{apron.StatusUpdate{RoomID: "random", Mute: apron.Mute{On: true}}, `{"method":"status","params":{"room_id":"random","mute":true}}`},
-		{apron.StatusUpdate{Mute: apron.Mute{On: true, Seconds: 3600}}, `{"method":"status","params":{"mute":3600}}`},
+		{apron.StatusUpdate{RoomID: "random", Mute: apron.MuteFor(0)}, `{"method":"status","params":{"room_id":"random","mute":true}}`},
+		{apron.StatusUpdate{Mute: apron.MuteFor(time.Hour)}, `{"method":"status","params":{"mute":3600}}`},
 		{apron.Reactions{LogID: 11, MessageID: 3, RoomID: "r", Reactions: []apron.Reaction{{From: apron.User{UserID: "carol"}, Emojis: []string{"👍"}}}},
 			`{"method":"reactions","params":{"log_id":"11","message_id":"3","room_id":"r","reactions":[{"from":{"user_id":"carol"},"emojis":["👍"]}]}}`},
-		{apron.UserUpdate{New: &apron.CurrentUser{UserID: "ada", Cleared: []string{"roles"}}}, `{"method":"user","params":{"new":{"user_id":"ada","roles":[]}}}`},
+		{apron.UserUpdate{New: apron.CurrentUser{UserID: "ada", Cleared: []string{"roles"}}}, `{"method":"user","params":{"new":{"user_id":"ada","roles":[]}}}`},
 		{apron.RoomUpdate{Left: []apron.RoomRef{{RoomID: "r"}}}, `{"method":"room_update","params":{"left":[{"room_id":"r"}]}}`},
 		{apron.Notice("", "hi"), `{"method":"message","params":{"from":{"user_id":"~private","name":"Only you"},"body":{"text":"hi"}}}`},
-		{apron.Activity{RoomID: "general", From: apron.User{UserID: "alice"}, Typing: new(8), ReadMessageID: 1724803312050},
+		{apron.Activity{RoomID: "general", From: apron.User{UserID: "alice"}, Typing: apron.TypingFor(8 * time.Second), ReadMessageID: 1724803312050},
 			`{"method":"activity","params":{"from":{"user_id":"alice"},"read_message_id":"1724803312050","room_id":"general","typing":8}}`},
-		{apron.Activity{RoomID: "r", From: apron.User{UserID: "bob", Name: "Bob"}, Typing: new(0)}, `{"method":"activity","params":{"from":{"user_id":"bob","name":"Bob"},"room_id":"r","typing":0}}`},
+		{apron.Activity{RoomID: "r", From: apron.User{UserID: "bob", Name: "Bob"}, Typing: apron.TypingFor(0)}, `{"method":"activity","params":{"from":{"user_id":"bob","name":"Bob"},"room_id":"r","typing":0}}`},
 	} {
 		frame, err := apron.Encode(c.n)
 		if err != nil || string(frame) != c.want {
 			t.Errorf("Encode(%T) = %s, %v; want %s", c.n, frame, err, c.want)
 		}
 	}
-	if _, err := apron.Encode(nil); err == nil {
+	if _, err := apron.Encode[apron.Notification](nil); err == nil {
 		t.Error("Encode(nil) succeeded")
 	}
+	// Marshal encodes as frames are: keys sorted, a nil slice as [] and a
+	// nil map as {}, HTML characters as they are.
+	if got, err := apron.Marshal(map[string]any{"b": []string(nil), "c": map[string]int(nil), "a": "<&>"}); err != nil || string(got) != `{"a":"<&>","b":[],"c":{}}` {
+		t.Errorf("Marshal = %s, %v", got, err)
+	}
 	var mute apron.Mute
-	for raw, want := range map[string]apron.Mute{"true": {On: true}, "false": {}, "60": {On: true, Seconds: 60}} {
+	for raw, want := range map[string]apron.Mute{"true": apron.MuteFor(0), "false": {State: apron.Unmuted}, "60": apron.MuteFor(time.Minute)} {
 		if err := json.Unmarshal([]byte(raw), &mute); err != nil || mute != want {
 			t.Errorf("mute %s: %+v %v", raw, mute, err)
 		}
@@ -151,7 +157,7 @@ func TestPatch(t *testing.T) {
 		t.Fatal("no change")
 	}
 	out, _ := json.Marshal(patch, json.Deterministic(true))
-	if want := `{"user_id":"ada","name":"Ada L","ext":{"irc":{},"tz":"Europe/Oslo"},"roles":[],"status":""}`; string(out) != want {
+	if want := `{"user_id":"ada","name":"Ada L","roles":[],"status":"","ext":{"irc":{},"tz":"Europe/Oslo"}}`; string(out) != want {
 		t.Fatalf("patch = %s, want %s", out, want)
 	}
 	// Another user, or none: all of it.
@@ -178,7 +184,7 @@ func TestClientParams(t *testing.T) {
 		want   string
 	}{
 		{apron.RoomListParams{}, `{}`},
-		{apron.RoomListParams{Filter: apron.RoomsJoined, Members: true, LatestLogID: &latest}, `{"filter":"joined","members":true,"latest_log_id":"42"}`},
+		{apron.RoomListParams{Filter: apron.RoomsJoined, Members: true, LatestLogID: apron.At(latest)}, `{"filter":"joined","members":true,"latest_log_id":"42"}`},
 		{apron.RoomListParams{RoomID: "general", ParentRoomID: "p", UserID: "ada"}, `{"parent_room_id":"p","room_id":"general","user_id":"ada"}`},
 		{apron.RoomLeaveParams{RoomID: "general"}, `{"room_id":"general"}`},
 		{apron.RoomJoinParams{RoomID: "general", UserID: "bob"}, `{"room_id":"general","user_id":"bob"}`},

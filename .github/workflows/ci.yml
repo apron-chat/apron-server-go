@@ -43,6 +43,11 @@ jobs:
             apron/go.sum
       - run: make install
       - run: make check test build
+      # The root module as a program that imports it builds: without the workspace, against the apron module at the
+      # version go.mod requires, which an apron change it uses needs to be required at (DEVELOPMENT.md).
+      - run: GOWORK=off go build ./... && GOWORK=off go vet ./...
+      # Each Go benchmark once, so that they keep building and running; PROFILING.md says how to measure with them.
+      - run: make bench-smoke
       # Both Chromium builds: the headless shell for most tests and the
       # conformance checks' passkey portal, and full Chromium (channel:
       # 'chromium') for push.spec.ts, as the shell denies notifications.

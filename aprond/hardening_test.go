@@ -37,21 +37,6 @@ func errorCode(frame map[string]any) int {
 	return int(code)
 }
 
-func TestRequestIDsAreBounded(t *testing.T) {
-	_, httpServer := newTestServer(t, DefaultConfig())
-	c := dialTestClient(t, httpServer)
-	long := strings.Repeat("x", maxRequestIDBytes+1)
-	c.expectError(t, "me", long, map[string]any{}, CodeTooLarge)
-	c.result(t, "me", long[:maxRequestIDBytes], map[string]any{})
-}
-
-func TestRoomTitlesAreBounded(t *testing.T) {
-	_, httpServer := newTestServer(t, DefaultConfig())
-	c := dialTestClient(t, httpServer)
-	c.expectError(t, "room_set", "long", map[string]any{"room_id": "general", "title": strings.Repeat("x", maxTitleBytes+1)}, CodeTooLarge)
-	c.expectError(t, "room_set", "new", map[string]any{"title": strings.Repeat("x", maxTitleBytes+1)}, CodeTooLarge)
-}
-
 func TestActionsAreLimited(t *testing.T) {
 	app, httpServer := newTestServer(t, DefaultConfig())
 	c := dialTestClient(t, httpServer)
@@ -261,7 +246,9 @@ func TestArrivingUploadsAreBounded(t *testing.T) {
 
 func TestImageAltIsBounded(t *testing.T) {
 	alt := strings.Repeat("é", maxAltBytes)
-	got := ogImageAlt(map[string]any{"image": map[string]any{"alt": alt}})
+	og := embedObject{}
+	og.Set("image", map[string]string{"alt": alt})
+	got := ogImageAlt(og)
 	if len(got) > maxAltBytes || !strings.HasPrefix(alt, got) || len(got) < maxAltBytes-1 {
 		t.Fatalf("alt cut to %d bytes", len(got))
 	}

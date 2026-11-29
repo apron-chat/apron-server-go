@@ -133,13 +133,16 @@ type Table[U Holder] struct {
 	// Entries last took them.
 	dirty  map[string]struct{}
 	timers timers[U]
+	// logger logs what cannot be stored.
+	logger *slog.Logger
 }
 
 // NewTable returns an empty table, which calls back timers when a user's
 // timer fires.
-func NewTable[U Holder](callbacks Timers[U]) *Table[U] {
+func NewTable[U Holder](logger *slog.Logger, callbacks Timers[U]) *Table[U] {
 	return &Table[U]{
-		byID: make(map[string]U), byIdentity: make(map[authn.Identity]U), dirty: make(map[string]struct{}),
+		logger: logger,
+		byID:   make(map[string]U), byIdentity: make(map[authn.Identity]U), dirty: make(map[string]struct{}),
 		timers: timers[U]{Timers: callbacks, mutes: make(map[string]map[string]*time.Timer), held: make(map[string]*time.Timer)},
 	}
 }
@@ -335,7 +338,7 @@ func (t *Table[U]) Entries(avatarEmbed func(U) string) []store.Entry {
 		if u, ok := t.byID[id]; ok {
 			value, err := apron.Marshal(storedOf(u.Kept(), avatarEmbed(u), now))
 			if err != nil {
-				slog.Error("cannot encode state for the store", "kind", EntryKind, "id", id, "error", err)
+				t.logger.Error("cannot encode state for the store", "kind", EntryKind, "id", id, "error", err)
 				continue
 			}
 			entry.Value = value

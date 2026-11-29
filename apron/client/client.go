@@ -16,7 +16,7 @@
 //		return err
 //	}
 //	defer conn.Close()
-//	_, err = conn.Post(ctx, apron.MessageParams{RoomID: "general", Body: &apron.Body{Text: "Deployed"}})
+//	_, err = conn.Post(ctx, apron.MessageParams{RoomID: "general", Body: apron.Body{Text: "Deployed"}})
 //
 // A Conn is one connection, and it is not opened again: when it ends, Done
 // is closed, and its calls fail with an error that wraps apron.ErrClosed.
@@ -45,6 +45,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json/jsontext"
@@ -62,6 +63,8 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/internal/core"
+	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
 
 // Errors that end a connection, which its Err then wraps.
@@ -80,9 +83,10 @@ const (
 	// readLimit bounds a frame from the server: well above the 256 KiB a
 	// request may be (§1), for results such as a page of history.
 	readLimit = 32 << 20
-	// writeTimeout bounds writing one frame.
-	writeTimeout = 10 * time.Second
 )
+
+// writeTimeout bounds writing one frame; a test shortens it.
+var writeTimeout = 10 * time.Second
 
 // An Option configures Dial.
 type Option func(*options)
@@ -99,7 +103,10 @@ type options struct {
 // connection's own, from the server frame on: notifications, such as new
 // messages (§3.5), and errors about the connection as a whole (§1.1), but
 // not the pongs to the Conn's own pings. f may be called before Dial
-// returns. A nil f is no option.
+// returns. A nil f is no option. Each frame is f's own, read from the
+// network for it alone, as are the values its Head reads, which are parts
+// of it. A bot.Conn's frames are another's, as a server.Local's are
+// shared: code for any bot.Conn reads them only.
 //
 // f may make calls on the connection and wait for their replies, which
 // never wait behind the frames f has yet to take. Those wait for f to
@@ -146,13 +153,24 @@ type Conn struct {
 	// limits are the holds of HoldBack, or nil without it.
 	limits *limits
 
-	mu     sync.Mutex
-	hello  apron.ServerInfo
-	user   apron.User
-	calls  map[string]*pending
-	failed *apron.Error // the latest error about the connection as a whole
-	err    error        // why the connection ended, wrapping apron.ErrClosed
-	reason error        // why it ended, as it was told
+	// wmu is held while a frame is written, which writeTimer bounds:
+	// writeDeadline is when the write under way must be done, in Unix
+	// nanoseconds, or 0 between writes.
+	wmu           sync.Mutex
+	writeTimer    *time.Timer
+	writeDeadline atomic.Int64
+
+	mu    sync.Mutex
+	hello apron.ServerInfo
+	// user is who the connection is signed in as, shared (Identity), each
+	// replaced, never changed; userPrint is, in a test binary, its print
+	// as it was set (package sharecheck).
+	user      apron.User
+	userPrint sharecheck.Print
+	calls     map[string]*pending
+	failed    *apron.Error // the latest error about the connection as a whole
+	err       error        // why the connection ended, wrapping apron.ErrClosed
+	reason    error        // why it ended, as it was told
 }
 
 // pending is a request waiting for its reply.
@@ -186,7 +204,7 @@ func Dial(ctx context.Context, url string, auth apron.AuthParams, opts ...Option
 		return nil, err
 	}
 	result, err := c.Auth(ctx, auth)
-	if err == nil && result.You == nil {
+	if err == nil && result.You.UserID == "" {
 		err = errors.New("client: auth signed nobody in")
 	}
 	if err != nil {
@@ -223,6 +241,8 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Conn, error) {
 		done:    make(chan struct{}),
 		calls:   map[string]*pending{},
 	}
+	c.writeTimer = time.AfterFunc(writeTimeout, c.writeExpired)
+	c.writeTimer.Stop()
 	if o.holdBack > 0 {
 		c.limits = &limits{max: o.holdBack}
 	}
@@ -279,7 +299,7 @@ func (c *Conn) dialError() error {
 // read reads frames until the connection ends.
 func (c *Conn) read() {
 	for {
-		_, payload, err := c.ws.Read(context.Background())
+		_, payload, err := core.ReadMessage(context.Background(), c.ws)
 		if err != nil {
 			c.mu.Lock()
 			if c.failed != nil {
@@ -300,35 +320,46 @@ func (c *Conn) read() {
 // any other to OnFrame, once the Conn has noted what it says of the
 // connection.
 func (c *Conn) receive(payload []byte) {
-	var f struct {
-		ID     *string        `json:"id"`
-		Method string         `json:"method"`
-		Params jsontext.Value `json:"params"`
-		Result jsontext.Value `json:"result"`
-		Error  *apron.Error   `json:"error"`
-	}
-	if json.Unmarshal(payload, &f) != nil {
+	// The frame is read in one pass, in place, its values parts of it,
+	// which is the frame's own (ReadMessage), rather than copied out of it.
+	head, err := apron.Frame(payload).Head()
+	if err != nil {
 		return
 	}
+	var f struct {
+		ID     string
+		HasID  bool
+		Method string
+		Params jsontext.Value
+		Result jsontext.Value
+		Error  *apron.Error
+	}
+	f.Method, f.Params, f.Result = head.Method, head.Params, head.Result
+	// As decoding the frame into a *string and an *apron.Error does: null
+	// is none, and anything else but a string, or an object, refuses the
+	// frame.
+	if head.ID != nil && head.ID.Kind() != 'n' {
+		if raw := head.ID; raw.Kind() == '"' && bytes.IndexByte(raw, '\\') < 0 {
+			f.ID = string(raw[1 : len(raw)-1])
+		} else {
+			var id string
+			if json.Unmarshal(raw, &id) != nil {
+				return
+			}
+			f.ID = id
+		}
+		f.HasID = true
+	}
+	if head.Error != nil {
+		var e *apron.Error
+		if json.Unmarshal(head.Error, &e) != nil {
+			return
+		}
+		f.Error = e
+	}
 	switch {
-	case f.ID != nil && f.Method == "":
-		c.mu.Lock()
-		waiting := c.calls[*f.ID]
-		delete(c.calls, *f.ID)
-		if waiting != nil && f.Error == nil && (waiting.method == "auth" || waiting.method == "me") {
-			// A complete you replaces the user (§3.3.1), before any
-			// user notification after it is merged.
-			var result struct {
-				You *apron.CurrentUser `json:"you"`
-			}
-			if json.Unmarshal(f.Result, &result) == nil && result.You != nil {
-				c.user = result.You.User
-			}
-		}
-		c.mu.Unlock()
-		if waiting != nil {
-			waiting.reply <- reply{f.Result, f.Error}
-		}
+	case f.HasID && f.Method == "":
+		c.answer(f.ID, f.Result, f.Error)
 		return
 	case f.Method == "pong":
 		return
@@ -347,12 +378,12 @@ func (c *Conn) receive(payload []byte) {
 		}
 	case f.Method == "user":
 		var update apron.UserUpdate
-		if json.Unmarshal(f.Params, &update) == nil && update.You != nil {
+		if json.Unmarshal(f.Params, &update) == nil && update.You.UserID != "" {
 			c.mu.Lock()
-			c.user = merge(c.user, *update.You)
+			c.setUserLocked(merge(c.user, update.You))
 			c.mu.Unlock()
 		}
-	case f.Method == "" && f.ID == nil && f.Error != nil:
+	case f.Method == "" && !f.HasID && f.Error != nil:
 		c.mu.Lock()
 		c.failed = f.Error
 		c.mu.Unlock()
@@ -369,9 +400,39 @@ func (c *Conn) receive(payload []byte) {
 	}
 }
 
+// answer hands a reply to the call waiting for it, if one is, once the
+// Conn has noted who an auth or me result makes it.
+func (c *Conn) answer(id string, result jsontext.Value, e *apron.Error) {
+	c.mu.Lock()
+	waiting := c.calls[id]
+	delete(c.calls, id)
+	if waiting != nil && e == nil && (waiting.method == "auth" || waiting.method == "me") {
+		// A complete you replaces the user (§3.3.1), before any user
+		// notification after it is merged.
+		var you struct {
+			You apron.CurrentUser `json:"you"`
+		}
+		if json.Unmarshal(result, &you) == nil && you.You.UserID != "" {
+			c.setUserLocked(you.You.User)
+		}
+	}
+	c.mu.Unlock()
+	if waiting != nil {
+		waiting.reply <- reply{result, e}
+	}
+}
+
 // deliver hands the frames to OnFrame, in order, until the connection
 // ends and those that arrived before have been handed too.
 func (c *Conn) deliver(onFrame func(apron.Frame)) {
+	if sharecheck.Enabled() {
+		checked := onFrame
+		onFrame = func(frame apron.Frame) {
+			checked(frame)
+			c.checkIdentity()
+		}
+		defer c.checkIdentity()
+	}
 	for {
 		var frame apron.Frame
 		select {
@@ -390,13 +451,37 @@ func (c *Conn) deliver(onFrame func(apron.Frame)) {
 	}
 }
 
+// setUserLocked replaces the connection's user, with c.mu held, and
+// checks, in a test binary, the one it replaces.
+func (c *Conn) setUserLocked(u apron.User) {
+	if sharecheck.Enabled() {
+		sharecheck.Check(c.userPrint, sharecheck.User(c.user), identityShared, identityCopy)
+		c.userPrint = sharecheck.User(u)
+	}
+	c.user = u
+}
+
+// What package sharecheck's checks name, and how to copy it.
+const (
+	identityShared = "a connection's identity (Conn.Identity), its Roles, Ext, or Unknown,"
+	identityCopy   = "apron.User.Clone"
+)
+
+// checkIdentity checks, in a test binary, that the connection's user is
+// as it was set.
+func (c *Conn) checkIdentity() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sharecheck.Check(c.userPrint, sharecheck.User(c.user), identityShared, identityCopy)
+}
+
 // keepAlive pings the server at the interval its server frame asks for
 // (§1), and ends the connection when a ping goes a whole interval without
 // anything heard back.
 func (c *Conn) keepAlive() {
 	pinged := false
 	for {
-		interval := time.Duration(c.Hello().Ping) * time.Second
+		interval := c.Hello().PingInterval()
 		if interval <= 0 {
 			return
 		}
@@ -438,24 +523,24 @@ func (c *Conn) shut(reason error) bool {
 // field it carries replaces the kept one, a cleared field is cleared, and
 // the others stay; its ext merges one level deep (§4.13). An object of
 // another user_id is a new identity (§3.3.3), which replaces the kept one.
+// mergeField sets *kept, a field of a kept user named name, to carried,
+// what a current object carries of it, when that is not empty, or when the
+// object clears it.
+func mergeField[T comparable](kept *T, carried T, name string, cleared []string) {
+	var zero T
+	if carried != zero || slices.Contains(cleared, name) {
+		*kept = carried
+	}
+}
+
 func merge(kept apron.User, u apron.CurrentUser) apron.User {
 	if u.UserID != kept.UserID {
 		return u.User
 	}
-	for _, f := range []struct {
-		name    string
-		kept    *string
-		carried string
-	}{
-		{"name", &kept.Name, u.Name},
-		{"avatar", &kept.Avatar, u.Avatar},
-		{"status", &kept.Status, u.Status},
-		{"seen", &kept.Seen, u.Seen},
-	} {
-		if f.carried != "" || slices.Contains(u.Cleared, f.name) {
-			*f.kept = f.carried
-		}
-	}
+	mergeField(&kept.Name, u.Name, "name", u.Cleared)
+	mergeField(&kept.Avatar, u.Avatar, "avatar", u.Cleared)
+	mergeField(&kept.Status, u.Status, "status", u.Cleared)
+	mergeField(&kept.Seen, u.Seen, "seen", u.Cleared)
 	if len(u.Roles) > 0 || slices.Contains(u.Cleared, "roles") {
 		kept.Roles = slices.Clone(u.Roles)
 	}
@@ -479,7 +564,10 @@ func mergeUnknown(kept, carried jsontext.Value) jsontext.Value {
 		members = map[string]jsontext.Value{}
 	}
 	for name, value := range write {
-		switch string(value) {
+		// An empty value clears the member, however it was spaced.
+		empty := slices.Clone(value)
+		_ = empty.Compact()
+		switch string(empty) {
 		case `""`, `[]`, `{}`:
 			delete(members, name)
 		default:
@@ -504,7 +592,7 @@ func mergeUnknown(kept, carried jsontext.Value) jsontext.Value {
 // request.
 func (c *Conn) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
 	id := c.prefix + strconv.FormatUint(c.nextID.Add(1), 10)
-	frame := map[string]any{"method": method, "id": id}
+	frame := core.RequestFrame{ID: &id, Method: method}
 	var raw jsontext.Value
 	if params != nil {
 		encoded, err := apron.Marshal(params)
@@ -512,9 +600,9 @@ func (c *Conn) Call(ctx context.Context, method string, params any) (jsontext.Va
 			return nil, err
 		}
 		raw = encoded
-		frame["params"] = raw
+		frame.Params = raw
 	}
-	payload, err := apron.Marshal(frame)
+	payload, err := apron.Marshal(&frame)
 	if err != nil {
 		return nil, err
 	}
@@ -572,11 +660,7 @@ func (r reply) unwrap() error {
 // Notify sends a notification, such as activity (§4.6), which gets no
 // reply.
 func (c *Conn) Notify(ctx context.Context, method string, params any) error {
-	frame := map[string]any{"method": method}
-	if params != nil {
-		frame["params"] = params
-	}
-	payload, err := apron.Marshal(frame)
+	payload, err := apron.Marshal(&core.RequestFrame{Method: method, Params: params})
 	if err != nil {
 		return err
 	}
@@ -589,9 +673,17 @@ func (c *Conn) write(ctx context.Context, payload []byte) error {
 	if err := c.Err(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	defer cancel()
-	if err := c.ws.Write(ctx, websocket.MessageText, payload); err != nil {
+	// One write at a time, bounded by the connection's write timer rather
+	// than a context with a deadline for each, which the WebSocket would
+	// also watch with one more timer of its own.
+	c.wmu.Lock()
+	c.writeDeadline.Store(time.Now().Add(writeTimeout).UnixNano())
+	c.writeTimer.Reset(writeTimeout)
+	err := c.ws.Write(context.Background(), websocket.MessageText, payload)
+	c.writeDeadline.Store(0)
+	c.writeTimer.Stop()
+	c.wmu.Unlock()
+	if err != nil {
 		// A write that fails ends the connection, whose reader then ends
 		// too and says why, such as with the error the server sent before
 		// it closed (one at capacity, §1.1): that tells more than the
@@ -604,6 +696,15 @@ func (c *Conn) write(ctx context.Context, payload []byte) error {
 		}
 	}
 	return nil
+}
+
+// writeExpired runs when the write timer fires: a write still under way
+// past its deadline ends the connection, which ends the write; the timer
+// firing late, after the write, or as the next one begins, does nothing.
+func (c *Conn) writeExpired() {
+	if deadline := c.writeDeadline.Load(); deadline != 0 && time.Now().UnixNano() >= deadline {
+		c.ws.CloseNow()
+	}
 }
 
 // call sends a request on c, and decodes its result.
@@ -644,9 +745,14 @@ func (c *Conn) History(ctx context.Context, p apron.HistoryParams) (apron.Histor
 // server no longer holds: a client that recovers a room checks for it
 // (§4.3.5).
 func (c *Conn) HistoryPages(ctx context.Context, p apron.HistoryParams) iter.Seq2[apron.HistoryResult, error] {
+	return c.pages(ctx, p, c.History)
+}
+
+// pages pages through a log from p with read, as HistoryPages does.
+func (c *Conn) pages(ctx context.Context, p apron.HistoryParams, read func(context.Context, apron.HistoryParams) (apron.HistoryResult, error)) iter.Seq2[apron.HistoryResult, error] {
 	return func(yield func(apron.HistoryResult, error) bool) {
 		for {
-			page, err := c.History(ctx, p)
+			page, err := read(ctx, p)
 			if err != nil {
 				yield(apron.HistoryResult{}, err)
 				return
@@ -707,10 +813,19 @@ func (c *Conn) Hello() apron.ServerInfo {
 	return c.hello
 }
 
-// User is who the connection is signed in as: the auth result's you, as
-// the user notifications to the connection (§3.3.3) and me results have
-// changed it since. Once the connection has ended, it is who it was.
-func (c *Conn) User() apron.User {
+// UserID is the connection's user_id, "" before it signs in.
+func (c *Conn) UserID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.user.UserID
+}
+
+// Identity is who the connection is signed in as, the zero User before it
+// signs in, as UserID's "" tells: the auth result's you, as the user notifications to the connection
+// (§3.3.3) and me results have changed it since; once the connection has
+// ended, who it was. It is shared, and read only, as
+// server.Conn.Identity's is.
+func (c *Conn) Identity() apron.User {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.user

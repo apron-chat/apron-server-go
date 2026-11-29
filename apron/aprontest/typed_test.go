@@ -2,6 +2,7 @@ package aprontest_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func newTypedChat() *typedChat {
 func (c *typedChat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	old := *conn.User()
+	old := conn.Identity()
 	cur := server.ApplyMe(old, p)
 	c.server.PublishUser(server.UserChange{Old: old, New: cur, Except: conn}, nil)
 	return reply.Send(cur.Complete(old))
@@ -36,7 +37,7 @@ func (c *typedChat) Command(_ context.Context, conn *server.Conn, p apron.Comman
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn.Notify(apron.Notice(p.RoomID, "one"))
-	frame, err := apron.Encode(apron.Message{From: *conn.User(), Body: &apron.Body{Text: p.Body.Text}})
+	frame, err := apron.Encode(apron.Message{From: identity(conn), Body: apron.Body{Text: p.Body.Text}})
 	if err != nil {
 		return err
 	}
@@ -64,7 +65,7 @@ func TestTyped(t *testing.T) {
 		}
 	}
 
-	sent, err := ada.Post(ctx, apron.MessageParams{Body: &apron.Body{Text: "hi"}})
+	sent, err := ada.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "hi"}})
 	if err != nil || sent.MessageID == 0 {
 		t.Fatalf("Post: %+v %v", sent, err)
 	}
@@ -73,30 +74,30 @@ func TestTyped(t *testing.T) {
 			t.Fatalf("Expect: %+v %v", m, err)
 		}
 	}
-	if _, err := ada.Post(ctx, apron.MessageParams{}); apron.CodeOf(err) != apron.CodeInvalidParams {
+	if _, err := ada.Post(ctx, apron.MessageParams{}); !errors.Is(err, apron.ErrInvalidParams) {
 		t.Fatalf("Post without a body: %v", err)
 	}
 	history, err := aprontest.Call[apron.HistoryResult](ctx, ada, "history", apron.HistoryParams{Limit: 10})
 	if err != nil || len(history.Messages) != 1 || history.Messages[0].MessageID != sent.MessageID {
 		t.Fatalf("Call[HistoryResult]: %+v %v", history, err)
 	}
-	if _, err := aprontest.Call[apron.HistoryResult](ctx, ada, "nope", nil); apron.CodeOf(err) != apron.CodeUnsupported {
+	if _, err := aprontest.Call[apron.HistoryResult](ctx, ada, "nope", nil); !errors.Is(err, apron.ErrUnsupported) {
 		t.Fatalf("Call of an unknown method: %v", err)
 	}
 
 	// Me returns the complete object; the others are sent the change, and
 	// the user's own connection nothing besides the result.
 	name := "Ada"
-	you, err := ada.Me(ctx, apron.MeParams{Name: &name, Ext: apron.Ext{"tz": []byte(`"UTC"`)}})
+	you, err := ada.Me(ctx, apron.MeParams{Name: apron.To(name), Ext: apron.Ext{"tz": []byte(`"UTC"`)}})
 	if err != nil || you.Name != "Ada" || string(you.Ext["tz"]) != `"UTC"` || len(you.Cleared) != 0 {
 		t.Fatalf("Me: %+v %v", you, err)
 	}
-	update, err := aprontest.Expect(ctx, bob, func(u apron.UserUpdate) bool { return u.New != nil && u.New.UserID == you.UserID })
+	update, err := aprontest.Expect(ctx, bob, func(u apron.UserUpdate) bool { return u.New.UserID != "" && u.New.UserID == you.UserID })
 	if err != nil || update.New.Name != "Ada" {
 		t.Fatalf("Expect[UserUpdate]: %+v %v", update, err)
 	}
 	empty := ""
-	if you, err := ada.Me(ctx, apron.MeParams{Name: &empty, Ext: apron.Ext{"tz": []byte(`""`)}}); err != nil || you.Name != "" || you.Ext != nil || !slices.Equal(you.Cleared, []string{"name"}) {
+	if you, err := ada.Me(ctx, apron.MeParams{Name: apron.To(empty), Ext: apron.Ext{"tz": []byte(`""`)}}); err != nil || you.Name != "" || you.Ext != nil || !slices.Equal(you.Cleared, []string{"name"}) {
 		t.Fatalf("Me clearing: %+v %v", you, err)
 	}
 	if update, err := aprontest.Expect[apron.UserUpdate](ctx, bob, nil); err != nil || !slices.Equal(update.New.Cleared, []string{"name"}) || string(update.New.Ext["tz"]) != `""` {
@@ -118,7 +119,7 @@ func TestTyped(t *testing.T) {
 		t.Fatalf("the command's effect: %+v %v", m, err)
 	}
 	notices, err = ada.Command(ctx, "", "/fail")
-	if apron.CodeOf(err) != apron.CodeInvalidParams || !slices.Equal(notices, []string{"one", "two"}) {
+	if !errors.Is(err, apron.ErrInvalidParams) || !slices.Equal(notices, []string{"one", "two"}) {
 		t.Fatalf("a failed Command: %q %v", notices, err)
 	}
 	if err := ada.Sync(ctx); err != nil {
@@ -127,4 +128,10 @@ func TestTyped(t *testing.T) {
 	if pending := ada.Pending(); len(pending) != 1 || !strings.Contains(string(pending[0].Raw), "/fail") {
 		t.Fatalf("after a failed Command: %v", pending)
 	}
+}
+
+// identity is a connection's identity, its user once signed in.
+func identity(c *server.Conn) apron.User {
+	u := c.Identity()
+	return u
 }

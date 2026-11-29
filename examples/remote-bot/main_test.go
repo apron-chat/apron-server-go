@@ -16,8 +16,8 @@ func TestEcho(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer echo.Close()
-	if echo.UserID() != "echo" {
-		t.Fatalf("signed in as %+v", echo.User())
+	if u := echo.Identity(); u.UserID != "echo" {
+		t.Fatalf("signed in as %+v", u)
 	}
 
 	ada := server.Guest("Ada")
@@ -32,9 +32,9 @@ func TestEcho(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reply := ada.Message(func(m aprond.Message) bool { return m.From.UserID == "echo" && m.ReplyTo == question })
-		if reply.Text != "You said: "+post.text {
-			t.Fatalf("reply %q", reply.Text)
+		reply := ada.Message(func(m apron.Message) bool { return m.From.UserID == "echo" && m.ReplyTo.MessageID == question })
+		if reply.Body.Text != "You said: "+post.text {
+			t.Fatalf("reply %q", reply.Body.Text)
 		}
 	}
 }

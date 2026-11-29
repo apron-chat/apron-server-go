@@ -1,6 +1,7 @@
 package apron_test
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -62,4 +63,85 @@ func decodeError(t *testing.T, s string) error {
 		t.Fatal(err)
 	}
 	return &e
+}
+
+// What a frame carries free-form, an error's data, an auth result's
+// extra fields, and the server frame's push, decodes as it arrived:
+// numbers keep every digit, integers past 2^53 too, never read as float64.
+func TestFreeFormNumbersExact(t *testing.T) {
+	const n = `{"at":1724803312050123456,"id":9007199254740993,"x":1.0}`
+	var e apron.Error
+	if err := json.Unmarshal([]byte(`{"code":-32002,"message":"m","data":`+n+`}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := e.Data.(jsontext.Value); string(data) != n {
+		t.Errorf("error data %#v", e.Data)
+	}
+	if again, _ := apron.Marshal(&e); string(again) != `{"code":-32002,"message":"m","data":`+n+`}` {
+		t.Errorf("error encoded again as %s", again)
+	}
+	var result apron.AuthResult
+	if err := json.Unmarshal([]byte(`{"you":{"user_id":"ada"},"options":`+n+`}`), &result); err != nil || string(result.Extra["options"]) != n {
+		t.Errorf("auth extra %s, %v", result.Extra["options"], err)
+	}
+	var info apron.ServerInfo
+	if err := json.Unmarshal([]byte(`{"apron":10,"push":{"relay":`+n+`}}`), &info); err != nil || string(info.Push["relay"]) != n {
+		t.Errorf("push %s, %v", info.Push["relay"], err)
+	}
+}
+
+// An error is its code's sentinel to errors.Is, wrapped too, whatever its
+// message, and a code has its name.
+func TestErrorIs(t *testing.T) {
+	err := fmt.Errorf("saving: %w", apron.Denied("Only the author may edit"))
+	if !errors.Is(err, apron.ErrDenied) || errors.Is(err, apron.ErrInvalidParams) || errors.Is(errors.New("x"), apron.ErrDenied) {
+		t.Error("errors.Is of an error's code")
+	}
+	if apron.CodeName(apron.CodeRetryAfter) != "retry_after" || apron.CodeName(-1) != "-1" {
+		t.Error("CodeName")
+	}
+}
+
+// DecodeData reads an error's data into a type of the caller's, as it
+// arrived for one decoded, with every digit, and as it encodes for one
+// made in Go; without data it is an error. A nil *Error is none of the
+// sentinels.
+func TestDecodeData(t *testing.T) {
+	type data struct {
+		Count int64  `json:"count"`
+		Field string `json:"field"`
+	}
+	var decoded apron.Error
+	if err := json.Unmarshal([]byte(`{"code":-32602,"message":"bad","data":{"count":9007199254740993,"field":"body"}}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var got data
+	if err := decoded.DecodeData(&got); err != nil || got != (data{Count: 9007199254740993, Field: "body"}) {
+		t.Fatalf("decoded: %+v, %v", got, err)
+	}
+	made := &apron.Error{Code: apron.CodeInvalidParams, Data: map[string]any{"field": "room_id"}}
+	if err := made.DecodeData(&got); err != nil || got.Field != "room_id" {
+		t.Fatalf("made in Go: %+v, %v", got, err)
+	}
+	var none *apron.Error
+	if (&apron.Error{}).DecodeData(&got) == nil || none.DecodeData(&got) == nil || errors.Is(none, apron.ErrDenied) {
+		t.Fatal("an error without data, or nil")
+	}
+}
+
+// The zero MessageRef, Mute, and IdleReport are none, as a request or a
+// message without one has.
+func TestOptionalStructsIsZero(t *testing.T) {
+	var noRef, ref = apron.MessageRef{}, apron.MessageRef{MessageID: 1}
+	if !noRef.IsZero() || ref.IsZero() {
+		t.Error("MessageRef")
+	}
+	var noMute, mute = apron.Mute{}, apron.MuteFor(0)
+	if !noMute.IsZero() || mute.IsZero() {
+		t.Error("Mute")
+	}
+	var noIdle, idle = apron.IdleReport{}, apron.IdleReport{Attention: apron.Attended}
+	if !noIdle.IsZero() || idle.IsZero() {
+		t.Error("IdleReport")
+	}
 }

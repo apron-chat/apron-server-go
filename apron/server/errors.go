@@ -2,10 +2,8 @@ package server
 
 import (
 	"errors"
-	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
 
 // internalError is what a client is told about an error that is not an
@@ -21,12 +19,4 @@ func asError(err error) (*apron.Error, bool) {
 		return e, true
 	}
 	return nil, false
-}
-
-// cloneUser returns a copy of u that shares nothing with it.
-func cloneUser(u apron.User) apron.User {
-	u.Roles = slices.Clone(u.Roles)
-	u.Ext = core.CloneExt(u.Ext)
-	u.Unknown = core.CloneRaw(u.Unknown)
-	return u
 }

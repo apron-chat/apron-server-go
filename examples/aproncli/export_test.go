@@ -23,12 +23,12 @@ func serverState(t *testing.T, server *aprondtest.Server, token string, a *archi
 		if !ok {
 			continue
 		}
-		for page, err := range c.HistoryPages(t.Context(), apron.HistoryParams{RoomID: room, After: &start, Before: &end}) {
+		for page, err := range c.HistoryPages(t.Context(), apron.HistoryParams{RoomID: room, After: apron.At(start), Before: apron.At(end)}) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if page.LowerBound() != *listing.HistoryLogID {
-				t.Errorf("%s: the archive's stretch starts at %v, the server's history at %v", room, *listing.HistoryLogID, page.LowerBound())
+			if page.LowerBound() != listing.HistoryLogID.ID {
+				t.Errorf("%s: the archive's stretch starts at %v, the server's history at %v", room, listing.HistoryLogID.ID, page.LowerBound())
 			}
 			state.ApplyHistory(page)
 		}
@@ -101,7 +101,7 @@ func TestExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := readFile(t, path)
-	if a.Header.Server != server.WebSocketURL() || a.Header.You == nil || a.Header.You.UserID != "ada" || a.Header.ExportedAt == "" ||
+	if a.Header.Server != server.WebSocketURL() || a.Header.You.UserID == "" || a.Header.You.UserID != "ada" || a.Header.ExportedAt == "" ||
 		len(a.Header.Media) != 1 || a.Header.Media[0] != server.URL {
 		t.Fatalf("header %+v", a.Header)
 	}
@@ -117,7 +117,7 @@ func TestExport(t *testing.T) {
 	if got := a.Messages(thread.RoomID); len(got) != 4 || got[3].Body.Text != "four" {
 		t.Fatalf("the thread's messages %+v", got)
 	}
-	if got := a.Log.Reactions(mustID(t, first)); len(got) != 1 {
+	if got := a.Log.Reactions(first); len(got) != 1 {
 		t.Fatalf("reactions %+v", got)
 	}
 
@@ -180,10 +180,10 @@ func TestExport(t *testing.T) {
 	}
 	b := readFile(t, path2)
 	sameState(t, &b.Log, serverState(t, server, ada.Token, b))
-	if start, _, _ := b.Stretch("general"); start != *a.Rooms["general"].HistoryLogID {
-		t.Fatalf("the resumed stretch starts at %v, the first at %v", start, *a.Rooms["general"].HistoryLogID)
+	if start, _, _ := b.Stretch("general"); start != a.Rooms["general"].HistoryLogID.ID {
+		t.Fatalf("the resumed stretch starts at %v, the first at %v", start, a.Rooms["general"].HistoryLogID.ID)
 	}
-	if m, _ := b.Log.Message(mustID(t, first)); m.Body.Text != "hello, everyone" {
+	if m, _ := b.Log.Message(first); m.Body.Text != "hello, everyone" {
 		t.Fatalf("the edited message %+v", m.Body)
 	}
 
@@ -219,7 +219,7 @@ func TestExportRoom(t *testing.T) {
 	if _, _, ok := a.Stretch(thread.RoomID); !ok {
 		t.Fatal("no stretch of the thread")
 	}
-	if l, ok := a.Rooms["general"]; !ok || l.HistoryLogID == nil || *l.HistoryLogID != 0 {
+	if l, ok := a.Rooms["general"]; !ok || l.HistoryLogID != apron.At(0) {
 		t.Fatalf("the parent's listing %+v", l)
 	}
 	if got := a.Log.Messages("general"); len(got) != 0 {
@@ -228,13 +228,4 @@ func TestExportRoom(t *testing.T) {
 	if _, _, err := aproncli(t, server, "", "--token", ada.Token, "export", "--room", "nowhere"); err == nil {
 		t.Fatal("exported a room that is not")
 	}
-}
-
-func mustID(t *testing.T, s string) apron.LogID {
-	t.Helper()
-	id, err := apron.ParseLogID(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
 }

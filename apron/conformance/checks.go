@@ -358,17 +358,10 @@ func broadcastFirst(c *checker) {
 	c.must(get(p, "from", "user_id") == a.you["user_id"], "from is not the sender")
 	c.must(get(p, "body", "text") == text, "body.text changed")
 	n := c.id(messageID)
-	c.must(abs(n-time.Now().UnixMilli()) < 3600_000, "log_id is not the commit time (§2.1)")
+	c.must(time.Since(apron.LogID(n).Time()).Abs() < time.Hour, "log_id is not the commit time (§2.1)")
 	time.Sleep(quiet)
 	c.must(len(b.since(0, snapshotOf(messageID, ""))) == 1, "the snapshot arrived more than once (§3.5.3)")
 	c.r.message = p
-}
-
-func abs(n int64) int64 {
-	if n < 0 {
-		return -n
-	}
-	return n
 }
 
 func emptyMessage(c *checker) {

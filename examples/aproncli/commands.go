@@ -25,10 +25,12 @@ func info(ctx context.Context, c *cli, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	hello, you := conn.Hello(), conn.User()
+	hello := conn.Hello()
+	you := conn.Identity()
+	signedIn := you.UserID != ""
 	if *asJSON {
 		out := map[string]any{"server": hello}
-		if you.UserID != "" {
+		if signedIn {
 			out["you"] = you
 		}
 		return c.printJSON(out)
@@ -49,7 +51,7 @@ func info(ctx context.Context, c *cli, args []string) error {
 		row("signup", strings.Join(hello.Signup, ", "))
 	}
 	row("capabilities", strings.Join(hello.Capabilities, ", "))
-	if you.UserID != "" {
+	if signedIn {
 		row("you", display(you))
 	} else {
 		row("you", "not signed in")
@@ -61,12 +63,12 @@ func info(ctx context.Context, c *cli, args []string) error {
 func message(ctx context.Context, c *cli, args []string) error {
 	flags := c.flags("message")
 	room := flags.String("room", "", "the room_id to post to; empty is the server's default room")
-	format := flags.String("format", apron.Plain, "the text's format: plain or markdown (CommonMark)")
+	format := flags.String("format", string(apron.Plain), "the text's format: plain or markdown (CommonMark)")
 	replyTo := flags.String("reply-to", "", "the message_id of the message this replies to")
 	if err := parse(flags, args, 1, -1); err != nil {
 		return err
 	}
-	if *format != apron.Plain && *format != apron.Markdown {
+	if f := apron.Format(*format); f != apron.Plain && f != apron.Markdown {
 		return fmt.Errorf("--format is plain or markdown, not %q", *format)
 	}
 	text := strings.Join(flags.Args(), " ")
@@ -77,8 +79,8 @@ func message(ctx context.Context, c *cli, args []string) error {
 		}
 		text = strings.TrimRight(string(read), "\r\n")
 	}
-	p := apron.MessageParams{RoomID: *room, Body: &apron.Body{Text: text}}
-	if *format == apron.Markdown {
+	p := apron.MessageParams{RoomID: *room, Body: apron.Body{Text: text}}
+	if apron.Format(*format).IsMarkdown() {
 		p.Body.Format = apron.Markdown
 	}
 	if *replyTo != "" {
@@ -86,7 +88,7 @@ func message(ctx context.Context, c *cli, args []string) error {
 		if err != nil || id == 0 {
 			return fmt.Errorf("--reply-to is a message_id, not %q", *replyTo)
 		}
-		p.ReplyTo = &apron.MessageRef{MessageID: id}
+		p.ReplyTo = apron.MessageRef{MessageID: id}
 	}
 	conn, err := c.connect(ctx, true)
 	if err != nil {
@@ -133,7 +135,7 @@ func rooms(ctx context.Context, c *cli, args []string) error {
 	list := func(views []apron.RoomView, joined string) {
 		for _, v := range views {
 			title := v.Title
-			if v.ParentRoomID != "" {
+			if v.IsThread() {
 				title += " (thread of " + v.ParentRoomID + ")"
 			}
 			members := max(v.MemberCount, len(v.Members))
@@ -227,14 +229,6 @@ func (c *cli) printJSON(v any) error {
 	return err
 }
 
-// codeNames are the error codes' names (§1.1).
-var codeNames = map[int]string{
-	apron.CodeParseError: "parse_error", apron.CodeInvalidRequest: "invalid_request",
-	apron.CodeUnsupported: "unsupported", apron.CodeInvalidParams: "invalid_params",
-	apron.CodeInternalError: "internal_error", apron.CodeDenied: "denied",
-	apron.CodeRetryAfter: "retry_after", apron.CodeTooLarge: "too_large",
-}
-
 // describe says what an error is: an error reply by its name, as the
 // protocol writes it, such as error/denied, and its message (§1.1).
 func describe(err error) string {
@@ -242,11 +236,7 @@ func describe(err error) string {
 	if !ok {
 		return err.Error()
 	}
-	name, ok := codeNames[e.Code]
-	if !ok {
-		name = fmt.Sprint(e.Code)
-	}
-	s := "error/" + name + ": " + e.Message
+	s := "error/" + apron.CodeName(e.Code) + ": " + e.Message
 	if delay, _, ok := apron.RetryDelay(err); ok {
 		s += fmt.Sprintf(" (retry after %v)", delay)
 	}

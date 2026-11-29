@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/apron-chat/apron-server-go/apron"
 )
@@ -29,6 +30,9 @@ type Reply[T any] struct {
 	// apply runs as the result is queued, under the request's lock, such
 	// as the sign-in of an auth result.
 	apply func(*T)
+	// roomList is a room_list's params, which SendRoomList normalizes its
+	// result for.
+	roomList *apron.RoomListParams
 }
 
 // Send sends the request's result now, followed by then with nothing
@@ -47,7 +51,14 @@ func (p Reply[T]) Send(result T, then ...apron.Frame) error {
 	if p.r == nil {
 		return errors.New("apron: Send on a zero Reply")
 	}
-	value := func() (any, error) { return result, nil }
+	// By its address: what the reply encodes is then encoded where it is,
+	// rather than boxed and copied.
+	value := func() (any, error) { return &result, nil }
+	if reflect.TypeFor[T]().Kind() == reflect.Interface {
+		// Boxed already, as a Reply[any]'s result is: its address would be
+		// copied through again.
+		value = func() (any, error) { return any(result), nil }
+	}
 	if p.check != nil {
 		value = func() (any, error) { return p.check(&result) }
 	}
@@ -55,7 +66,7 @@ func (p Reply[T]) Send(result T, then ...apron.Frame) error {
 	if p.apply != nil && p.r.c != nil {
 		apply = func() { p.apply(&result) }
 	}
-	return p.r.send(result, value, apply, then)
+	return p.r.send(func() any { return result }, value, apply, then)
 }
 
 // Later marks the request as answered after the handler returns, by Send
@@ -93,6 +104,49 @@ func (p Reply[T]) Later() error {
 	return p.r.answerLater()
 }
 
+// Reserve fixes the place of the request's result among the frames of its
+// connection now, as Send would queue it, and leaves the result to be sent
+// in that place later, by Send or Fail, as Later does: the frames queued
+// to the connection before Reserve go before the result, and those after,
+// after it. A backend that keeps its state under a lock reserves while it
+// holds it, where it would Send, so that the result reflects every
+// notification sent before it on the connection, and none after (§1);
+// it lets go of the lock, and only then makes and sends the result,
+// which, when it is large, such as a page of history, is encoded outside
+// the lock:
+//
+//	b.mu.Lock()
+//	page := b.page(p) // what the result holds, copied under the lock
+//	if err := reply.Reserve(); err != nil {
+//		b.mu.Unlock()
+//		return err
+//	}
+//	b.mu.Unlock()
+//	return reply.Send(page)
+//
+// What the result holds must be the handler's own once it unlocks, as
+// page is: a copy, or values never changed, such as a log's encoded
+// records, and not slices or maps the lock guards, which another
+// request may change while the result is encoded.
+//
+// Reserve is O(1), and never blocks. Until the result is sent, the frames
+// queued after it wait: the connection's writer waits in the result's
+// place for as long as a write may take (Config.WriteTimeout), then ends
+// the connection, as it does a write that takes longer; a handler sends
+// soon after it reserves. Otherwise the request is one answered later:
+// its handler may return before it sends, its connection goes on to its
+// next frame, a duplicate (§1.2) waits for its outcome, and when the
+// connection ends first, the request fails and is not kept. Reserve
+// returns nil, and does nothing, for a request that has its reply, or a
+// place already; auth is a barrier, and its Reserve returns an error, as
+// its Later does.
+func (p Reply[T]) Reserve() error {
+	if p.r == nil {
+		return errors.New("apron: Reserve on a zero Reply")
+	}
+	return p.r.reserve()
+}
+
 // Fail sends the request's error reply now: err when it is an *Error, and
 // else error/internal_error, which is logged, as an error a handler
 // returns is. It is how a request answered later (Later) fails, and
@@ -119,7 +173,7 @@ func (p *Reply[T]) init(r *Request) { *p = replyFor[T](r, nil) }
 // send queues the reply to r: the value it renders, followed by then. apply
 // runs as it is queued. sent is the result as the handler gave it, which a
 // request on no connection records.
-func (r *Request) send(sent any, value func() (any, error), apply func(), then []apron.Frame) error {
+func (r *Request) send(sent func() any, value func() (any, error), apply func(), then []apron.Frame) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.replied {
@@ -141,10 +195,10 @@ func (r *Request) send(sent any, value func() (any, error), apply func(), then [
 	defer r.settleLocked()
 	if r.rec != nil {
 		if e != nil {
-			r.rec.Record(sent, nil, e, nil)
+			r.rec.Record(sent(), nil, e, nil)
 			return e
 		}
-		r.rec.Record(sent, encoded, nil, framesOf(then))
+		r.rec.Record(sent(), encoded, nil, framesOf(then))
 		return nil
 	}
 	switch {
@@ -152,7 +206,7 @@ func (r *Request) send(sent any, value func() (any, error), apply func(), then [
 		r.c.Close()
 		return apron.ErrClosed
 	case e != nil:
-		r.c.enqueue([]apron.Frame{frame})
+		r.queue(frame)
 		return e
 	}
 	if apply != nil {
@@ -160,7 +214,18 @@ func (r *Request) send(sent any, value func() (any, error), apply func(), then [
 	}
 	// A reply is never held back by auth (§3.2.2): what is held is what
 	// comes after it.
-	if !r.c.enqueue(append([]apron.Frame{frame}, then...)) {
+	queued := false
+	if len(then) == 0 {
+		queued = r.queue(frame)
+	} else {
+		raw := make([][]byte, 1, 1+len(then))
+		raw[0] = frame
+		for _, f := range then {
+			raw = append(raw, f)
+		}
+		queued = r.queue(raw...)
+	}
+	if !queued {
 		return apron.ErrClosed
 	}
 	return nil
@@ -178,15 +243,15 @@ func (r *Request) failLocked(e *apron.Error) bool {
 		return true
 	}
 	frame, _, _ := r.encodeReply(nil, e)
-	return frame != nil && r.c.enqueue([]apron.Frame{frame})
+	return frame != nil && r.queue(frame)
 }
 
 // forgetUnkeptLocked, with r.mu held, drops the request's deduplication
 // entry once it has its outcome, when the outcome is not to be kept,
 // before its reply is queued (§1.2).
 func (r *Request) forgetUnkeptLocked() {
-	if r.unkept != nil {
-		r.unkept(r.outcome)
+	if r.entry != nil && !r.kept(r.outcome) {
+		r.c.server.dedup.forget(r.userID, r.key, r.entry)
 	}
 }
 

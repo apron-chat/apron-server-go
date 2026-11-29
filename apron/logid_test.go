@@ -2,8 +2,10 @@ package apron
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseLogID(t *testing.T) {
@@ -14,7 +16,7 @@ func TestParseLogID(t *testing.T) {
 	}
 	for _, s := range []string{"", "-1", "+1", "01", "00", "1.5", "1e3", " 1", "1 ", "0x10",
 		"9007199254740992", "9223372036854775807", "9223372036854775808", "99999999999999999999"} {
-		if got, err := ParseLogID(s); err == nil || CodeOf(err) != CodeInvalidParams {
+		if got, err := ParseLogID(s); err == nil || !errors.Is(err, ErrInvalidParams) {
 			t.Errorf("ParseLogID(%q) = %v, %v", s, got, err)
 		}
 	}
@@ -91,12 +93,12 @@ func TestHistoryLogIDJSON(t *testing.T) {
 		{"history record room", HistoryResult{Rooms: []Room{room}, FirstLogID: 100, LastLogID: 100, LatestLogID: 200, HistoryLogID: 100},
 			`{"rooms":[{"room_id":"general","log_id":"100"}],"first_log_id":"100","last_log_id":"100","more":false,"latest_log_id":"200","history_log_id":"100"}`},
 		{"room_list room", RoomListResult{Joined: []RoomView{
-			{Room: room, LatestLogID: 200, HistoryLogID: ptr(100)},
-			{RoomID: "empty", LogID: 150, LatestLogID: 150, HistoryLogID: ptr(0)},
+			{Room: room, LatestLogID: 200, HistoryLogID: At(100)},
+			{RoomID: "empty", LogID: 150, LatestLogID: 150, HistoryLogID: At(0)},
 		}},
 			`{"joined":[{"room_id":"general","log_id":"100","latest_log_id":"200","history_log_id":"100"},{"room_id":"empty","log_id":"150","latest_log_id":"150","history_log_id":null}]}`},
 		{"room_update room", RoomUpdate{
-			Joined:  []RoomView{{Room: room, LatestLogID: 200, HistoryLogID: ptr(0), Members: []CurrentUser{{UserID: "a"}}}},
+			Joined:  []RoomView{{Room: room, LatestLogID: 200, HistoryLogID: At(0), Members: []CurrentUser{{UserID: "a"}}}},
 			Updated: []RoomView{{RoomID: "general", LogID: 300, PrevLogID: 100, Title: "General"}},
 		},
 			`{"joined":[{"room_id":"general","log_id":"100","latest_log_id":"200","history_log_id":null,"members":[{"user_id":"a"}]}],"updated":[{"room_id":"general","log_id":"300","prev_log_id":"100","title":"General"}]}`},
@@ -110,9 +112,21 @@ func TestHistoryLogIDJSON(t *testing.T) {
 	// A RoomView decodes into its Room and its delivery fields.
 	var view RoomView
 	if err := json.Unmarshal([]byte(`{"room_id":"general","log_id":"100","latest_log_id":"200","history_log_id":"100","member_count":3}`), &view); err != nil ||
-		view.RoomID != "general" || view.LogID != 100 || view.LatestLogID != 200 || view.HistoryLogID == nil || *view.HistoryLogID != 100 || view.MemberCount != 3 {
+		view.RoomID != "general" || view.LogID != 100 || view.LatestLogID != 200 || view.HistoryLogID != At(100) || view.MemberCount != 3 {
 		t.Fatalf("decoded %+v, %v", view, err)
 	}
 }
 
 func ptr(n LogID) *LogID { return &n }
+
+// A log_id is milliseconds since the Unix epoch, and converts to and
+// from its time as an integer, never a float.
+func TestLogIDTime(t *testing.T) {
+	at := time.UnixMilli(1724803312050).Add(999 * time.Microsecond)
+	if id := LogIDAt(at); id != 1724803312050 || !id.Time().Equal(time.UnixMilli(1724803312050)) {
+		t.Errorf("LogIDAt = %v, Time = %v", id, id.Time())
+	}
+	if m := (Message{MessageID: 1724803312050}); !m.Created().Equal(time.UnixMilli(1724803312050)) {
+		t.Errorf("Created = %v", m.Created())
+	}
+}

@@ -60,10 +60,13 @@ type Conn interface {
 	// *apron.Error. Once the connection has ended, its error wraps
 	// apron.ErrClosed, or tells why it ended.
 	Call(ctx context.Context, method string, params any) (jsontext.Value, error)
-	// User is who the connection is signed in as: the user it asked for,
-	// or the one the server made it, such as by a rename since; the zero
-	// User once it is signed out.
-	User() apron.User
+	// Identity is who the connection is signed in as: the user it asked
+	// for, or the one the server made it, such as by a rename since, or
+	// the zero User before it signs in, as UserID's "" tells. It is
+	// shared, and read only, as server.Conn.Identity's is.
+	Identity() apron.User
+	// UserID is the connection's user_id, "" before it signs in.
+	UserID() string
 	// Done is closed once the connection has ended.
 	Done() <-chan struct{}
 	// Close ends the connection.
@@ -172,22 +175,24 @@ func Start(dial Dialer, options Options) (*Bot, error) {
 	return b, nil
 }
 
-// User is who the bot is: its connection's user (Conn.User), which the
-// server may have made another than the Dialer asked for as it opened,
-// such as one with a user_id of its own, or the name normalized, and which
-// a rename changes.
-func (b *Bot) User() apron.User {
+// Identity is who the bot is: its connection's user (Conn.Identity),
+// which the server may have made another than the Dialer asked for as it
+// opened, such as one with a user_id of its own, or the name normalized,
+// and which a rename changes. While the bot opens its connection again,
+// it is who the last one was. It is shared, and read only, as
+// server.Conn.Identity's is: Clone it to change it.
+func (b *Bot) Identity() apron.User {
 	b.mu.Lock()
 	conn := b.conn
 	b.mu.Unlock()
 	if conn == nil {
 		return apron.User{}
 	}
-	return conn.User()
+	return conn.Identity()
 }
 
-// UserID is the bot's user_id, its User's.
-func (b *Bot) UserID() string { return b.User().UserID }
+// UserID is the bot's user_id, its Identity's.
+func (b *Bot) UserID() string { return b.Identity().UserID }
 
 // Conn returns the bot's connection, opened again if it has ended. Once
 // the Bot is closed, its error is apron.ErrClosed.
@@ -217,7 +222,7 @@ func (b *Bot) Conn() (Conn, error) {
 	conn, err := b.dial(b.ctx, onFrame)
 	if r != nil {
 		if err == nil {
-			r.self, r.open = conn.User().UserID, true
+			r.self, r.open = conn.UserID(), true
 		}
 		close(r.opened)
 	}
@@ -286,22 +291,20 @@ func (r *receiver) receive(frame apron.Frame) {
 		// The Dialer failed: the connection is not the bot's.
 		return
 	}
-	var head struct {
-		Method string         `json:"method"`
-		ID     jsontext.Value `json:"id"`
-		Params jsontext.Value `json:"params"`
-	}
-	if json.Unmarshal(frame, &head) != nil || head.ID != nil {
+	// Only the head is read of every frame, and the params only of those
+	// the bot handles, in place.
+	head, err := frame.Head()
+	if err != nil || head.ID != nil {
 		head.Method = ""
 	}
 	switch head.Method {
 	case "user":
 		var update struct {
-			You *struct {
+			You struct {
 				UserID string `json:"user_id"`
 			} `json:"you"`
 		}
-		if json.Unmarshal(head.Params, &update) == nil && update.You != nil && update.You.UserID != "" {
+		if json.Unmarshal(head.Params, &update) == nil && update.You.UserID != "" {
 			r.self = update.You.UserID
 		}
 	case "message":
@@ -335,7 +338,7 @@ func (b *Bot) Mentioned(m apron.Message) bool {
 // one from a client that sends no mentions, as a gateway's SSH or IRC
 // users do. Not an edit, a deletion, or a notice.
 func (b *Bot) Addressed(m apron.Message) bool {
-	self := b.User()
+	self := b.Identity()
 	return fresh(m, self.UserID) && (slices.Contains(m.Body.Mentions, self.UserID) ||
 		Addresses(m.Body.Text, self.Name) || Addresses(m.Body.Text, self.UserID))
 }
@@ -343,7 +346,7 @@ func (b *Bot) Addressed(m apron.Message) bool {
 // fresh reports whether m is a new message, with a body, from another
 // than self.
 func fresh(m apron.Message, self string) bool {
-	return m.MessageID != 0 && m.PrevLogID == 0 && !m.Deleted && m.From.UserID != self && m.Body != nil
+	return m.MessageID != 0 && m.PrevLogID == 0 && !m.Deleted && m.From.UserID != self && !m.Body.IsZero()
 }
 
 // Addresses reports whether text addresses name as people do in plain
@@ -431,9 +434,9 @@ func (b *Bot) Post(ctx context.Context, p apron.MessageParams) (apron.MessageRes
 // Reply posts text in the room of the message to, as a reply to it
 // (§3.5.4), or, for a notice, which has no message_id, after it.
 func (b *Bot) Reply(ctx context.Context, to apron.Message, text string) (apron.MessageResult, error) {
-	p := apron.MessageParams{RoomID: to.RoomID, Body: &apron.Body{Text: text}}
+	p := apron.MessageParams{RoomID: to.RoomID, Body: apron.Body{Text: text}}
 	if to.MessageID != 0 {
-		p.ReplyTo = &apron.MessageRef{MessageID: to.MessageID}
+		p.ReplyTo = to.Ref()
 	}
 	return b.Post(ctx, p)
 }

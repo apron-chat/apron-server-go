@@ -142,7 +142,7 @@ func (s *Server) removeCredentialLocked(u *userState, scheme, id string, except 
 	}
 	record, err := manager.RemoveCredential(subject, id)
 	if err != nil {
-		return authError(err)
+		return s.authError(err)
 	}
 	if record == nil {
 		// The identity proves nothing more, and leaves the account.
@@ -324,7 +324,7 @@ func (s *Server) renameCredential(c *client, r *server.Request, reply server.Rep
 	}
 	record, schemeErr := manager.RenameCredential(u.Identities[scheme], id, name)
 	if schemeErr != nil {
-		return authError(schemeErr)
+		return s.authError(schemeErr)
 	}
 	s.users.SetRecord(u, scheme, record)
 	return nil

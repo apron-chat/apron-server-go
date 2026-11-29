@@ -162,7 +162,7 @@ func TestLaterFail(t *testing.T) {
 		t.Fatalf("a second Fail: %v, want ErrReplied", err)
 	}
 	// A handler that returns an error after Later is answered with it.
-	if _, err := c.Call(wait(t), "command", params(`{"body":{"text":"/changed-mind"}}`)); apron.CodeOf(err) != apron.CodeDenied {
+	if _, err := c.Call(wait(t), "command", params(`{"body":{"text":"/changed-mind"}}`)); !errors.Is(err, apron.ErrDenied) {
 		t.Fatalf("got %v, want the handler's error", err)
 	}
 	if err := b.take(t).reply.Send(result("late")); !errors.Is(err, server.ErrReplied) {

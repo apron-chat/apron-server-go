@@ -76,11 +76,12 @@ func moderates(u aprond.User) bool {
 	return u.HasRole(aprond.RoleModerator) || u.HasRole(aprond.RoleAdmin)
 }
 
-// notePost records when each member posted in each room, for slow mode.
+// notePost records when each member posted in each room, for slow mode:
+// a log_id is the time it was logged (§2.1).
 func (m *Moderation) notePost(_ context.Context, e aprond.Event) {
-	if message, ok := aprond.DecodeMessage(e); ok && message.New() {
+	if message, ok := aprond.DecodeMessage(e); ok && message.PrevLogID == 0 {
 		m.mu.Lock()
-		m.posted[message.RoomID+"\x00"+message.From.UserID] = time.Now()
+		m.posted[message.RoomID+"\x00"+message.From.UserID] = message.LogID.Time()
 		m.mu.Unlock()
 	}
 }
@@ -94,7 +95,7 @@ func (m *Moderation) filter(_ context.Context, d *aprond.Draft) error {
 	if linkPattern.MatchString(d.Text()) && !m.mayLink(d.From) {
 		return aprond.Denied(fmt.Sprintf("New accounts can post links once they are %s old", m.Settings.LinkAge))
 	}
-	if d.MessageID == "" && !moderates(d.From) {
+	if d.MessageID == 0 && !moderates(d.From) {
 		if wait := m.slowed(d.RoomID, d.From.ID); wait > 0 {
 			return aprond.RetryAfter("Slow mode is on in this room", wait)
 		}

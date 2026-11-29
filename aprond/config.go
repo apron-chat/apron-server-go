@@ -74,6 +74,17 @@ type Config struct {
 	// HistoryPageSize is the records a history page holds when its request
 	// names no limit (§4.3).
 	HistoryPageSize int
+	// HistoryRecords and HistoryMaxAge retain a room's history (§4.3.3):
+	// its newest HistoryRecords records, and those of the last
+	// HistoryMaxAge; the older ones are discarded, from memory and the
+	// store, and the room's history_log_id moves past them. 0 keeps every
+	// record, which is the default. SERVER.md, "History retention", says
+	// what goes with them.
+	HistoryRecords int
+	HistoryMaxAge  time.Duration
+	// pace paces history retention's work (retentionPace), which only
+	// this package's tests set.
+	pace retentionPace
 	// PingInterval is how often the server pings each connection, and the
 	// interval it asks clients to ping at (§1). A connection that does not
 	// answer within PingTimeout, or a frame that takes longer than
@@ -332,5 +343,6 @@ func (c Config) withDefaults() Config {
 	// request.
 	c.AppendMaxBytes = min(c.AppendMaxBytes, int(c.ReadLimit))
 	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
+	c.pace = c.pace.withDefaults()
 	return c
 }

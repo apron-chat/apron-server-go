@@ -63,7 +63,7 @@ func (c *Client) Auth(params any) (apron.AuthResult, error) {
 	if err != nil {
 		return result, c.refusal("auth", err)
 	}
-	if result.You != nil {
+	if result.You.UserID != "" {
 		c.UserID, c.Token = result.You.UserID, result.Token
 	}
 	return result, nil
@@ -74,7 +74,7 @@ func (c *Client) Auth(params any) (apron.AuthResult, error) {
 func (c *Client) signIn(params any) error {
 	c.t.Helper()
 	result, err := c.Auth(params)
-	if err == nil && result.You == nil {
+	if err == nil && result.You.UserID == "" {
 		err = errors.New("aprondtest: the auth result signed nobody in")
 	}
 	return err
@@ -143,7 +143,7 @@ func (c *Client) Call(method string, params, result any) error {
 
 // messageParams are a message request's params of text to a room with
 // options, or the error of options the server would refuse, such as a
-// ReplyTo that names no message_id.
+// ReplyTo whose message_id is no log_id.
 func (c *Client) messageParams(roomID, text string, options []aprond.PostOption) (apron.MessageParams, error) {
 	return testhook.MessageParams(roomID, text, c.Extension, options)
 }
@@ -153,40 +153,41 @@ func (c *Client) messageParams(roomID, text string, options []aprond.PostOption)
 // and aprond.WithExt, which writes under Extension's name; and returns its
 // message_id, or the server's error reply, such as an extension's filter's
 // refusal (aprond.Registrar.FilterMessage).
-func (c *Client) Post(roomID, text string, options ...aprond.PostOption) (messageID string, err error) {
+func (c *Client) Post(roomID, text string, options ...aprond.PostOption) (messageID apron.LogID, err error) {
 	c.t.Helper()
 	params, err := c.messageParams(roomID, text, options)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	ctx, cancel := c.deadline()
 	defer cancel()
 	result, err := c.Conn.Post(ctx, params)
 	if err != nil {
-		return "", c.refusal("message", err)
+		return 0, c.refusal("message", err)
 	}
-	if result.MessageID == 0 {
-		return "", nil
-	}
-	return result.MessageID.String(), nil
+	return result.MessageID, nil
 }
 
 // edit is the params of a message request that saves an existing message
 // (§4.4).
 type edit struct {
-	RoomID    string            `json:"room_id"`
-	MessageID string            `json:"message_id"`
-	Deleted   bool              `json:"deleted,omitzero"`
-	Body      *apron.Body       `json:"body,omitempty"`
-	ReplyTo   *apron.MessageRef `json:"reply_to,omitempty"`
-	Ext       apron.Ext         `json:"ext,omitempty"`
+	RoomID    string           `json:"room_id"`
+	MessageID apron.LogID      `json:"message_id"`
+	Deleted   bool             `json:"deleted,omitzero"`
+	Body      apron.Body       `json:"body,omitzero"`
+	ReplyTo   apron.MessageRef `json:"reply_to,omitzero"`
+	Ext       apron.Ext        `json:"ext,omitempty"`
 }
 
 // Edit saves the message messageID in a room with text as its new body
 // (§4.4), with options as Post takes them, or returns the server's error
-// reply, such as for a message the client may not edit.
-func (c *Client) Edit(roomID, messageID, text string, options ...aprond.PostOption) error {
+// reply, such as for a message the client may not edit. A messageID of 0
+// is refused as invalid_params, rather than sent as a new message.
+func (c *Client) Edit(roomID string, messageID apron.LogID, text string, options ...aprond.PostOption) error {
 	c.t.Helper()
+	if messageID == 0 {
+		return aprond.InvalidParams("Edit needs the message_id of the message it saves")
+	}
 	params, err := c.messageParams(roomID, text, options)
 	if err != nil {
 		return err
@@ -196,7 +197,7 @@ func (c *Client) Edit(roomID, messageID, text string, options ...aprond.PostOpti
 
 // Delete deletes the message messageID in a room (§4.4), which leaves a
 // tombstone, or returns the server's error reply.
-func (c *Client) Delete(roomID, messageID string) error {
+func (c *Client) Delete(roomID string, messageID apron.LogID) error {
 	c.t.Helper()
 	return c.Call("message", edit{RoomID: roomID, MessageID: messageID, Deleted: true}, nil)
 }
@@ -236,11 +237,11 @@ func (c *Client) Command(roomID, line string) (notices []string, err error) {
 // it, and returns it. It fails the test when none comes. Snapshots are
 // sent to the members of a room: a guest is a member of the default room,
 // "general".
-func (c *Client) Message(match func(aprond.Message) bool) aprond.Message {
+func (c *Client) Message(match func(apron.Message) bool) apron.Message {
 	c.t.Helper()
 	ctx, cancel := c.deadline()
 	defer cancel()
-	var found aprond.Message
+	var found apron.Message
 	_, err := c.Conn.Expect(ctx, func(f aprontest.Frame) bool {
 		if f.Method != "message" {
 			return false

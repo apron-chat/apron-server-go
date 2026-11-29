@@ -20,6 +20,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"slices"
@@ -206,13 +207,19 @@ type Table struct {
 	// dirty are the keys added or removed since Entries last took them.
 	dirty  map[string]struct{}
 	badges badges
+	// logger logs what cannot be stored.
+	logger *slog.Logger
 }
 
 // NewTable returns an empty table, which calls due, from the timer's
 // goroutine, when a badge push it scheduled (ScheduleBadge) is due.
-func NewTable(due func(userID string, b *PendingBadge)) *Table {
+func NewTable(logger *slog.Logger, due func(userID string, b *PendingBadge)) *Table {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Table{
-		byKey: make(map[string]*Registration), byUser: make(map[string]map[string]*Registration), dirty: make(map[string]struct{}),
+		logger: logger,
+		byKey:  make(map[string]*Registration), byUser: make(map[string]map[string]*Registration), dirty: make(map[string]struct{}),
 		badges: badges{delay: BadgeDelay, pending: make(map[string]*PendingBadge), due: due},
 	}
 }
@@ -222,6 +229,12 @@ func (t *Table) Len() int { return len(t.byKey) }
 
 // Get returns userID's registration of url, or nil.
 func (t *Table) Get(userID, url string) *Registration { return t.byUser[userID][url] }
+
+// Users counts the users with registrations.
+func (t *Table) Users() int { return len(t.byUser) }
+
+// UserIDs yields the user_id of each user with registrations, in no order.
+func (t *Table) UserIDs() iter.Seq[string] { return maps.Keys(t.byUser) }
 
 // Count counts userID's registrations.
 func (t *Table) Count(userID string) int { return len(t.byUser[userID]) }
@@ -330,7 +343,7 @@ func (t *Table) Entries() []store.Entry {
 			}
 			value, err := apron.Marshal(s)
 			if err != nil {
-				slog.Error("cannot encode state for the store", "kind", EntryKind, "id", key, "error", err)
+				t.logger.Error("cannot encode state for the store", "kind", EntryKind, "id", key, "error", err)
 				continue
 			}
 			entry.Value = value

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"iter"
 	"maps"
 	"net/http"
 	"regexp"
@@ -63,6 +64,7 @@ var pushIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // user left without registrations has no unread counts kept, nor badge
 // push pending (push.Table.Remove).
 func (s *Server) removePushLocked(p *pushRegistration) {
+	s.mustHoldLock()
 	if !s.pushes.Remove(p) || s.pushes.Count(p.User) > 0 {
 		return
 	}
@@ -120,7 +122,7 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		token = ""
 	}
 	wake := defaultWake
-	if raw, has := r.Fields()["wake"]; has {
+	if raw, has := r.Fields().Get("wake"); has {
 		var names []string
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &names) != nil || names == nil {
 			return invalidParams("wake must be an array of scope names")
@@ -156,7 +158,7 @@ func parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 	if d.Err() != nil {
 		return nil, invalidParams("keys must be an object with p256dh and auth")
 	}
-	if raw == nil {
+	if !d.Has("keys") {
 		return nil, nil
 	}
 	p256dh, err := parseString(raw, "p256dh", required)
@@ -241,6 +243,7 @@ func (s *Server) sweepPushes() {
 // payload with its push_id and the user's unread count, with the most
 // urgent Urgency of the scopes that select it.
 func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message) {
+	s.mustHoldLock()
 	// Transient notices, which have no message_id, are never pushed (§4.9).
 	if s.config.DisablePush || s.pushes.Len() == 0 || snapshot.Deleted || snapshot.MessageID == "" {
 		return
@@ -256,10 +259,8 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 				reasons[target.Owner()] |= wakeReplies
 			}
 		}
-		for id := range r.Members() {
-			if s.pushes.Count(id) > 0 {
-				reasons[id] |= wakeJoined
-			}
+		for u := range s.pushedMembersLocked(r) {
+			reasons[u.id] |= wakeJoined
 		}
 		// private selects messages in the private rooms the user joined and
 		// in their threads (§4.9): those who can see a private room's
@@ -326,9 +327,19 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 		return
 	}
 	seq := p.Sending(unread)
+	fault := FaultCode("push:" + pushHost(p.URL))
 	done := func(status int) {
 		accepted := status >= 200 && status < 300
 		gone := status == http.StatusNotFound || status == http.StatusGone
+		// A host that answers 5xx, or nothing, for a while is a fault.
+		switch {
+		case status == 0:
+			s.faults.set(fault, "push endpoints at the host do not answer", pushGrace)
+		case status >= 500:
+			s.faults.set(fault, fmt.Sprintf("push endpoints at the host answer %d", status), pushGrace)
+		case accepted:
+			s.faults.clear(fault)
+		}
 		s.mu.Lock()
 		defer s.unlock()
 		p.Delivered(seq, unread, accepted)
@@ -355,13 +366,9 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 // text is shortened, and then body is dropped, from keeps only user_id, and
 // reply_to goes, in turn.
 func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
-	message := map[string]any{
-		"message_id": snapshot.MessageID,
-		"room_id":    snapshot.RoomID,
-		"from":       snapshot.From,
-	}
+	message := pushMessage{MessageID: snapshot.MessageID, RoomID: snapshot.RoomID, From: snapshot.From}
 	if replyID := snapshot.ReplyID(); replyID != "" {
-		message["reply_to"] = map[string]any{"message_id": replyID}
+		message.ReplyTo = &roomlog.Ref{MessageID: replyID}
 	}
 	text, mentioned := "", snapshot.Mentions()
 	if snapshot.Body != nil {
@@ -370,27 +377,16 @@ func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
 	if utf8.RuneCountInString(text) > maxPushTextRunes {
 		text = string([]rune(text)[:maxPushTextRunes-1]) + "…"
 	}
-	envelope := map[string]any{"unread": unread, "message": message}
-	if pushID != "" {
-		envelope["push_id"] = pushID
-	}
+	envelope := pushEnvelope{Unread: unread, Message: &message, PushID: pushID}
 	setBody := func(text string, mentioned []string) {
-		body := map[string]any{}
-		if text != "" {
-			body["text"] = text
+		if len(mentioned) == 0 {
+			mentioned = nil // so that a body of neither is left out
 		}
-		if len(mentioned) > 0 {
-			body["mentions"] = mentioned
-		}
-		if len(body) > 0 {
-			message["body"] = body
-		} else {
-			delete(message, "body")
-		}
+		message.Body = pushBody{Text: text, Mentions: mentioned}
 	}
 	var payload []byte
 	fits := func() bool {
-		payload = encodeJSON(envelope)
+		payload = encodeJSON(&envelope)
 		return len(payload) <= maxPushPayloadBytes
 	}
 	setBody(text, mentioned)
@@ -420,12 +416,59 @@ func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
 	}
 	for _, cut := range []func(){
 		func() { setBody("", nil) },
-		func() { message["from"] = map[string]any{"user_id": snapshot.From.UserID} },
-		func() { delete(message, "reply_to") },
+		func() { message.From = roomlog.Author{UserID: snapshot.From.UserID} },
+		func() { message.ReplyTo = nil },
 	} {
 		if cut(); fits() {
 			break
 		}
 	}
 	return payload
+}
+
+// pushEnvelope is a push payload (§4.9), its members in the order of
+// their names.
+type pushEnvelope struct {
+	Message *pushMessage `json:"message"`
+	PushID  string       `json:"push_id,omitzero"`
+	Unread  int          `json:"unread"`
+}
+
+// pushMessage is the message of a push payload: a message record without
+// log_id, format, embeds, or ext, its members in the order of their names.
+type pushMessage struct {
+	Body      pushBody       `json:"body,omitzero"`
+	From      roomlog.Author `json:"from"`
+	MessageID string         `json:"message_id"`
+	ReplyTo   *roomlog.Ref   `json:"reply_to,omitzero"`
+	RoomID    string         `json:"room_id"`
+}
+
+// pushBody is a push payload's body: its text and mentions, each left out
+// when empty, and the body too when both are.
+type pushBody struct {
+	Mentions []string `json:"mentions,omitempty"`
+	Text     string   `json:"text,omitzero"`
+}
+
+// pushedMembersLocked yields the members of r with push registrations: from
+// the room's members, or from the users with registrations when they are
+// fewer, so that a message in a large room costs what its members who
+// push cost, rather than a look at every member.
+func (s *Server) pushedMembersLocked(r *roomState) iter.Seq[*userState] {
+	return func(yield func(*userState) bool) {
+		if s.pushes.Users() < r.MemberCount() {
+			for id := range s.pushes.UserIDs() {
+				if u := r.Member(id); u != nil && !yield(u) {
+					return
+				}
+			}
+			return
+		}
+		for id, u := range r.Members() {
+			if s.pushes.Count(id) > 0 && !yield(u) {
+				return
+			}
+		}
+	}
 }

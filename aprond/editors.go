@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
 
@@ -49,18 +50,16 @@ func sharesText(snapshot *roomlog.Message, userID string) bool {
 // sharedTextBody is the body of a save of only body.text: the current
 // snapshot's body, with the text that the request carries, or none when it
 // carries none.
-func sharedTextBody(current *roomlog.Message, request map[string]any) map[string]any {
-	var body map[string]any
+func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
+	var body apron.Body
 	if current.Body != nil {
-		body = bodyObject(&current.Body.Body)
+		body = cloneBody(current.Body.Body)
 	}
-	if body == nil {
-		body = make(map[string]any)
-	}
-	if text, ok := request["text"]; ok {
-		body["text"] = text
+	if request.Has(apron.BodyText) {
+		body.Text = request.Text
+		body.Include(apron.BodyText)
 	} else {
-		delete(body, "text")
+		body.Omit(apron.BodyText)
 	}
 	return body
 }

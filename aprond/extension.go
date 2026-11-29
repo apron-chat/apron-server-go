@@ -40,12 +40,14 @@ import (
 //
 // An extension with settings has a method Flags() any that returns a
 // pointer to them: a struct of options tagged as aproncmd reads them
-// (aproncmd.Configurable), such as `long:"days" default:"3"`. aproncmd sets
-// each from the command line or the config file, zero too, or else to its
-// default; when a program or a test sets them in Go, Open gives each that
-// is zero its default. So a setting whose zero is a choice of its own,
-// such as a limit where 0 means none, is a pointer, *int, which only nil
-// leaves to the default.
+// (aproncmd.Configurable), such as `long:"days" default:"3"`. Settings are
+// plain values, never pointers. aproncmd sets each from the command line
+// or the config file, zero too, or else to its default; when a program or
+// a test sets them in Go, Open gives each that is zero its default. So in
+// Go a setting's zero is its default, and a setting whose zero is a choice
+// of its own, such as a limit where 0 means none, gives that choice a
+// value of its own for Go, such as Unlimited or None, which the extension
+// reads as it reads zero.
 type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
@@ -61,6 +63,17 @@ var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 // reservedExtensionNames are the extensions the server implements itself.
 var reservedExtensionNames = []string{"emoji", "settings", accountExt}
 
+// Values of an extension's settings for Go, where a setting's zero means
+// its default (Extension), that say what zero says on the command line or
+// in the config file. An extension reads them as it reads zero, such as
+// with limit <= 0 or max(days, 0).
+const (
+	// Unlimited is the value of a limit that means no limit.
+	Unlimited = -1
+	// None is the value of an amount that means none, zero.
+	None = -1
+)
+
 // Roles the server gives meaning to (§3.3.4). Config.Roles grants them, and
 // so may external sign-in; extensions may define others.
 const (
@@ -75,6 +88,22 @@ const (
 
 // Host is an extension's handle on its server, valid for as long as the
 // server runs.
+//
+// A Host method that takes a context returns once its change is stored
+// (Sync), such as Invite, SetScope, and RevokeInvitation, as do a Bot's
+// IssueToken, RotateToken, and RevokeToken; one that does not applies its
+// change at once, and the store has it by the next Sync, such as
+// Store().Put, RoomNotice, and Advertise. A Bot's or a Session's requests,
+// such as Post and Join, which take a context of the request's, return
+// with the server's answer, as a client's requests do: the change is
+// made, and stored in the background.
+//
+// Each callback an extension registers runs either in the path of the
+// request it is for, which waits for it, with a context canceled when the
+// request's connection closes (Command, Method, FilterMessage, Handle,
+// ExternalSignIn), or on a goroutine of its own, which never runs two of
+// its calls at once, with a context canceled at Shutdown (OnEvent,
+// OnEventFrom, Follow, OnHistory, Host.Go).
 type Host struct {
 	s      *Server
 	name   string
@@ -309,12 +338,14 @@ type CommandCall struct {
 	// Args is the command line after the form's name, trimmed, such as
 	// "30" of "/slowmode 30", and "" of "/slowmode off".
 	Args string
-	// ReplyTo is the message_id the command replied to, if any.
-	ReplyTo string
+	// ReplyTo is the message_id the command replied to, 0 for none.
+	ReplyTo apron.LogID
 	// Mentions are the user_ids the command line mentions (§3.5.5).
 	Mentions []string
-	// Body is a copy of the command's message body.
-	Body map[string]any
+	// Body is a copy of the command's message body, as the request sent
+	// it: its embeds and the members package apron has no field for kept
+	// as they arrived, numbers exactly.
+	Body apron.Body
 
 	call *commands.Call
 }
@@ -335,7 +366,8 @@ func (c *CommandCall) UsageError(detail string) *Error {
 
 var commandNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// Command adds a command.
+// Command adds a command. Its forms' Run run in the path of the command's
+// request.
 func (r *Registrar) Command(command Command) {
 	r.register("a command", func() error {
 		if !commandNamePattern.MatchString(command.Name) {
@@ -498,7 +530,7 @@ func commandResult(name string, result map[string]any) (apron.CommandResult, err
 // commandCall is the run of an extension's command as aprond sees it, in
 // the room the Router's Before checked, unless it has gone since.
 func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Error) {
-	body := bodyObject(call.Params.Body)
+	body := cloneBody(call.Params.Body)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	r := s.visibleRoomLocked(c.user, call.Params.RoomID)
@@ -506,8 +538,8 @@ func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Err
 		return nil, invalidParams("Unknown room %q", call.Params.RoomID)
 	}
 	return &CommandCall{
-		User: userViewOf(c.user), Room: s.roomViewLocked(r), Args: call.Rest(), ReplyTo: replyIDOf(call.Params),
-		Mentions: mentions(body), Body: cloneObject(body), call: call,
+		User: userViewOf(c.user), Room: s.roomViewLocked(r), Args: call.Rest(), ReplyTo: call.Params.ReplyTo.MessageID,
+		Mentions: slices.Clone(body.Mentions), Body: body, call: call,
 	}, nil
 }
 
@@ -515,18 +547,33 @@ func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Err
 type MethodCall struct {
 	// User sent the request.
 	User User
-	// Params are the request's params, raw.
-	Params map[string]jsontext.Value
+	// Params are the request's params object, raw, as it was sent ({}
+	// when it had none): the call's own copy, which the extension may
+	// keep.
+	Params jsontext.Value
 }
 
-// decodeOptions match JSON names to Go fields ignoring case, as
-// encoding/json does, for the values extensions decode.
+// decodeOptions match JSON names to Go fields as encoding/json/v2's
+// MatchCaseInsensitiveNames does, for the values extensions decode: ignoring
+// case, and also underscores and hyphens, so that room_id, RoomID, roomid
+// and ROOM-ID all fill a field named room_id. (encoding/json v1 ignored case
+// only.)
 var decodeOptions = json.MatchCaseInsensitiveNames(true)
+
+// Fields are the params' members, by name: a param of its own is read
+// with Get, such as call.Fields().Get("q"), or with a Decoder of them,
+// which checks each as the server checks its own (server.Fields.Decoder);
+// Decode decodes them all into a struct. A params object that is not one,
+// which a request never has, has no fields.
+func (m *MethodCall) Fields() server.Fields {
+	fields, _ := server.ParseFields(m.Params)
+	return fields
+}
 
 // Decode decodes the params into a struct, as with encoding/json, or
 // returns a CodeInvalidParams error.
 func (m *MethodCall) Decode(into any) error {
-	if err := json.Unmarshal(encodeJSON(m.Params), into, decodeOptions); err != nil {
+	if err := json.Unmarshal(m.Params, into, decodeOptions); err != nil {
 		return InvalidParams("Invalid params: " + err.Error())
 	}
 	return nil
@@ -539,7 +586,8 @@ func (m *MethodCall) Decode(into any) error {
 // refused as an internal error.
 type MethodFunc func(ctx context.Context, call *MethodCall) (any, error)
 
-// Method adds a request method for signed-in users. Its name starts with
+// Method adds a request method for signed-in users, whose fn runs in the
+// path of each request. Its name starts with
 // the extension's name and a dot, such as "search.query", so that
 // extensions never take each other's or the protocol's methods. Clients
 // learn of it from the extension's capability (Advertise).
@@ -559,7 +607,7 @@ func (r *Registrar) Method(name string, fn MethodFunc) {
 			s.mu.RLock()
 			user := userViewOf(c.user)
 			s.mu.RUnlock()
-			result, err := fn(s.requestContext(c), &MethodCall{User: user, Params: r.Fields()})
+			result, err := fn(s.requestContext(c), &MethodCall{User: user, Params: slices.Clone(r.Params())})
 			if err != nil {
 				return h.protocolError(err)
 			}
@@ -609,7 +657,8 @@ type route struct {
 }
 
 // Handle serves handler at pattern, as http.ServeMux patterns go, beside the
-// server's own routes, such as "/sso/callback" or "POST /hooks/github". A
+// server's own routes, such as "/sso/callback" or "POST /hooks/github",
+// in the path of each HTTP request, as an http.Handler runs. A
 // pattern that conflicts with another, the server's included, fails Open.
 func (r *Registrar) Handle(pattern string, handler http.Handler) {
 	r.register("a route", func() error {
@@ -627,17 +676,26 @@ func (r *Registrar) Handle(pattern string, handler http.Handler) {
 
 // Draft is a message as a `message` request saves it: a new message, or an
 // edit (MessageID set) or a move (RoomID changed) of one, or the opening
-// text of an /embed-append. Deletions are no drafts.
+// text of an /embed-append. Deletions are no drafts. A draft and what it
+// holds are the filter's for its call: it may change them in place, and
+// keeps none of them past it. Nothing in a draft is shared with what the
+// server keeps: the body starts as the request's own decoded copy, and the
+// server saves what the filters left read again from its encoding, and
+// their ext writes merged into the message's ext.
 type Draft struct {
 	// From is the author.
 	From User
 	// RoomID is the room the message is saved to, MessageID the message an
-	// edit saves, and ReplyTo the message it replies to.
-	RoomID, MessageID, ReplyTo string
-	// Body is the message's body (§3.5), which a filter may change. The
-	// server checks it again after the filters: one that is no longer a
-	// valid body refuses the message.
-	Body map[string]any
+	// edit saves, 0 for a new message, and ReplyTo the message it replies
+	// to, 0 for none.
+	RoomID             string
+	MessageID, ReplyTo apron.LogID
+	// Body is the message's body (§3.5), which a filter may change: the
+	// request's own, its embeds and the members package apron has no field
+	// for as they arrived, numbers exactly. The server checks it again
+	// after the filters: one that is no longer a valid body refuses the
+	// message.
+	Body apron.Body
 
 	// ext is what the request writes to the message's ext (§4.12), and
 	// filter the extension whose filter runs.
@@ -649,17 +707,12 @@ type Draft struct {
 }
 
 // Text is the body's text.
-func (d *Draft) Text() string {
-	text, _ := d.Body["text"].(string)
-	return text
-}
+func (d *Draft) Text() string { return d.Body.Text }
 
-// SetText replaces the body's text.
+// SetText replaces the body's text, which the body then sends, "" too.
 func (d *Draft) SetText(text string) {
-	if d.Body == nil {
-		d.Body = make(map[string]any)
-	}
-	d.Body["text"] = text
+	d.Body.Text = text
+	d.Body.Include(apron.BodyText)
 }
 
 // Ext is what the request writes to the message's ext under name (§4.12),
@@ -698,7 +751,8 @@ type extensionFilter struct {
 // messages to rooms their authors may see. The server checks the message
 // after them, so a message a filter passes may still be refused: a filter
 // that counts messages counts them from OnEvent instead. The sender waits
-// for filters, so they need to be quick.
+// for filters, which run in the path of the save's request, so they need
+// to be quick.
 //
 // What filters do not see: the text that live text (§4.8.3) appends, a
 // terminal's output and title, uploads, reactions, room titles, and
@@ -726,15 +780,15 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	u := c.user
 	d.From = userViewOf(u)
 	allowed := s.visibleRoomLocked(u, d.RoomID) != nil
-	if allowed && d.MessageID != "" {
-		m := s.visibleMessageLocked(u, d.MessageID)
+	if allowed && d.MessageID != 0 {
+		m := s.visibleMessageLocked(u, d.MessageID.String())
 		switch {
 		case m == nil:
 			allowed = false
 		case m.Owner() == u.id:
 		case sharesText(m.Current(), u.id):
 			snapshot := m.Current()
-			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), snapshot.ReplyID(), nil
+			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
 			d.Body = sharedTextBody(snapshot, d.Body)
 			d.shared = len(filters) > 0
 		default:
@@ -752,13 +806,18 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 			return filter.host.protocolError(err)
 		}
 	}
-	encoded, err := apron.Marshal(d.Body)
-	var body map[string]any
-	if err != nil || json.Unmarshal(encoded, &body) != nil || body == nil {
+	// What the filters left is checked as a client's body is, by
+	// encoding it and reading it again, which also leaves it as one read.
+	encoded, err := apron.Marshal(&d.Body)
+	if err != nil {
 		return internalError()
 	}
+	body, e := messages.CheckRaw(encoded)
+	if e != nil {
+		return e
+	}
 	d.Body = body
-	return messages.CheckRaw(encoded)
+	return nil
 }
 
 // User is a user as extensions see it: a copy, which does not change.
@@ -862,6 +921,22 @@ func (h *Host) Visible(u User, roomID string) bool {
 	defer h.s.mu.RUnlock()
 	r, user := h.s.rooms.Get(roomID), h.s.users.Get(u.ID)
 	return r != nil && user != nil && r.VisibleTo(user)
+}
+
+// HistoryLogID is the room's history_log_id (§4.3.3): where its retained
+// history starts, its creation unless history retention discarded the
+// start of it (Config.HistoryRecords, HistoryMaxAge), and false when there
+// is no such room. An extension that keeps messages of its own, such as an
+// index of them, lets go of those of a room before it, which history no
+// longer has: a message whose LogID, its latest snapshot's, is before it.
+func (h *Host) HistoryLogID(roomID string) (apron.LogID, bool) {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	r := h.s.rooms.Get(roomID)
+	if r == nil {
+		return 0, false
+	}
+	return apron.LogID(r.Log().HistoryID()), true
 }
 
 // Public reports whether anyone may see the room, without an account: it

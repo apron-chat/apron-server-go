@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -21,9 +22,13 @@ type messageFields struct {
 	messageID apron.LogID
 	roomID    string
 	deleted   bool
-	body      *apron.Body
-	replyTo   *apron.MessageRef
-	ext       apron.Ext
+	// body and replyTo are values, with whether the request has each, so
+	// that parsing a message allocates neither.
+	body     apron.Body
+	hasBody  bool
+	replyTo  apron.MessageRef
+	hasReply bool
+	ext      apron.Ext
 }
 
 // edit reports whether the request saves an existing message.
@@ -37,7 +42,8 @@ func parseMessageFields(r *Request) (messageFields, error) {
 	m := messageFields{
 		roomID:    d.ID("room_id", Optional),
 		messageID: d.MessageID("message_id", Optional),
-		replyTo:   IfPresent(d, "reply_to", d.MessageRef),
+		replyTo:   d.MessageRef("reply_to", Optional),
+		hasReply:  d.Has("reply_to"),
 		deleted:   d.Bool("deleted", Optional),
 		ext:       d.Ext("ext", Optional),
 	}
@@ -45,10 +51,12 @@ func parseMessageFields(r *Request) (messageFields, error) {
 		// A deletion leaves no body (§4.4): what it sends is ignored.
 		return parsed(m, d)
 	}
-	if d.Object("body", Optional) != nil {
-		body, err := apron.ParseBody(r.fields["body"])
+	// ParseBody refuses a body that is no object as the Decoder's Object
+	// does, without decoding it twice.
+	if raw, ok := r.fields.Get("body"); ok && d.Err() == nil {
+		body, err := apron.ParseBody(raw)
 		d.Fail(err)
-		m.body = body
+		m.body, m.hasBody = body, err == nil
 	}
 	return parsed(m, d)
 }
@@ -61,7 +69,7 @@ func (m messageFields) editParams() apron.EditParams {
 // message_id and deleted, and with a body.
 func parseCommand(r *Request) (apron.CommandParams, error) {
 	for _, name := range []string{"message_id", "deleted"} {
-		if _, ok := r.fields[name]; ok {
+		if _, ok := r.fields.Get(name); ok {
 			return apron.CommandParams{}, apron.InvalidParams("A command has no " + name + "; send it as a message instead")
 		}
 	}
@@ -69,7 +77,7 @@ func parseCommand(r *Request) (apron.CommandParams, error) {
 	if err != nil {
 		return apron.CommandParams{}, err
 	}
-	if m.body == nil {
+	if !m.hasBody {
 		return apron.CommandParams{}, apron.InvalidParams("A command needs a body")
 	}
 	return apron.CommandParams{RoomID: m.roomID, Body: m.body, ReplyTo: m.replyTo, Ext: m.ext}, nil
@@ -103,9 +111,9 @@ func parseAuth(r *Request) (apron.AuthParams, error) {
 func parseMe(r *Request) (apron.MeParams, error) {
 	d := r.Decoder()
 	p := apron.MeParams{
-		Name:   IfPresent(d, "name", d.String),
-		Avatar: IfPresent(d, "avatar", d.String),
-		Status: IfPresent(d, "status", d.String),
+		Name:   d.Change("name"),
+		Avatar: d.Change("avatar"),
+		Status: d.Change("status"),
 		Ext:    d.Ext("ext", Optional),
 	}
 	return parsed(p, d)
@@ -116,8 +124,8 @@ func parseMe(r *Request) (apron.MeParams, error) {
 func parseRoomList(r *Request) (apron.RoomListParams, error) {
 	d := r.Decoder()
 	p := apron.RoomListParams{Filter: apron.RoomsAll}
-	if filter := IfPresent(d, "filter", d.String); filter != nil {
-		p.Filter = apron.RoomFilter(*filter)
+	if filter := d.String("filter", Optional); d.Has("filter") {
+		p.Filter = apron.RoomFilter(filter)
 		if p.Filter != apron.RoomsAll && p.Filter != apron.RoomsJoined && p.Filter != apron.RoomsNotJoined {
 			d.Fail(apron.InvalidParams("filter must be joined, not_joined, or all"))
 		}
@@ -126,7 +134,7 @@ func parseRoomList(r *Request) (apron.RoomListParams, error) {
 	p.ParentRoomID = d.ID("parent_room_id", Optional)
 	p.UserID = d.ID("user_id", Optional)
 	p.Members = d.Bool("members", Optional)
-	p.LatestLogID = IfPresent(d, "latest_log_id", d.LogID)
+	p.LatestLogID = d.Bound("latest_log_id")
 	return parsed(p, d)
 }
 
@@ -152,10 +160,15 @@ func parseRoomSet(r *Request) (apron.RoomSetParams, error) {
 	p := apron.RoomSetParams{
 		RoomID:       d.ID("room_id", Optional),
 		ParentRoomID: d.ID("parent_room_id", Optional),
-		Title:        IfPresent(d, "title", d.String),
-		Description:  IfPresent(d, "description", d.String),
-		Private:      IfPresent(d, "private", d.Bool),
+		Title:        d.Change("title"),
+		Description:  d.Change("description"),
 		Ext:          d.Ext("ext", Optional),
+	}
+	if private := d.Bool("private", Optional); d.Has("private") {
+		p.Private = apron.Public
+		if private {
+			p.Private = apron.Private
+		}
 	}
 	return parsed(p, d)
 }
@@ -167,8 +180,8 @@ func parseHistory(r *Request) (apron.HistoryParams, error) {
 	d := r.Decoder()
 	p := apron.HistoryParams{
 		RoomID: d.ID("room_id", Optional),
-		After:  IfPresent(d, "after", d.LogID),
-		Before: IfPresent(d, "before", d.LogID),
+		After:  d.Bound("after"),
+		Before: d.Bound("before"),
 		Limit:  d.Count("limit", Optional),
 	}
 	return parsed(p, d)
@@ -181,25 +194,23 @@ func parseStatus(r *Request) (apron.StatusParams, error) {
 	d := r.Decoder()
 	p := apron.StatusParams{RoomID: d.ID("room_id", Optional)}
 	scoped := d.Has("room_id")
-	if raw, ok := r.fields["idle"]; ok && d.Err() == nil {
+	if raw, ok := r.fields.Get("idle"); ok && d.Err() == nil {
 		var seconds int64
 		switch raw := bytes.TrimSpace(raw); {
 		case bytes.Equal(raw, []byte("false")):
-			p.Idle = &apron.IdleReport{Attended: true}
+			p.Idle = apron.IdleReport{Attention: apron.Attended}
 		case !core.IsNull(raw) && json.Unmarshal(raw, &seconds) == nil && seconds >= 0:
-			p.Idle = &apron.IdleReport{Seconds: seconds}
+			p.Idle = apron.IdleReport{Attention: apron.Unattended, Seconds: seconds}
 		default:
 			d.Fail(apron.InvalidParams("idle must be false or a non-negative whole number of seconds"))
 		}
 	}
-	if raw, ok := r.fields["mute"]; ok && d.Err() == nil {
-		var mute apron.Mute
-		if mute.UnmarshalJSON(raw) != nil {
+	if raw, ok := r.fields.Get("mute"); ok && d.Err() == nil {
+		if json.Unmarshal(raw, &p.Mute) != nil {
 			d.Fail(apron.InvalidParams("mute must be true, false, or a positive whole number of seconds"))
 		}
-		p.Mute = &mute
 	}
-	if scoped && p.Mute == nil {
+	if scoped && p.Mute.State == apron.MuteUnchanged {
 		d.Fail(apron.InvalidParams("room_id scopes a mute; send it with mute"))
 	}
 	return parsed(p, d)
@@ -211,7 +222,7 @@ func parseStatus(r *Request) (apron.StatusParams, error) {
 func parseReact(r *Request) (apron.ReactParams, error) {
 	d := r.Decoder()
 	p := apron.ReactParams{MessageID: d.MessageID("message_id", Required)}
-	raw, ok := r.fields["emojis"]
+	raw, ok := r.fields.Get("emojis")
 	switch {
 	case d.Err() != nil:
 	case !ok:
@@ -231,14 +242,14 @@ func parseReact(r *Request) (apron.ReactParams, error) {
 func parseActivity(r *Request) (apron.ActivityParams, error) {
 	d := r.Decoder()
 	p := apron.ActivityParams{RoomID: d.ID("room_id", Optional)}
-	if raw, ok := r.fields["typing"]; ok && d.Err() == nil {
+	if raw, ok := r.fields.Get("typing"); ok && d.Err() == nil {
 		var typing int
 		if core.IsNull(raw) || json.Unmarshal(raw, &typing) != nil || typing < 0 {
 			d.Fail(apron.InvalidParams("typing must be a non-negative integer"))
 		}
-		p.Typing = &typing
+		p.Typing = apron.Typing{Seconds: typing, Set: true}
 	}
-	p.ReadMessageID = IfPresent(d, "read_message_id", d.MessageID)
+	p.ReadMessageID = d.MessageID("read_message_id", Optional)
 	return parsed(p, d)
 }
 
@@ -266,12 +277,13 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 				list, _ = parseRoomList(r)
 			}
 			p.check = func(result *apron.RoomListResult) (any, error) { return normalizeRoomList(list, *result), nil }
+			p.roomList = &list
 		}
 	case *Reply[apron.AuthResult]:
 		if r.Method == "auth" {
 			p.check = checkAuth
 			p.apply = func(result *apron.AuthResult) {
-				if result.You != nil {
+				if result.You.UserID != "" {
 					r.c.SetUser(result.You.User)
 				}
 			}
@@ -283,7 +295,8 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 // checkAuth checks an auth result: one that signs in has a valid user_id,
 // and Extra names no field of its own.
 func checkAuth(result *apron.AuthResult) (any, error) {
-	if result.You != nil && !apron.ValidID(result.You.UserID) {
+	// A You with anything in it signs in, and so has a user_id.
+	if !reflect.ValueOf(result.You).IsZero() && !apron.ValidID(result.You.UserID) {
 		return nil, fmt.Errorf("auth assigned an invalid user_id %q", result.You.UserID)
 	}
 	for _, name := range []string{"you", "token"} {

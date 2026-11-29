@@ -20,8 +20,8 @@ func TestNotify(t *testing.T) {
 	if err := run([]string{"--room", "general", "Deployed", "v1.2"}, strings.NewReader(""), func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)
 	}
-	m := ada.Message(func(m aprond.Message) bool { return m.From.UserID == "ci" })
-	if m.Text != "Deployed v1.2" || m.RoomID != "general" {
+	m := ada.Message(func(m apron.Message) bool { return m.From.UserID == "ci" })
+	if m.Body.Text != "Deployed v1.2" || m.RoomID != "general" {
 		t.Fatalf("message %+v", m)
 	}
 
@@ -30,8 +30,8 @@ func TestNotify(t *testing.T) {
 	if err := run([]string{"--name", "Build"}, strings.NewReader("2 tests failed\n"), func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)
 	}
-	m = ada.Message(func(m aprond.Message) bool { return m.From.Name == "Build" })
-	if m.Text != "2 tests failed" {
+	m = ada.Message(func(m apron.Message) bool { return m.From.Name == "Build" })
+	if m.Body.Text != "2 tests failed" {
 		t.Fatalf("message %+v", m)
 	}
 

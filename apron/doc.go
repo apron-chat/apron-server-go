@@ -60,4 +60,35 @@
 // [Marshal] encodes a value as every frame is encoded: deterministically,
 // so that a program that keeps or compares what it sends has the frames'
 // bytes.
+//
+// # Values, not pointers
+//
+// The types of this package and its servers hold values. A field a frame
+// may leave out is the zero of its type when it does: the zero [Body] is
+// no body, the zero [MessageRef] replies to nothing, a 0 [LogID] is no
+// message.
+//
+// Where a value and its absence are both valid and different, the type
+// says so rather than a pointer. A closed set of choices is an enum whose
+// zero means "left out" ([Privacy], [Attention], [MuteState]). An open
+// value that may be left out is a small struct with a Set field: [Change]
+// for a string a request changes, [Bound] for a log_id, [Typing]. Their
+// methods ([Change.Or], [Change.Apply], [Bound.Or]) fold the absent case
+// in, so a handler rarely branches on it.
+//
+// A pointer to a basic type (*bool, *int, *string, *LogID) is never part
+// of the API. A pointer to a struct is, only where nil and the zero struct
+// are both valid and mean different things, for a union ([Record]), for a
+// handle with identity (*server.Conn), or where the standard library's
+// idiom is a pointer (*http.Request, *slog.Logger, *url.URL, *[Error]). A
+// slice or map is nil when it is left out; where the protocol tells an
+// absent array from an empty one, the type has a field that says which
+// ([RoomListResult.Since]), or the server sets it (room_list's members).
+// A method encoding/json/v2 calls, such as IsZero, has a pointer receiver,
+// so that it is called without a copy of the value: with a value receiver,
+// encoding/json/v2 boxes each field it calls it on, which made a typed page
+// of 100 messages take 217 allocations rather than 17. Such a method is
+// called on a variable, or a field of one, rather than on what a call
+// returns: ref := m.Ref(); ref.IsZero(). A test of each module
+// fails on a pointer of its API that is not on its list of those allowed.
 package apron

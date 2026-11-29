@@ -38,10 +38,14 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   `apron/server`, which a test of the module (`TestBoundary`) checks, so
   that a client imports them without the engine. `go.work` puts both
   modules in one workspace, so that a change to `apron` is built and
-  tested here with the server at once; this module's `go.mod` requires the
-  `apron` commit it was last released with, which a release brings up to
-  date (`go get github.com/apron-chat/apron-server-go/apron@<commit>`) so
-  that `go install ...@latest`, which ignores `go.work`, builds. Commands
+  tested here with the server at once. This module's `go.mod` requires an
+  `apron` commit, so that `go install ...@latest`, which ignores `go.work`,
+  builds: a change that uses new `apron` API pushes the `apron` commit
+  first, then requires it (`GOWORK=off go get
+  github.com/apron-chat/apron-server-go/apron@<commit>`), and CI builds the
+  module with `GOWORK=off` to check it. Merge such a pull request with a
+  merge commit: a squash or a rebase gives the required commit a new hash
+  on main, and the requirement then names a commit main does not hold. Commands
   that take package patterns name both modules (`./... ./apron/...`). Sign-in schemes live in
   `internal/auth/{email,passkey,external}`, and depend only on
   `internal/authn`, the boundary between them and the server, which a
@@ -299,6 +303,10 @@ make test
 `make check` runs `go vet` and staticcheck (a `tool` of `go.mod`,
 configured by `staticcheck.conf`); `make vuln` runs govulncheck, which
 reports the known vulnerabilities that the code reaches.
+
+`make bench`, `make bench-compare`, and `make profile` run the Go benchmarks,
+compare them with another commit, and profile them; [PROFILING.md](PROFILING.md)
+says how to measure with them. CI runs each benchmark once (`make bench-smoke`).
 
 `make test` runs the Go tests and the session fixtures over real loopback
 WebSockets against the web client's `ChatClient`. Run the latter alone with

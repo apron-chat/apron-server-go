@@ -43,21 +43,28 @@ func (c *testClient) nextID(prefix string) string {
 
 func newTestServer(t *testing.T, config Config) (*Server, *httptest.Server) {
 	t.Helper()
+	app := openServer(t, config, 10*time.Second)
+	httpServer := httptest.NewServer(app.Handler())
+	t.Cleanup(httpServer.Close)
+	return app, httpServer
+}
+
+// openServer opens a server, which the test's cleanup shuts down, within
+// timeout: generous, since -race on a busy machine slows every goroutine.
+func openServer(tb testing.TB, config Config, timeout time.Duration) *Server {
+	tb.Helper()
 	app, err := Open(config)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	httpServer := httptest.NewServer(app.Handler())
-	t.Cleanup(func() {
-		// Generous, since -race on a busy machine slows every goroutine.
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	tb.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
 		if err := app.Shutdown(ctx); err != nil {
-			t.Errorf("shutdown: %v", err)
+			tb.Errorf("shutdown: %v", err)
 		}
-		cancel()
-		httpServer.Close()
 	})
-	return app, httpServer
+	return app
 }
 
 // newMemoryServer is newTestServer on connections in memory (net.Pipe),
@@ -692,6 +699,13 @@ func parseID(t *testing.T, value any) int64 {
 // httpDo sends one HTTP request and returns the status, headers, and body.
 func httpDo(t *testing.T, method, url string, body io.Reader, contentType string) (int, http.Header, []byte) {
 	t.Helper()
+	return httpDoWith(t, http.DefaultClient, method, url, body, contentType)
+}
+
+// httpDoWith is httpDo with client, such as a memory server's
+// (newMemoryServer).
+func httpDoWith(t *testing.T, client *http.Client, method, url string, body io.Reader, contentType string) (int, http.Header, []byte) {
+	t.Helper()
 	request, err := http.NewRequest(method, url, body)
 	if err != nil {
 		t.Fatal(err)
@@ -699,7 +713,7 @@ func httpDo(t *testing.T, method, url string, body io.Reader, contentType string
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
@@ -742,4 +756,10 @@ func postEmbeds(t *testing.T, c *testClient, id string, params map[string]any) m
 	}
 	result["snapshot"] = notificationParams(t, before[0], "message")
 	return result
+}
+
+// asList is a decoded JSON array, nil for any other value.
+func asList(value any) []any {
+	list, _ := value.([]any)
+	return list
 }
