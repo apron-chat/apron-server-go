@@ -1,7 +1,6 @@
 package aprond
 
 import (
-	"encoding/json/jsontext"
 	"maps"
 	"slices"
 	"strconv"
@@ -90,11 +89,7 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 		ext = ext.With("emoji", emoji)
 	}
 	if !s.config.DisablePush {
-		push := map[string]jsontext.Value{"relay": jsontext.Value(`{}`), "wake": encodeJSON((urgentScopes | wakeJoined | wakeBadge).Names())}
-		if s.push.VAPID != nil {
-			push["webpush"] = encodeJSON(webpushKind{Key: s.push.VAPID.Public})
-		}
-		info.Push = push
+		info.Push = s.pushConfig()
 	}
 	if s.config.Welcome != "" {
 		info.Welcome = s.config.Welcome
@@ -136,9 +131,4 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 		info.Signup = signup
 	}
 	return info
-}
-
-// webpushKind is the server frame's push.webpush (§4.9).
-type webpushKind struct {
-	Key string `json:"key"`
 }

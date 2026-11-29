@@ -73,10 +73,11 @@ func (s *Server) removePushLocked(p *pushRegistration) {
 	}
 }
 
-// registerPush records a push endpoint for the caller (§4.9): kind relay,
-// with an optional bearer token, or webpush, with the subscription's keys;
-// a relay with keys gets the payload encrypted as for webpush. Registering
-// a url again replaces the caller's registration of it and renews it; other
+// registerPush records a push endpoint for the caller (§4.9), of one of
+// pushKinds, which reads the fields of its own: kind relay, with an
+// optional bearer token, or webpush, with the subscription's keys; a relay
+// with keys gets the payload encrypted as for webpush. Registering a url
+// again replaces the caller's registration of it and renews it; other
 // users' registrations of the same url are their own. A user holds at most
 // maxPushesPerUser: another replaces the one least recently registered.
 // It answers {} once the registration is kept.
@@ -87,9 +88,10 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		return &Error{Code: CodeDenied, Message: "A service token's connection does not register for push"}
 	}
 	d := r.Decoder()
-	kind := d.String("kind", required)
-	if d.Err() == nil && kind != "relay" && kind != "webpush" {
-		d.Fail(invalidParams("Unknown push kind %q; this server supports relay and webpush", kind))
+	name := d.String("kind", required)
+	kind, known := pushKindNamed(name)
+	if d.Err() == nil && !known {
+		d.Fail(invalidParams("Unknown push kind %q; this server supports %s", name, pushKindNames()))
 	}
 	endpoint := d.String("url", required)
 	token := d.String("token", optional)
@@ -110,28 +112,15 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	if d.Has("push_id") && !pushIDPattern.MatchString(pushID) {
 		return invalidParams("push_id is 1 to 64 letters, digits, _ or -")
 	}
-	keys, err := parseKeysParam(r)
+	p := pushRegistration{Kind: kind.Name, URL: endpoint, Token: token, PushID: pushID}
+	if err := kind.register(r, &p); err != nil {
+		return err
+	}
+	wake, err := parseWake(r, kind)
 	if err != nil {
 		return err
 	}
-	if kind == "webpush" {
-		if keys == nil {
-			return invalidParams("A webpush registration needs keys with p256dh and auth")
-		}
-		// A webpush subscription has no bearer token.
-		token = ""
-	}
-	wake := defaultWake
-	if raw, has := r.Fields().Get("wake"); has {
-		var names []string
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &names) != nil || names == nil {
-			return invalidParams("wake must be an array of scope names")
-		}
-		// Past the bounds, names are ignored like unknown scopes.
-		names = names[:min(len(names), maxWakeScopes)]
-		names = slices.DeleteFunc(names, func(name string) bool { return len(name) > maxWakeScopeBytes })
-		wake = push.ParseWake(names)
-	}
+	p.Wake = wake
 
 	s.mu.Lock()
 	defer s.unlock()
@@ -144,11 +133,29 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	if s.pushes.Get(u.id, endpoint) == nil && s.pushes.Count(u.id) >= maxPushesPerUser {
 		s.removePushLocked(s.pushes.Oldest(u.id))
 	}
-	s.pushes.Add(push.New(pushRegistration{
-		User: u.id, Kind: kind, URL: endpoint, Token: token, PushID: pushID, Device: c.device, Session: c.sessionKeyLocked(),
-		Keys: keys, Wake: wake, Renewed: now,
-	}))
+	p.User, p.Device, p.Session, p.Renewed = u.id, c.device, c.sessionKeyLocked(), now
+	s.pushes.Add(push.New(p))
 	return nil
+}
+
+// parseWake reads the wake of a registration of kind (§4.9.4): the scopes
+// it lists that the server implements, or defaultWake without wake. Names
+// past maxWakeScopes, and those longer than maxWakeScopeBytes, are ignored
+// like unknown scopes. A wake that selects none of the scopes kind
+// supports, an empty one included, wakes for nothing; the scopes it lists
+// are kept as registered.
+func parseWake(r *server.Request, kind pushKind) (wakeScope, *Error) {
+	raw, has := r.Fields().Get("wake")
+	if !has {
+		return defaultWake, nil
+	}
+	var names []string
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &names) != nil || names == nil {
+		return 0, invalidParams("wake must be an array of scope names")
+	}
+	names = names[:min(len(names), maxWakeScopes)]
+	names = slices.DeleteFunc(names, func(name string) bool { return len(name) > maxWakeScopeBytes })
+	return push.ParseWake(names), nil
 }
 
 // parseKeysParam reads a registration's optional keys (§4.9).
@@ -311,11 +318,11 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 }
 
 // deliverPushLocked hands a payload carrying the count unread to the
-// deliverer, unless the user has had maxPushesPerUserDay pushes today. A
-// push the endpoint accepts, with a 2xx, counts toward them and records
-// unread as the count the endpoint has; one answered 404 or 410 forgets the
-// registration. A badge push replaces one still waiting for the same
-// registration.
+// deliverer of the registration's kind (pushKind.deliver), unless the user
+// has had maxPushesPerUserDay pushes today. A push the endpoint accepts,
+// with a 2xx, counts toward them and records unread as the count the
+// endpoint has; one answered 404 or 410 forgets the registration. A badge
+// push replaces one still waiting for the same registration.
 func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []byte, urgency string, badge bool) {
 	// Once the server is shutting down, Shutdown may already be waiting for
 	// the deliveries in progress: none is added, as live text that Shutdown
@@ -323,7 +330,8 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 	if s.closed {
 		return
 	}
-	if u := s.users.Get(p.User); u == nil || u.pushDay.Count(time.Now()) >= maxPushesPerUserDay {
+	kind, known := pushKindNamed(p.Kind)
+	if u := s.users.Get(p.User); !known || u == nil || u.pushDay.Count(time.Now()) >= maxPushesPerUserDay {
 		return
 	}
 	seq := p.Sending(unread)
@@ -356,7 +364,7 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 	if badge {
 		latest = push.Key(p.User, p.URL)
 	}
-	s.push.Deliver(p.Target(), payload, urgency, latest, done)
+	kind.deliver(s, p, payload, urgency, latest, done)
 }
 
 // pushPayload is the payload every kind delivers (§4.9): push_id, unread,
