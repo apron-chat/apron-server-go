@@ -377,7 +377,7 @@ func (s *Server) verifyWebhookLocked(p *pushRegistration) {
 	}
 	h := s.webhookStateLocked(p.EndpointID)
 	h.verification++
-	body := notification("webhook", webhookParams{Server: p.Server, You: withRoles(u.you())})
+	body := notification("webhook", webhookParams{Server: p.Server, You: u.object(completeUser, true)})
 	s.hookWork.Go(func() { s.verifyWebhook(h, h.verification, p.URL, p.EndpointID, body) })
 }
 
@@ -717,7 +717,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	}
 	u := s.users.Get(p.User)
 	call := &webhookCall{url: p.URL, endpointID: p.EndpointID, user: p.User}
-	base := webhookParams{Server: p.Server, You: withRoles(u.you()), Since: h.since, Skipped: h.skipped}
+	base := webhookParams{Server: p.Server, You: u.object(completeUser, true), Since: h.since, Skipped: h.skipped}
 	items := h.queue
 	if p.Mode == push.ModeThin {
 		h.queue = nil
@@ -808,12 +808,13 @@ func (s *Server) fullCallLocked(base webhookParams, u *userState, items []webhoo
 // buildFullCallLocked is a "full" call of items: the records that called
 // the webhook in log_id order, split by kind as in a history result (§4.3),
 // the membership records of the account's own joins and leaves among them,
-// with the user objects they hold carrying their roles (§3.3.4); matches,
+// with their user objects as recorded (callRecordLocked); matches,
 // every trigger each message matches, of every snapshot of it the call
 // carries; the rooms the records refer to; the
-// account's room changes; and the users the call refers to. Each reply_to is the full
-// snapshot of the message it refers to, unless bareReplies, and rooms and
-// users are left out with noExtras.
+// account's room changes; and the complete current objects of the users
+// the call refers to but the account, which you carries (§4.9.4). Each
+// reply_to is the full snapshot of the message it refers to, unless
+// bareReplies, and rooms and users are left out with noExtras.
 func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items []webhookItem, bareReplies, noExtras bool) webhookParams {
 	items = slices.Clone(items)
 	slices.SortStableFunc(items, func(a, b webhookItem) int { return cmp.Compare(a.logID, b.logID) })
@@ -846,7 +847,7 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 				roomRecords = append(roomRecords, roomID)
 			}
 		}
-		raw := s.withRolesLocked(record, users, bareReplies, u)
+		raw := s.callRecordLocked(record, users, bareReplies, u)
 		switch record.Kind {
 		case roomlog.KindRoom:
 			params.Rooms = append(params.Rooms, raw)
@@ -889,86 +890,71 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 		}
 	}) {
 		if other := s.users.Get(id); other != nil {
-			params.Users = append(params.Users, withRoles(other.profile()))
+			params.Users = append(params.Users, other.object(completeUser, false))
 		}
 	}
 	return params
 }
 
-// withRolesLocked is a record as a call carries it: each user object in it
-// with its user's current roles, [] for none (§4.9.4), and a message's
-// reply_to as the full snapshot of the message it refers to, its from with
-// its roles too, unless bare or the account cannot see it. It notes the
-// user_ids it holds in users.
-func (s *Server) withRolesLocked(record *roomlog.Record, users map[string]bool, bare bool, u *userState) jsontext.Value {
-	var fields map[string]jsontext.Value
-	if json.Unmarshal(record.Raw, &fields) != nil {
-		return record.Raw
+// callRecordLocked is a record as a full call carries it (§4.9.4): as it
+// was logged, its user objects as recorded, and a message's reply_to the
+// full current snapshot of the message it refers to, unless bare or the
+// account cannot see it. It notes in users the user_ids of the users the
+// record refers to, whose complete objects the call carries.
+func (s *Server) callRecordLocked(record *roomlog.Record, users map[string]bool, bare bool, u *userState) jsontext.Value {
+	note := func(id string) {
+		if id != "" {
+			users[id] = true
+		}
 	}
 	switch record.Kind {
 	case roomlog.KindMessage:
-		fields["from"] = s.userWithRolesLocked(fields["from"], users)
-		if replyID := (roomlog.Ref{}); json.Unmarshal(fields["reply_to"], &replyID) == nil && replyID.MessageID != "" && !bare {
-			if target := s.rooms.Message(replyID.MessageID); target != nil {
-				if r := s.rooms.Get(target.RoomID()); r != nil && r.VisibleTo(u) {
-					records := target.Records()
-					var snapshot map[string]jsontext.Value
-					if json.Unmarshal(records[len(records)-1].Raw, &snapshot) == nil {
-						snapshot["from"] = s.userWithRolesLocked(snapshot["from"], users)
-						fields["reply_to"] = encodeJSON(snapshot)
-					}
-				}
-			}
+		var m struct {
+			From    roomlog.Author `json:"from"`
+			ReplyTo roomlog.Ref    `json:"reply_to"`
 		}
+		if json.Unmarshal(record.Raw, &m) != nil {
+			return record.Raw
+		}
+		note(m.From.UserID)
+		if bare || m.ReplyTo.MessageID == "" {
+			return record.Raw
+		}
+		target := s.rooms.Message(m.ReplyTo.MessageID)
+		if target == nil {
+			return record.Raw
+		}
+		if r := s.rooms.Get(target.RoomID()); r == nil || !r.VisibleTo(u) {
+			return record.Raw
+		}
+		records := target.Records()
+		snapshot := records[len(records)-1].Raw
+		var replied struct {
+			From roomlog.Author `json:"from"`
+		}
+		var fields map[string]jsontext.Value
+		if json.Unmarshal(snapshot, &replied) != nil || json.Unmarshal(record.Raw, &fields) != nil {
+			return record.Raw
+		}
+		note(replied.From.UserID)
+		fields["reply_to"] = snapshot
+		return encodeJSON(fields)
 	case roomlog.KindReactions:
-		var sets []map[string]jsontext.Value
-		if json.Unmarshal(fields["reactions"], &sets) == nil {
-			for _, set := range sets {
-				set["from"] = s.userWithRolesLocked(set["from"], users)
-			}
-			fields["reactions"] = encodeJSON(sets)
+		var set struct {
+			Reactions []struct {
+				From roomlog.Author `json:"from"`
+			} `json:"reactions"`
+		}
+		_ = json.Unmarshal(record.Raw, &set)
+		for _, reaction := range set.Reactions {
+			note(reaction.From.UserID)
 		}
 	case roomlog.KindMembership:
-		var members []map[string]jsontext.Value
-		if json.Unmarshal(fields["members"], &members) == nil {
-			for _, member := range members {
-				member["user"] = s.userWithRolesLocked(member["user"], users)
-			}
-			fields["members"] = encodeJSON(members)
+		for _, id := range membershipUsers(record.Raw) {
+			note(id)
 		}
-	default:
-		return record.Raw
 	}
-	return encodeJSON(fields)
-}
-
-// withRoles is a current user object that carries its roles, [] for none,
-// as every user object of a call does (§4.9.4).
-func withRoles(u apron.CurrentUser) apron.CurrentUser {
-	if len(u.Roles) == 0 && !slices.Contains(u.Cleared, "roles") {
-		u.Cleared = append(u.Cleared, "roles")
-	}
-	return u
-}
-
-// userWithRolesLocked is a recorded user object with its user's current
-// roles, [] for none or a user the server no longer has.
-func (s *Server) userWithRolesLocked(raw jsontext.Value, users map[string]bool) jsontext.Value {
-	var fields map[string]jsontext.Value
-	if raw == nil || json.Unmarshal(raw, &fields) != nil {
-		return raw
-	}
-	var id string
-	if json.Unmarshal(fields["user_id"], &id) != nil || id == "" {
-		return raw
-	}
-	users[id] = true
-	roles := []string{}
-	if u := s.users.Get(id); u != nil && len(u.roles) > 0 {
-		roles = slices.Clone(u.roles)
-	}
-	fields["roles"] = encodeJSON(roles)
-	return encodeJSON(fields)
+	return record.Raw
 }
 
 // callWebhook sends a call, retrying it on webhookRetryDelays while it
@@ -1293,7 +1279,7 @@ func (s *Server) sendErrorCall(h *webhookState, call *webhookCall, errs []errorR
 		return
 	}
 	u := s.users.Get(p.User)
-	params := webhookParams{Server: p.Server, You: withRoles(u.you()), Errors: errs[:min(len(errs), maxErrorCallErrors)]}
+	params := webhookParams{Server: p.Server, You: u.object(completeUser, true), Errors: errs[:min(len(errs), maxErrorCallErrors)]}
 	h.seq++
 	msgID := fmt.Sprintf("msg_%s_%d_%s", formatID(s.log.Last()), h.seq, strings.TrimPrefix(p.EndpointID, "wh_"))
 	s.unlock()

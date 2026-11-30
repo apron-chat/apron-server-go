@@ -164,11 +164,73 @@ func restoredUser(id string, stored users.User) *userState {
 func (u *userState) UserID() string    { return u.id }
 func (u *userState) Kept() *users.User { return &u.User }
 
-// from is the recorded user object carried in logged records (a message's
-// or reaction's from, a membership's user): user_id and name. Avatars and
-// ext travel only in current objects (§3.3, §4.8.6).
+// userDetail is how much of a user a user object carries (§3.3.1).
+type userDetail uint8
+
+const (
+	// recordedUser is a recorded object, as a logged record carries its
+	// user (a message's or reaction's from, a membership's user): user_id
+	// and name. Avatars, roles, and ext travel only in current objects
+	// (§3.3, §4.8.6).
+	recordedUser userDetail = iota
+	// currentUser is a current object as results and listings carry it,
+	// which a client keeps whole: user_id, the published fields the user
+	// has, its status always, "" too, and an account's roles always, []
+	// for none, so that a client that merges it clears a status or a role
+	// taken away (§3.3).
+	currentUser
+	// completeUser is a current object with every profile field the
+	// server publishes, each one the user has empty as its empty value:
+	// name, avatar, roles, status, and ext, and seen as currentUser has it
+	// (§4.5.2). A reader that keeps nothing of the user, such as a
+	// webhook's bot (§4.9.4), then tells a field cleared from one the
+	// server left out without knowing which fields it publishes.
+	completeUser
+)
+
+// publishedFields are the fields of a user object that this server
+// publishes, but seen, which a complete object carries even when empty.
+var publishedFields = []string{"name", "avatar", "roles", "status", "ext"}
+
+// object is u as a user object of the detail: as others see it, with its
+// published shown status and its seen when offline, or, with own, as its
+// own connections do (you), with its chosen status and never seen.
+func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
+	if detail == recordedUser {
+		return apron.CurrentUser{User: apron.User{UserID: u.id, Name: u.Name}}
+	}
+	status, withSeen := u.Presence.Status, true
+	if own {
+		status, withSeen = u.Presence.Chosen, false
+	}
+	object := apron.CurrentUser{User: apron.User{
+		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: apron.Status(status),
+		Roles: slices.Clone(u.shownRoles()), Ext: maps.Clone(u.Ext),
+	}}
+	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
+		object.Seen = apron.LogID(u.Presence.Seen)
+	}
+	if status == "" {
+		object.Cleared = append(object.Cleared, "status")
+	}
+	if len(object.Roles) == 0 && (u.Account() || detail == completeUser) {
+		object.Cleared = append(object.Cleared, "roles")
+	}
+	if detail == completeUser {
+		for _, field := range publishedFields {
+			empty := field == "name" && u.Name == "" || field == "avatar" && u.Avatar == "" || field == "ext" && len(u.Ext) == 0
+			if empty && !slices.Contains(object.Cleared, field) {
+				object.Cleared = append(object.Cleared, field)
+			}
+		}
+	}
+	return object
+}
+
+// from is u's recorded object, as logged records carry it (recordedUser).
 func (u *userState) from() roomlog.Author {
-	return roomlog.Author{UserID: u.id, Name: u.Name}
+	recorded := u.object(recordedUser, false)
+	return roomlog.Author{UserID: recorded.UserID, Name: recorded.Name}
 }
 
 // hasRole reports whether the user holds a server role, which grants it
@@ -217,34 +279,11 @@ func grantableRoles(roles []string) []string {
 	})
 }
 
-// profile is the complete current user object for user and users (§3.3),
-// with the published shown status, and seen when it is offline (§4.5.2);
-// you has the chosen status instead.
+// profile is the user's current object for user and users (§3.3), with
+// the published shown status, and seen when it is offline (§4.5.2); you
+// has the chosen status instead.
 func (u *userState) profile() apron.CurrentUser {
-	return u.current(u.Presence.Status, true)
-}
-
-// current is the user's complete current object with status, and seen
-// when the status is offline and withSeen is set. The status is always
-// sent, "" too, and so are an account's shown roles, [] when it has none,
-// so that a role taken away clears the one a client kept (§3.3); guests
-// hold none.
-func (u *userState) current(status string, withSeen bool) apron.CurrentUser {
-	roles := u.shownRoles()
-	object := apron.CurrentUser{
-		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: apron.Status(status),
-		Roles: slices.Clone(roles), Ext: maps.Clone(u.Ext),
-	}
-	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
-		object.Seen = apron.LogID(u.Presence.Seen)
-	}
-	if status == "" {
-		object.Cleared = append(object.Cleared, "status")
-	}
-	if len(roles) == 0 && u.Account() {
-		object.Cleared = append(object.Cleared, "roles")
-	}
-	return object
+	return u.object(currentUser, false)
 }
 
 // normalizeName prepares a requested display name with the PRECIS

@@ -407,3 +407,39 @@ func TestServerDescriptionFallsBackToDefaultRoom(t *testing.T) {
 		t.Fatalf("description with the flag: %#v", description)
 	}
 }
+
+// A user object carries what its detail says (§3.3.1): a recorded one
+// user_id and name; a current one the fields the user has, with its status
+// and an account's roles always; a complete one every field the server
+// publishes, those empty as their empty values, a guest's roles too. Others
+// see the shown status and seen, the user itself its chosen status.
+func TestUserObjectDetail(t *testing.T) {
+	guest := newUserState("guest_1", "")
+	guest.Presence.Status, guest.Presence.Chosen = statusOffline, statusDND
+	guest.Presence.Seen = 1724803200042
+	account := newUserState("ada", "Ada")
+	account.Identities = map[string]string{"webauthn": "ada"}
+	account.Avatar = flagAvatar
+	for _, c := range []struct {
+		u      *userState
+		detail userDetail
+		own    bool
+		want   string
+	}{
+		{guest, recordedUser, false, `{"user_id":"guest_1"}`},
+		{account, recordedUser, false, `{"user_id":"ada","name":"Ada"}`},
+		{guest, currentUser, false, `{"user_id":"guest_1","status":"offline","seen":"1724803200042"}`},
+		{guest, currentUser, true, `{"user_id":"guest_1","status":"dnd"}`},
+		{account, currentUser, false, `{"user_id":"ada","name":"Ada","avatar":"` + flagAvatar + `","roles":[],"status":"offline"}`},
+		{guest, completeUser, false, `{"user_id":"guest_1","name":"","avatar":"","roles":[],"status":"offline","seen":"1724803200042","ext":{}}`},
+		{account, completeUser, true, `{"user_id":"ada","name":"Ada","avatar":"` + flagAvatar + `","roles":[],"status":"online","ext":{}}`},
+	} {
+		object := c.u.object(c.detail, c.own)
+		if got := string(encodeJSON(&object)); got != c.want {
+			t.Errorf("%s at detail %d (own %v): %s, want %s", c.u.id, c.detail, c.own, got, c.want)
+		}
+	}
+	if from := account.from(); from.UserID != "ada" || from.Name != "Ada" {
+		t.Errorf("from: %#v", from)
+	}
+}

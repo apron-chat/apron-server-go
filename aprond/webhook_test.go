@@ -314,16 +314,18 @@ func TestWebhookCallsABot(t *testing.T) {
 	if !strings.HasPrefix(call.header.Get("webhook-id"), "msg_") || p["attempt"] != float64(1) || p["server"] != wsURL(httpServer) {
 		t.Fatalf("call: %v %s", call.header, call.body)
 	}
-	// It carries the message as a history result does, with from's roles,
-	// every trigger it matches, also those the registration did not choose
-	// (§4.9.4), the room, the user, and a token that signs in. No earlier
-	// call carried a log_id: since is absent.
+	// It carries the message as a history result does, its from as
+	// recorded; every trigger it matches, also those the registration did
+	// not choose (§4.9.4); the room; the complete current object of the
+	// user it refers to, every field the server publishes, those empty as
+	// their empty values, roles included; and a token that signs in. No
+	// earlier call carried a log_id: since is absent.
 	messages := p["messages"].([]any)
 	message := messages[0].(map[string]any)
 	if len(messages) != 1 || message["message_id"] != mentionID || message["log_id"] != mentionID || p["first_log_id"] != mentionID || p["last_log_id"] != mentionID {
 		t.Fatalf("messages: %s", call.body)
 	}
-	if from := message["from"].(map[string]any); from["user_id"] != alice.userID || !reflect.DeepEqual(from["roles"], []any{}) {
+	if from := message["from"]; !reflect.DeepEqual(from, map[string]any{"user_id": alice.userID}) {
 		t.Fatalf("from: %#v", from)
 	}
 	if !reflect.DeepEqual(p["matches"], []any{map[string]any{"message_id": mentionID, "triggers": []any{"mentions", "joined", "records"}}}) {
@@ -332,8 +334,11 @@ func TestWebhookCallsABot(t *testing.T) {
 	if rooms := p["rooms"].([]any); len(rooms) != 1 || rooms[0].(map[string]any)["room_id"] != "general" {
 		t.Fatalf("rooms: %#v", p["rooms"])
 	}
-	if users := p["users"].([]any); len(users) != 1 || users[0].(map[string]any)["user_id"] != alice.userID || !reflect.DeepEqual(users[0].(map[string]any)["roles"], []any{}) {
-		t.Fatalf("users: %#v", p["users"])
+	if users := p["users"]; !reflect.DeepEqual(users, []any{map[string]any{"user_id": alice.userID, "name": "", "avatar": "", "roles": []any{}, "status": "online", "ext": map[string]any{}}}) {
+		t.Fatalf("users: %#v", users)
+	}
+	if you := p["you"]; !reflect.DeepEqual(you, map[string]any{"user_id": "robo", "name": "Robo", "avatar": "", "roles": []any{"bot"}, "status": "online", "ext": map[string]any{}}) {
+		t.Fatalf("you: %#v", you)
 	}
 	if _, has := p["since"]; has {
 		t.Fatalf("since without an earlier call: %#v", p["since"])
@@ -390,7 +395,7 @@ func TestWebhookCallsABot(t *testing.T) {
 		t.Fatalf("since %v, matches %v", p["since"], p["matches"])
 	}
 	snapshot := p["messages"].([]any)[0].(map[string]any)["reply_to"].(map[string]any)
-	if snapshot["message_id"] != reply || snapshot["log_id"] != reply || snapshot["body"].(map[string]any)["text"] != "Sunny" || !reflect.DeepEqual(snapshot["from"].(map[string]any)["roles"], []any{"bot"}) {
+	if snapshot["message_id"] != reply || snapshot["log_id"] != reply || snapshot["body"].(map[string]any)["text"] != "Sunny" || !reflect.DeepEqual(snapshot["from"], map[string]any{"user_id": "robo", "name": "Robo"}) {
 		t.Fatalf("reply_to: %#v", snapshot)
 	}
 	// This call was answered 202: nothing ran. The next one runs frames.
@@ -839,9 +844,12 @@ func TestWebhookRecordsAndThinCalls(t *testing.T) {
 		t.Fatalf("the bot's own message: %s", call.body)
 	}
 	_ = robo.ws.CloseNow()
-	// A reaction and an edit are records too.
+	// A reaction and an edit are records too. Its from is as recorded, and
+	// users holds the complete object of the user who reacted.
 	alice.request(t, "reactions", "react", map[string]any{"message_id": id, "emojis": []any{"👍"}})
-	if call := callsTo(1)["/full"]; len(call.params["reactions"].([]any)) != 1 || call.params["reactions"].([]any)[0].(map[string]any)["reactions"].([]any)[0].(map[string]any)["from"].(map[string]any)["roles"] == nil {
+	if call := callsTo(1)["/full"]; len(call.params["reactions"].([]any)) != 1 ||
+		!reflect.DeepEqual(call.params["reactions"].([]any)[0].(map[string]any)["reactions"].([]any)[0].(map[string]any)["from"], map[string]any{"user_id": alice.userID}) ||
+		len(call.params["users"].([]any)) != 1 || !reflect.DeepEqual(keysOf(call.params["users"].([]any)[0]), []string{"avatar", "ext", "name", "roles", "status", "user_id"}) {
 		t.Fatalf("reaction call: %s", call.body)
 	}
 	// A mention calls thin: no records, matches, or users; latest_log_id is

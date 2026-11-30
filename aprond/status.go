@@ -307,7 +307,7 @@ func (u *userState) shownStatus() string {
 // you is the user's own current object (§3.3): its profile, with the
 // chosen status in place of the shown one, and never seen (§4.5.2).
 func (u *userState) you() apron.CurrentUser {
-	return u.current(u.Presence.Chosen, false)
+	return u.object(currentUser, true)
 }
 
 // noteShownLocked notes u's shown status after a change to its chosen
