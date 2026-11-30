@@ -82,6 +82,42 @@ func TestVisibility(t *testing.T) {
 	}
 }
 
+// The meeting of two scopes holds the rooms in both: no scope leaves the
+// other as it is, and it takes threads in only when both do.
+func TestBothScopes(t *testing.T) {
+	table := newTable()
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	ops := table.Create("ops", nil, false, "", roomlog.RoomRecord{})
+	thread := table.Create("", general, false, "", roomlog.RoomRecord{})
+	wide := NewScope([]string{"general", "ops"}, true)
+	narrow := NewScope([]string{"general"}, false)
+	if Both(nil, nil) != nil || Both(wide, nil) != wide || Both(nil, narrow) != narrow {
+		t.Fatal("no scope changed the other")
+	}
+	both := Both(wide, narrow)
+	for _, c := range []struct {
+		room *Room[*user]
+		want bool
+	}{{general, true}, {ops, false}, {thread, false}} {
+		if got := c.room.InScope(both); got != c.want {
+			t.Errorf("%s in both: %v, want %v", c.room.ID(), got, c.want)
+		}
+	}
+	if both.Threads() || !Both(wide, NewScope([]string{"general"}, true)).Threads() {
+		t.Error("both scopes take threads in unless both do")
+	}
+	if !thread.InScope(Both(wide, NewScope([]string{"general"}, true))) {
+		t.Error("a thread both scopes take in is out")
+	}
+	if !both.Equal(Both(NewScope([]string{"ops", "general"}, true), NewScope([]string{"general"}, false))) ||
+		both.Equal(wide) || wide.Equal(nil) || !(*Scope)(nil).Equal(nil) || both.Equal(Both(narrow, wide)) {
+		t.Error("Equal tells scopes apart wrongly")
+	}
+	if got := both.Rooms(); !slices.Equal(got, []string{"general", "ops"}) || wide.and != nil {
+		t.Errorf("both's rooms %v, or the first scope changed", got)
+	}
+}
+
 // A record in a room reveals another room to whoever sees the first but not
 // the second.
 func TestRevealsTo(t *testing.T) {

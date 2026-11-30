@@ -87,11 +87,10 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 			s.unlock()
 			return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 		}
-		u = newUserState(userID, normalizeName(options.Name))
-		u.Bot = r.name
-		s.users.Add(u)
-		s.grantRolesLocked(u)
-		u.Scope = newRoomScope(options.Scope)
+		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, bot: r.name})
+		// Its scope goes first, so that one without the default room does
+		// not join it.
+		s.setScopeLocked(u, newRoomScope(options.Scope))
 		s.joinDefaultRoomLocked(u)
 	}
 	if options.Scope != nil {
@@ -245,7 +244,7 @@ func (b *Bot) Connect(options SessionOptions) (*Session, error) {
 		local.OnFrame = func(frame apron.Frame) { options.OnFrame(jsontext.Value(frame)) }
 	}
 	// srv opens the connection as a network one, calling backend.connected
-	// (connectSession) and Hello, which take s.mu, so it is opened without
+	// (connectSession) and ServerInfo, which take s.mu, so it is opened without
 	// it.
 	conn, err := s.srv.Local(local)
 	switch {
@@ -279,6 +278,7 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 	s.sessionCount++
 	s.attachLocked(c, u)
 	s.sendAfterAuthLocked(c)
+	s.signedInLocked(c, u)
 	return nil
 }
 

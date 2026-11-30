@@ -226,14 +226,7 @@ func (s *Server) authenticateServiceLocked(c *client, reply server.Reply[apron.A
 	if t == nil || !time.Now().Before(t.Expires) {
 		return &Error{Code: CodeDenied, Message: "This service token is not valid"}
 	}
-	if err := s.admitLocked(t.User); err != nil {
-		return err
-	}
-	c.setService(key, t.Manage)
-	// It signs in with no session, device token, or credential.
-	c.token, c.device, c.credential = [32]byte{}, [32]byte{}, ""
-	s.switchUserLocked(c, reply, t.User, "", c.user != t.User, false)
-	return nil
+	return s.signInAsLocked(c, reply, t.User, signInWith{service: key, manage: t.Manage}, false)
 }
 
 // setService notes the service token the connection signed in with, zero

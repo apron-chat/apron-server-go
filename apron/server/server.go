@@ -80,7 +80,7 @@ type Config struct {
 	// the backend's own state for it (Conn.SetData). A Local connection
 	// (Conn.Local) is signed in already, as the user its caller asked for,
 	// and has its LocalOptions.Data; OnConnect may make it another user
-	// (Conn.SetUser), such as one with a user_id of the backend's own,
+	// (Conn.SetIdentity), such as one with a user_id of the backend's own,
 	// which the Server tells the connection of (Server.Local). An error
 	// closes the connection: a network client is sent an *Error first,
 	// after the server frame, and Server.Local returns it. OnDisconnect
@@ -92,7 +92,7 @@ type Config struct {
 	// that it undoes what OnConnect did, all of it or part, in one place.
 	// The only connections it is not told of are those refused before
 	// that, at capacity (MaxConnections) or as the Server shuts down, of
-	// which the backend heard nothing but Hello. For a Local connection,
+	// which the backend heard nothing but ServerInfo. For a Local connection,
 	// it has returned when Server.Local returns OnConnect's error.
 	OnDisconnect func(c *Conn)
 	// RefreshDuplicate, if set, brings the result of a request up to date
@@ -129,7 +129,7 @@ type Config struct {
 	PingTimeout  time.Duration
 	// MaxConnections bounds the open network connections, not Local ones;
 	// 0 is unlimited. A connection over it is refused before the Backend
-	// hears of it, but for its server frame (Hello, without OnConnect or
+	// hears of it, but for its server frame (ServerInfo, without OnConnect or
 	// OnDisconnect): it is sent that, then error retry_after (§1.1), and
 	// closed.
 	MaxConnections int
@@ -378,7 +378,7 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 		return
 	case s.config.MaxConnections > 0 && s.network >= s.config.MaxConnections:
 		s.mu.Unlock()
-		info := s.complete(s.backend.Hello(ctx, c))
+		info := s.complete(s.backend.ServerInfo(ctx, c))
 		c.opened(info)
 		if frame, err := apron.Encode(info); err == nil {
 			c.rt.SendFrame(frame)
@@ -397,14 +397,14 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	}()
 
 	// What the backend sends the connection once OnConnect has told it of
-	// the connection, such as a new server frame (Conn.Announce), waits
+	// the connection, such as a new server frame (Conn.SendServerInfo), waits
 	// until its server frame is queued, which goes first (§3.1).
 	c.hold()
 	if connect := s.config.OnConnect; connect != nil {
 		if err := connect(ctx, c); err != nil {
 			c.release(true)
 			if e, ok := asError(err); ok {
-				info := s.complete(s.backend.Hello(ctx, c))
+				info := s.complete(s.backend.ServerInfo(ctx, c))
 				c.opened(info)
 				if frame, err := apron.Encode(info); err == nil {
 					c.rt.SendFrame(frame)
@@ -418,7 +418,7 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 			return
 		}
 	}
-	info := s.complete(s.backend.Hello(ctx, c))
+	info := s.complete(s.backend.ServerInfo(ctx, c))
 	frame, err := apron.Encode(info)
 	if err != nil {
 		s.logger().Error("apron: encoding the server frame", "error", err)

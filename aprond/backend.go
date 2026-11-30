@@ -146,16 +146,17 @@ func (b backend) disconnected(wc *server.Conn) {
 	}
 }
 
-// Hello is the server frame of a new connection.
-func (b backend) Hello(_ context.Context, wc *server.Conn) apron.ServerInfo {
+// ServerInfo is the server frame of a new connection.
+func (b backend) ServerInfo(_ context.Context, wc *server.Conn) apron.ServerInfo {
 	s := b.s
 	c, ok := wc.Data().(*client)
 	s.mu.Lock()
 	defer s.unlock()
 	if !ok {
-		return s.serverParams("", false)
+		return s.serverParams(frameView{})
 	}
-	return s.serverFrameLocked(c)
+	c.sentView = s.frameViewLocked(c.baseURL, c.user)
+	return s.serverParams(c.sentView)
 }
 
 // Auth signs a connection in. authenticate sends its result with reply
@@ -262,7 +263,7 @@ func (b backend) Activity(ctx context.Context, wc *server.Conn, p apron.Activity
 
 // Reactions (§4.7).
 
-func (b backend) React(ctx context.Context, wc *server.Conn, p apron.ReactParams, reply server.Reply[apron.OK]) error {
+func (b backend) Reactions(ctx context.Context, wc *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
 	return b.serve(ctx, wc, func(c *client) *Error { return b.s.react(c, p, reply) })
 }
 

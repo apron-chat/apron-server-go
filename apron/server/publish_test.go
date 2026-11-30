@@ -38,7 +38,7 @@ func TestPublishUser(t *testing.T) {
 	}
 	ada, ada2, bob, eve := open("ada"), open("ada"), open("bob"), open("eve")
 	old := apron.User{UserID: "ada", Roles: []string{"op"}}
-	if !s.PublishUser(server.UserChange{Old: old, New: apron.User{UserID: "ada"}}, func(c *server.Conn) bool { return c.UserID() != "eve" }) {
+	if !s.PublishUser(server.UserChange{Before: old, After: apron.User{UserID: "ada"}}, func(c *server.Conn) bool { return c.UserID() != "eve" }) {
 		t.Fatal("PublishUser reported no change")
 	}
 	expect := func(who local, want string) {
@@ -62,15 +62,15 @@ func TestPublishUser(t *testing.T) {
 	// change, of which eve was not told before; shares is not called, and
 	// no connection's identity is set, even one that is not cur, which is
 	// the backend's to bring up to date.
-	ada.l.Conn().SetUser(apron.User{UserID: "ada", Name: "Stale"})
+	ada.l.Conn().SetIdentity(apron.User{UserID: "ada", Name: "Stale"})
 	same := apron.User{UserID: "ada", Roles: []string{}, Ext: apron.Ext{}}
-	if s.PublishUser(server.UserChange{Old: apron.User{UserID: "ada"}, New: same}, func(*server.Conn) bool { t.Error("shares called with no change"); return true }) {
+	if s.PublishUser(server.UserChange{Before: apron.User{UserID: "ada"}, After: same}, func(*server.Conn) bool { t.Error("shares called with no change"); return true }) {
 		t.Fatal("PublishUser reported a change where there was none")
 	}
 	if u := userOf(ada.l.Conn()); u.Name != "Stale" {
 		t.Fatalf("an unchanged PublishUser set the connection's user: %+v", u)
 	}
-	if !s.PublishUser(server.UserChange{Old: apron.User{UserID: "eve"}, New: apron.User{UserID: "eve", Name: "Eve"}}, nil) {
+	if !s.PublishUser(server.UserChange{Before: apron.User{UserID: "eve"}, After: apron.User{UserID: "eve", Name: "Eve"}}, nil) {
 		t.Fatal("PublishUser reported no change")
 	}
 	expect(eve, `{"method":"user","params":{"you":{"user_id":"eve","name":"Eve"}}}`)
@@ -189,7 +189,7 @@ func TestTypedParams(t *testing.T) {
 	if _, err := call("room_leave", `{"room_id":"r"}`); err != nil {
 		t.Fatal(err)
 	}
-	if b.joins[0] != (apron.RoomJoinParams{RoomID: "r", UserID: "bob"}) || b.leaves[0] != (apron.RoomLeaveParams{RoomID: "r"}) {
+	if b.joins[0].RoomID != "r" || b.joins[0].UserID != "bob" || b.leaves[0].RoomID != "r" || b.leaves[0].UserID != "" {
 		t.Fatalf("joins %+v leaves %+v", b.joins, b.leaves)
 	}
 	if result, err := call("room_set", `{"title":"t"}`); err != nil || result != `{"room_id":"new_t"}` {

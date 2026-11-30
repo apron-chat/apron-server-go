@@ -38,7 +38,7 @@
 //   - typed notifications ([Notification]: [Message], [UserUpdate],
 //     [StatusUpdate], [RoomUpdate], [Reactions], [Activity], [ServerInfo]),
 //     encoded as a [Frame] with [Encode]; the system identities
-//     ([PrivateNotice], [RoomNotice], [ServerNotice]), which send notices
+//     ([PrivateIdentity], [RoomIdentity], [ServerIdentity]), which send notices
 //     ([Notice]);
 //   - user objects that carry what they clear ([CurrentUser]), and the
 //     patch of a change of a user ([User.Patch], [User.Complete], §3.3.1);

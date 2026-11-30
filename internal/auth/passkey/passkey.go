@@ -2,12 +2,12 @@
 // registering a passkey adds it to the connection's account, a guest's
 // making it an account, or, on a connection that is not signed in, makes a
 // new account with it: with an invitation the connection presents, or,
-// where anyone may sign in as a guest, without one (signsUp); logging in
-// with one signs in to its account. Server policy decides who can register
-// (§4.10), and where anyone may be a guest, signing in as one first would
-// add a round trip and no protection. GuestFirst keeps that step: a
-// registration then makes an account only of a signed-in guest, or with an
-// invitation.
+// where the server's sign-up is open (authn.SignUp), without one (signsUp);
+// logging in with one signs in to its account. Server policy decides who
+// can register (§4.10), and where anyone may sign up, signing in as a guest
+// first would add a round trip and no protection. GuestFirst keeps that
+// step: a registration then makes an account only of a signed-in guest, or
+// with an invitation.
 // The scheme keeps its credentials, which the server stores with each
 // account (authn.Restorer), and proves identities named by the passkey
 // user handle.
@@ -67,9 +67,9 @@ type Scheme struct {
 	SignalUnknown bool
 
 	// GuestFirst has a registration make an account only of a signed-in
-	// guest, or with an invitation, even where anyone may sign in as a
-	// guest: one on a connection that is not signed in, without an
-	// invitation, is refused, as on a server without guests. Set it before
+	// guest, or with an invitation, even where the server's sign-up is
+	// open: one on a connection that is not signed in, without an
+	// invitation, is refused, as where it is not. Set it before
 	// the server serves; aprond.Config's GuestFirstPasskeys sets it, which
 	// also leaves webauthn out of server.signup (§3.2).
 	GuestFirst bool
@@ -296,7 +296,7 @@ func (s *Scheme) begin(r *authn.Request, action string, local bool) (authn.Resul
 	// attempted.
 	r.State.Store(nil)
 	if action == "register" && r.Account == nil && r.Invitation == nil && !s.signsUp(r) {
-		return nil, authn.Denied("Sign in as a guest, or present an invitation, before adding a passkey")
+		return nil, refuseSignUp(r, "Sign in as a guest, or present an invitation, before adding a passkey")
 	}
 	page, err := s.pageURL(r, action)
 	if err != nil {
@@ -502,9 +502,16 @@ func (s *Scheme) finishNew(r *authn.Request, c *ceremony) (authn.Result, error) 
 }
 
 // signsUp reports whether a registration on a connection that is not
-// signed in makes a new account without an invitation: where anyone may
-// sign in as a guest (authn.Request.Guests), unless GuestFirst.
-func (s *Scheme) signsUp(r *authn.Request) bool { return r.Guests && !s.GuestFirst }
+// signed in makes a new account without an invitation: where the server's
+// sign-up is open (authn.SignUp), unless GuestFirst.
+func (s *Scheme) signsUp(r *authn.Request) bool { return r.SignUp.Open && !s.GuestFirst }
+
+// refuseSignUp refuses a registration that would make a new account
+// without an invitation, in the words of the server's policy
+// (authn.SignUp.Refusal), or else in words.
+func refuseSignUp(r *authn.Request, words string) error {
+	return authn.Denied(cmp.Or(r.SignUp.Refusal, words))
+}
 
 // signUp signs in to a new account with a verified passkey, on a
 // connection that is not signed in: one the request's invitation makes,

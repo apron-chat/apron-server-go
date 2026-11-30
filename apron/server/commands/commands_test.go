@@ -25,7 +25,7 @@ type backend struct {
 	guests int
 }
 
-func (*backend) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*backend) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 
@@ -103,8 +103,8 @@ func connect(t *testing.T, router *commands.Router) (*aprontest.Client, *apronte
 		c, _ := aprontest.SignIn(t, srv, map[string]any{"scheme": "guest"})
 		clients = append(clients, c)
 	}
-	if !slices.Contains(clients[0].Hello().Capabilities, commands.ListMethod) {
-		t.Fatalf("capabilities: %v", clients[0].Hello().Capabilities)
+	if !slices.Contains(clients[0].ServerInfo().Capabilities, commands.ListMethod) {
+		t.Fatalf("capabilities: %v", clients[0].ServerInfo().Capabilities)
 	}
 	return clients[0], clients[1]
 }
@@ -131,7 +131,7 @@ func command(t *testing.T, c *aprontest.Client, roomID, text string, mentions ..
 	var texts []string
 	for _, f := range before {
 		var m apron.Message
-		if f.Method != "message" || f.Decode(&m) != nil || m.From.UserID != apron.PrivateNotice.UserID || m.RoomID != roomID || m.Body.Format != apron.Markdown {
+		if f.Method != "message" || f.Decode(&m) != nil || m.From.UserID != apron.PrivateIdentity.UserID || m.RoomID != roomID || m.Body.Format != apron.Markdown {
 			t.Fatalf("%s: before its result %s", text, f.Raw)
 		}
 		texts = append(texts, m.Body.Text)

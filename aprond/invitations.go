@@ -55,6 +55,7 @@ type InvitationOptions struct {
 	// Roles are server roles the invitation grants the account, beside
 	// those Config.Roles grants it, such as RoleAdmin for a server's first
 	// account. They are kept with the account until RevokeEnrollment.
+	// Invite refuses a role only the server shows, which nothing grants.
 	Roles []string
 	// Data is kept with the account the invitation makes, in the same
 	// change, for whoever made the invitation to read with Enrollment, such
@@ -119,6 +120,9 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 	}
 	if len(options.Rooms) > invitations.MaxRooms {
 		return Invitation{}, fmt.Errorf("apron: an invitation joins at most %d rooms", invitations.MaxRooms)
+	}
+	if err := checkGrantable(options.Roles...); err != nil {
+		return Invitation{}, fmt.Errorf("apron: InvitationOptions.Roles: %w", err)
 	}
 	var data jsontext.Value
 	if options.Data != nil {
@@ -227,7 +231,7 @@ func (s *Server) revokeEnrollmentLocked(u *userState) {
 	u.Enrolled.Admitted = false
 	s.users.Touch(u.id)
 	if before := u.views(); s.setGrantLocked(u, invitationGrant, nil) && s.grantRolesLocked(u) {
-		s.notifyProfileLocked(u, nil, before)
+		s.rolesChangedLocked(u, nil, before)
 	}
 	if s.allowlist != nil && !s.admittedLocked(u) {
 		s.signOutLocked(u)
@@ -282,7 +286,7 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	// Nothing the connection is sent from here on goes before the account
 	// and the used invitation are stored.
 	c.fenceLocked()
-	if err := s.signInLocked(c, reply, user, now, true, true, anyOrigin); err != nil {
+	if err := s.signInAsLocked(c, reply, user, signInWith{issue: true, anyOrigin: anyOrigin}, true); err != nil {
 		return err
 	}
 	s.provedLocked(c, scheme, proof, now, true)
@@ -292,15 +296,13 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 
 // enrollAccountLocked makes the account that the invitation of token makes
 // for an identity, with the record its scheme keeps and the name, user_id,
-// and roles its proof asked for, and uses the invitation up.
+// and roles its proof asked for, else the invitation's name and user_id
+// (newAccountLocked), and uses the invitation up.
 func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, now time.Time) *userState {
-	user := newUserState(s.assignAccountIDLocked(cmp.Or(proof.UserID, inv.UserID)), normalizeName(cmp.Or(proof.Name, inv.Name)))
-	user.Enrolled = inv.Enroll(now)
-	s.users.Add(user)
-	s.users.SetIdentity(user, id, record)
-	s.setGrantLocked(user, id.Scheme, proof.Roles)
-	s.setGrantLocked(user, invitationGrant, inv.Roles)
-	s.grantRolesLocked(user)
+	user := s.newAccountLocked(newAccount{
+		userID: cmp.Or(proof.UserID, inv.UserID), name: cmp.Or(proof.Name, inv.Name),
+		id: id, record: record, roles: proof.Roles, inv: inv, now: now,
+	})
 	s.invitations.Use(token)
 	return user
 }

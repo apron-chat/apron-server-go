@@ -16,10 +16,10 @@ import (
 func signIn(t *testing.T, ctx context.Context, chat *Chat, name string) (*aprontest.Client, apron.User) {
 	t.Helper()
 	c, you := aprontest.SignIn(t, chat.Server, map[string]any{"scheme": "guest", "name": name})
-	if hello := c.Hello(); hello.Title != "Minimal" || you.Name != name {
+	if hello := c.ServerInfo(); hello.Title != "Minimal" || you.Name != name {
 		t.Fatalf("server frame %+v, you %+v", hello, you)
 	}
-	if welcome, err := aprontest.Expect[apron.Message](ctx, c, nil); err != nil || welcome.From.UserID != apron.PrivateNotice.UserID || !strings.HasPrefix(welcome.Body.Text, "Welcome, "+name) {
+	if welcome, err := aprontest.Expect[apron.Message](ctx, c, nil); err != nil || welcome.From.UserID != apron.PrivateIdentity.UserID || !strings.HasPrefix(welcome.Body.Text, "Welcome, "+name) {
 		t.Fatalf("welcome: %+v %v", welcome, err)
 	}
 	return c, you.User

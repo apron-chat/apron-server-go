@@ -28,7 +28,7 @@ func TestPrivate(t *testing.T) {
 
 	// Before signing in, nobody learns more than how to sign in.
 	stranger := server.Dial()
-	if hello := stranger.Hello(); slices.Contains(hello.Auth, "guest") || hello.Ext != nil {
+	if hello := stranger.ServerInfo(); slices.Contains(hello.Auth, "guest") || hello.Ext != nil {
 		t.Fatalf("server frame before sign-in = %#v", hello)
 	}
 	if err := stranger.SignInAsGuest("Mallory"); err == nil {

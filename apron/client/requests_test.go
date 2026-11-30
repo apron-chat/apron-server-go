@@ -21,7 +21,7 @@ func TestConnectThenAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if hello := conn.Hello(); !hello.Offers("token") || hello.Offers("email") {
+	if hello := conn.ServerInfo(); !hello.Offers("token") || hello.Offers("email") {
 		t.Fatalf("hello %+v", hello)
 	}
 	if u := conn.Identity(); u.UserID != "" {
@@ -122,10 +122,10 @@ func TestRoomRequests(t *testing.T) {
 	if len(c.lists) != 1 || c.lists[0].Filter != apron.RoomsJoined || !c.lists[0].Members || c.lists[0].LatestLogID != apron.At(5) {
 		t.Errorf("room_list params %+v", c.lists)
 	}
-	if len(c.joins) != 1 || c.joins[0] != (apron.RoomJoinParams{RoomID: "general", UserID: "bob"}) {
+	if len(c.joins) != 1 || c.joins[0].RoomID != "general" || c.joins[0].UserID != "bob" {
 		t.Errorf("room_join params %+v", c.joins)
 	}
-	if len(c.leaves) != 1 || c.leaves[0] != (apron.RoomLeaveParams{RoomID: "general"}) {
+	if len(c.leaves) != 1 || c.leaves[0].RoomID != "general" || c.leaves[0].UserID != "" {
 		t.Errorf("room_leave params %+v", c.leaves)
 	}
 }

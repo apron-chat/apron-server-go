@@ -101,8 +101,9 @@ func (e *embedState) fileURL() string {
 // without is new and gets an embed_id, and a new upload, terminal, or append
 // embed gets a write URL, listed in written. Senders' og is dropped: the
 // server only describes media it hosts. A message has at most one append
-// embed (§4.8.5).
-func (s *Server) resolveEmbedsLocked(c *client, messageID string, current *roomlog.Message, body *apron.Body) ([]jsontext.Value, []apron.EmbedWrite, *Error) {
+// embed (§4.8.5). The writes are u's, for the request of c that saves the
+// message.
+func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, current *roomlog.Message, body *apron.Body) ([]jsontext.Value, []apron.EmbedWrite, *Error) {
 	previous := make(map[string]embedObject)
 	if current != nil && current.Body != nil {
 		for _, raw := range current.Body.Embeds {
@@ -178,7 +179,7 @@ func (s *Server) resolveEmbedsLocked(c *client, messageID string, current *rooml
 		if kind == "upload" || liveKind(kind) {
 			delete(embed, "url")
 			delete(embed, "output")
-			e := s.newWriteLocked(c, id, kind, messageID)
+			e := s.newWriteLocked(c, u, id, kind, messageID)
 			e.Alt = alt
 			e.Title = embed.Text("title")
 			if liveKind(kind) {
@@ -224,18 +225,19 @@ func ogImageAlt(og embedObject) string {
 // maxAltBytes bounds the alt text the server keeps for an upload's image.
 const maxAltBytes = 1 << 10
 
-// newWriteLocked registers a hosted embed awaiting its write. An unused write
-// URL expires, and the embed is dropped.
-func (s *Server) newWriteLocked(c *client, id, kind, messageID string) *embedState {
+// newWriteLocked registers a hosted embed awaiting its write, by author, whose
+// write URL c's request gets. An unused write URL expires, and the embed is
+// dropped.
+func (s *Server) newWriteLocked(c *client, author *userState, id, kind, messageID string) *embedState {
 	e := &embedState{
 		Embed:  embeds.Embed{ID: id, Kind: kind, MessageID: messageID, BaseURL: c.baseURL, Secret: rand.Text()},
 		token:  rand.Text(),
-		author: c.user,
+		author: author,
 	}
-	if c.user.writes == nil {
-		c.user.writes = make(map[*embedState]struct{})
+	if author.writes == nil {
+		author.writes = make(map[*embedState]struct{})
 	}
-	c.user.writes[e] = struct{}{}
+	author.writes[e] = struct{}{}
 	s.embeds.Add(e)
 	s.embeds.AddWrite(e.token, e)
 	e.timer = time.AfterFunc(s.config.UploadStartTimeout, func() {

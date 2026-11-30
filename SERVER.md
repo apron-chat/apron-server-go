@@ -622,6 +622,9 @@ shown beside names; `admin` and `moderator` may also remove people from
 rooms, and `admin` may replace and remove any
 [custom emoji](#custom-emoji) and set the server's title, description, and
 avatar with [`/server`](#commands). Role names are lowercased, so `--role Admin=ada` grants `admin`.
+A role a user holds grants what it permits; the server may also show roles
+of its own beside a user's, labels that grant nothing (none yet), which no
+`--role`, invitation, or external sign-in may grant.
 Guests hold no roles. A `user_id` granted a role but never used is reserved:
 no guest or new account is given it, so nobody can claim it and then add a
 passkey or address to inherit the role. So a grant by `user_id` applies to
@@ -792,7 +795,10 @@ account's join to `general`, and a guest's leaves when it is retired.
   are listed, and a result with `joined` also carries `left` (present even
   when empty): `[{room_id}]` of the rooms among those listed the user left or
   was removed from since then. Such a room is also in `not_joined` when the
-  filter asks for it. Unknown rooms and filters are `invalid_params`. After
+  filter asks for it. A `latest_log_id` up to the latest change to what the
+  user sees, such as its [scope](#room-scopes), is ignored, as §4.2.1
+  allows: rooms it sees since, or no longer sees, may be older, so the
+  result is a full listing, without `left`. Unknown rooms and filters are `invalid_params`. After
   the result, the server sends the read cursors it keeps for the listed rooms
   as `activity`: every member's for a joined room, only the caller's own for
   another.
@@ -2411,7 +2417,9 @@ rest of the server does:
 - Events are the log's records in `log_id` order, as clients receive them,
   every room's. A deletion's tombstone is an event; the records it redacts
   are not sent again. A room is public to an extension, such as for a web
-  page, when it is not private and guests may sign in.
+  page, when a newcomer sees it: guests may sign in, and the room is not
+  private, nor a thread of one, nor outside what the server's policy shows
+  a new guest.
 
 ### Room scopes
 
@@ -2427,6 +2435,10 @@ the account's connections, its bot's in-process ones, and those its
   it, and receives no `room_update` for one, a new thread's included;
 - cannot join one, nor be added to one (`denied`), and is taken out of
   those it was in when its scope changes, which ends its writes into them;
+- is sent, when its scope widens or is lifted, `room_update` `updated`
+  with the threads of its rooms that it sees now, as for a new thread; a
+  top-level room it sees now is not announced, as a new one is not, and
+  `room_list` lists it, in full for a `latest_log_id` from before;
 - cannot post, edit, react, start live text, or upload into one, and is
   never woken or counted unread by a mention there;
 - makes no top-level room, and a thread only when its scope takes threads

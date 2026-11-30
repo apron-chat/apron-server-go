@@ -78,8 +78,8 @@ func New(config server.Config) *Chat {
 	return c
 }
 
-// Hello is the server frame.
-func (*Chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+// ServerInfo is the server frame.
+func (*Chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "benchchat/1", Status: []apron.Status{apron.StatusOnline, "away"}}
 }
 
@@ -229,7 +229,7 @@ func (c *Chat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, reply 
 	old := m.user
 	you := server.ApplyMe(old, p)
 	m.user = you
-	c.publish(server.UserChange{Old: old, New: you, Except: conn}, m.room)
+	c.publish(server.UserChange{Before: old, After: you, Except: conn}, m.room)
 	return reply.Send(you.Complete(old))
 }
 
@@ -272,7 +272,7 @@ func (c *Chat) Status(_ context.Context, conn *server.Conn, p apron.StatusParams
 	old, cur := m.user, m.user
 	old.Status = apron.Status(otherStatus(shown))
 	cur.Status = apron.Status(shown)
-	c.publish(server.UserChange{Old: m.user, New: m.user, OldShown: old, NewShown: cur}, m.room)
+	c.publish(server.UserChange{Before: m.user, After: m.user, ShownBefore: old, ShownAfter: cur}, m.room)
 	return nil
 }
 
@@ -283,8 +283,8 @@ func otherStatus(s string) string {
 	return "away"
 }
 
-// React sets the user's reactions, and tells the room.
-func (c *Chat) React(_ context.Context, conn *server.Conn, p apron.ReactParams, _ server.Reply[apron.OK]) error {
+// Reactions sets the user's reactions, and tells the room.
+func (c *Chat) Reactions(_ context.Context, conn *server.Conn, p apron.ReactionsParams, _ server.Reply[apron.OK]) error {
 	m := roomOf(conn)
 	c.mu.Lock()
 	defer c.mu.Unlock()

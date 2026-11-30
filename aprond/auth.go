@@ -217,7 +217,7 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 		}
 	case *authn.Add:
 		if result != nil {
-			return s.addProvenLocked(c, reply, scheme, result.Proof, result.Session, result.AnyOrigin)
+			return s.addProvenLocked(c, reply, scheme, result.Proof, requested, result.Session, result.AnyOrigin)
 		}
 	}
 	s.logger.Error("a sign-in scheme answered with no result", "scheme", name, "result", fmt.Sprintf("%T", result))
@@ -277,8 +277,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 	user := newUserState(s.assignUserIDLocked(requested), normalizeName(name))
 	s.users.Add(user)
 	// A new guest joins the default room, so their room list is not empty.
-	s.switchUserLocked(c, reply, user, "", true, true)
-	return nil
+	return s.signInAsLocked(c, reply, user, signInWith{}, true)
 }
 
 // authRequestLocked is the copy of an auth request a scheme sees.
@@ -288,7 +287,7 @@ func (s *Server) authRequestLocked(c *client, reply server.Reply[apron.AuthResul
 		Params: authParams(reply).Map(), Name: normalizeName(name), UserID: requested,
 		Origin: c.origin, BaseURL: c.baseURL, ClientKey: c.clientKey, Now: now,
 		Conn:   &schemeConn{s: s, c: c, scheme: scheme, name: name, userID: requested, now: now},
-		Guests: s.guestsAllowedLocked(),
+		SignUp: s.signUpLocked(),
 	}
 	if c.user != nil {
 		r.Account = &authn.Account{
@@ -340,12 +339,13 @@ func (s *Server) commit(proof authn.Proof) (jsontext.Value, *Error) {
 
 // addProvenLocked adds an identity a scheme proved to the connection's
 // account, a guest's making it an account, with the name the proof
-// requested, unless another account has the identity or the account has
-// another of its scheme. With session, it replies as a sign-in does, with
-// a bearer token, which anyOrigin lets resume from any origin; otherwise
-// with the account as you. Every check, the allowlist's included, comes
-// before anything changes (§3.2.2).
-func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, proof authn.Proof, session, anyOrigin bool) *Error {
+// requested and the user_id the connection did (requested), unless another
+// account has the identity or the account has another of its scheme. With
+// session, it replies as a sign-in does, with a bearer token, which
+// anyOrigin lets resume from any origin; otherwise with the account as
+// you. Every check, the allowlist's included, comes before anything
+// changes (§3.2.2).
+func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, proof authn.Proof, requested string, session, anyOrigin bool) *Error {
 	id, err := s.identityOf(scheme, proof)
 	if err != nil {
 		return err
@@ -377,25 +377,29 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	if err != nil {
 		return err
 	}
-	becomesAccount := !account.Account()
 	before := account.views()
-	s.users.SetIdentity(account, id, record)
-	name := normalizeName(proof.Name)
-	renamed := becomesAccount && name != "" && name != account.Name
-	if renamed {
-		account.Name = name
+	var changed bool
+	if wasGuest {
+		// A guest's sign-up makes its account (newAccountLocked), as asked
+		// for: the user_id by the connection, never by the scheme, and the
+		// name by the proof.
+		name, roles := account.Name, account.roles
+		account = s.newAccountLocked(newAccount{userID: requested, name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account})
+		changed = account.Name != name || !slices.Equal(account.roles, roles)
+	} else {
+		s.users.SetIdentity(account, id, record)
+		s.setGrantLocked(account, id.Scheme, proof.Roles)
+		// An account takes the roles its new identity is granted.
+		changed = s.grantRolesLocked(account)
 	}
-	s.setGrantLocked(account, id.Scheme, proof.Roles)
-	// An account takes the roles its user_id or new identity is granted.
-	changed := s.grantRolesLocked(account) || renamed
 	// The result carries the account as `you`, so its own connection is
 	// told no more.
 	if changed {
-		s.notifyProfileLocked(account, c, before)
+		s.rolesChangedLocked(account, c, before)
 	}
 	if session {
 		now := time.Now()
-		err := s.signInLocked(c, reply, account, now, false, false, anyOrigin)
+		err := s.signInAsLocked(c, reply, account, signInWith{issue: true, anyOrigin: anyOrigin}, false)
 		if err == nil {
 			s.provedLocked(c, scheme, proof, now, wasGuest)
 		}
@@ -421,7 +425,7 @@ func (s *Server) signInProvenLocked(c *client, reply server.Reply[apron.AuthResu
 	// the result (§3.2.2). Signing in again as the user the connection is
 	// signed in as changes no user: it is no sign-in (§4.5), but it is a
 	// reauthentication.
-	err = s.signInLocked(c, reply, user, now, created || c.user != user, created, anyOrigin)
+	err = s.signInAsLocked(c, reply, user, signInWith{issue: true, anyOrigin: anyOrigin}, created)
 	if err == nil {
 		s.provedLocked(c, scheme, proof, now, true)
 	}
@@ -430,9 +434,9 @@ func (s *Server) signInProvenLocked(c *client, reply server.Reply[apron.AuthResu
 
 // provenAccountLocked returns the account of an identity a scheme proved,
 // after its checks and its Commit: the identity's, or, with create, a new
-// one for an identity that none has, which takes the user_id the proof
-// requested as guests do, or user_<n>; created reports a new one. It
-// changes nothing it refuses.
+// one for an identity that none has, with the name and user_id the proof
+// requested (newAccountLocked); created reports a new one. It changes
+// nothing it refuses.
 func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, create bool) (user *userState, created bool, err *Error) {
 	id, err := s.identityOf(scheme, proof)
 	if err != nil {
@@ -450,11 +454,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 		if err != nil {
 			return nil, false, err
 		}
-		user := newUserState(s.assignAccountIDLocked(proof.UserID), normalizeName(proof.Name))
-		s.users.Add(user)
-		s.users.SetIdentity(user, id, record)
-		s.setGrantLocked(user, id.Scheme, proof.Roles)
-		s.grantRolesLocked(user)
+		user := s.newAccountLocked(newAccount{userID: proof.UserID, name: proof.Name, id: id, record: record, roles: proof.Roles})
 		return user, true, nil
 	}
 	if err := s.admitLocked(owner); err != nil {
@@ -468,7 +468,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 		s.users.SetIdentity(owner, id, record)
 	}
 	if before := owner.views(); s.setGrantLocked(owner, id.Scheme, proof.Roles) && s.grantRolesLocked(owner) {
-		s.notifyProfileLocked(owner, nil, before)
+		s.rolesChangedLocked(owner, nil, before)
 	}
 	return owner, false, nil
 }
@@ -476,7 +476,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 // setGrantLocked sets the roles an account's identity of scheme grants it,
 // and reports whether they changed; grantRolesLocked then applies them.
 func (s *Server) setGrantLocked(u *userState, scheme string, roles []string) bool {
-	roles = normalizeRoles(roles)
+	roles = grantableRoles(roles)
 	if slices.Equal(u.Granted[scheme], roles) {
 		return false
 	}
@@ -490,6 +490,67 @@ func (s *Server) setGrantLocked(u *userState, scheme string, roles []string) boo
 	}
 	s.users.Touch(u.id)
 	return true
+}
+
+// newAccount is an account to make (newAccountLocked): what is asked for
+// it, the identity that proves it, and what makes it beyond that identity.
+type newAccount struct {
+	// userID and name are the user_id and display name asked for it.
+	userID, name string
+	// id is the identity that proves it, record what its scheme keeps with
+	// it, and roles those its proof grants (authn.Proof.Roles); zero for a
+	// bot's, which no identity proves.
+	id     authn.Identity
+	record jsontext.Value
+	roles  []string
+	// guest is the guest whose sign-up makes it (addProvenLocked); inv the
+	// invitation that makes it at now (enrollAccountLocked); and bot the
+	// extension whose bot it is (Registrar.Bot). Each is zero otherwise, as
+	// for an account someone signs up for with an identity alone
+	// (provenAccountLocked).
+	guest *userState
+	inv   *invitation
+	now   time.Time
+	bot   string
+}
+
+// newAccountLocked makes an account (§3.2), as every account is made: of
+// an identity someone signs up with, an invitation, a guest's sign-up, or
+// an extension's bot. It decides the account's user_id (§3.3): the one
+// asked for if this server would assign it, else user_<n>
+// (assignAccountIDLocked); a bot's own, which Registrar.Bot claimed; and a
+// guest's own: the guest becomes the account in place (attachLocked),
+// keeping its user_id, so the one its sign-up asked for goes unused, and
+// its name unless the proof asks for another. An invitation admits the
+// account (invitations.Enrollment), and the account holds the roles that
+// its user_id, its identity, and its invitation grant it
+// (grantRolesLocked).
+func (s *Server) newAccountLocked(a newAccount) *userState {
+	name := normalizeName(a.name)
+	u := a.guest
+	if u == nil {
+		userID := a.userID
+		if a.bot == "" {
+			userID = s.assignAccountIDLocked(a.userID)
+		}
+		u = newUserState(userID, name)
+		u.Bot = a.bot
+		if a.inv != nil {
+			u.Enrolled = a.inv.Enroll(a.now)
+		}
+		s.users.Add(u)
+	} else if name != "" {
+		u.Name = name
+	}
+	if a.id != (authn.Identity{}) {
+		s.users.SetIdentity(u, a.id, a.record)
+		s.setGrantLocked(u, a.id.Scheme, a.roles)
+	}
+	if a.inv != nil {
+		s.setGrantLocked(u, invitationGrant, a.inv.Roles)
+	}
+	s.grantRolesLocked(u)
+	return u
 }
 
 // approveLocked approves a proposal with its temporary token (§4.11.3),
@@ -515,9 +576,11 @@ func (s *Server) approveLocked(c *client, reply server.Reply[apron.AuthResult], 
 			return &Error{Code: CodeDenied, Message: "Open this link where the account that asked for it is signed in"}
 		}
 		s.proposals.Drop(p)
-		// An addition names nobody: the account keeps its name.
+		// An addition names nobody: the account keeps its name. A guest's
+		// sign-up asks for the user_id this connection does, else the
+		// proposal's (newAccountLocked).
 		proof.Name, proof.UserID = "", ""
-		return s.addProvenLocked(c, reply, p.Scheme, proof, false, false)
+		return s.addProvenLocked(c, reply, p.Scheme, proof, cmp.Or(requested, p.UserID), false, false)
 	}
 	// A sign-in authenticates a connection that is not signed in; the
 	// proposal stays for one that is not.
@@ -705,10 +768,8 @@ func (sc schemeCore) Issue(proof authn.Proof, create bool) (string, error) {
 	if s.closed {
 		return "", authn.RetryAfter("The server is shutting down", retryAfterSeconds*time.Second)
 	}
+	// provenAccountLocked admits the account, or makes one it would admit.
 	user, created, err := s.provenAccountLocked(sc.scheme, proof, create)
-	if err == nil {
-		err = s.admitLocked(user)
-	}
 	if err != nil {
 		return "", &authn.Error{Code: err.Code, Message: err.Message, Data: err.Data}
 	}
@@ -720,6 +781,7 @@ func (sc schemeCore) Issue(proof authn.Proof, create bool) (string, error) {
 	if created {
 		s.joinDefaultRoomLocked(user)
 	}
+	s.signedInLocked(nil, user)
 	return token, nil
 }
 
@@ -788,7 +850,7 @@ func (s *Server) assignAccountIDLocked(requested string) string {
 func normalizeRoles(roles []string) []string {
 	var normalized []string
 	for _, role := range roles {
-		if role = strings.ToLower(strings.TrimSpace(role)); role != "" {
+		if role = normalizeRole(role); role != "" {
 			normalized = append(normalized, role)
 		}
 	}

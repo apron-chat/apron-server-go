@@ -142,7 +142,7 @@ func parseRoomList(r *Request) (apron.RoomListParams, error) {
 // for a join of another user.
 func parseRoomJoin(r *Request) (apron.RoomJoinParams, error) {
 	d := r.Decoder()
-	p := apron.RoomJoinParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional)}
+	p := apron.RoomJoinParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional), Ext: d.Ext("ext", Optional)}
 	return parsed(p, d)
 }
 
@@ -150,7 +150,7 @@ func parseRoomJoin(r *Request) (apron.RoomJoinParams, error) {
 // room_join's.
 func parseRoomLeave(r *Request) (apron.RoomLeaveParams, error) {
 	d := r.Decoder()
-	p := apron.RoomLeaveParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional)}
+	p := apron.RoomLeaveParams{RoomID: d.ID("room_id", Required), UserID: d.ID("user_id", Optional), Ext: d.Ext("ext", Optional)}
 	return parsed(p, d)
 }
 
@@ -219,9 +219,9 @@ func parseStatus(r *Request) (apron.StatusParams, error) {
 // parseReact reads the params of reactions (§4.7): message_id, and emojis,
 // an array of non-empty strings, empty to clear the set. Whether each is
 // an emoji the server takes is the backend's.
-func parseReact(r *Request) (apron.ReactParams, error) {
+func parseReact(r *Request) (apron.ReactionsParams, error) {
 	d := r.Decoder()
-	p := apron.ReactParams{MessageID: d.MessageID("message_id", Required)}
+	p := apron.ReactionsParams{MessageID: d.MessageID("message_id", Required), Ext: d.Ext("ext", Optional)}
 	raw, ok := r.fields.Get("emojis")
 	switch {
 	case d.Err() != nil:
@@ -268,7 +268,14 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 	case *Reply[apron.CurrentUser]:
 		if r.Method == "me" {
 			p.check = func(you *apron.CurrentUser) (any, error) { return meResult{You: *you}, nil }
-			p.apply = func(you *apron.CurrentUser) { r.c.SetUser(you.User) }
+			// The connection takes the result as its identity when it is its
+			// own user's, renamed, say, and not when the request acted as
+			// another, such as a user a link acts as (ext:remote).
+			p.apply = func(you *apron.CurrentUser) {
+				if you.UserID == r.c.UserID() {
+					r.c.SetIdentity(you.User)
+				}
+			}
 		}
 	case *Reply[apron.RoomListResult]:
 		if r.Method == "room_list" {
@@ -284,7 +291,7 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 			p.check = checkAuth
 			p.apply = func(result *apron.AuthResult) {
 				if result.You.UserID != "" {
-					r.c.SetUser(result.You.User)
+					r.c.SetIdentity(result.You.User)
 				}
 			}
 		}

@@ -132,7 +132,7 @@ func TestLocalFramesBeforeEnd(t *testing.T) {
 }
 
 // A Local connection opens as a network one does: OnConnect, signed in
-// already, then Hello, whose server frame goes before anything sent to it
+// already, then ServerInfo, whose server frame goes before anything sent to it
 // meanwhile. An error of OnConnect is Local's, and OnDisconnect follows it
 // before Local returns.
 func TestLocalOpens(t *testing.T) {
@@ -236,11 +236,11 @@ func TestLocalUserFromOnConnect(t *testing.T) {
 		switch u.UserID {
 		case "echo":
 			// A user_id of the backend's own.
-			c.SetUser(apron.User{UserID: "u7", Name: "echo", Status: "online"})
+			c.SetIdentity(apron.User{UserID: "u7", Name: "echo", Status: "online"})
 		case "same":
 			// The name normalized.
 			u.Name = "Same"
-			c.SetUser(*u)
+			c.SetIdentity(*u)
 		case "gone":
 			c.SignOut()
 		}

@@ -160,6 +160,65 @@ func BenchmarkFanoutNotify(b *testing.B) {
 	perRecipient(b, n, before)
 }
 
+// serverInfo is a server frame of about the size a server with sign-in,
+// push, and extensions sends.
+func serverInfo() apron.ServerInfo {
+	return apron.ServerInfo{
+		Agent:        "apron-go/10",
+		Capabilities: []string{"rooms", "threads", "history", "edit", "delete", "reactions", "status", "push", "ext:account", "ext:emoji", "ext:settings"},
+		Auth:         []string{"webauthn", "email", "token", "guest"},
+		Status:       []apron.Status{"away", "dnd", "invisible"},
+		Title:        "Example",
+		Description:  "A chat server for the people of the example, and their bots.",
+		Avatar:       "https://chat.example/avatar.png",
+		Ext:          apron.Ext{}.With("emoji", map[string]any{"catalog_url": "https://chat.example/emoji/catalog.json?v=1700000000000"}),
+	}
+}
+
+// BenchmarkFanoutServerFrame sends one new server frame to every
+// connection, as a backend does when what it tells every connection of the
+// server changes: filled in and encoded for each with Conn.SendServerInfo
+// (each), or made once with Server.NewServerFrame and sent to each with
+// Conn.SendServerFrame (once), whose cost for each recipient is that of
+// Conn.Send.
+func BenchmarkFanoutServerFrame(b *testing.B) {
+	for _, n := range []int{10, 100, 1000} {
+		for _, mode := range []string{"each", "once"} {
+			b.Run(fmt.Sprintf("conns=%d/%s", n, mode), func(b *testing.B) {
+				chat := benchchat.New(server.Config{})
+				sink := benchchat.NewSink()
+				ts := chat.Open(n, sink, nil)
+				defer chat.CloseAll(ts)
+				conns := chat.Server.Conns()
+				info := serverInfo()
+				target := sink.Total()
+				before := memStats()
+				b.ResetTimer()
+				for b.Loop() {
+					target += int64(n)
+					switch mode {
+					case "each":
+						for _, c := range conns {
+							c.SendServerInfo(info)
+						}
+					case "once":
+						frame, err := chat.Server.NewServerFrame(info)
+						if err != nil {
+							b.Fatal(err)
+						}
+						for _, c := range conns {
+							c.SendServerFrame(frame)
+						}
+					}
+					sink.Wait(target)
+				}
+				b.StopTimer()
+				perRecipient(b, n, before)
+			})
+		}
+	}
+}
+
 // roundTrip sends a request on t, and waits for writes frames in all on
 // its sink, from the total before.
 type roundTrip struct {

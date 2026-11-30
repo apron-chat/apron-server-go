@@ -27,8 +27,9 @@ type roomState = rooms.Room[*userState]
 // MemberID is u's user_id, as rooms know it (rooms.Member).
 func (u *userState) MemberID() string { return u.id }
 
-// MemberScope is the rooms u is limited to, nil for none (rooms.Member).
-func (u *userState) MemberScope() *rooms.Scope { return u.Scope }
+// MemberScope is the rooms u is limited to, nil for none (rooms.Member):
+// its view, its own scope met with the policy's (viewChangedLocked).
+func (u *userState) MemberScope() *rooms.Scope { return u.view }
 
 // MemberFrom is u as records carry it (rooms.Member).
 func (u *userState) MemberFrom() roomlog.Author { return u.from() }
@@ -381,12 +382,12 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	if len(description) > maxDescriptionBytes {
 		return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("description is at most %d bytes", maxDescriptionBytes)}
 	}
-	extWrite := p.Ext
+	extWrite := clientExt(p.Ext)
 	private := p.Private == apron.Private
 
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.user
+	u := c.actorLocked(p.Ext)
 	var parent *roomState
 	var keptExt extObject
 	if updating {
@@ -489,6 +490,11 @@ const (
 // room that is top-level, or a thread listed with parent_room_id or
 // room_id, is in `not_joined` too when the filter asks for it.
 //
+// A latest_log_id up to the latest change to what the user sees
+// (users.User.ViewChanged) is ignored, as §4.2.1 lets a server: the
+// rooms the user sees since, or no longer sees, may be older, so the
+// result is a full listing, without `left`.
+//
 // The result is followed by the read cursors kept for the listed rooms
 // (§4.6).
 func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply[apron.RoomListResult]) *Error {
@@ -507,6 +513,9 @@ func (s *Server) listRooms(c *client, p apron.RoomListParams, reply server.Reply
 		}
 	}()
 	u := c.user
+	if hasSince && u.ViewChanged > 0 && since <= u.ViewChanged {
+		hasSince = false
+	}
 	var candidates []*roomState
 	switch {
 	case hasRoom:
@@ -615,7 +624,7 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 	hasTarget := targetID != ""
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.user
+	u := c.actorLocked(p.Ext)
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -633,7 +642,7 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 		if r.Parent() != nil && !r.Parent().VisibleTo(target) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Add %s to the private room %s is in first", targetID, r.Title())}
 		}
-		if !r.InScope(target.Scope) {
+		if !r.InScope(target.MemberScope()) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is limited to other rooms", targetID)}
 		}
 		if r.Private() && r.Parent() == nil && r.Member(target.id) == nil && s.privateRoomsFullLocked(target) {
@@ -664,7 +673,7 @@ func (s *Server) leaveRoom(c *client, p apron.RoomLeaveParams, reply server.Repl
 	hasTarget := targetID != ""
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.user
+	u := c.actorLocked(p.Ext)
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)

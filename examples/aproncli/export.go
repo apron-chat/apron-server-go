@@ -84,7 +84,7 @@ func export(ctx context.Context, c *cli, args []string) error {
 	}
 	you := conn.Identity()
 	w, err := archive.NewWriter(c.stdout, archive.Header{
-		Server: c.url, ExportedAt: archive.FormatTime(time.Now()), You: you, Media: media(c.url, conn.Hello()),
+		Server: c.url, ExportedAt: archive.FormatTime(time.Now()), You: you, Media: media(c.url, conn.ServerInfo()),
 	})
 	if err != nil {
 		return err

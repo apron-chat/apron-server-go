@@ -59,6 +59,24 @@ const (
 	Urgent = Mentions | Replies | Private
 )
 
+// Kind is what a registration knows of its push kind (§4.9): its name,
+// and the wake scopes the kind supports. A registration keeps the scopes
+// it was registered with that this server implements (ParseWake), also
+// those its kind does not support, which wake it for nothing.
+type Kind struct {
+	Name string
+	Wake Wake
+}
+
+var (
+	// Relay supports every scope this server implements.
+	Relay = Kind{Name: "relay", Wake: Mentions | Replies | Private | Joined | Badge}
+	// Webpush supports all but badge, which servers ignore for it (§4.9.4).
+	Webpush = Kind{Name: "webpush", Wake: Mentions | Replies | Private | Joined}
+	// Kinds lists the kinds this server implements.
+	Kinds = []Kind{Relay, Webpush}
+)
+
 // wakeNames lists the scopes this server implements, in the order
 // server.push.wake advertises them.
 var wakeNames = []struct {
@@ -142,10 +160,21 @@ func (p *Registration) Live(now time.Time) bool {
 	return now.Before(p.Renewed.Add(Expiry))
 }
 
+// supported is the scopes the registration's kind supports, none for a
+// kind this server does not implement.
+func (p *Registration) supported() Wake {
+	for _, kind := range Kinds {
+		if kind.Name == p.Kind {
+			return kind.Wake
+		}
+	}
+	return 0
+}
+
 // TakesBadges reports whether the registration gets badge pushes: it has
-// scope badge, which webpush ignores (§4.9).
+// scope badge, and its kind supports it (§4.9).
 func (p *Registration) TakesBadges() bool {
-	return p.Wake&Badge != 0 && p.Kind != "webpush"
+	return p.Wake&p.supported()&Badge != 0
 }
 
 // Target is where the deliverer sends the registration's pushes.

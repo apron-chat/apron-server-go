@@ -70,6 +70,52 @@ func TestBudgetFanout(t *testing.T) {
 	}
 }
 
+// A server frame made once (Server.NewServerFrame) costs each connection
+// Conn.SendServerFrame sends it to nothing, as Conn.Send does: the frame
+// is encoded once for 10 connections and for 100, where
+// Conn.SendServerInfo encodes it for each.
+func TestBudgetSendServerFrame(t *testing.T) {
+	allocs.Skip(t)
+	info := apron.ServerInfo{Agent: "apron-go/10", Capabilities: []string{"rooms", "history"}, Auth: []string{"guest"}, Title: "Example"}
+	measure := func(t *testing.T, n int, send func(*server.Server, []*server.Conn)) float64 {
+		chat := benchchat.New(server.Config{})
+		sink := benchchat.NewSink()
+		ts := chat.Open(n, sink, nil)
+		defer chat.CloseAll(ts)
+		conns := chat.Server.Conns()
+		target := sink.Total()
+		return allocs.Of(func() {
+			target += int64(n)
+			send(chat.Server, conns)
+			sink.Wait(target)
+		})
+	}
+	once := func(s *server.Server, conns []*server.Conn) {
+		f, err := s.NewServerFrame(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range conns {
+			c.SendServerFrame(f)
+		}
+	}
+	each := func(_ *server.Server, conns []*server.Conn) {
+		for _, c := range conns {
+			c.SendServerInfo(info)
+		}
+	}
+	few, many := measure(t, 10, once), measure(t, 100, once)
+	if many > few {
+		t.Errorf("SendServerFrame allocates for each recipient: %v times for 10 connections, %v for 100; budget: 0 for each recipient", few, many)
+	}
+	// What the one encoding costs: filling the frame in, and encoding it.
+	const budget = 6
+	if few > budget {
+		t.Errorf("NewServerFrame and SendServerFrame to 10 connections allocate %v times; budget: %d", few, budget)
+	}
+	t.Logf("made once: %v allocations for 10 connections, %v for 100; SendServerInfo to each of 10: %v", few, many, measure(t, 10, each))
+}
+
 // Reading a frame's head allocates nothing (apron.Frame.Head).
 func TestBudgetFrameHead(t *testing.T) {
 	allocs.Skip(t)

@@ -85,7 +85,8 @@ type Identity struct {
 	// a new account, if the client requested none.
 	Name, UserID string
 	// Roles are the server roles (§3.3.4) the account holds, as of each
-	// sign-in, besides those in Config.Roles.
+	// sign-in, besides those in Config.Roles. A role only the server
+	// shows, which nothing grants, is left out, and the sign-in goes on.
 	Roles []string
 }
 

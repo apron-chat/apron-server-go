@@ -150,7 +150,7 @@ func (s *Server) removeCredentialLocked(u *userState, scheme, id string, except 
 		s.setGrantLocked(u, scheme, nil)
 		// Roles that Config.Roles granted the identity go with it.
 		if before := u.views(); s.grantRolesLocked(u) {
-			s.notifyProfileLocked(u, nil, before)
+			s.rolesChangedLocked(u, nil, before)
 		}
 	} else {
 		s.users.SetRecord(u, scheme, record)

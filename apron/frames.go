@@ -39,7 +39,7 @@ type ServerInfo struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// Method makes a server frame a Notification (§3.1); server.Conn.Announce
+// Method makes a server frame a Notification (§3.1); server.Conn.SendServerInfo
 // sends one with what a server.Server fills in.
 func (ServerInfo) Method() string { return "server" }
 
@@ -94,14 +94,14 @@ func (u User) Clone() User {
 // The system identities (Appendix A.1): a message from one says who else
 // received it.
 var (
-	// PrivateNotice is the sender of a transient notice to one
+	// PrivateIdentity is the sender of a transient notice to one
 	// connection, such as a command's reply. Its messages have no
 	// message_id.
-	PrivateNotice = User{UserID: "~private", Name: "Only you"}
-	// RoomNotice is the sender of a logged notice to every member of a room.
-	RoomNotice = User{UserID: "~room", Name: "Room"}
-	// ServerNotice is the sender of a logged notice to everyone.
-	ServerNotice = User{UserID: "~server", Name: "Server"}
+	PrivateIdentity = User{UserID: "~private", Name: "Only you"}
+	// RoomIdentity is the sender of a logged notice to every member of a room.
+	RoomIdentity = User{UserID: "~room", Name: "Room"}
+	// ServerIdentity is the sender of a logged notice to everyone.
+	ServerIdentity = User{UserID: "~server", Name: "Server"}
 )
 
 // MessageRef refers to a message by its message_id (§3.5.4).
@@ -150,7 +150,7 @@ func (m Message) Created() time.Time { return m.MessageID.Time() }
 // Notice is a transient ~private notice with text, shown in roomID, or
 // wherever the client likes when roomID is empty.
 func Notice(roomID, text string) Message {
-	return Message{RoomID: roomID, From: PrivateNotice, Body: Body{Text: text}}
+	return Message{RoomID: roomID, From: PrivateIdentity, Body: Body{Text: text}}
 }
 
 // AuthParams are the params of auth (§3.2). A scheme whose fields are not

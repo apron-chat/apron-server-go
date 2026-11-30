@@ -230,7 +230,8 @@ type Config struct {
 	// email:ada@example.com or external:github:583231, or by a bare user_id
 	// or email address, which names the account with that user_id, and with
 	// that address when it is one. Open refuses a holder that is none of
-	// these. Roles are
+	// these, and a role only the server shows, which nothing grants (none
+	// yet). Roles are
 	// shown beside names; "admin" and "moderator" may also remove others
 	// from rooms (§4.2.2), and "admin" may replace and remove any custom
 	// emoji (ext:emoji) and set the server's title, description, and avatar

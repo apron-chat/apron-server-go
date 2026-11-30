@@ -25,7 +25,7 @@ func userOf(c *server.Conn) *apron.User {
 // helloBackend is a Backend of Local connections only.
 type helloBackend struct{}
 
-func (helloBackend) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (helloBackend) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 
@@ -79,7 +79,7 @@ func TestPublishUserViews(t *testing.T) {
 	// sent before it.
 	marker := func(name string) {
 		t.Helper()
-		if !s.PublishUser(server.UserChange{Old: apron.User{UserID: "carol"}, New: apron.User{UserID: "carol", Name: name}}, nil) {
+		if !s.PublishUser(server.UserChange{Before: apron.User{UserID: "carol"}, After: apron.User{UserID: "carol", Name: name}}, nil) {
 			t.Fatal("marker: no change")
 		}
 		for _, v := range []viewer{ada, ada2, bob, eve} {
@@ -91,7 +91,7 @@ func TestPublishUserViews(t *testing.T) {
 	// is shown while she is online (§4.5.1).
 	dnd := chosen
 	dnd.Status = "dnd"
-	if !s.PublishUser(server.UserChange{Old: chosen, New: dnd, OldShown: chosen, NewShown: dnd}, notEve) {
+	if !s.PublishUser(server.UserChange{Before: chosen, After: dnd, ShownBefore: chosen, ShownAfter: dnd}, notEve) {
 		t.Fatal("dnd: no change")
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","status":"dnd"}}}`)
@@ -103,7 +103,7 @@ func TestPublishUserViews(t *testing.T) {
 	invisible := chosen
 	invisible.Status = "invisible"
 	shownOffline := apron.User{UserID: "ada", Name: "Ada", Status: "offline", Seen: 1724803600000}
-	if !s.PublishUser(server.UserChange{Old: dnd, New: invisible, OldShown: dnd, NewShown: shownOffline}, notEve) {
+	if !s.PublishUser(server.UserChange{Before: dnd, After: invisible, ShownBefore: dnd, ShownAfter: shownOffline}, notEve) {
 		t.Fatal("invisible: no change")
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada","status":"invisible"}}}`)
@@ -117,10 +117,10 @@ func TestPublishUserViews(t *testing.T) {
 	// Others' view alone: the shown status follows her connections while
 	// the chosen one stays, so her own connections are sent nothing, and
 	// their identity is not set.
-	ada.l.Conn().SetUser(apron.User{UserID: "ada", Name: "Stale"})
+	ada.l.Conn().SetIdentity(apron.User{UserID: "ada", Name: "Stale"})
 	idle, online := chosen, chosen
 	idle.Status = "idle"
-	if !s.PublishUser(server.UserChange{Old: chosen, New: chosen, OldShown: online, NewShown: idle}, notEve) {
+	if !s.PublishUser(server.UserChange{Before: chosen, After: chosen, ShownBefore: online, ShownAfter: idle}, notEve) {
 		t.Fatal("idle: no change")
 	}
 	bob.expect(t, `{"method":"user","params":{"new":{"user_id":"ada","status":"idle"}}}`)
@@ -134,7 +134,7 @@ func TestPublishUserViews(t *testing.T) {
 	renamed := invisible
 	renamed.Name = "Ada L"
 	shownRenamed := shownOffline
-	if !s.PublishUser(server.UserChange{Old: invisible, New: renamed, OldShown: shownOffline, NewShown: shownRenamed},
+	if !s.PublishUser(server.UserChange{Before: invisible, After: renamed, ShownBefore: shownOffline, ShownAfter: shownRenamed},
 		func(*server.Conn) bool { t.Error("shares called without a change of others' view"); return true }) {
 		t.Fatal("own view: no change")
 	}
@@ -146,16 +146,16 @@ func TestPublishUserViews(t *testing.T) {
 	marker("4")
 
 	// Neither: nothing at all.
-	if s.PublishUser(server.UserChange{Old: renamed, New: renamed, OldShown: shownOffline, NewShown: shownOffline},
+	if s.PublishUser(server.UserChange{Before: renamed, After: renamed, ShownBefore: shownOffline, ShownAfter: shownOffline},
 		func(*server.Conn) bool { t.Error("shares called without a change"); return true }) {
 		t.Fatal("reported a change where there was none")
 	}
 	marker("5")
 
 	// A user_id change: others are sent the shown objects, old too, with
-	// Old's and New's user_ids whatever the shown objects hold.
+	// Before's and After's user_ids whatever the shown objects hold.
 	account := apron.User{UserID: "ada_l", Name: "Ada L", Status: "invisible"}
-	if !s.PublishUser(server.UserChange{Old: renamed, New: account, OldShown: shownOffline, NewShown: apron.User{UserID: "ignored", Name: "Ada L", Status: "offline"}}, notEve) {
+	if !s.PublishUser(server.UserChange{Before: renamed, After: account, ShownBefore: shownOffline, ShownAfter: apron.User{UserID: "ignored", Name: "Ada L", Status: "offline"}}, notEve) {
 		t.Fatal("user_id: no change")
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada_l","name":"Ada L","status":"invisible"}}}`)
@@ -166,10 +166,10 @@ func TestPublishUserViews(t *testing.T) {
 	}
 	marker("6")
 
-	// Without NewShown, everyone sees Old and New, as with PublishUser.
+	// Without ShownAfter, everyone sees Before and After, as with PublishUser.
 	back := account
 	back.Status = "online"
-	if !s.PublishUser(server.UserChange{Old: account, New: back, OldShown: apron.User{UserID: "x", Name: "unused"}}, nil) {
+	if !s.PublishUser(server.UserChange{Before: account, After: back, ShownBefore: apron.User{UserID: "x", Name: "unused"}}, nil) {
 		t.Fatal("one view: no change")
 	}
 	ada.expect(t, `{"method":"user","params":{"you":{"user_id":"ada_l","status":"online"}}}`)
@@ -182,7 +182,7 @@ func TestPublishUserViews(t *testing.T) {
 	// nothing, and keeps its identity.
 	named := back
 	named.Name = "Ada"
-	if !s.PublishUser(server.UserChange{Old: back, New: named, Except: ada.l.Conn()}, nil) {
+	if !s.PublishUser(server.UserChange{Before: back, After: named, Except: ada.l.Conn()}, nil) {
 		t.Fatal("except: no change")
 	}
 	ada2.expect(t, `{"method":"user","params":{"you":{"user_id":"ada_l","name":"Ada"}}}`)
@@ -291,7 +291,7 @@ func TestPublishUserTo(t *testing.T) {
 		}
 	}
 	// bob among own, and ada among others, are where they belong.
-	if !s.PublishUserTo(server.UserChange{Old: old, New: renamed, Except: ada3.l.Conn()}, server.Audience{Own: conns(ada, ada2, ada3, bob), Others: conns(bob, ada)}) {
+	if !s.PublishUserTo(server.UserChange{Before: old, After: renamed, Except: ada3.l.Conn()}, server.Audience{Own: conns(ada, ada2, ada3, bob), Others: conns(bob, ada)}) {
 		t.Fatal("no change")
 	}
 	for _, v := range []viewer{ada, ada2} {
@@ -304,7 +304,7 @@ func TestPublishUserTo(t *testing.T) {
 	if got := ada3.l.Identity(); got.Name != "Ada" {
 		t.Errorf("Except's identity %+v", got)
 	}
-	if s.PublishUserTo(server.UserChange{Old: renamed, New: renamed}, server.Audience{Own: conns(ada), Others: conns(bob)}) {
+	if s.PublishUserTo(server.UserChange{Before: renamed, After: renamed}, server.Audience{Own: conns(ada), Others: conns(bob)}) {
 		t.Fatal("a change that changes nothing")
 	}
 	// Nothing more was sent to anyone.
@@ -318,7 +318,7 @@ func TestPublishUserTo(t *testing.T) {
 }
 
 // Identity is the connection's identity without a copy: what User copies,
-// nothing before sign-in, and a new value after SetUser, which the one
+// nothing before sign-in, and a new value after SetIdentity, which the one
 // read before does not see.
 func TestIdentity(t *testing.T) {
 	s := server.New(helloBackend{}, server.Config{})
@@ -332,12 +332,46 @@ func TestIdentity(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, func() { _ = c.Identity() }); allocs != 0 {
 		t.Errorf("Identity allocates %v times", allocs)
 	}
-	c.SetUser(apron.User{UserID: "ada", Name: "Ada L."})
+	c.SetIdentity(apron.User{UserID: "ada", Name: "Ada L."})
 	if after := c.Identity(); after.Name != "Ada L." || before.Name != "Ada" || before.Roles[0] != "admin" {
-		t.Errorf("after SetUser: %+v, before %+v", after, before)
+		t.Errorf("after SetIdentity: %+v, before %+v", after, before)
 	}
 	c.SignOut()
 	if u := c.Identity(); !reflect.DeepEqual(u, apron.User{}) || c.UserID() != "" {
 		t.Errorf("signed out: %+v", u)
+	}
+}
+
+// actingAs answers me as another user when the request's ext names one, as
+// a server does for a user a link acts as (ext:remote), and else renames
+// the connection's own.
+type actingAs struct{}
+
+func (actingAs) Me(_ context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
+	if _, ok := p.Ext["remote"]; ok {
+		return reply.Send(apron.CurrentUser{User: apron.User{UserID: "bob@b.example", Name: "Bob"}})
+	}
+	u := c.Identity().Clone()
+	p.Name.Apply(&u.Name)
+	return reply.Send(apron.CurrentUser{User: u})
+}
+
+// A me result is the connection's identity when it is its own user's, and
+// not when the request acted as another.
+func TestMeResultOfAnotherUser(t *testing.T) {
+	s := server.New(helloBackend{}, server.Config{Profiles: actingAs{}})
+	ada := openViewer(t, s, apron.User{UserID: "ada", Name: "Ada"})
+	ctx := t.Context()
+	if _, err := ada.l.Call(ctx, "me", map[string]any{"ext": map[string]any{"remote": map[string]any{"user_id": "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ada.l.Identity(); got.UserID != "ada" || got.Name != "Ada" {
+		t.Fatalf("acting as another made the connection %+v", got)
+	}
+	if _, err := ada.l.Call(ctx, "me", map[string]any{"name": "Ada L."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ada.l.Identity(); got.Name != "Ada L." {
+		t.Fatalf("a rename left the connection %+v", got)
 	}
 }

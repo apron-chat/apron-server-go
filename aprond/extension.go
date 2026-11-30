@@ -767,17 +767,24 @@ func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) 
 	})
 }
 
-// filterMessage runs the filters on a message c saves, outside s.mu, and
-// checks what they leave: the body must still be one, and is normalized to
-// decoded JSON. A message to a room its author may not see, or an edit of
-// a message that is not theirs and does not share its text with them
-// (ext:editors), is left to the server to refuse, unfiltered. A save of
-// shared text is filtered as it will be saved: in the message's room, with
-// its reply and the rest of its body, and only the request's text.
+// filterMessage runs the filters on a message c's user saves, as the
+// opening text of an /embed-append is (filtersLocked, runFilters).
 func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	s.mu.RLock()
+	filters := s.filtersLocked(c.user, d)
+	s.mu.RUnlock()
+	return s.runFilters(c, filters, d)
+}
+
+// filtersLocked makes d the message that u saves as the filters see it,
+// and returns the filters to run on it. A message to a room its author may
+// not see, or an edit of a message that is not theirs and does not share
+// its text with them (ext:editors), is left to the server to refuse,
+// unfiltered: none run on it. A save of shared text is filtered as it will
+// be saved: in the message's room, with its reply and the rest of its
+// body, and only the request's text.
+func (s *Server) filtersLocked(u *userState, d *Draft) []extensionFilter {
 	filters := s.filters
-	u := c.user
 	d.From = userViewOf(u)
 	allowed := s.visibleRoomLocked(u, d.RoomID) != nil
 	if allowed && d.MessageID != 0 {
@@ -795,8 +802,16 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 			allowed = false
 		}
 	}
-	s.mu.RUnlock()
-	if len(filters) == 0 || !allowed {
+	if !allowed {
+		return nil
+	}
+	return filters
+}
+
+// runFilters runs filters on d, outside s.mu, and checks what they leave:
+// the body must still be one, and is normalized to decoded JSON.
+func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Error {
+	if len(filters) == 0 {
 		return nil
 	}
 	ctx := s.requestContext(c)
@@ -825,7 +840,9 @@ type User struct {
 	// ID is the user_id, and Name the display name.
 	ID   string
 	Name string
-	// Roles are the server roles the user holds (§3.3.4), sorted.
+	// Roles are the server roles the user holds (§3.3.4), sorted: those
+	// that grant it what they permit, which its user objects show, but not
+	// a role the server only shows of it.
 	Roles []string
 	// Account is false for a guest.
 	Account bool
@@ -862,8 +879,9 @@ type Room struct {
 	// room (§4.2.4), or a thread of one. Whether a given user may see it,
 	// or anyone may, is Host.Visible's and Host.Public's to say.
 	Restricted bool
-	// Members counts its members.
-	Members int
+	// MemberCount is how many users have joined it, as member_count
+	// counts them (§4.2.1).
+	MemberCount int
 }
 
 func (s *Server) roomViewLocked(r *roomState) Room {
@@ -876,7 +894,7 @@ func (s *Server) roomViewLocked(r *roomState) Room {
 	for room := r; room != nil && !restricted; room = room.Parent() {
 		restricted = room.Private()
 	}
-	room := Room{ID: r.ID(), Title: r.Title(), Restricted: restricted, Members: r.MemberCount()}
+	room := Room{ID: r.ID(), Title: r.Title(), Restricted: restricted, MemberCount: r.MemberCount()}
 	if r.Parent() != nil {
 		room.ParentID = r.Parent().ID()
 	}
@@ -939,21 +957,28 @@ func (h *Host) HistoryLogID(roomID string) (apron.LogID, bool) {
 	return apron.LogID(r.Log().HistoryID()), true
 }
 
-// Public reports whether anyone may see the room, without an account: it
-// is not restricted, and the server lets guests in (Config.DisableGuests,
-// Registrar.RestrictSignIn), so that whoever is not signed in could see it
-// by signing in as a guest.
-// An extension that shows messages to people who are not signed in, such as
-// on the web, shows only those of public rooms.
+// Public reports whether anyone may see the room, without an account: a
+// newcomer sees it (newcomerSeesLocked), so that whoever is not signed in
+// could see it by signing in as a guest. An extension that shows messages
+// to people who are not signed in, such as on the web, shows only those of
+// public rooms.
 func (h *Host) Public(roomID string) bool {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
 	r := h.s.rooms.Get(roomID)
-	if r == nil || !h.s.guestsAllowedLocked() {
+	return r != nil && h.s.newcomerSeesLocked(r)
+}
+
+// newcomerSeesLocked reports whether a newcomer sees r: someone who signs
+// in as a guest, which the server lets anyone do (Config.DisableGuests,
+// Registrar.RestrictSignIn), and then sees a room that is not restricted,
+// in the scope the policy limits a newcomer to (policyScopeLocked).
+func (s *Server) newcomerSeesLocked(r *roomState) bool {
+	if !s.guestsAllowedLocked() {
 		return false
 	}
 	everyone, _ := r.Audience()
-	return everyone
+	return everyone && r.InScope(s.policyScopeLocked(nil))
 }
 
 // RoomNotice posts a ~room notice (Appendix A.1), logged, to the room's

@@ -37,7 +37,7 @@ type backend struct {
 	disconnected []*server.Conn
 }
 
-func (*backend) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*backend) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}, Agent: "server-test/1"}
 }
 
@@ -197,7 +197,7 @@ func onlyConn(t *testing.T, s *server.Server) *server.Conn {
 
 func TestServerFrame(t *testing.T) {
 	s := wired(&backend{}, server.Config{PingInterval: 20 * time.Second})
-	if hello := aprontest.Connect(t, s).Hello(); hello.Apron != apron.Version || hello.Ping != 20 || hello.Agent != "server-test/1" {
+	if hello := aprontest.Connect(t, s).ServerInfo(); hello.Apron != apron.Version || hello.Ping != 20 || hello.Agent != "server-test/1" {
 		t.Fatalf("server frame = %+v", hello)
 	}
 }
@@ -397,7 +397,7 @@ func TestHandle(t *testing.T) {
 		return errors.New("secret detail")
 	}})
 	c := aprontest.Connect(t, s)
-	if capabilities := c.Hello().Capabilities; !slices.Equal(capabilities, []string{"ext:echo"}) {
+	if capabilities := c.ServerInfo().Capabilities; !slices.Equal(capabilities, []string{"ext:echo"}) {
 		t.Fatalf("capabilities = %v", capabilities)
 	}
 	signIn(t, c)
@@ -453,7 +453,7 @@ func (e *editor) Edit(_ context.Context, _ *server.Conn, _ apron.EditParams, rep
 func TestEditor(t *testing.T) {
 	b := &editor{}
 	c := aprontest.Connect(t, wired(b, server.Config{}))
-	if capabilities := c.Hello().Capabilities; !slices.Equal(capabilities, []string{"edit"}) {
+	if capabilities := c.ServerInfo().Capabilities; !slices.Equal(capabilities, []string{"edit"}) {
 		t.Fatalf("capabilities = %v, want edit", capabilities)
 	}
 	signIn(t, c)
@@ -722,7 +722,7 @@ func TestNotificationMethod(t *testing.T) {
 		got <- string(v)
 	}})
 	c := aprontest.Connect(t, s)
-	if capabilities := c.Hello().Capabilities; !slices.Contains(capabilities, "activity") {
+	if capabilities := c.ServerInfo().Capabilities; !slices.Contains(capabilities, "activity") {
 		t.Fatalf("capabilities: %v", capabilities)
 	}
 	send(t, c, `{"method":"activity","params":{"typing":1}}`) // Before sign-in: ignored.
@@ -757,13 +757,13 @@ func TestCheckScheme(t *testing.T) {
 	}
 }
 
-func TestAnnounce(t *testing.T) {
+func TestSendServerInfo(t *testing.T) {
 	s := wired(&backend{}, server.Config{})
 	s.Handle("ext:thing", server.Handler{Capability: "ext:thing", Serve: func(context.Context, *server.Conn, *server.Request, server.Reply[any]) error { return nil }})
 	c := aprontest.Connect(t, s)
 	signIn(t, c)
 	conn := onlyConn(t, s)
-	conn.Announce(apron.ServerInfo{Auth: []string{"guest"}, Title: "Revealed"})
+	conn.SendServerInfo(apron.ServerInfo{Auth: []string{"guest"}, Title: "Revealed"})
 	f := next(t, c)
 	var info apron.ServerInfo
 	if err := f.Decode(&info); err != nil || f.Method != "server" || info.Title != "Revealed" || info.Apron != apron.Version ||
@@ -772,6 +772,16 @@ func TestAnnounce(t *testing.T) {
 	}
 	if conn.ServerInfo().Title != "Revealed" {
 		t.Fatalf("Info: %+v", conn.ServerInfo())
+	}
+	// Notify with a ServerInfo sends it as SendServerInfo does: filled in,
+	// and the connection's ServerInfo.
+	conn.Notify(apron.ServerInfo{Title: "Notified"})
+	f = next(t, c)
+	if err := f.Decode(&info); err != nil || f.Method != "server" || info.Title != "Notified" || info.Apron != apron.Version {
+		t.Fatalf("Notify: got %s", f.Raw)
+	}
+	if conn.ServerInfo().Title != "Notified" {
+		t.Fatalf("Notify: Info: %+v", conn.ServerInfo())
 	}
 	conn.SignOut()
 	if _, err := c.Call(wait(t), "message", params(`{"body":{"text":"x"}}`)); !errors.Is(err, apron.ErrDenied) {
@@ -782,15 +792,15 @@ func TestAnnounce(t *testing.T) {
 // A server frame announced while a network connection opens, once
 // OnConnect has told the backend of it, goes after the one it opens with,
 // and is the connection's ServerInfo.
-func TestAnnounceWhileOpening(t *testing.T) {
+func TestSendServerInfoWhileOpening(t *testing.T) {
 	conns := make(chan *server.Conn, 1)
 	s := wired(&backend{}, server.Config{OnConnect: func(_ context.Context, c *server.Conn) error {
-		c.Announce(apron.ServerInfo{Title: "Revealed"})
+		c.SendServerInfo(apron.ServerInfo{Title: "Revealed"})
 		conns <- c
 		return nil
 	}})
 	c := aprontest.Connect(t, s)
-	if title := c.Hello().Title; title == "Revealed" {
+	if title := c.ServerInfo().Title; title == "Revealed" {
 		t.Fatalf("the first server frame is the announced one")
 	}
 	f := next(t, c)

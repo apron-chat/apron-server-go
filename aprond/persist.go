@@ -270,8 +270,11 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	}
 
 	// With push disabled, stored registrations stay in the store, unused,
-	// for when push is enabled again.
-	storedPushes := entries[entryPush]
+	// for when push is enabled again, and so do those of a kind the server
+	// does not implement (pushKinds), such as one a newer server stored,
+	// for a server that implements it again: a kind that retires drops its
+	// registrations itself.
+	storedPushes := knownPushKinds(entries[entryPush])
 	if s.config.DisablePush {
 		storedPushes = nil
 	}
@@ -310,6 +313,7 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 			s.retireLocked(u)
 		} else {
 			s.grantRolesLocked(u)
+			s.viewChangedLocked(u)
 			s.users.ScheduleMutes(u)
 		}
 	}
@@ -319,4 +323,23 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		}
 	}
 	return files, nil
+}
+
+// knownPushKinds returns the stored push registrations of the kinds the
+// server implements (pushKinds), and leaves out the others, which stay in
+// the store as they are.
+func knownPushKinds(stored map[string]jsontext.Value) map[string]jsontext.Value {
+	known := make(map[string]jsontext.Value, len(stored))
+	for id, raw := range stored {
+		var p struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(raw, &p) == nil {
+			if _, ok := pushKindNamed(p.Kind); !ok {
+				continue
+			}
+		}
+		known[id] = raw
+	}
+	return known
 }

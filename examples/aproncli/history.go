@@ -114,7 +114,7 @@ func tail(ctx context.Context, c *cli, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	if *room != "" && conn.Hello().Has("rooms") {
+	if *room != "" && conn.ServerInfo().Has("rooms") {
 		listed, err := conn.RoomList(ctx, apron.RoomListParams{RoomID: *room})
 		if err == nil && len(listed.Joined) == 0 {
 			fmt.Fprintf(c.stderr, "aproncli: you have not joined %s, so its new messages do not come to you: run aproncli join %s\n", *room, *room)
@@ -123,7 +123,7 @@ func tail(ctx context.Context, c *cli, args []string) error {
 	p := printer{out: c.stdout, json: *asJSON, room: *room}
 	// Without history, nothing has been missed: every message comes live.
 	var h apron.LogID
-	if conn.Hello().Has("history") && *limit > 0 {
+	if conn.ServerInfo().Has("history") && *limit > 0 {
 		messages, latestLogID, err := latest(ctx, conn, *room, *limit, min(*limit*4, 100))
 		if err != nil {
 			return err

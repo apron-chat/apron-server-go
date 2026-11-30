@@ -39,7 +39,7 @@
 //
 // # Backends and handlers
 //
-// A [Backend] says who the server is (Hello) and who each connection is
+// A [Backend] says who the server is (ServerInfo) and who each connection is
 // (Auth). Two handlers of the Server's [Config] are the core, which every
 // server sets: Messages ([MessageHandler], message), with which clients
 // post, and Profiles ([ProfileHandler], me), with which they change the
@@ -319,15 +319,15 @@
 //
 // [Server.Local] opens an in-process connection, for a bot, a bridge, or a
 // test: signed in from the start as [LocalOptions].User, it opens as a
-// network connection does, with OnConnect, Hello, whose server frame is
+// network connection does, with OnConnect, ServerInfo, whose server frame is
 // its first frame, and OnDisconnect when it ends, and its requests
 // ([Local.Call]) and notifications ([Local.Notify]) take a network
 // client's path, deduplication and all. The frames the backend sends it
-// while OnConnect and Hello run go after the server frame, so a backend
+// while OnConnect and ServerInfo run go after the server frame, so a backend
 // that keeps its connections under a lock adds a Local one in OnConnect
 // ([Conn.Local] tells it from a network one), as it would sign a network
 // one in. There the backend may also make it another user than its
-// caller asked for ([Conn.SetUser]), such as one with a user_id of the
+// caller asked for ([Conn.SetIdentity]), such as one with a user_id of the
 // backend's own, which the Server tells the connection of, as a user
 // notification right after the server frame. As Server.Local calls those
 // hooks in its caller's goroutine, and returns OnConnect's error, a

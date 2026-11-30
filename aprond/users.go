@@ -45,10 +45,15 @@ const (
 type userState struct {
 	id string
 	users.User
-	// roles are the server roles (§3.3) the account holds, sorted; guests
-	// have none. They are derived from Config.Roles, Granted, and Bot
-	// (grantRolesLocked), and not stored themselves.
+	// roles are the server roles (§3.3) the account holds, sorted, which
+	// grant it what they permit (hasRole); guests have none. They are
+	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
+	// not stored themselves. Its user objects show shownRoles.
 	roles []string
+	// view is the scope of the rooms the user may see: its own, Scope, met
+	// with the one the server's policy limits it to (scope.go), nil for no
+	// limit. Only viewChangedLocked changes it.
+	view *roomScope
 	// avatarEmbed is the hosted /avatar upload behind Avatar, if any.
 	avatarEmbed *embedState
 	// writes are the user's writes that have not finished (embedState.author).
@@ -117,16 +122,16 @@ type encodedProfile struct {
 }
 
 // profileEncoded is profile encoded, kept while what it was made of is the
-// user's: its name, avatar, shown status and seen, roles, ext, and whether
-// it is an account's.
+// user's: its name, avatar, shown status and seen, shown roles, ext, and
+// whether it is an account's.
 func (u *userState) profileEncoded() server.EncodedUser {
-	status, seen, account := u.Presence.Status, u.Presence.Seen, u.Account()
+	status, seen, account, roles := u.Presence.Status, u.Presence.Seen, u.Account(), u.shownRoles()
 	if e := u.profiled.Load(); e != nil && e.name == u.Name && e.avatar == u.Avatar && e.status == status && e.seen == seen &&
-		e.account == account && slices.Equal(e.roles, u.roles) && maps.EqualFunc(e.ext, u.Ext, func(a, b jsontext.Value) bool { return string(a) == string(b) }) {
+		e.account == account && slices.Equal(e.roles, roles) && maps.EqualFunc(e.ext, u.Ext, func(a, b jsontext.Value) bool { return string(a) == string(b) }) {
 		return e.user
 	}
 	encoded, _ := server.EncodeUser(u.profile())
-	u.profiled.Store(&encodedProfile{u.Name, u.Avatar, status, seen, slices.Clone(u.roles), maps.Clone(u.Ext), account, encoded})
+	u.profiled.Store(&encodedProfile{u.Name, u.Avatar, status, seen, slices.Clone(roles), maps.Clone(u.Ext), account, encoded})
 	return encoded
 }
 
@@ -142,11 +147,14 @@ func newUserState(id, name string) *userState {
 	return restoredUser(id, users.New(name, time.Now()))
 }
 
-// restoredUser returns the state of a user that is kept as stored.
+// restoredUser returns the state of a user that is kept as stored. Its
+// view is its own scope, as it was applied before it was stored; the
+// server then applies the policy's (viewChangedLocked).
 func restoredUser(id string, stored users.User) *userState {
 	return &userState{
 		id:      id,
 		User:    stored,
+		view:    stored.Scope,
 		clients: make(map[*client]struct{}),
 		joined:  make(map[string]*roomState),
 	}
@@ -163,9 +171,50 @@ func (u *userState) from() roomlog.Author {
 	return roomlog.Author{UserID: u.id, Name: u.Name}
 }
 
-// hasRole reports whether the user holds a server role.
+// hasRole reports whether the user holds a server role, which grants it
+// what the role permits; a role it is only shown with grants nothing.
 func (u *userState) hasRole(role string) bool {
 	return slices.Contains(u.roles, role)
+}
+
+// shownRoles are the roles u's user objects carry (§3.3.4), labels for
+// display: those it holds, and those the server shows of it besides, which
+// say where it stands and grant nothing, none yet. Nothing may grant one
+// of those (reservedRoles). The caller does not modify them.
+func (u *userState) shownRoles() []string {
+	return u.roles
+}
+
+// reservedRoles are the roles nothing may grant, nor a store hold: those
+// the server only shows (shownRoles), none yet. Open refuses Config.Roles
+// and Invite InvitationOptions.Roles with one; an identity's proof, such
+// as an external Identity's Roles, and a grant stored before the role was
+// reserved, grant the others (grantableRoles, grantRolesLocked).
+var reservedRoles []string
+
+// normalizeRole is a role as every grant names it: lowercase, without
+// spaces around it.
+func normalizeRole(role string) string {
+	return strings.ToLower(strings.TrimSpace(role))
+}
+
+// checkGrantable refuses a role nothing may grant (reservedRoles), which
+// roles name normalized (normalizeRole).
+func checkGrantable(roles ...string) error {
+	for _, role := range roles {
+		if slices.Contains(reservedRoles, normalizeRole(role)) {
+			return fmt.Errorf("%q is a role only the server shows, which nothing grants", normalizeRole(role))
+		}
+	}
+	return nil
+}
+
+// grantableRoles are roles normalized (normalizeRoles), without those
+// nothing may grant (reservedRoles), as a grant keeps them.
+func grantableRoles(roles []string) []string {
+	return slices.DeleteFunc(normalizeRoles(roles), func(role string) bool {
+		return slices.Contains(reservedRoles, role)
+	})
 }
 
 // profile is the complete current user object for user and users (§3.3),
@@ -177,13 +226,14 @@ func (u *userState) profile() apron.CurrentUser {
 
 // current is the user's complete current object with status, and seen
 // when the status is offline and withSeen is set. The status is always
-// sent, "" too, and so are an account's roles, [] when it has none, so
-// that a role taken away clears the one a client kept (§3.3); guests hold
-// none.
+// sent, "" too, and so are an account's shown roles, [] when it has none,
+// so that a role taken away clears the one a client kept (§3.3); guests
+// hold none.
 func (u *userState) current(status string, withSeen bool) apron.CurrentUser {
+	roles := u.shownRoles()
 	object := apron.CurrentUser{
 		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: apron.Status(status),
-		Roles: slices.Clone(u.roles), Ext: maps.Clone(u.Ext),
+		Roles: slices.Clone(roles), Ext: maps.Clone(u.Ext),
 	}
 	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
 		object.Seen = apron.LogID(u.Presence.Seen)
@@ -191,7 +241,7 @@ func (u *userState) current(status string, withSeen bool) apron.CurrentUser {
 	if status == "" {
 		object.Cleared = append(object.Cleared, "status")
 	}
-	if len(u.roles) == 0 && u.Account() {
+	if len(roles) == 0 && u.Account() {
 		object.Cleared = append(object.Cleared, "roles")
 	}
 	return object
@@ -269,10 +319,8 @@ func (s *Server) switchUserLocked(c *client, reply server.Reply[apron.AuthResult
 	you := user.you()
 	_ = reply.Send(apron.AuthResult{You: you, Token: token})
 	// A connection that got only what signing in needs gets the whole
-	// server frame now (§3.1).
-	if !s.revealedLocked(c) {
-		c.conn.Announce(s.serverParams(c.baseURL, true))
-	}
+	// server frame now (§3.1), as does one whose user's view of it differs.
+	s.refreshFrameLocked(c, user)
 	s.attachLocked(c, user)
 	if joinDefault {
 		s.joinDefaultRoomLocked(user)
@@ -312,7 +360,7 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	// ceremony.
 	c.authStates = nil
 	c.user = user
-	c.conn.SetUser(apron.User{UserID: user.id})
+	c.conn.SetIdentity(apron.User{UserID: user.id})
 	user.clients[c] = struct{}{}
 	// The previous identity's departure goes first, then the user's own
 	// status.
@@ -341,6 +389,20 @@ func (s *Server) detachLocked(c *client) {
 		return
 	}
 	s.announceStatusLocked(user)
+}
+
+// actorLocked is the user that a write request acts as: the user whose
+// message, reactions, profile, or memberships a message, reactions, me,
+// room_join, room_leave, or room_set request changes, whose rules and
+// limits it follows, and whom the records it logs are from. A handler
+// resolves it once, with s.mu held for reading at least, and acts as it
+// throughout; what is the connection's own, such as its sign-in, its
+// sessions, and the frames only it receives, stays c.user. ext is the
+// request's ext (§4.13) as it arrived, before clientExt, nil for a request
+// that carries none. No request acts as another user
+// yet, so the actor is the connection's user, whatever ext says.
+func (c *client) actorLocked(ext extObject) *userState {
+	return c.user
 }
 
 // retireLocked removes a guest identity for good. It leaves every room it
@@ -430,11 +492,20 @@ func (s *Server) notifyProfileLocked(u *userState, except *client, before userVi
 	s.publishUserLocked(u, except, before)
 }
 
+// rolesChangedLocked follows a change to the roles u holds
+// (grantRolesLocked): the change goes out as notifyProfileLocked sends it,
+// and what u sees is computed again, as a policy may decide it by u's roles
+// (viewChangedLocked).
+func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
+	s.notifyProfileLocked(u, except, before)
+	s.viewChangedLocked(u)
+}
+
 // publishUserLocked tells of a change to u since before (notifyProfileLocked),
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
-	change := server.UserChange{Old: before.you, New: now.you, OldShown: before.shown, NewShown: now.shown}
+	change := server.UserChange{Before: before.you, After: now.you, ShownBefore: before.shown, ShownAfter: now.shown}
 	if except != nil {
 		change.Except = except.conn
 	}
@@ -469,11 +540,11 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	name, hasName := p.Name.Value, p.Name.Set
 	avatar, hasAvatar := p.Avatar.Value, p.Avatar.Set
 	status, hasStatus := string(p.Status.Value), p.Status.Set
-	extWrite, hasExt := p.Ext, p.Ext != nil
+	extWrite, hasExt := clientExt(p.Ext), p.Ext != nil
 
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.user
+	u := c.actorLocked(p.Ext)
 	if hasAvatar && avatar != "" && avatar != u.Avatar && !validAvatar(avatar) {
 		if strings.HasPrefix(avatar, "data:") && len(avatar) > maxAvatarDataURLBytes {
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("An avatar data: URL is at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)}
@@ -546,7 +617,9 @@ func jsonEqual(a, b any) bool {
 // (authn.Proof.Roles), and "bot" for a bot, and reports whether they
 // changed. Guests hold no roles, so a granted user_id taken by a guest
 // grants nothing until it is an account; assignUserIDLocked never hands out
-// a granted user_id that was never used.
+// a granted user_id that was never used. A role nothing may grant
+// (reservedRoles) is not held, as one a store granted before it was
+// reserved.
 func (s *Server) grantRolesLocked(u *userState) bool {
 	var roles []string
 	if u.Account() {
@@ -566,7 +639,9 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 			roles = append(roles, "bot")
 		}
 		slices.Sort(roles)
-		roles = slices.Compact(roles)
+		roles = slices.DeleteFunc(slices.Compact(roles), func(role string) bool {
+			return slices.Contains(reservedRoles, role)
+		})
 	}
 	if slices.Equal(roles, u.roles) {
 		return false

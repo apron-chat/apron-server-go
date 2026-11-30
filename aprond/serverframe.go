@@ -1,34 +1,86 @@
 package aprond
 
 import (
-	"encoding/json/jsontext"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
 	"github.com/apron-chat/apron-server-go/internal/auth/passkey"
 	"github.com/apron-chat/apron-server-go/internal/authn"
 )
 
-// serverFrameLocked is the `server` frame (PROTOCOL.md §3.1) for c.
-func (s *Server) serverFrameLocked(c *client) apron.ServerInfo {
-	return s.serverParams(c.baseURL, s.revealedLocked(c))
+// frameView is what a connection's server frame (§3.1) depends on, beside
+// the server's own state. Connections of the same view get the same frame,
+// which is made once for all of them (announceFramesLocked).
+type frameView struct {
+	// baseURL starts the URLs the frame gives, such as the emoji
+	// catalog's.
+	baseURL string
+	// revealed is set for a connection that gets the whole frame: once it
+	// is signed in, or before when anyone may sign in as a guest anyway.
+	// Before a sign-in that only some may make, the frame holds what
+	// signing in needs: not the default room's description, the custom
+	// emoji, or what extensions advertise.
+	revealed bool
 }
 
-// revealedLocked reports whether c gets the whole server frame: once it is
-// signed in, or before when anyone may sign in as a guest anyway. Before a
-// sign-in that only some may make, the frame holds what signing in needs:
-// not the default room's description, the custom emoji, or what extensions
-// advertise.
-func (s *Server) revealedLocked(c *client) bool {
-	return c.user != nil || s.guestsAllowedLocked()
+// frameViewLocked is the view of a connection whose URLs start with
+// baseURL, signed in as u, nil before it signs in.
+func (s *Server) frameViewLocked(baseURL string, u *userState) frameView {
+	return frameView{baseURL: baseURL, revealed: u != nil || s.guestsAllowedLocked()}
 }
+
+// refreshFrameLocked sends c a new server frame when its view as the
+// connection of u, the user it is signed in as or is about to be, is not
+// the one it was last sent (client.sentView), as when a sign-in reveals
+// the whole frame (§3.1). A connection of the same view is sent nothing.
+func (s *Server) refreshFrameLocked(c *client, u *userState) {
+	view := s.frameViewLocked(c.baseURL, u)
+	if view == c.sentView {
+		return
+	}
+	c.sentView = view
+	c.conn.SendServerInfo(s.serverParams(view))
+}
+
+// announceFramesLocked sends a new server frame (§3.1) to every
+// connection, signed in or not, of a view whose frame changed, as changed
+// reports: each view's frame is made and encoded once, for all of its
+// connections (server.ServerFrame).
+func (s *Server) announceFramesLocked(changed func(frameView) bool) {
+	frames := make(map[frameView]server.ServerFrame)
+	for c := range s.clients {
+		view := s.frameViewLocked(c.baseURL, c.user)
+		frame, seen := frames[view]
+		if !seen {
+			if changed(view) {
+				made, err := s.srv.NewServerFrame(s.serverParams(view))
+				if err != nil {
+					s.logger.Error("apron: encoding the server frame", "error", err)
+				}
+				frame = made
+			}
+			frames[view] = frame
+		}
+		// The zero frame, of a view whose frame is the same, sends nothing.
+		if c.conn.SendServerFrame(frame) {
+			c.sentView = view
+		}
+	}
+}
+
+// everyView reports that the frame of every view changed.
+func everyView(frameView) bool { return true }
 
 // serverParams is the `server` frame (PROTOCOL.md §3.1) for a connection
-// whose URLs start with baseURL, whole when revealed; package apron/server adds the
-// protocol version and the ping interval. Callers hold s.mu.
-func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
+// of view: its URLs start with view.baseURL, and it is whole when
+// view.revealed. Package apron/server adds the protocol version and the
+// ping interval. Callers hold s.mu.
+func (s *Server) serverParams(view frameView) apron.ServerInfo {
+	baseURL, revealed := view.baseURL, view.revealed
 	var authSchemes []string
 	for _, scheme := range s.schemes {
 		authSchemes = append(authSchemes, scheme.Name())
@@ -42,20 +94,21 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 	}
 	// signup (§3.2) lists the schemes that can create an account: every
 	// one but token, which only resumes one. Email, external sign-in, and
-	// guest start one, and so does a passkey registration where guests are
-	// allowed, on a connection that is not signed in (§4.10). Without
-	// guests a registration makes an account only with an invitation, so
-	// webauthn is no way to sign up. An invitation does not put it back,
+	// guest start one, and so does a passkey registration where sign-up is
+	// open (signUpLocked), on a connection that is not signed in (§4.10).
+	// Elsewhere a registration makes an account only with an invitation,
+	// so webauthn is no way to sign up. An invitation does not put it back,
 	// since signup tells every client what it can do, and an invitation is
 	// a secret one person was given; an invited client registers anyway,
 	// as webauthn stays in auth. With GuestFirstPasskeys a registration
 	// makes an account only of a signed-in guest, so signup lists guest but
 	// not webauthn, which tells clients to sign in as a guest first.
+	signUp := s.signUpLocked()
 	signup := slices.DeleteFunc(slices.Clone(authSchemes), func(scheme string) bool {
-		return scheme == "token" || scheme == passkey.Name && (!guests || s.config.GuestFirstPasskeys)
+		return scheme == "token" || scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys)
 	})
 	info := apron.ServerInfo{
-		Agent: "apron-go/10",
+		Agent: "apron-go/" + strconv.Itoa(apron.Version),
 		// Package apron/server adds the capability of each handler and method the
 		// server has, such as rooms, status, and ext:command_list
 		// (methodCapabilities), so this lists only what no method stands
@@ -89,11 +142,7 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 		ext = ext.With("emoji", emoji)
 	}
 	if !s.config.DisablePush {
-		push := map[string]jsontext.Value{"relay": jsontext.Value(`{}`), "wake": encodeJSON((urgentScopes | wakeJoined | wakeBadge).Names())}
-		if s.push.VAPID != nil {
-			push["webpush"] = encodeJSON(webpushKind{Key: s.push.VAPID.Public})
-		}
-		info.Push = push
+		info.Push = s.pushConfig()
 	}
 	if s.config.Welcome != "" {
 		info.Welcome = s.config.Welcome
@@ -135,9 +184,4 @@ func (s *Server) serverParams(baseURL string, revealed bool) apron.ServerInfo {
 		info.Signup = signup
 	}
 	return info
-}
-
-// webpushKind is the server frame's push.webpush (§4.9).
-type webpushKind struct {
-	Key string `json:"key"`
 }

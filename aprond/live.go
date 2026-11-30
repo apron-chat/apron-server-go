@@ -489,7 +489,7 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 	if err := s.admitPostLocked(c.user); err != nil {
 		return apron.CommandResult{}, err
 	}
-	e := s.newWriteLocked(c, s.embeds.NewID(), kind, "")
+	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), kind, "")
 	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text}
 	if kind == kindTerminal {
 		e.Title = text

@@ -72,7 +72,7 @@ type limited struct {
 	latest apron.LogID
 }
 
-func (*limited) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*limited) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 

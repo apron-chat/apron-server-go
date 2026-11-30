@@ -27,7 +27,7 @@ func (c *typedChat) Me(_ context.Context, conn *server.Conn, p apron.MeParams, r
 	defer c.mu.Unlock()
 	old := conn.Identity()
 	cur := server.ApplyMe(old, p)
-	c.server.PublishUser(server.UserChange{Old: old, New: cur, Except: conn}, nil)
+	c.server.PublishUser(server.UserChange{Before: old, After: cur, Except: conn}, nil)
 	return reply.Send(cur.Complete(old))
 }
 

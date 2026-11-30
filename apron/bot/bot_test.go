@@ -58,7 +58,7 @@ func newChat() *chat {
 				c.connected = append(c.connected, data)
 			}
 			if c.rename != nil && conn.Local() {
-				conn.SetUser(c.rename(identity(conn)))
+				conn.SetIdentity(c.rename(identity(conn)))
 			}
 			return nil
 		},
@@ -66,7 +66,7 @@ func newChat() *chat {
 	return c
 }
 
-func (*chat) Hello(context.Context, *server.Conn) apron.ServerInfo {
+func (*chat) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
 	return apron.ServerInfo{Auth: []string{"guest"}}
 }
 

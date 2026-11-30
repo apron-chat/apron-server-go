@@ -94,12 +94,23 @@ func TestSharedValuesChecked(t *testing.T) {
 			}()
 			return nil
 		})
+		s.Handle("ext:noop", server.Handler{Serve: func(_ context.Context, _ *server.Conn, _ *server.Request, reply server.Reply[any]) error {
+			return reply.Send(nil)
+		}})
 		done := make(chan error)
 		go func() {
 			_, err := l.Call(context.Background(), "ext:change", params)
 			done <- err
 		}()
-		(<-answer)()
+		change := <-answer
+		// The connection takes its requests in order, each once the one
+		// before is done with, its params checked as its handler returned:
+		// once the next request's reply is in, the params are changed after
+		// that check, so that only the one where the reply is sent sees it.
+		if _, err := l.Call(context.Background(), "ext:noop", nil); err != nil {
+			t.Fatal(err)
+		}
+		change()
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
