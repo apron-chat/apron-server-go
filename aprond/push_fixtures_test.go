@@ -253,6 +253,22 @@ func TestPushFixtureWebhooks(t *testing.T) {
 	if room := calls["/thin"].params["rooms"].([]any)[0]; !reflect.DeepEqual(keysOf(room), keysOf(cases["thin"]["rooms"].([]any)[0])) {
 		t.Fatalf("thin room %v, fixture %v", room, cases["thin"]["rooms"])
 	}
+	// An error call carries the fixture's keys, and its errors those of the
+	// fixture's: a refused request's with its id, a line that is not a
+	// frame's without.
+	bot.answer("/full", botAnswer{status: 200, body: `{"method":"room_set","id":"x1","params":{"room_id":"general","title":"Mine"}}` + "\nnope\n"})
+	save(t, alice, "errors", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	var errorCall map[string]any
+	for range 3 {
+		if call := next(t, bot.calls, "call"); call.params["errors"] != nil {
+			errorCall = call.params
+		}
+	}
+	wantErrors := cases["error-call"]["errors"].([]any)
+	if gotErrors, _ := errorCall["errors"].([]any); !reflect.DeepEqual(keysOf(errorCall), keysOf(cases["error-call"])) || len(gotErrors) != 2 ||
+		!reflect.DeepEqual(keysOf(gotErrors[0]), keysOf(wantErrors[0])) || !reflect.DeepEqual(keysOf(gotErrors[1]), keysOf(wantErrors[2])) {
+		t.Fatalf("error call %v, fixture %v", errorCall, cases["error-call"])
+	}
 }
 
 // The payloads the server pushes conform to the schema of a webpush

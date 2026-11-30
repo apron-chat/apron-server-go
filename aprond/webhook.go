@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -183,6 +184,7 @@ type webhookGrant struct {
 // the order of their names.
 type webhookParams struct {
 	Attempt      int                 `json:"attempt,omitzero"`
+	Errors       []errorReply        `json:"errors,omitempty"`
 	FirstLogID   string              `json:"first_log_id,omitzero"`
 	Joined       []jsontext.Value    `json:"joined,omitempty"`
 	LastLogID    string              `json:"last_log_id,omitzero"`
@@ -1040,8 +1042,20 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 		s.pushes.Changed(p)
 	}
 	s.unlock()
-	if response.OK() && len(bytes.TrimSpace(response.Body)) > 0 {
-		s.runAnswer(call.endpointID, call.url, token, response.Body, maxAnswerFrames+answerFramesPerMessage*len(call.params.Messages))
+	if !response.OK() {
+		return
+	}
+	// The response's frames run, and what failed goes back in an error
+	// call (§4.9.4).
+	var errs []errorReply
+	switch {
+	case response.TooLarge:
+		errs = []errorReply{{Error: &Error{Code: CodeTooLarge, Message: fmt.Sprintf("response: over %d bytes, so no frame ran", webhook.MaxAnswerBytes)}}}
+	case len(bytes.TrimSpace(response.Body)) > 0:
+		errs = s.runAnswer(token, response.Body, maxAnswerFrames+answerFramesPerMessage*len(call.params.Messages))
+	}
+	if len(errs) > 0 {
+		s.sendErrorCall(h, call, errs)
 	}
 }
 
@@ -1060,44 +1074,110 @@ func callProblem(r webhook.Response) string {
 
 // Answers.
 
-// runAnswer runs the frames that a call's 2xx answer holds, one a line,
-// empty lines skipped, whatever its Content-Type (§4.9.4, §1), in order, as the account, within what the call's token
-// allows: on a connection that signs in with the token, which no
-// broadcast reaches and which shows the account to nobody. At most limit
-// frames run. Requests are deduplicated as any request (§1.2); their
-// results go nowhere. A frame that is not one, that the token does not
-// allow, or that fails sets the webhook's error.
-func (s *Server) runAnswer(endpointID, url, token string, body []byte, limit int) {
-	var problems []string
+// errorReply is an error reply (§1.1) as an error call carries it: with
+// the id of the request it answers, and without one for a line of a
+// response that is not a frame.
+type errorReply struct {
+	ID    *string `json:"id,omitzero"`
+	Error *Error  `json:"error"`
+}
+
+// maxErrorCallErrors bounds the errors one error call carries; those past
+// it, and past maxWebhookCallBytes, are left out (§4.9.4).
+const maxErrorCallErrors = 100
+
+// answerNotifications are the methods that are notifications with or
+// without an id (§1.1), as the server handles them: past the frames a
+// response may run, they are left out with no error, as any notification.
+var answerNotifications = map[string]bool{"ping": true, "activity": true}
+
+// answerLine is a line of a response that is a frame (§1.1): a JSON
+// object with a method, and with an id only as a string, and params only
+// as an object.
+type answerLine struct {
+	Method string         `json:"method"`
+	ID     jsontext.Value `json:"id"`
+	Params jsontext.Value `json:"params"`
+}
+
+// parseAnswerLine reads a line of a response as a frame, and reports false
+// for one that is not, and the code of its error: parse_error for one that
+// is not JSON, invalid_request for any other.
+func parseAnswerLine(line []byte) (answerLine, bool, int) {
+	if !jsontext.Value(line).IsValid() {
+		return answerLine{}, false, CodeParseError
+	}
+	var frame answerLine
+	if json.Unmarshal(line, &frame) != nil || frame.Method == "" ||
+		(frame.ID != nil && frame.ID.Kind() != '"') || (frame.Params != nil && frame.Params.Kind() != '{') {
+		return answerLine{}, false, CodeInvalidRequest
+	}
+	return frame, true, 0
+}
+
+// runAnswer runs the frames that a call's 2xx response holds, one a line,
+// empty lines skipped, whatever its Content-Type (§4.9.4, §1), in order,
+// as the account, within what the call's token allows: on a connection
+// that signs in with the token, which no broadcast reaches and which
+// shows the account to nobody. At most limit frames run, and each request
+// past them is refused. Requests are deduplicated as any request (§1.2);
+// their results go nowhere. It returns the error replies to the response,
+// in the order of its lines, for an error call: one with its request's id
+// for each request that failed, the token's refusals and those past the
+// limit included, with the message any connection gets, and one without an
+// id for each line that is not a frame.
+func (s *Server) runAnswer(token string, body []byte, limit int) []errorReply {
+	var errs []answerError
 	var frames [][]byte
+	lines := make(map[string]int)
 	for i, line := range bytes.Split(body, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
-		if len(frames) == limit {
-			problems = append(problems, fmt.Sprintf("the answer holds more than %d frames; the rest did not run", limit))
-			break
-		}
 		if len(line) > maxAnswerFrameBytes {
-			problems = append(problems, fmt.Sprintf("line %d is over %d bytes", i+1, maxAnswerFrameBytes))
+			errs = append(errs, answerError{i, errorReply{Error: &Error{Code: CodeTooLarge, Message: fmt.Sprintf("response: line %d is over %d bytes", i+1, maxAnswerFrameBytes)}}})
 			continue
 		}
-		var frame struct {
-			Method string `json:"method"`
-		}
-		if json.Unmarshal(line, &frame) != nil || frame.Method == "" {
-			problems = append(problems, fmt.Sprintf("line %d is not a request or notification", i+1))
+		frame, ok, code := parseAnswerLine(line)
+		if !ok {
+			errs = append(errs, answerError{i, errorReply{Error: &Error{Code: code, Message: fmt.Sprintf("response: line %d is not a frame", i+1)}}})
 			continue
+		}
+		var id *string
+		if frame.ID != nil && !answerNotifications[frame.Method] {
+			id = new(string)
+			_ = json.Unmarshal(frame.ID, id)
+		}
+		if len(frames) == limit {
+			if id != nil {
+				errs = append(errs, answerError{i, errorReply{ID: id, Error: &Error{Code: CodeDenied, Message: fmt.Sprintf("%s: past the %d frames this response may run", frame.Method, limit)}}})
+			}
+			continue
+		}
+		if id != nil {
+			if _, seen := lines[*id]; !seen {
+				lines[*id] = i
+			}
 		}
 		frames = append(frames, line)
 	}
 	if len(frames) > 0 {
-		problems = append(problems, s.runAnswerFrames(token, frames)...)
+		errs = append(errs, s.runAnswerFrames(token, frames, lines)...)
 	}
-	if len(problems) > 0 {
-		s.logger.Debug("a webhook's answer had problems", "endpoint_id", endpointID, "url", url, "problems", strings.Join(problems, "; "))
+	slices.SortStableFunc(errs, func(a, b answerError) int { return cmp.Compare(a.line, b.line) })
+	replies := make([]errorReply, len(errs))
+	for i, e := range errs {
+		replies[i] = e.reply
 	}
+	return replies
+}
+
+// answerError is an error reply to a response, and the line it is about,
+// by which they are in order.
+type answerError struct {
+	line  int
+	reply errorReply
 }
 
 // answerAddr is the remote address of the connection an answer's frames
@@ -1108,25 +1188,16 @@ func (answerAddr) Network() string { return "webhook" }
 func (answerAddr) String() string  { return "webhook answer" }
 
 // runAnswerFrames runs frames on a connection of their own that signs in
-// with token, and returns what failed.
-func (s *Server) runAnswerFrames(token string, frames [][]byte) []string {
+// with token, and returns the error replies their requests got, each with
+// the line of its request, which lines has by request id; an error about
+// the connection as a whole, without an id, comes after them all.
+func (s *Server) runAnswerFrames(token string, frames [][]byte, lines map[string]int) []answerError {
 	ctx, cancel := context.WithTimeout(s.extContext, webhook.Timeout)
 	defer cancel()
-	t := &answerTransport{done: make(chan struct{}), requests: make(map[string]string)}
+	t := &answerTransport{done: make(chan struct{}), lines: lines}
 	t.authID, t.endID = "webhook-auth-"+rand.Text()[:12], "webhook-end-"+rand.Text()[:12]
 	t.feed = append(t.feed, encodeJSON(map[string]any{"method": "auth", "id": t.authID, "params": map[string]any{"scheme": "token", "token": token}}))
-	for _, frame := range frames {
-		var envelope struct {
-			Method string         `json:"method"`
-			ID     jsontext.Value `json:"id"`
-		}
-		_ = json.Unmarshal(frame, &envelope)
-		var id string
-		if json.Unmarshal(envelope.ID, &id) == nil && id != "" {
-			t.requests[id] = envelope.Method
-		}
-		t.feed = append(t.feed, frame)
-	}
+	t.feed = append(t.feed, frames...)
 	// A request no server has, last: its error comes once every frame
 	// before it ran.
 	t.feed = append(t.feed, encodeJSON(map[string]any{"method": "ext:webhook_answer_end", "id": t.endID}))
@@ -1134,25 +1205,25 @@ func (s *Server) runAnswerFrames(token string, frames [][]byte) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.ended && ctx.Err() != nil {
-		t.problems = append(t.problems, fmt.Sprintf("the frames did not finish within %v", webhook.Timeout))
+		s.logger.Debug("a webhook response's frames did not finish in time", "timeout", webhook.Timeout)
 	}
-	return t.problems
+	return t.errs
 }
 
 // answerTransport carries an answer's frames to the server, then waits for
-// the reply to the last, and notes the errors the frames got.
+// the reply to the last, and keeps the error replies the frames got.
 type answerTransport struct {
 	authID, endID string
 	feed          [][]byte
 	next          int
-	// requests are the methods of the frames' requests, by id.
-	requests map[string]string
+	// lines are the lines of the response's requests, by id.
+	lines map[string]int
 
-	mu       sync.Mutex
-	problems []string
-	ended    bool
-	done     chan struct{}
-	once     sync.Once
+	mu    sync.Mutex
+	errs  []answerError
+	ended bool
+	done  chan struct{}
+	once  sync.Once
 }
 
 func (t *answerTransport) Read(ctx context.Context) ([]byte, error) {
@@ -1172,30 +1243,29 @@ func (t *answerTransport) Read(ctx context.Context) ([]byte, error) {
 func (t *answerTransport) Write(_ context.Context, frame []byte) error {
 	var reply struct {
 		ID    jsontext.Value `json:"id"`
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+		Error *Error         `json:"error"`
 	}
 	if json.Unmarshal(frame, &reply) != nil {
 		return nil
 	}
 	var id string
-	_ = json.Unmarshal(reply.ID, &id)
+	hasID := reply.ID != nil && json.Unmarshal(reply.ID, &id) == nil
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
-	case id == t.endID:
+	case hasID && id == t.endID:
 		t.ended = true
 		t.once.Do(func() { close(t.done) })
-	case id == t.authID && reply.Error != nil:
-		t.problems = append(t.problems, "the call's token did not sign in: "+reply.Error.Message)
-	case reply.Error != nil && id != "":
-		if method, ok := t.requests[id]; ok {
-			t.problems = append(t.problems, fmt.Sprintf("%s %q failed: %s", method, id, reply.Error.Message))
+	case reply.Error == nil, hasID && id == t.authID:
+		// A result goes nowhere; a token that does not sign in fails each
+		// request after it, which says so.
+	case hasID:
+		if line, ok := t.lines[id]; ok {
+			t.errs = append(t.errs, answerError{line, errorReply{ID: &id, Error: reply.Error}})
 		}
-	case reply.Error != nil && reply.ID == nil:
+	default:
 		// An error about the connection as a whole.
-		t.problems = append(t.problems, reply.Error.Message)
+		t.errs = append(t.errs, answerError{math.MaxInt, errorReply{Error: reply.Error}})
 	}
 	return nil
 }
@@ -1205,6 +1275,32 @@ func (t *answerTransport) Ping(context.Context) error { return nil }
 func (t *answerTransport) Close() error {
 	t.once.Do(func() { close(t.done) })
 	return nil
+}
+
+// sendErrorCall sends an error call (§4.9.4): a webhook call with only
+// server, you, and the error replies to a call's response, signed as any
+// call, with a webhook-id of its own. It carries no since and does not
+// move it; it is not retried, nor counted against the limits on calls,
+// and its response is ignored. Errors past maxErrorCallErrors, or past
+// what fits in maxWebhookCallBytes, are left out.
+func (s *Server) sendErrorCall(h *webhookState, call *webhookCall, errs []errorReply) {
+	s.mu.Lock()
+	p := s.pushes.Endpoint(call.endpointID)
+	if p == nil || p.URL != call.url || !s.webhookOpenLocked(p) {
+		s.unlock()
+		return
+	}
+	u := s.users.Get(p.User)
+	params := webhookParams{Server: p.Server, You: withRoles(u.you()), Errors: errs[:min(len(errs), maxErrorCallErrors)]}
+	h.seq++
+	msgID := fmt.Sprintf("msg_%s_%d_%s", formatID(s.log.Last()), h.seq, strings.TrimPrefix(p.EndpointID, "wh_"))
+	s.unlock()
+	body := notification("webhook", params)
+	for len(body) > maxWebhookCallBytes && len(params.Errors) > 1 {
+		params.Errors = params.Errors[:len(params.Errors)/2]
+		body = notification("webhook", params)
+	}
+	s.sendWebhook(webhook.Request{URL: call.url, Keys: s.webhookKeys(), EndpointID: call.endpointID, MsgID: msgID, Body: body, Now: time.Now()})
 }
 
 // Call tokens.

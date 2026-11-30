@@ -392,17 +392,119 @@ func TestWebhookCallsABot(t *testing.T) {
 		t.Fatalf("the answer's message: %#v", posted)
 	}
 	// The same frames again are duplicates (§1.2): nothing posts twice. A
-	// frame the token does not allow fails, which the registration's
-	// reason does not record: it says only why deliveries fail (§4.9.1).
+	// frame the token does not allow fails, which an error call reports
+	// right after (§4.9.4), signed, with a webhook-id of its own, and only
+	// server, you, and errors; the registration's reason does not record it:
+	// it says only why deliveries fail (§4.9.1).
 	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.ReplaceAll(frames, "MID", replyToBot) + `{"method":"room_set","id":"x-1","params":{"room_id":"general","title":"Mine"}}` + "\n"})
 	save(t, alice, "mention-third", map[string]any{"body": map[string]any{"text": "@robo!", "mentions": []any{"robo"}}})
-	next(t, bot.calls, "call")
+	third := next(t, bot.calls, "call")
+	errorCall := next(t, bot.calls, "error call")
+	if !reflect.DeepEqual(keysOf(errorCall.params), []string{"errors", "server", "you"}) || errorCall.params["server"] != wsURL(httpServer) ||
+		errorCall.header.Get("webhook-id") == third.header.Get("webhook-id") || !strings.HasPrefix(errorCall.header.Get("webhook-id"), "msg_") {
+		t.Fatalf("error call: %v %s", errorCall.header, errorCall.body)
+	}
+	errs := errorCall.params["errors"].([]any)
+	if refused := errs[0].(map[string]any); len(errs) != 1 || refused["id"] != "x-1" || refused["error"].(map[string]any)["code"] != float64(CodeDenied) {
+		t.Fatalf("errors: %#v", errs)
+	}
 	alice.notification(t, "activity")
 	alice.expectQuiet(t)
 	robo, _ = signInBot(t, httpServer, token)
 	if result := registerHook(t, robo, bot, "/apron", nil); !reflect.DeepEqual(result, map[string]any{"endpoint_id": endpointID, "state": "on"}) {
 		t.Fatalf("result after a refused frame: %#v", result)
 	}
+}
+
+// After a response whose requests fail, or that holds a line that is not
+// a frame, the server sends an error call (§4.9.4): each failed request's
+// error reply with its id, with the message any connection gets; one
+// without an id for each line that is not a frame; and a refusal for each
+// request past the frames the response may run, at least two and two for
+// each message the call carries. Notifications get none. Whitespace lines
+// are skipped. The error call is not retried, its response is ignored,
+// and it neither carries since nor moves it.
+func TestWebhookErrorCalls(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	// The error a connection gets for a message to no room.
+	nowhere := map[string]any{"room_id": "nowhere", "body": map[string]any{"text": "lost"}}
+	direct := robo.call(t, "message", "direct", nowhere)["error"]
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	mention := func(id string) string {
+		t.Helper()
+		messageID, _ := save(t, alice, id, map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+		return messageID
+	}
+
+	// A call that carries one message runs 10 + 2 frames.
+	limit := maxAnswerFrames + answerFramesPerMessage
+	lines := []string{
+		`not json`,
+		`{"x":1}`,
+		`{"method":"message","id":5,"params":{}}`,
+		"   \r",
+		`{"method":"message","id":"bad-room","params":` + string(encodeJSON(nowhere)) + `}`,
+		`{"method":"activity","params":{"room_id":"nowhere","typing":3}}`,
+	}
+	for i := range limit - 2 {
+		lines = append(lines, `{"method":"history","id":"h-`+strconv.Itoa(i)+`","params":{"room_id":"general","limit":1}}`)
+	}
+	lines = append(lines,
+		`{"method":"message","id":"late","params":{"room_id":"general","body":{"text":"too late"}}}`,
+		`{"method":"activity","params":{"room_id":"general","typing":3}}`,
+	)
+	// The error call is answered 500, with frames: it is not retried, and
+	// its frames do not run.
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.Join(lines, "\n")},
+		botAnswer{status: http.StatusInternalServerError, body: `{"method":"message","id":"ignored","params":{"room_id":"general","body":{"text":"ignored"}}}`})
+	first := mention("first")
+	call := next(t, bot.calls, "call")
+	if call.params["last_log_id"] != first {
+		t.Fatalf("call: %s", call.body)
+	}
+	errorCall := next(t, bot.calls, "error call")
+	want := []any{
+		map[string]any{"error": map[string]any{"code": float64(CodeParseError), "message": "response: line 1 is not a frame"}},
+		map[string]any{"error": map[string]any{"code": float64(CodeInvalidRequest), "message": "response: line 2 is not a frame"}},
+		map[string]any{"error": map[string]any{"code": float64(CodeInvalidRequest), "message": "response: line 3 is not a frame"}},
+		map[string]any{"id": "bad-room", "error": direct},
+		map[string]any{"id": "late", "error": map[string]any{"code": float64(CodeDenied), "message": "message: past the " + strconv.Itoa(limit) + " frames this response may run"}},
+	}
+	if !reflect.DeepEqual(errorCall.params["errors"], want) || !reflect.DeepEqual(keysOf(errorCall.params), []string{"errors", "server", "you"}) {
+		t.Fatalf("error call: %s, want errors %v", errorCall.body, want)
+	}
+	none(t, bot.calls, "retry of an error call")
+	alice.expectQuiet(t)
+	if state, reason := hookState(app, endpointID); state != "on" || reason != "" {
+		t.Fatalf("after an error call: %s, %q", state, reason)
+	}
+	// The next call's since is where the call before the error call ended.
+	mention("next")
+	if call := next(t, bot.calls, "call"); call.params["since"] != first {
+		t.Fatalf("since after an error call: %v, want %s", call.params["since"], first)
+	}
+
+	// A response over the bytes that are read runs nothing: the error call
+	// says so, without an id.
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.Repeat(" ", webhook.MaxAnswerBytes+1)})
+	mention("large")
+	next(t, bot.calls, "call")
+	errorCall = next(t, bot.calls, "error call")
+	if errs := errorCall.params["errors"].([]any); len(errs) != 1 || errs[0].(map[string]any)["id"] != nil || errs[0].(map[string]any)["error"].(map[string]any)["code"] != float64(CodeTooLarge) {
+		t.Fatalf("error call of a large response: %s", errorCall.body)
+	}
+	// A response whose frames all work has no error call.
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: `{"method":"history","id":"fine","params":{"room_id":"general","limit":1}}` + "\r\n\r\n"})
+	mention("fine")
+	next(t, bot.calls, "call")
+	none(t, bot.calls, "error call")
 }
 
 // Who may register a webhook, and with what (§4.9.1, §4.9.2): only an
