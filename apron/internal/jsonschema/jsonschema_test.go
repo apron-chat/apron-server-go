@@ -41,6 +41,7 @@ func TestKeywords(t *testing.T) {
 		{`{"exclusiveMinimum":0}`, []string{`0.001`, `1`, `"x"`}, []string{`0`, `-1`}},
 		{`{"maxLength":2}`, []string{`""`, `"ab"`, `"éé"`, `"👍👍"`, `123`}, []string{`"abc"`, `"ééé"`}},
 		{`{"required":["a","b"]}`, []string{`{"a":1,"b":null}`, `[]`, `"x"`}, []string{`{}`, `{"a":1}`, `{"b":1}`}},
+		{`{"maxProperties":0}`, []string{`{}`, `[]`, `""`}, []string{`{"a":1}`}},
 		{`{"properties":{"a":{"type":"string"}}}`, []string{`{}`, `{"a":"x"}`, `{"b":1}`, `5`}, []string{`{"a":1}`, `{"a":null}`}},
 		{`{"properties":{"a":{}},"additionalProperties":{"type":"string"}}`, []string{`{"a":1,"b":"x"}`, `{}`}, []string{`{"b":1}`, `{"a":1,"c":null}`}},
 		// patternProperties applies to every member whose name matches, a

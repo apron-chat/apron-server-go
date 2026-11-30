@@ -15,7 +15,7 @@ import (
 // Fields are the members of a JSON object, such as a request's params,
 // each kept raw, as it arrived, which a Decoder reads with the protocol's
 // rules for each (§1.1). Get is the escape hatch for a param no Decoder
-// method reads, such as an array of a backend's own: Get("wake") is the
+// method reads, such as an array of a backend's own: Get("triggers") is the
 // raw value, and whether the request has it. The zero Fields are an empty
 // object.
 //

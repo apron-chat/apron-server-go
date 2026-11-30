@@ -31,7 +31,7 @@ type ServerInfo struct {
 	Avatar       string            `json:"avatar,omitempty"`
 	Status       []Status          `json:"status,omitempty"`
 	// Push enables push (§4.9): each push kind's configuration, with the
-	// wake scopes the server supports for it, each member as it is encoded.
+	// triggers the server supports for it, each member as it is encoded.
 	Push map[string]jsontext.Value `json:"push,omitempty"`
 	Ext  Ext                       `json:"ext,omitempty"`
 	// Unknown holds the members this package has no field for, as they

@@ -5,7 +5,7 @@
 // of its own.
 //
 // The assertions and applicators it knows are type, const, enum, minimum,
-// exclusiveMinimum, maxLength, pattern, required, properties,
+// exclusiveMinimum, maxLength, pattern, required, maxProperties, properties,
 // patternProperties, additionalProperties, propertyNames, dependentRequired,
 // dependentSchemas, items, minItems, contains (with minContains and
 // maxContains), allOf, anyOf, oneOf, not, if, then, else, and $ref to a
@@ -72,6 +72,7 @@ type node struct {
 	patternSource             string
 
 	required             []string
+	maxProperties        *int
 	properties           map[string]*node
 	patternProperties    []patternProperty
 	additionalProperties *node
@@ -292,6 +293,8 @@ func (c *compiler) compile(v any, at string) (*node, error) {
 			}
 		case "required":
 			n.required, err = strs(key, value)
+		case "maxProperties":
+			n.maxProperties, err = count(key)
 		case "properties":
 			n.properties, err = schemaMap(key)
 		case "patternProperties":
@@ -417,6 +420,9 @@ func (n *node) validate(value any, path string, errs *[]Error) {
 			if _, ok := value[key]; !ok {
 				fail("%q is a required property", key)
 			}
+		}
+		if n.maxProperties != nil && len(value) > *n.maxProperties {
+			fail("%s has more than %d properties", short(value), *n.maxProperties)
 		}
 		for _, key := range slices.Sorted(maps.Keys(value)) {
 			member := value[key]
