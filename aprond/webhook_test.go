@@ -500,8 +500,8 @@ func TestWebhookErrorCalls(t *testing.T) {
 	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, endpointID, "on")
-	// The error a connection gets for a message to no room.
-	nowhere := map[string]any{"room_id": "nowhere", "body": map[string]any{"text": "lost"}}
+	// The error a connection gets for a save of a message that never was.
+	nowhere := map[string]any{"room_id": "general", "message_id": "1", "body": map[string]any{"text": "lost"}}
 	direct := robo.call(t, "message", "direct", nowhere)["error"]
 	robo.drain(t)
 	_ = robo.ws.CloseNow()
@@ -1385,5 +1385,125 @@ func TestWebhookServerIsTheRegistrationsAddress(t *testing.T) {
 		if got := app.connectionAddress(r); got != c.want {
 			t.Errorf("%s %s (TLS %v): %s, want %s", c.host, c.target, c.tls, got, c.want)
 		}
+	}
+}
+
+// A call's token acts in rooms (message, reactions, activity, history with
+// a room_id, room_leave) only in the rooms the bot joined and those its
+// call listed (§4.9.4): a full call's, the rooms of the records it
+// carries; a thin call's, its rooms. A thread of a joined room is neither,
+// until a call lists it. history without a room_id, room_list, and me are
+// not scoped. A room the bot left is no longer one of its rooms.
+func TestWebhookTokenRooms(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	full := registerHook(t, robo, bot, "/full", nil)["endpoint_id"].(string)
+	thin := registerHook(t, robo, bot, "/thin", map[string]any{"mode": "thin"})["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, full, "on")
+	waitHook(t, app, thin, "on")
+	robo.drain(t)
+	ownInGeneral, _ := save(t, robo, "own", map[string]any{"body": map[string]any{"text": "mine"}})
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	side, _ := saveRoom(t, alice, "side", map[string]any{"title": "Side"})
+	other, _ := saveRoom(t, alice, "other", map[string]any{"title": "Other"})
+	thread, _ := saveRoom(t, alice, "thread", map[string]any{"title": "Thread", "parent_room_id": "general"})
+	inOther, _ := save(t, alice, "in-other", map[string]any{"room_id": other, "body": map[string]any{"text": "elsewhere"}})
+	asked, _ := save(t, alice, "ask", map[string]any{"room_id": side, "body": map[string]any{"text": "@robo here?", "mentions": []any{"robo"}}})
+	calls := map[string]botCall{}
+	for range 2 {
+		call := next(t, bot.calls, "call")
+		calls[call.path] = call
+	}
+	if !reflect.DeepEqual(calls["/thin"].params["rooms"], []any{map[string]any{"room_id": side, "latest_log_id": asked}}) {
+		t.Fatalf("thin call: %s", calls["/thin"].body)
+	}
+	// reply sends a request on c, and returns its reply, whatever comes
+	// before it.
+	reply := func(c *testClient, method, id string, params map[string]any) map[string]any {
+		t.Helper()
+		c.write(t, map[string]any{"method": method, "id": id, "params": params})
+		for {
+			if frame := c.read(t); frame["id"] == id {
+				return frame
+			}
+		}
+	}
+	signIn := func(call botCall) *testClient {
+		t.Helper()
+		c, _ := dialRaw(t, httpServer)
+		c.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": call.params["token"]})
+		c.userID = "robo"
+		return c
+	}
+	allowed := func(c *testClient, method, id string, params map[string]any) {
+		t.Helper()
+		if frame := reply(c, method, id, params); frame["error"] != nil {
+			t.Fatalf("%s %s: %#v", method, id, frame)
+		}
+	}
+	denied := func(c *testClient, method, id string, params map[string]any) {
+		t.Helper()
+		frame := reply(c, method, id, params)
+		failure, _ := frame["error"].(map[string]any)
+		if failure["code"] != float64(CodeDenied) || failure["message"] != method+": a webhook token acts only in the bot's rooms and the rooms its call listed" {
+			t.Fatalf("%s %s: %#v", method, id, frame)
+		}
+	}
+
+	back := signIn(calls["/full"])
+	// A room the bot joined.
+	allowed(back, "message", "in-general", map[string]any{"room_id": "general", "body": map[string]any{"text": "here"}})
+	allowed(back, "history", "read-general", map[string]any{"room_id": "general", "limit": 1})
+	// A room the call listed, which the bot has not joined; a reaction
+	// finds its room from the message.
+	allowed(back, "message", "in-side", map[string]any{"room_id": side, "reply_to": map[string]any{"message_id": asked}, "body": map[string]any{"text": "here too"}})
+	allowed(back, "history", "read-side", map[string]any{"room_id": side, "limit": 1})
+	allowed(back, "reactions", "react-side", map[string]any{"message_id": asked, "emojis": []any{"👀"}})
+	// Any other room, a thread of a joined room included.
+	denied(back, "message", "in-other", map[string]any{"room_id": other, "body": map[string]any{"text": "stray"}})
+	denied(back, "history", "read-other", map[string]any{"room_id": other})
+	denied(back, "history", "read-thread", map[string]any{"room_id": thread})
+	denied(back, "reactions", "react-other", map[string]any{"message_id": inOther, "emojis": []any{"👀"}})
+	denied(back, "room_leave", "leave-other", map[string]any{"room_id": other})
+	// A save that moves the bot's message out of its room to another.
+	denied(back, "message", "move-other", map[string]any{"message_id": ownInGeneral, "room_id": other, "body": map[string]any{"text": "mine"}})
+	// Not scoped: history of every room it receives, room_list, and me.
+	allowed(back, "history", "read-all", map[string]any{"limit": 1})
+	allowed(back, "room_list", "list", map[string]any{})
+	allowed(back, "me", "me", map[string]any{})
+	// Once the bot leaves general, which the call did not list, it is not
+	// one of its rooms.
+	allowed(back, "room_leave", "leave-general", map[string]any{"room_id": "general"})
+	denied(back, "message", "after-leave", map[string]any{"room_id": "general", "body": map[string]any{"text": "gone"}})
+	denied(back, "history", "read-after-leave", map[string]any{"room_id": "general"})
+	_ = back.ws.CloseNow()
+
+	// A thin call's token acts in the rooms it lists.
+	thinBack := signIn(calls["/thin"])
+	allowed(thinBack, "history", "thin-side", map[string]any{"room_id": side})
+	denied(thinBack, "history", "thin-other", map[string]any{"room_id": other})
+	denied(thinBack, "history", "thin-thread", map[string]any{"room_id": thread})
+	_ = thinBack.ws.CloseNow()
+	// Once a call lists the thread, its token reads it, though the bot never
+	// joined it.
+	alice.drain(t)
+	save(t, alice, "in-thread", map[string]any{"room_id": thread, "body": map[string]any{"text": "@robo in the thread", "mentions": []any{"robo"}}})
+	// Calls of the bot's own leave of general may come first.
+	for {
+		call := next(t, bot.calls, "call")
+		if call.path != "/thin" || !strings.Contains(string(call.body), `"room_id":"`+thread+`"`) {
+			continue
+		}
+		if !reflect.DeepEqual(call.params["rooms"], []any{map[string]any{"room_id": thread, "latest_log_id": call.params["latest_log_id"]}}) {
+			t.Fatalf("thin call of the thread: %s", call.body)
+		}
+		inThread := signIn(call)
+		allowed(inThread, "history", "thread", map[string]any{"room_id": thread})
+		denied(inThread, "history", "thread-side", map[string]any{"room_id": side})
+		break
 	}
 }

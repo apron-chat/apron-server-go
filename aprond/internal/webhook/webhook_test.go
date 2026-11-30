@@ -128,6 +128,41 @@ func TestTokens(t *testing.T) {
 	if _, ok := tokens.Parse(tampered, now); ok {
 		t.Fatal("a tampered token parsed")
 	}
+	if got.Rooms != nil || tokens.NamesRoom(got, "general") {
+		t.Fatalf("a token without rooms names one: %+v", got)
+	}
+}
+
+// A token names the rooms its call listed, as tags of its secret: each
+// once, at most MaxRooms, and no other.
+func TestTokenRooms(t *testing.T) {
+	tokens := NewTokens()
+	now := time.UnixMilli(1724803200000)
+	rooms := []string{"general", "1724803312001", "general"}
+	for i := range MaxRooms + 10 {
+		rooms = append(rooms, "room-"+strconv.Itoa(i))
+	}
+	token := tokens.Mint(Grant{User: "bot_ada", Endpoint: "wh_1", Expires: now.Add(time.Minute), Rooms: rooms})
+	got, ok := tokens.Parse(token, now)
+	if !ok {
+		t.Fatal("did not parse")
+	}
+	for _, id := range []string{"general", "1724803312001", "room-0", "room-" + strconv.Itoa(MaxRooms-3)} {
+		if !tokens.NamesRoom(got, id) {
+			t.Errorf("does not name %s", id)
+		}
+	}
+	for _, id := range []string{"ops", "room-" + strconv.Itoa(MaxRooms-2), ""} {
+		if tokens.NamesRoom(got, id) {
+			t.Errorf("names %s", id)
+		}
+	}
+	if NewTokens().NamesRoom(got, "general") {
+		t.Error("another secret names the room")
+	}
+	if len(token) > 3000 {
+		t.Errorf("a token of %d rooms is %d characters", MaxRooms, len(token))
+	}
 }
 
 func TestClientSendsStandardHeaders(t *testing.T) {

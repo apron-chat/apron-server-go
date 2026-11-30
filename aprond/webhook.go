@@ -89,9 +89,8 @@ var webhookRetryDelays = []time.Duration{0, 5 * time.Second, 5 * time.Minute}
 // webhookGrantMethods are what a call's token allows (§4.9.4), and so the
 // frames of a response: posting and saving the account's messages,
 // reacting, typing and read cursors, reading history, and leaving, in the
-// rooms the account can see, which hold the account's rooms and those a
-// call lists in rooms; and listing its rooms, and reading and setting its
-// profile (me).
+// rooms the account joined and those its call listed (webhookRoomMethods);
+// and listing its rooms, and reading and setting its profile (me).
 var webhookGrantMethods = map[string]bool{"message": true, "reactions": true, "activity": true, "history": true, "room_leave": true, "room_list": true, "me": true}
 
 // webhookState is what the server keeps of a webhook beyond its
@@ -219,6 +218,9 @@ type webhookCall struct {
 	url, endpointID, msgID string
 	user                   string
 	params                 webhookParams
+	// rooms are the rooms the call lists, which its token names
+	// (callRooms).
+	rooms []string
 }
 
 // body encodes the call for an attempt, with a token minted for it.
@@ -226,7 +228,7 @@ func (s *Server) webhookBody(call *webhookCall, attempt int, now time.Time) []by
 	params := call.params
 	params.Attempt = attempt
 	expires := now.Add(webhookTokenLifetime)
-	params.Token = s.hookTokens.Mint(webhook.Grant{User: call.user, Endpoint: call.endpointID, Expires: expires})
+	params.Token = s.hookTokens.Mint(webhook.Grant{User: call.user, Endpoint: call.endpointID, Expires: expires, Rooms: call.rooms})
 	params.TokenExpires = formatID(expires.UnixMilli())
 	return notification("webhook", params)
 }
@@ -722,6 +724,11 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	if p.Mode == push.ModeThin {
 		h.queue = nil
 		call.params = s.thinCallLocked(base, u, items)
+		for _, room := range call.params.Rooms {
+			var listed thinRoom
+			_ = json.Unmarshal(room, &listed)
+			call.rooms = append(call.rooms, listed.RoomID)
+		}
 	} else {
 		params, taken := s.fullCallLocked(base, u, items)
 		if taken == 0 {
@@ -732,6 +739,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 			return s.nextWebhookCallLocked(h)
 		}
 		h.queue = slices.Clone(items[taken:])
+		call.rooms = recordRooms(items[:taken])
 		call.params = params
 	}
 	if since := cmp.Or(call.params.LastLogID, call.params.LatestLogID); since != "" {
@@ -776,6 +784,24 @@ func (s *Server) thinCallLocked(params webhookParams, u *userState, items []webh
 		}
 	}
 	return params
+}
+
+// recordRooms are the rooms of the records of items, each once, in the
+// order they come: those a full call carries records of (§4.9.4), which
+// its token names.
+func recordRooms(items []webhookItem) []string {
+	var rooms []string
+	for _, item := range items {
+		if item.record == nil {
+			continue
+		}
+		for _, id := range item.record.Rooms {
+			if !slices.Contains(rooms, id) {
+				rooms = append(rooms, id)
+			}
+		}
+	}
+	return rooms
 }
 
 // thinRoom is a room as a thin call lists it (§4.9.4).
@@ -1335,6 +1361,37 @@ func (s *Server) grantRefuses(c *client, method string) bool {
 	grant := c.grant
 	s.mu.RUnlock()
 	return grant != nil && !webhookGrantMethods[method]
+}
+
+// webhookRoomMethods are the methods a call's token allows only in the
+// rooms the account joined and those its call listed (§4.9.4), which
+// serveIn checks; history without room_id is not scoped, as it reads only
+// the rooms whose deliveries the connection receives.
+var webhookRoomMethods = map[string]bool{"message": true, "reactions": true, "activity": true, "history": true, "room_leave": true}
+
+// grantRoomRefusal refuses, on a connection a call's token signed in, a
+// room-scoped method in a room that is neither one the account joined nor
+// one the call listed: each of rooms, and the room of the message
+// messageID names, if any. It takes s.mu to read the grant and the rooms.
+func (s *Server) grantRoomRefusal(c *client, method string, rooms []string, messageID apron.LogID) *Error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	grant := c.grant
+	if grant == nil || !webhookRoomMethods[method] || c.user == nil {
+		return nil
+	}
+	if messageID != 0 {
+		// A reaction or a save of a message acts in its room too.
+		if m := s.rooms.Message(messageID.String()); m != nil {
+			rooms = append(rooms, m.RoomID())
+		}
+	}
+	for _, id := range rooms {
+		if c.user.joined[id] == nil && !s.hookTokens.NamesRoom(grant.Grant, id) {
+			return &Error{Code: CodeDenied, Message: method + ": a webhook token acts only in the bot's rooms and the rooms its call listed"}
+		}
+	}
+	return nil
 }
 
 // grantRefusal refuses what a call's token does not allow, as text for a

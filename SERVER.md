@@ -1757,10 +1757,22 @@ with the records that match its triggers. The server's policies:
   webhook whose call carried it is registered and not paused; the `auth`
   result carries no `token`; and its connection may send only `message`
   (new messages and saves, by the account's own rules), `reactions`,
-  `activity`, `history`, and `room_leave`, in the rooms the account can
-  see, which hold its rooms and those a call lists, and `room_list` and
-  `me`, and closes when the token expires. Anything else, another `auth`
-  included, is `denied`, as `<method>: not allowed with a webhook token`.
+  `activity`, `history`, and `room_leave`, and `room_list` and `me`, and
+  closes when the token expires. Anything else, another `auth` included,
+  is `denied`, as `<method>: not allowed with a webhook token`. The
+  first five act only in the rooms the account joined and the rooms its
+  call listed: a `full` call's, the rooms of the records it carries, a
+  moved message's both; a `thin` call's, its `rooms`. A thread of one of
+  them is not one, until a call lists it. The rooms a request acts in are
+  its `room_id` (the default room when `message` or `activity` leaves it
+  out), and, for `reactions` and a save of an existing message, the room
+  of the message, so a move needs both; `history` without `room_id`, which
+  reads the rooms whose deliveries the connection receives, `room_list`,
+  and `me` are not scoped. Elsewhere, such as in a room the account left
+  since, a request is `denied`, as `<method>: a webhook token acts only in
+  the bot's rooms and the rooms its call listed`. The token names the
+  call's rooms itself, each as a 6-byte tag of an HMAC only the server
+  can compute, at most 256 of them, so it stays stateless.
   What only such a connection gets is written for a program, as
   `<subject>: <reason>`: a token that does not sign in is `auth: the
   webhook token is not valid, or expired`, and the connection closes with

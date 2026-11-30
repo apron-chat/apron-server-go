@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -85,12 +86,23 @@ func (s *Server) registerOp(name string, op operation) {
 // connection a webhook call's token signed in runs only the methods the
 // token allows (§4.9.4).
 func (b backend) serve(ctx context.Context, wc *server.Conn, method string, handle func(c *client) *Error) error {
+	return b.serveIn(ctx, wc, method, nil, 0, handle)
+}
+
+// serveIn is serve for a method that acts in rooms, each of rooms and the
+// room of the message messageID names, if any: on a connection a call's
+// token signed in, only in the rooms the account joined and those the
+// call listed (§4.9.4, grantRoomRefusal).
+func (b backend) serveIn(ctx context.Context, wc *server.Conn, method string, rooms []string, messageID apron.LogID, handle func(c *client) *Error) error {
 	c, ok := wc.Data().(*client)
 	if !ok {
 		return internalError()
 	}
 	if b.s.grantRefuses(c, method) {
 		return grantRefusal(method)
+	}
+	if err := b.s.grantRoomRefusal(c, method, rooms, messageID); err != nil {
+		return err
 	}
 	previous := c.request
 	c.request = ctx
@@ -239,7 +251,7 @@ func (b backend) RoomJoin(ctx context.Context, wc *server.Conn, p apron.RoomJoin
 }
 
 func (b backend) RoomLeave(ctx context.Context, wc *server.Conn, p apron.RoomLeaveParams, reply server.Reply[apron.OK]) error {
-	return b.serve(ctx, wc, "room_leave", func(c *client) *Error { return b.s.leaveRoom(c, p, reply) })
+	return b.serveIn(ctx, wc, "room_leave", []string{p.RoomID}, 0, func(c *client) *Error { return b.s.leaveRoom(c, p, reply) })
 }
 
 func (b backend) RoomList(ctx context.Context, wc *server.Conn, p apron.RoomListParams, reply server.Reply[apron.RoomListResult]) error {
@@ -253,7 +265,11 @@ func (b backend) RoomSet(ctx context.Context, wc *server.Conn, p apron.RoomSetPa
 // History (§4.3).
 
 func (b backend) History(ctx context.Context, wc *server.Conn, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) error {
-	return b.serve(ctx, wc, "history", func(c *client) *Error { return b.s.history(c, p, reply) })
+	var rooms []string
+	if p.RoomID != "" {
+		rooms = []string{p.RoomID}
+	}
+	return b.serveIn(ctx, wc, "history", rooms, 0, func(c *client) *Error { return b.s.history(c, p, reply) })
 }
 
 // Profiles (§3.3.2).
@@ -273,13 +289,13 @@ func (b backend) Status(ctx context.Context, wc *server.Conn, p apron.StatusPara
 // Activity (§4.6): a notification, which gets no reply.
 
 func (b backend) Activity(ctx context.Context, wc *server.Conn, p apron.ActivityParams) {
-	_ = b.serve(ctx, wc, "activity", func(c *client) *Error { return b.s.activity(c, p) })
+	_ = b.serveIn(ctx, wc, "activity", []string{cmp.Or(p.RoomID, defaultRoomID)}, 0, func(c *client) *Error { return b.s.activity(c, p) })
 }
 
 // Reactions (§4.7).
 
 func (b backend) Reactions(ctx context.Context, wc *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
-	return b.serve(ctx, wc, "reactions", func(c *client) *Error { return b.s.react(c, p, reply) })
+	return b.serveIn(ctx, wc, "reactions", nil, p.MessageID, func(c *client) *Error { return b.s.react(c, p, reply) })
 }
 
 // Messages (§3.5, §4.4) and commands (§4.1).
@@ -292,7 +308,7 @@ func (b backend) Message(ctx context.Context, wc *server.Conn, p apron.MessagePa
 // Edit saves an existing message: an edit, a move, or a deletion, as
 // saveMessage handles new ones.
 func (b backend) Edit(ctx context.Context, wc *server.Conn, p apron.EditParams, reply server.Reply[apron.MessageResult]) error {
-	return b.serve(ctx, wc, "message", func(c *client) *Error { return b.s.saveMessage(c, p, reply) })
+	return b.serveIn(ctx, wc, "message", []string{cmp.Or(p.RoomID, defaultRoomID)}, p.MessageID, func(c *client) *Error { return b.s.saveMessage(c, p, reply) })
 }
 
 // Command runs a command, which replies with its typed Reply.
