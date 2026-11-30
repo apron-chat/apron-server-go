@@ -953,10 +953,14 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	}
 }
 
-// callProblem says why a call failed.
+// callProblem says why a call failed: a timeout says so, and any other
+// failure to answer, such as a refused connection, only why.
 func callProblem(r webhook.Response) string {
-	if r.Status == 0 {
+	switch {
+	case r.Status == 0 && errors.Is(r.Err, context.DeadlineExceeded):
 		return fmt.Sprintf("no answer within %v (%v)", webhook.Timeout, r.Err)
+	case r.Status == 0:
+		return fmt.Sprintf("no answer (%v)", r.Err)
 	}
 	return fmt.Sprintf("the url answered %d", r.Status)
 }

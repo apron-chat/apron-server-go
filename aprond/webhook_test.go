@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1022,5 +1025,25 @@ func TestWebhookAnswerFramesPerMessage(t *testing.T) {
 	}
 	if _, problem := hookState(app, endpointID); problem != "" {
 		t.Fatalf("error after the answer: %q", problem)
+	}
+}
+
+// A call's error says it timed out only when it did: a refused
+// connection is no answer, not one that took 30 seconds.
+func TestWebhookCallProblem(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+	for _, tc := range []struct {
+		response webhook.Response
+		want     string
+		not      string
+	}{
+		{webhook.Response{Err: fmt.Errorf("post: %w", context.DeadlineExceeded)}, "no answer within 30s", ""},
+		{webhook.Response{Err: refused}, "no answer (dial tcp: connect: connection refused)", "within"},
+		{webhook.Response{Status: http.StatusInternalServerError}, "the url answered 500", ""},
+	} {
+		got := callProblem(tc.response)
+		if !strings.Contains(got, tc.want) || (tc.not != "" && strings.Contains(got, tc.not)) {
+			t.Errorf("callProblem(%+v) = %q, want %q", tc.response, got, tc.want)
+		}
 	}
 }
