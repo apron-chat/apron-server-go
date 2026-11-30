@@ -310,6 +310,9 @@ func (l *Local) shut(err error) {
 	l.errMu.Lock()
 	if l.err == nil {
 		l.err = err
+		if err == ErrFellBehind {
+			l.s.stats.fellBehind.Add(1)
+		}
 	}
 	l.errMu.Unlock()
 	l.closeOnce.Do(func() { close(l.closed) })

@@ -10,9 +10,10 @@ import (
 )
 
 // schemaDocument is schema/apron.schema.json of the protocol repository,
-// copied, as the apron module cannot reach the protocol's files:
-// TestSchemaCopy checks that it is the same as testdata/apron's, when this
-// module is in the server's repository.
+// copied, as go:embed reaches no file outside the package's directory, and
+// a copy of the module, such as the module cache's, has no testdata/apron
+// submodule: TestSchemaCopy checks that it is the same as testdata/apron's,
+// where there is one.
 //
 //go:embed apron.schema.json
 var schemaDocument []byte

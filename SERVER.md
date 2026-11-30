@@ -243,7 +243,10 @@ Flags (`aprond --help` lists them all):
   terminates TLS, leave it unset.
 - `--debug-addr 127.0.0.1:6060` serves `net/http/pprof` and `expvar` under
   `/debug/` on a separate listener; keep it off public interfaces (the server
-  warns at start when it is not bound to loopback).
+  warns at start when it is not bound to loopback). Besides the runtime's,
+  expvar has `aprond.retention` ([History retention](#history-retention)),
+  `aprond.health` ([Storage](#storage)), and `aprond.stats`
+  ([Connections and liveness](#connections-and-liveness)).
   [`cmd/apron-hammer`](cmd/apron-hammer/README.md) load-tests the server and
   reads it to report heap and goroutines.
 
@@ -360,6 +363,22 @@ WebSocket level every 30 seconds and closes a connection that does not
 answer within ten. A connection that sent liveness pings and then sent
 nothing for three ping intervals plus the timeout (100 seconds) is closed:
 its page is frozen or gone.
+
+`--debug-addr` shows how busy the server is in expvar, under
+`aprond.stats` (`Server.Stats`): the users signed in now (`users`, each
+once), the connections signed in and not (`signed_in`, `not_signed_in`),
+the extensions' bots' sessions among them (`sessions`), the rooms, and
+the push deliveries answered since the server started, by kind, `sent`
+(a 2xx) and `failed` (anything else, no answer, or dropped at a queue's
+bound). Under `engine` are package `apron/server`'s counts
+(`server.Stats`): the network connections open, as `--max-connections`
+bounds them, and the Local ones (the bots' sessions), then, since the
+server started, the connections `opened`, `refused` at capacity, and
+closed because they `fell_behind`, their queue full, and the
+`requests` handlers served and `duplicates` answered from deduplication
+(§1.2). Each count is kept as a connection opens or ends, or as a
+request is handled, never for each frame, so a broadcast costs what it
+did; reading them takes the server's lock for a moment.
 
 ## Log and history
 

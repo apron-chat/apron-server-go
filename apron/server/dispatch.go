@@ -376,6 +376,7 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte) {
 			r.fail(apron.InvalidParams(fmt.Sprintf("Request id %q was already used for another operation", r.ID)))
 			return
 		}
+		s.stats.duplicates.Add(1)
 		select {
 		case <-prior.Done():
 		default:
@@ -403,6 +404,7 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte) {
 	// is forgotten before its reply is queued, as the client may retry as
 	// soon as it has the reply, while the handler may still be returning.
 	r.entry, r.userID, r.key, r.noDedup = entry, userID, key, m.noDedup
+	s.stats.requests.Add(1)
 	s.serve(ctx, c, r, m)
 	if entry != nil {
 		// A request answered later finishes as its reply is queued.

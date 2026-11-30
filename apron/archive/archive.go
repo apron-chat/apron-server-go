@@ -20,7 +20,8 @@
 // message of the stretch replies to: [Archive.Reference].
 //
 // The package imports only package apron, and is on the client side of
-// the module's boundary.
+// the boundary between client and server, which apron's TestBoundary
+// checks.
 package archive
 
 import (

@@ -89,6 +89,7 @@
 // encoding/json/v2 boxes each field it calls it on, which made a typed page
 // of 100 messages take 217 allocations rather than 17. Such a method is
 // called on a variable, or a field of one, rather than on what a call
-// returns: ref := m.Ref(); ref.IsZero(). A test of each module
-// fails on a pointer of its API that is not on its list of those allowed.
+// returns: ref := m.Ref(); ref.IsZero(). A test of these packages, and one
+// of aprond's, fails on a pointer of the API that is not on its list of
+// those allowed.
 package apron

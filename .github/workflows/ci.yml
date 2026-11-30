@@ -38,14 +38,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            apron/go.sum
       - run: make install
       - run: make check test build
-      # The root module as a program that imports it builds: without the workspace, against the apron module at the
-      # version go.mod requires, which an apron change it uses needs to be required at (DEVELOPMENT.md).
-      - run: GOWORK=off go build ./... && GOWORK=off go vet ./...
       # Each Go benchmark once, so that they keep building and running; PROFILING.md says how to measure with them.
       - run: make bench-smoke
       # Both Chromium builds: the headless shell for most tests and the
@@ -59,14 +53,10 @@ jobs:
       - run: make test-interop
       - run: make test-perf
 
-  # What a pull request changes in each module's public Go API
-  # (go-whatchanged): a comment of its own for each, updated on every push,
-  # and the job summary. Only the importable packages' API changes take part
-  # (filter public,api): not internal or main packages, go.mod, imports, or
-  # tests.
-  # The root module's diff resolves the apron module at the version each
-  # side's go.mod requires, which the check job's build without the
-  # workspace keeps a pushed commit.
+  # What a pull request changes in the module's public Go API
+  # (go-whatchanged): a comment, updated on every push, and the job
+  # summary. Only the importable packages' API changes take part (filter
+  # public,api): not internal or main packages, go.mod, imports, or tests.
   api:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -83,15 +73,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            apron/go.sum
-      - uses: shazow/go-whatchanged@088d0c874c0389aa8b9f43955706b1fb3c16fc63 # v1.1.0
-        with:
-          working-directory: apron
-          filter: public,api
-          title: API changes (apron)
-      - uses: shazow/go-whatchanged@088d0c874c0389aa8b9f43955706b1fb3c16fc63 # v1.1.0
+      - uses: shazow/go-whatchanged@95dd98e4042e63080e2d02373e0c64b89c986190 # v1.2.0
         with:
           filter: public,api
-          title: API changes (aprond and the root module)
+          title: API changes

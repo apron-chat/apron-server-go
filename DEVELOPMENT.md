@@ -12,11 +12,12 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   its storage backends; `aproncmd` the command as a library, which
   `cmd/aprond` runs; `aprond/aprondtest` tests extensions as clients use
   them, from any module; and `examples` servers built with extensions, and
-  clients, each with a test that uses `aprondtest`. The protocol is a Go module of its
-  own, `github.com/apron-chat/apron-server-go/apron` in `apron/`, which
-  depends only on the standard library and the WebSocket package, so that
-  other programs, clients and servers alike, can embed it cheaply, without
-  this module's dependencies. Package `apron` is the protocol's vocabulary,
+  clients, each with a test that uses `aprondtest`. The protocol's packages
+  are in `apron/`, `github.com/apron-chat/apron-server-go/apron/...`, and
+  depend only on the standard library and the WebSocket package, so that
+  other programs, clients and servers alike, can embed them cheaply,
+  without the server's dependencies: they import nothing else of the
+  module, which a test of them (`TestBoundary`) checks. Package `apron` is the protocol's vocabulary,
   what travels over a connection, which both sides use; `apron/server` is
   the engine that serves it, with no rooms, log, or accounts of its own:
   connections, frames, the auth barrier, deduplication, and in-process
@@ -36,21 +37,13 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   tests do. `apron/internal/core` is the connection runtime and request
   parsing. Packages `apron`, `apron/archive`, `apron/bot`, and `apron/client` import nothing of
   `apron/server`, which a test of the module (`TestBoundary`) checks, so
-  that a client imports them without the engine. `go.work` puts both
-  modules in one workspace, so that a change to `apron` is built and
-  tested here with the server at once. This module's `go.mod` requires an
-  `apron` commit, so that `go install ...@latest`, which ignores `go.work`,
-  builds: a change that uses new `apron` API pushes the `apron` commit
-  first, then requires it (`GOWORK=off go get
-  github.com/apron-chat/apron-server-go/apron@<commit>`), and CI builds the
-  module with `GOWORK=off` to check it. Merge such a pull request with a
-  merge commit: a squash or a rebase gives the required commit a new hash
-  on main, and the requirement then names a commit main does not hold. A
-  pull request gets what it changes in each module's public Go API as a comment
-  of its own, kept up to date on every push ([go-whatchanged](https://github.com/shazow/go-whatchanged),
-  CI's `api` job), which the root module's resolves at the `apron` commit
-  each side requires. Commands
-  that take package patterns name both modules (`./... ./apron/...`). Sign-in schemes live in
+  that a client imports them without the engine. It is all one module,
+  released as one: a program that embeds the protocol requires
+  `github.com/apron-chat/apron-server-go`, and builds only the packages it
+  imports. A pull request gets what it changes in the module's public Go
+  API as a comment, kept up to date on every push
+  ([go-whatchanged](https://github.com/shazow/go-whatchanged), CI's `api`
+  job). Sign-in schemes live in
   `internal/auth/{email,passkey,external}`, and depend only on
   `internal/authn`, the boundary between them and the server, which a
   test of it (`TestBoundary`) checks: a scheme proves a subject of its
@@ -360,8 +353,8 @@ See [`tests/interop/README.md`](tests/interop/README.md) for what each suite
 covers and the flags the server is started with.
 
 There is no root JavaScript workspace: each JavaScript project, such as
-`tests/interop`, installs its own. The Go modules share the root `go.work`
-(see [Layout](#layout)).
+`tests/interop`, installs its own. The Go code is one module, the root's
+`go.mod` (see [Layout](#layout)).
 
 ## Environment updates
 

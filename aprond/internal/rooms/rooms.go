@@ -484,6 +484,9 @@ func (t *Table[U, M]) Visible(id string, u U) *Room[U] {
 	return nil
 }
 
+// Len is the number of rooms.
+func (t *Table[U, M]) Len() int { return len(t.rooms) }
+
 // All lists the rooms, oldest first.
 func (t *Table[U, M]) All() []*Room[U] {
 	return slices.SortedFunc(maps.Values(t.rooms), func(a, b *Room[U]) int {

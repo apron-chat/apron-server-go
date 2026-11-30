@@ -348,6 +348,11 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	}
 	if previous != nil {
 		delete(previous.clients, c)
+		if len(previous.clients) == 0 {
+			s.online--
+		}
+	} else {
+		s.signedIn++
 	}
 	// A pending email proposal was made by the previous identity: it is
 	// dropped, so the connection cannot approve it as the next one
@@ -361,6 +366,9 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	c.authStates = nil
 	c.user = user
 	c.conn.SetIdentity(apron.User{UserID: user.id})
+	if len(user.clients) == 0 {
+		s.online++
+	}
 	user.clients[c] = struct{}{}
 	// The previous identity's departure goes first, then the user's own
 	// status.
@@ -383,6 +391,10 @@ func (s *Server) detachLocked(c *client) {
 	}
 	delete(user.clients, c)
 	c.user = nil
+	s.signedIn--
+	if len(user.clients) == 0 {
+		s.online--
+	}
 	c.conn.SignOut()
 	if len(user.clients) == 0 && !user.Account() {
 		s.retireLocked(user)

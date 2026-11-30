@@ -17,7 +17,7 @@ set -euo pipefail
 
 BASE=${BASE:-origin/main}
 BENCH=${BENCH:-.}
-PKGS=${PKGS:-./... ./apron/...}
+PKGS=${PKGS:-./...}
 COUNT=${COUNT:-6}
 BENCHFLAGS=${BENCHFLAGS:-}
 root=$(git rev-parse --show-toplevel)
