@@ -117,6 +117,18 @@ type webhookState struct {
 	stopped      bool
 	// seq numbers the calls, for their webhook-id.
 	seq uint64
+	// retryNow cuts short the wait before a call's next retry: the account
+	// registered the webhook again, or its url passed a verification, so
+	// it is back, and calls resume at once rather than after the wait.
+	retryNow chan struct{}
+}
+
+// retryNowLocked has a call that waits to be retried go out at once.
+func (h *webhookState) retryNowLocked() {
+	select {
+	case h.retryNow <- struct{}{}:
+	default:
+	}
 }
 
 // webhookItem is one entry of a webhook's queue: a logged record that
@@ -219,7 +231,7 @@ func (s *Server) webhookBody(call *webhookCall, attempt int, now time.Time) []by
 func (s *Server) webhookStateLocked(endpointID string) *webhookState {
 	h := s.hooks[endpointID]
 	if h == nil {
-		h = &webhookState{endpointID: endpointID}
+		h = &webhookState{endpointID: endpointID, retryNow: make(chan struct{}, 1)}
 		s.hooks[endpointID] = h
 	}
 	return h
@@ -300,6 +312,8 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 	_ = reply.Send(webhookResult{EndpointID: p.EndpointID, State: p.State(), Error: p.Error})
 	if verify {
 		s.verifyWebhookLocked(p)
+	} else if h := s.hooks[p.EndpointID]; h != nil {
+		h.retryNowLocked()
 	}
 	return nil
 }
@@ -391,6 +405,7 @@ func (s *Server) verifyWebhook(h *webhookState, generation uint64, url, endpoint
 			p.Verified, p.Failing = true, false
 			h.stopped, h.failingSince = false, time.Time{}
 			s.pushes.Changed(p)
+			h.retryNowLocked()
 			s.startWebhookLocked(h)
 			s.unlock()
 			return
@@ -449,6 +464,21 @@ func (s *Server) sleepWebhook(d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// sleepWebhookRetry waits d before a call's retry, or less when the
+// webhook's account is back (retryNowLocked), and reports false if the
+// server shut down first.
+func (s *Server) sleepWebhookRetry(h *webhookState, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-s.stopped:
+		return false
+	case <-timer.C:
+	case <-h.retryNow:
+	}
+	return true
 }
 
 // sendWebhook sends a request, at most maxConcurrentWebhookCalls at once,
@@ -890,6 +920,12 @@ func (s *Server) userWithRolesLocked(raw jsontext.Value, users map[string]bool) 
 func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	var response webhook.Response
 	var token string
+	// A signal from before this call, such as the verification that
+	// started the webhook, is not news to its retries.
+	select {
+	case <-h.retryNow:
+	default:
+	}
 	for attempt := 1; ; attempt++ {
 		now := time.Now()
 		body := s.webhookBody(call, attempt, now)
@@ -910,7 +946,7 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 		if !retryable || attempt > len(s.hookRetry) || errors.Is(response.Err, ErrServerClosed) {
 			break
 		}
-		if !s.sleepWebhook(max(s.hookRetry[attempt-1], min(response.RetryAfter, maxWebhookRetryAfter))) {
+		if !s.sleepWebhookRetry(h, max(s.hookRetry[attempt-1], min(response.RetryAfter, maxWebhookRetryAfter))) {
 			return
 		}
 	}

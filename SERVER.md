@@ -1727,9 +1727,12 @@ with what wakes it. The server's policies:
   `Content-Type`. One that times out,
   cannot connect, or gets `429` or `5xx` is retried at once, after 5
   seconds, and after 5 minutes (or after its `Retry-After`, up to an hour,
-  when longer), with the same `webhook-id` and `attempt` counting up; any
-  other answer, or the last failure, gives up, and the webhook is
-  `failing`. Redirects are not followed. A `410` removes the
+  when longer), with the same `webhook-id` and `attempt` counting up. Calls
+  go out one at a time, so the records that come meanwhile wait for the
+  retry; a retry that waits goes out at once when the bot registers the
+  webhook again, as it does when it starts, or its `url` passes a
+  verification. Any other answer, or the last failure, gives up, and the
+  webhook is `failing`. Redirects are not followed. A `410` removes the
   registration. `failing` alone does not stop calls; once they have failed
   for an hour without a success, the server stops calling until the bot
   registers again, which verifies the `url` again.

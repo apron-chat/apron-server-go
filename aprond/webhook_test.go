@@ -1047,3 +1047,71 @@ func TestWebhookCallProblem(t *testing.T) {
 		}
 	}
 }
+
+// A call waiting to be retried goes out at once when the bot registers
+// again, as a bot does when it starts (recipes/bot.md), or when its url
+// passes a verification: the bot is back, and the records that wait
+// behind the call reach it then, not after the wait.
+func TestWebhookRetryWhenBack(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	app.hookRetry = []time.Duration{0, 10 * time.Millisecond, time.Hour}
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	alice := dialTestClient(t, httpServer)
+	mention := func(id string) {
+		t.Helper()
+		save(t, alice, id, map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	}
+	// failUntilWait has the bot fail the next call's attempts until its
+	// retry waits an hour.
+	failUntilWait := func(id string) string {
+		t.Helper()
+		bot.answer("/apron", botAnswer{status: 500}, botAnswer{status: 500}, botAnswer{status: 500})
+		mention(id)
+		var webhookID string
+		for i := range 3 {
+			call := next(t, bot.calls, "attempt")
+			if call.params["attempt"] != float64(i+1) {
+				t.Fatalf("attempt %v, want %d", call.params["attempt"], i+1)
+			}
+			webhookID = call.header.Get("webhook-id")
+		}
+		none(t, bot.calls, "call")
+		return webhookID
+	}
+	resumed := func(webhookID string) {
+		t.Helper()
+		call := next(t, bot.calls, "retry")
+		if call.params["attempt"] != float64(4) || call.header.Get("webhook-id") != webhookID {
+			t.Fatalf("retry: attempt %v, webhook-id %s, want 4 and %s", call.params["attempt"], call.header.Get("webhook-id"), webhookID)
+		}
+	}
+
+	// Registering again, while the webhook is on, retries at once.
+	webhookID := failUntilWait("first")
+	robo.drain(t)
+	if result := registerHook(t, robo, bot, "/apron", nil); result["state"] != "on" {
+		t.Fatalf("registered again: %#v", result)
+	}
+	none(t, bot.verifications, "verification")
+	resumed(webhookID)
+	waitHook(t, app, endpointID, "on")
+
+	// While it is failing, registering again verifies the url first; once
+	// it passes, the waiting call goes out.
+	webhookID = failUntilWait("second")
+	app.mu.Lock()
+	app.pushes.Endpoint(endpointID).Failing = true
+	app.unlock()
+	robo.drain(t)
+	if result := registerHook(t, robo, bot, "/apron", nil); result["state"] != "failing" {
+		t.Fatalf("registered again: %#v", result)
+	}
+	next(t, bot.verifications, "verification")
+	resumed(webhookID)
+	waitHook(t, app, endpointID, "on")
+	none(t, bot.calls, "call")
+}
