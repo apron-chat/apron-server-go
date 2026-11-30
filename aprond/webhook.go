@@ -25,12 +25,13 @@ import (
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-// Webhooks (PROTOCOL.md §4.9.4) call an account that keeps no connection
-// open, such as a bot on a serverless host, with the records that concern
-// it, in HTTPS POSTs that follow Standard Webhooks, signed with v2a
-// (Ed25519). Package webhook signs, verifies, and sends; this file decides
-// who may register one, when the server calls it with what, and what the
-// answer's frames may do.
+// Webhooks (PROTOCOL.md §4.9.4) call an account, such as a bot on a
+// serverless host that keeps no connection open, with the records that
+// concern it, whether or not it has a connection open, in HTTPS POSTs
+// that follow Standard Webhooks, signed with v2a (Ed25519). Package
+// webhook signs, verifies, and sends; this file decides who may register
+// one, when the server calls it with what, and what the answer's frames
+// may do.
 //
 // Each webhook has its state here, by endpoint ID (webhookState): the
 // records waiting for a call, and the one goroutine at a time that calls
@@ -462,14 +463,11 @@ func (s *Server) sendWebhook(r webhook.Request) webhook.Response {
 // Wake.
 
 // webhookOpenLocked reports whether calls to p may go out now: it passed
-// a verification, is not paused or stopped, and its account has no
-// connection open, which receives the records itself (§4.9.4).
+// a verification, and is not paused or stopped. The account's open
+// connections do not matter: they receive the records too, and the server
+// calls regardless (§4.9.4).
 func (s *Server) webhookOpenLocked(p *pushRegistration, h *webhookState) bool {
-	if !p.Verified || p.Paused || h.stopped || s.closed {
-		return false
-	}
-	u := s.users.Get(p.User)
-	return u != nil && len(u.clients) == 0
+	return p.Verified && !p.Paused && !h.stopped && !s.closed && s.users.Get(p.User) != nil
 }
 
 // enqueueWebhookLocked queues an item for a webhook, merging it into the

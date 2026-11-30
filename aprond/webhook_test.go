@@ -173,9 +173,10 @@ func none(t *testing.T, requests chan botCall, what string) {
 }
 
 // webhookTestServer is a server that accepts internal webhook urls and
-// retries at once, with the extension bot robo, whose own connection is
-// closed so that its webhook is called, and a service token that signs in
-// as it.
+// retries at once, with the extension bot robo, whose own in-process
+// connection stays open, as the server calls a webhook whatever
+// connections its account has open (§4.9.4), and a service token that
+// signs in as it.
 func webhookTestServer(t *testing.T, configure ...func(*Config)) (*Server, *httptest.Server, *Bot, *Host, string) {
 	t.Helper()
 	var bot *Bot
@@ -198,13 +199,6 @@ func webhookTestServer(t *testing.T, configure ...func(*Config)) (*Server, *http
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The bot's in-process connection would get the records itself.
-	bot.mu.Lock()
-	session := bot.session
-	bot.session = nil
-	bot.mu.Unlock()
-	_ = session.Close()
-	waitDisconnected(t, app, "robo")
 	return app, httpServer, bot, host, issued.Token
 }
 
@@ -304,15 +298,10 @@ func TestWebhookCallsABot(t *testing.T) {
 	}
 	none(t, bot.verifications, "verification")
 
-	// While the bot is connected, it gets the records itself: no call.
-	alice := dialTestClient(t, httpServer)
-	save(t, alice, "early", map[string]any{"body": map[string]any{"text": "@robo hi", "mentions": []any{"robo"}}})
-	robo.drain(t)
-	none(t, bot.calls, "call")
-	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
-
+	// The bot stays connected, over its service token and in process,
+	// which gets the records too: the server calls all the same (§4.9.4).
 	// Text alone mentions nobody; body.mentions does.
+	alice := dialTestClient(t, httpServer)
 	save(t, alice, "text", map[string]any{"body": map[string]any{"text": "@robo are you there?"}})
 	none(t, bot.calls, "call")
 	bot.answer("/apron", botAnswer{status: http.StatusOK, header: map[string]string{"Content-Type": "application/jsonl"}})
@@ -349,6 +338,8 @@ func TestWebhookCallsABot(t *testing.T) {
 	if until := time.Until(time.UnixMilli(expires)); !strings.HasPrefix(p["token"].(string), webhook.TokenPrefix) || until < 14*time.Minute || until > 15*time.Minute {
 		t.Fatalf("token %v, expires in %v", p["token"], until)
 	}
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
 
 	// The call's token signs in as the bot, with no token of its own, and
 	// allows only posting, reacting, typing, and reading.
@@ -366,18 +357,17 @@ func TestWebhookCallsABot(t *testing.T) {
 	back.expectError(t, "auth", "again", map[string]any{"scheme": "guest"}, CodeDenied)
 	reply, _ := save(t, back, "reply", map[string]any{"body": map[string]any{"text": "Sunny"}, "reply_to": map[string]any{"message_id": mentionID}})
 	alice.notification(t, "message")
-	_ = back.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 
-	// A reply to the bot's message calls with the reply's reply_to as a
-	// full snapshot, and since, where the last call ended; the answer's
-	// frames run as the bot, in order.
+	// A reply to the bot's message calls while the connection signed in
+	// with the call's token is open, with the reply's reply_to as a full
+	// snapshot, and since, where the last call ended; the answer's frames
+	// run as the bot, in order.
 	frames := `{"method":"reactions","id":"r-x","params":{"message_id":"MID","emojis":["👀"]}}` + "\n" +
 		`{"method":"activity","params":{"room_id":"general","typing":3}}` + "\n\n" +
 		`{"method":"message","id":"a-x","params":{"room_id":"general","body":{"text":"Rain tomorrow"},"reply_to":{"message_id":"MID"}}}` + "\n"
 	replyToBot, _ := save(t, alice, "reply-to-bot", map[string]any{"body": map[string]any{"text": "and tomorrow?"}, "reply_to": map[string]any{"message_id": reply}})
 	call = next(t, bot.calls, "call")
-	_ = replyToBot
+	_ = back.ws.CloseNow()
 	p = call.params
 	if p["since"] != mentionID || !reflect.DeepEqual(p["wake"], map[string]any{replyToBot: []any{"replies"}}) {
 		t.Fatalf("since %v, wake %v", p["since"], p["wake"])
@@ -511,7 +501,6 @@ func TestWebhookVerificationFails(t *testing.T) {
 	none(t, bot.verifications, "verification")
 	// While it never passed, nothing calls it.
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	alice := dialTestClient(t, httpServer)
 	save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
 	none(t, bot.calls, "call")
@@ -550,7 +539,6 @@ func TestWebhookCallFailures(t *testing.T) {
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, endpointID, "on")
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	alice := dialTestClient(t, httpServer)
 	mention := func(id string) string {
 		t.Helper()
@@ -608,7 +596,6 @@ func TestWebhookCallFailures(t *testing.T) {
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, endpointID, "on")
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	bot.answer("/apron", botAnswer{status: http.StatusGone})
 	mention("gone")
 	next(t, bot.calls, "call")
@@ -636,7 +623,6 @@ func TestWebhookRecordsAndKnocks(t *testing.T) {
 	waitHook(t, app, full, "on")
 	waitHook(t, app, knock, "on")
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	alice := dialTestClient(t, httpServer)
 	// Alice's join is a record of the bot's room.
 	if call := next(t, bot.calls, "call"); call.path != "/full" || len(call.params["memberships"].([]any)) != 1 {
@@ -718,7 +704,6 @@ func TestWebhookOwnMembershipCalls(t *testing.T) {
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, endpointID, "on")
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	alice := dialTestClient(t, httpServer)
 	ops, _ := saveRoom(t, alice, "ops", map[string]any{"title": "Ops", "private": true})
 	none(t, bot.calls, "call")
@@ -761,23 +746,27 @@ func TestWebhookOwnMembershipCalls(t *testing.T) {
 	}
 	leave := ownMembership(call, "left")
 	none(t, bot.calls, "call")
-	save(t, alice, "after-leave", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	afterLeave, _ := save(t, alice, "after-leave", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
 	if call := next(t, bot.calls, "call"); call.params["since"] != leave {
 		t.Fatalf("the call after the leave, whose membership is %s: %s", leave, call.body)
 	}
 
-	// A join while the bot is connected is not sent: the next call leaves
-	// since out (§4.9.4).
+	// A join while the bot is connected over the network calls too, and
+	// since chains as before (§4.9.4).
 	robo, _ = signInBot(t, httpServer, token)
 	alice.request(t, "room_join", "add-robo-again", map[string]any{"room_id": ops, "user_id": "robo"})
-	robo.drain(t)
-	none(t, bot.calls, "call")
-	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
-	save(t, alice, "after-connected", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
-	if call := next(t, bot.calls, "call"); call.params["since"] != nil {
-		t.Fatalf("since after a join that was not sent: %s", call.body)
+	call = next(t, bot.calls, "call")
+	if joined, _ := call.params["joined"].([]any); len(joined) != 1 || call.params["since"] != afterLeave {
+		t.Fatalf("joined call while connected, after %s: %s", afterLeave, call.body)
 	}
+	rejoin := ownMembership(call, "joined again")
+	mention, _ = save(t, alice, "while-connected", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call"); call.params["since"] != rejoin || call.params["last_log_id"] != mention {
+		t.Fatalf("the call while connected, after the join %s: %s", rejoin, call.body)
+	}
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	none(t, bot.calls, "call")
 }
 
 // A webhook registered over a service token goes with the token, and
@@ -799,7 +788,6 @@ func TestWebhookOwnerControls(t *testing.T) {
 		t.Fatalf("webhooks: %#v", hooks)
 	}
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	alice := dialTestClient(t, httpServer)
 	save(t, alice, "paused", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
 	none(t, bot.calls, "call")
@@ -918,7 +906,6 @@ func TestWebhookCallsBatchAndSplit(t *testing.T) {
 	alice := dialTestClient(t, httpServer)
 	robo.drain(t)
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	// The first call is held while the rest are posted.
 	hold := make(chan struct{})
 	bot.mu.Lock()

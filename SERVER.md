@@ -1647,9 +1647,9 @@ with what wakes it. The server's policies:
   whose calls would otherwise hand out tokens past it, and a rotation
   (`Bot.RotateToken`) hands the webhook to the replacement. One registered
   over a session or device token ends with it, as other registrations do.
-  An extension's bot keeps its own connection open, which receives the
-  records itself, so the server calls a webhook only while every
-  connection of its account is closed.
+  The server calls a webhook whatever connections its account has open,
+  such as an extension's bot's own or one signed in with a call's
+  `token`, which may get the same records as broadcasts.
 - `format` is `full` (the default) or `knock`; any other is
   `invalid_params`.
 - The result is `{endpoint_id, state, error?}`. `endpoint_id` is `wh_` and
@@ -1704,8 +1704,7 @@ with what wakes it. The server's policies:
 - `since` is the `last_log_id` or `latest_log_id` of the previous call
   that carried one, also of a call that failed, kept in memory: a restart
   forgets it. A call carries no `since` when the server did not send
-  records that called the webhook after the previous call: while a connection of
-  the account was open (which got them as broadcasts), before the `url`
+  records that called the webhook after the previous call: before the `url`
   passed a verification, while the webhook was paused or stopped, when a
   limit skipped a call, when the queue of 1,000 waiting records
   overflowed, or when a record fit in no call. The bot then reads

@@ -215,7 +215,6 @@ func TestPushFixtureWebhooks(t *testing.T) {
 	sunny, _ := save(t, robo, "sunny", map[string]any{"body": map[string]any{"text": "Sunny today, 21°C."}})
 	alice.notification(t, "message")
 	_ = robo.ws.CloseNow()
-	waitDisconnected(t, app, "robo")
 	// One earlier call carried a log_id, so the next has since.
 	save(t, alice, "first", map[string]any{"body": map[string]any{"text": "@robo hello", "mentions": []any{"robo"}}})
 	next(t, bot.calls, "call")
