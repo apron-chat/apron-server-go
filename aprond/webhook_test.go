@@ -449,11 +449,14 @@ func TestWebhookResponseLeavesARoom(t *testing.T) {
 	_ = robo.ws.CloseNow()
 	alice := dialTestClient(t, httpServer)
 	side, _ := saveRoom(t, alice, "side", map[string]any{"title": "Side"})
+	// The answers are queued before the calls, as the bot reads its next
+	// answer only after the test sees a call.
+	bot.answer("/apron", botAnswer{status: http.StatusAccepted},
+		botAnswer{status: http.StatusOK, body: `{"method":"room_leave","id":"leave","params":{"room_id":"` + side + `"}}`})
 	alice.request(t, "room_join", "add-robo", map[string]any{"room_id": side, "user_id": "robo"})
 	if call := next(t, bot.calls, "joined call"); len(call.params["joined"].([]any)) != 1 {
 		t.Fatalf("joined call: %s", call.body)
 	}
-	bot.answer("/apron", botAnswer{status: http.StatusOK, body: `{"method":"room_leave","id":"leave","params":{"room_id":"` + side + `"}}`})
 	save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo leave", "mentions": []any{"robo"}}})
 	next(t, bot.calls, "call")
 	left := next(t, bot.calls, "left call")
@@ -526,10 +529,15 @@ func TestWebhookErrorCalls(t *testing.T) {
 		`{"method":"message","id":"late","params":{"room_id":"general","body":{"text":"too late"}}}`,
 		`{"method":"activity","params":{"room_id":"general","typing":3}}`,
 	)
-	// The error call is answered 500, with frames: it is not retried, and
-	// its frames do not run.
+	// The answers are queued before the calls, as the bot reads its next
+	// answer only after the test sees a call. The error call is answered
+	// 500, with frames: it is not retried, and its frames do not run.
 	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.Join(lines, "\n")},
-		botAnswer{status: http.StatusInternalServerError, body: `{"method":"message","id":"ignored","params":{"room_id":"general","body":{"text":"ignored"}}}`})
+		botAnswer{status: http.StatusInternalServerError, body: `{"method":"message","id":"ignored","params":{"room_id":"general","body":{"text":"ignored"}}}`},
+		botAnswer{status: http.StatusAccepted},
+		botAnswer{status: http.StatusOK, body: strings.Repeat(" ", webhook.MaxAnswerBytes+1)},
+		botAnswer{status: http.StatusNoContent},
+		botAnswer{status: http.StatusOK, body: `{"method":"history","id":"fine","params":{"room_id":"general","limit":1}}` + "\r\n\r\n"})
 	first := mention("first")
 	call := next(t, bot.calls, "call")
 	if call.params["last_log_id"] != first {
@@ -559,7 +567,6 @@ func TestWebhookErrorCalls(t *testing.T) {
 
 	// A response over the bytes that are read runs nothing: the error call
 	// says so, without an id.
-	bot.answer("/apron", botAnswer{status: http.StatusOK, body: strings.Repeat(" ", webhook.MaxAnswerBytes+1)})
 	mention("large")
 	next(t, bot.calls, "call")
 	errorCall = next(t, bot.calls, "error call")
@@ -567,7 +574,6 @@ func TestWebhookErrorCalls(t *testing.T) {
 		t.Fatalf("error call of a large response: %s", errorCall.body)
 	}
 	// A response whose frames all work has no error call.
-	bot.answer("/apron", botAnswer{status: http.StatusOK, body: `{"method":"history","id":"fine","params":{"room_id":"general","limit":1}}` + "\r\n\r\n"})
 	mention("fine")
 	next(t, bot.calls, "call")
 	none(t, bot.calls, "error call")
