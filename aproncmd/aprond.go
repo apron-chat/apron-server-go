@@ -447,11 +447,13 @@ func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) e
 		if err != nil {
 			return err
 		}
-		// What history retention did, beside the runtime's (SERVER.md,
-		// "History retention"); expvar names are the process's, and Main
+		// What history retention did, what is wrong, and what the server
+		// serves, beside the runtime's (SERVER.md, "History retention",
+		// "Storage", "Listeners"); expvar names are the process's, and Main
 		// opens one server.
 		expvar.Publish("aprond.retention", expvar.Func(func() any { return app.RetentionStatus() }))
 		expvar.Publish("aprond.health", expvar.Func(func() any { return app.Health() }))
+		expvar.Publish("aprond.stats", expvar.Func(func() any { return app.Stats() }))
 		serve("debug server", newServer(debugHandler()), listener)
 	}
 	logger.Info("serving", "store", options.Store, "static_dir", options.StaticDir, "upload_dir", options.Upload.Dir)

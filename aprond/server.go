@@ -292,6 +292,11 @@ type Server struct {
 	// sessionCount counts the clients that are Sessions, which
 	// MaxConnections does not bound.
 	sessionCount int
+	// signedIn counts the clients signed in, and online the users with a
+	// client (attachLocked, detachLocked); pushStats counts the push
+	// deliveries answered, by kind (Stats).
+	signedIn, online int
+	pushStats        map[string]PushStats
 	// seenBaseURL is the latest WebSocket connection's baseURL, for
 	// Sessions without Config.PublicURL.
 	seenBaseURL string
@@ -346,6 +351,7 @@ func Open(config Config) (*Server, error) {
 		log:         log,
 		rooms:       rooms.NewTable[*userState](log, holdMessage),
 		clients:     make(map[*client]struct{}),
+		pushStats:   make(map[string]PushStats),
 		ids:         accounts.NewIDs(),
 		roleHolders: make(map[string][]Principal),
 		embeds:      embeds.New[*embedState](),

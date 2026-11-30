@@ -350,6 +350,7 @@ func (s *Server) deliverPushLocked(p *pushRegistration, unread int, payload []by
 		}
 		s.mu.Lock()
 		defer s.unlock()
+		s.countPushLocked(kind.Name, accepted)
 		p.Delivered(seq, unread, accepted)
 		u := s.users.Get(p.User)
 		switch {
