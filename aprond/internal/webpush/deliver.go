@@ -214,9 +214,13 @@ func (p *Deliverer) DialWith(dial func(ctx context.Context, network, address str
 	p.client.Transport.(*http.Transport).DialContext = dial
 }
 
+// Dropped is the status done receives for a delivery dropped beyond the
+// user's, the host's, or the server's queue bound, which never reached the
+// endpoint.
+const Dropped = -1
+
 // Deliver POSTs payload to a target's url. done receives the endpoint's
-// status code, or 0 for a delivery dropped beyond the user's, the host's,
-// or the server's queue bound, or one that gets no answer.
+// status code, 0 for a delivery that gets no answer, or Dropped.
 func (p *Deliverer) Deliver(registration Target, payload []byte, urgency string, done func(status int)) {
 	parsed, err := url.Parse(registration.URL)
 	if err != nil {
@@ -270,7 +274,7 @@ func (p *Deliverer) Deliver(registration Target, payload []byte, urgency string,
 // the caller may hold the lock done takes.
 func (p *Deliverer) dropped(done func(status int)) {
 	p.pending.Go(func() {
-		done(0)
+		done(Dropped)
 	})
 }
 

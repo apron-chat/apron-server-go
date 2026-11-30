@@ -117,7 +117,7 @@ func withoutRetiredPushes(entries map[string]jsontext.Value) map[string]jsontext
 			Wake []string `json:"wake"`
 		}
 		_ = json.Unmarshal(value, &stored)
-		if stored.Kind != "relay" && push.ParseWake(stored.Wake)&push.Supported(stored.Kind) != 0 {
+		if stored.Kind != "relay" && push.ParseTriggers(stored.Wake)&push.Supported(stored.Kind) != 0 {
 			kept[id] = value
 		}
 	}

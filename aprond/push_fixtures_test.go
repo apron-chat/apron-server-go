@@ -95,9 +95,9 @@ func TestPushFixturesAgainstTheSchema(t *testing.T) {
 
 // The server takes each valid registration of a kind it offers, as it says
 // it does, and refuses each invalid one with invalid_params (§4.9.1,
-// §4.9.2). A kind it does not offer, such as an extension's, is
-// invalid_params too (§1). The fixtures' keys are placeholders, so a
-// webpush registration gets a real subscription's.
+// §4.9.2), and every result carries the state. A kind it does not offer,
+// such as an extension's, is invalid_params too (§1). The fixtures' keys
+// are placeholders, so a webpush registration gets a real subscription's.
 func TestPushFixtureRegistrations(t *testing.T) {
 	fixtures := loadPushFixtures(t)
 	app, httpServer, _, _, token := webhookTestServer(t)
@@ -111,9 +111,9 @@ func TestPushFixtureRegistrations(t *testing.T) {
 	robo.drain(t)
 	for i, c := range fixtures.Registrations {
 		params := maps.Clone(c.Params)
-		if _, has := params["keys"]; has {
+		if _, has := params["subscription_keys"]; has {
 			_, keys := testSubscription(t)
-			params["keys"] = keys
+			params["subscription_keys"] = keys
 		}
 		// A service token's connection registers only a webhook: other
 		// kinds go from a guest's.
@@ -133,7 +133,7 @@ func TestPushFixtureRegistrations(t *testing.T) {
 		}
 		switch params["kind"] {
 		case "webpush":
-			if len(result) != 0 {
+			if !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
 				t.Errorf("%s: webpush result %#v", c.Name, result)
 			}
 		case "webhook":
@@ -143,19 +143,19 @@ func TestPushFixtureRegistrations(t *testing.T) {
 		}
 	}
 	// The valid webhook registrations were the bot's, with the fixtures'
-	// wake and format.
+	// triggers and mode.
 	app.mu.RLock()
 	defer app.mu.RUnlock()
 	hook := app.pushes.Get("robo", "https://bot.example/apron")
-	if hook == nil || hook.Format != "full" || hook.Wake != wakeMentions|wakeReplies|wakePrivate {
+	if hook == nil || hook.Mode != "full" || hook.Triggers != triggerMentions|triggerReplies|triggerPrivate {
 		t.Fatalf("the defaults registration, registered last of its url: %#v", hook)
 	}
 }
 
 // The server frame advertises push as the fixtures do (§4.9): each kind's
-// configuration with its wake; and, as this server's compatibility choice
-// for clients of version 10, webpush.key and push.wake, names the fixtures
-// do not have, which the schema allows.
+// configuration with its triggers, and the webhook's modes; and, as this
+// server's compatibility choice for clients of version 10, webpush.key and
+// push.wake, names the fixtures do not have, which the schema allows.
 func TestPushFixtureServers(t *testing.T) {
 	fixtures := loadPushFixtures(t)
 	_, httpServer := newTestServer(t, DefaultConfig())
@@ -172,7 +172,7 @@ func TestPushFixtureServers(t *testing.T) {
 	if !reflect.DeepEqual(keysOf(ours["webhook"]), keysOf(both["webhook"])) || !reflect.DeepEqual(keysOf(ours["webpush"]), slices.Sorted(slices.Values(append(keysOf(both["webpush"]), "key")))) {
 		t.Fatalf("push.webhook %v, push.webpush %v", keysOf(ours["webhook"]), keysOf(ours["webpush"]))
 	}
-	if !reflect.DeepEqual(keysOf(ours), []string{"wake", "webhook", "webpush"}) || !reflect.DeepEqual(ours["wake"], ours["webpush"].(map[string]any)["wake"]) {
+	if !reflect.DeepEqual(keysOf(ours), []string{"wake", "webhook", "webpush"}) || !reflect.DeepEqual(ours["wake"], ours["webpush"].(map[string]any)["triggers"]) {
 		t.Fatalf("push: %#v", ours)
 	}
 	// The fixture with this server's extra names still conforms.
@@ -199,15 +199,15 @@ func TestPushFixtureWebhooks(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
-	full := registerHook(t, robo, bot, "/full", map[string]any{"wake": []any{"mentions", "replies"}})["endpoint_id"].(string)
+	full := registerHook(t, robo, bot, "/full", map[string]any{"triggers": []any{"mentions", "replies"}})["endpoint_id"].(string)
 	verification := next(t, bot.verifications, "verification")
 	if !reflect.DeepEqual(keysOf(verification.params), keysOf(cases["verification"])) {
 		t.Fatalf("verification %v, fixture %v", keysOf(verification.params), keysOf(cases["verification"]))
 	}
-	knock := registerHook(t, robo, bot, "/knock", map[string]any{"wake": []any{"mentions"}, "format": "knock"})["endpoint_id"].(string)
+	thin := registerHook(t, robo, bot, "/thin", map[string]any{"triggers": []any{"mentions"}, "mode": "thin"})["endpoint_id"].(string)
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, full, "on")
-	waitHook(t, app, knock, "on")
+	waitHook(t, app, thin, "on")
 	// The fixture's call: Alice replies to the bot's message, mentioning
 	// it.
 	alice := dialTestClient(t, httpServer)
@@ -237,13 +237,19 @@ func TestPushFixtureWebhooks(t *testing.T) {
 	if !reflect.DeepEqual(keysOf(message), keysOf(wantMessage)) || !reflect.DeepEqual(keysOf(message["reply_to"]), keysOf(wantMessage["reply_to"])) {
 		t.Fatalf("message %v, fixture %v", keysOf(message), keysOf(wantMessage))
 	}
-	if !reflect.DeepEqual(got["wake"].(map[string]any)[message["message_id"].(string)], []any{"mentions", "replies"}) {
-		t.Fatalf("wake: %#v", got["wake"])
+	// matches lists every trigger the message matches, as the fixture's:
+	// joined too, which the registration did not choose, and records, as
+	// the message is in a room the bot joined (§4.9.2), which the fixture
+	// leaves out.
+	if !reflect.DeepEqual(got["matches"], []any{map[string]any{"message_id": message["message_id"], "triggers": []any{"mentions", "replies", "joined", "records"}}}) {
+		t.Fatalf("matches: %#v, fixture %#v", got["matches"], want["matches"])
 	}
-	// A knock carries the fixture's keys, and since and a token.
-	gotKnock := keysOf(calls["/knock"].params)
-	if wantKnock := append(keysOf(cases["knock"]), "since", "token", "token_expires"); !reflect.DeepEqual(gotKnock, slices.Sorted(slices.Values(wantKnock))) {
-		t.Fatalf("knock %v, fixture %v", gotKnock, keysOf(cases["knock"]))
+	// A thin call carries the fixture's keys but rooms, and since and a
+	// token.
+	gotThin := keysOf(calls["/thin"].params)
+	wantThin := slices.DeleteFunc(append(keysOf(cases["thin"]), "since", "token", "token_expires"), func(k string) bool { return k == "rooms" })
+	if !reflect.DeepEqual(gotThin, slices.Sorted(slices.Values(wantThin))) {
+		t.Fatalf("thin %v, fixture %v", gotThin, keysOf(cases["thin"]))
 	}
 }
 

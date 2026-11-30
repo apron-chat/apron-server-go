@@ -129,7 +129,7 @@ func readPush(body []byte) ([]byte, bool) {
 func webpushParams(t testing.TB, url string, more ...map[string]any) map[string]any {
 	t.Helper()
 	_, keys := testSubscription(t)
-	params := map[string]any{"kind": "webpush", "url": url, "keys": keys}
+	params := map[string]any{"kind": "webpush", "url": url, "subscription_keys": keys}
 	for _, m := range more {
 		maps.Copy(params, m)
 	}

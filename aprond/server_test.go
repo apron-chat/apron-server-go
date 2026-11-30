@@ -76,23 +76,23 @@ func TestServerFrame(t *testing.T) {
 		t.Fatalf("auth: %#v, signup: %#v", params["auth"], params["signup"])
 	}
 	// push offers webpush, with the server's VAPID key, and webhook, with
-	// the keys its calls are signed with, each with the wake scopes it
-	// supports (§4.9); and, for clients of version 10, webpush.key and
-	// wake, webpush's scopes.
+	// the keys its calls are signed with and its modes, each with the
+	// triggers it supports (§4.9); and, for clients of version 10,
+	// webpush.key and wake, webpush's triggers.
 	push, _ := params["push"].(map[string]any)
 	web, _ := push["webpush"].(map[string]any)
 	key, _ := web["vapid_key"].(string)
-	scopes := []any{"mentions", "replies", "private", "joined"}
-	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || web["key"] != key || !reflect.DeepEqual(web["wake"], scopes) || len(web) != 3 {
+	triggers := []any{"mentions", "replies", "private", "joined"}
+	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || web["key"] != key || !reflect.DeepEqual(web["triggers"], triggers) || len(web) != 3 {
 		t.Fatalf("push.webpush: %#v", push["webpush"])
 	}
 	hook, _ := push["webhook"].(map[string]any)
 	signing, _ := hook["signature_keys"].([]any)
-	if len(signing) != 1 || !strings.HasPrefix(signing[0].(string), "whpk_") || !reflect.DeepEqual(hook["wake"], append(scopes, "records")) ||
-		!reflect.DeepEqual(hook["format"], []any{"full", "knock"}) || len(hook) != 3 {
+	if len(signing) != 1 || !strings.HasPrefix(signing[0].(string), "whpk_") || !reflect.DeepEqual(hook["triggers"], append(triggers, "records")) ||
+		!reflect.DeepEqual(hook["modes"], []any{"full", "thin"}) || len(hook) != 3 {
 		t.Fatalf("push.webhook: %#v", push["webhook"])
 	}
-	if !reflect.DeepEqual(push["wake"], scopes) || len(push) != 3 {
+	if !reflect.DeepEqual(push["wake"], triggers) || len(push) != 3 {
 		t.Fatalf("push: %#v", push)
 	}
 	// ext is a capability (§4.12); the server frame's ext carries the

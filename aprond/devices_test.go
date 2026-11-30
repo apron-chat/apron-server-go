@@ -302,7 +302,7 @@ func TestDeviceTokensSurviveRestart(t *testing.T) {
 			app.mu.Lock()
 			u := app.users.Get(adaID)
 			app.unlock()
-			addPush(app, u, pushRegistration{URL: "https://push.example/untagged", Wake: defaultWake})
+			addPush(app, u, pushRegistration{URL: "https://push.example/untagged", Triggers: defaultTriggers})
 			stop()
 
 			app, httpServer, _ = startWithStore(t, open(t, dbPath), uploadDir)

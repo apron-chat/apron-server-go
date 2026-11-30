@@ -1,13 +1,13 @@
 // Package push keeps users' push registrations (PROTOCOL.md §4.9): each
-// endpoint's kind, url, keys or webhook settings, push_id, and wake
-// scopes, the sign-in that registered it, and when it was last
-// registered, which a webpush registration expires a while after. A Table
+// endpoint's kind, url, keys or webhook settings, push_id, and triggers,
+// how its deliveries go (state and reason), the sign-in that registered
+// it, and when it was last registered, which a webpush registration expires a while after. A Table
 // finds the registrations by user, tracks the ones changed, and keeps
 // them in the store; a Day counts the pushes a user's endpoints accepted
 // on one UTC day.
 //
-// Delivery itself is webpush's and the server's, and who is woken, and the
-// unread counts, the server's. A Table is not safe for concurrent use: the
+// Delivery itself is webpush's and the server's, and which messages match
+// whose triggers, and the unread counts, the server's. A Table is not safe for concurrent use: the
 // server calls it holding its lock.
 package push
 
@@ -62,38 +62,46 @@ func Known(kind string) bool {
 	return slices.Contains(Kinds, kind) || slices.Contains(Retired, kind)
 }
 
-// The formats of a webhook's calls (§4.9.4).
+// The modes of a webhook's calls (§4.9.4).
 const (
-	FormatFull  = "full"
-	FormatKnock = "knock"
+	ModeFull = "full"
+	ModeThin = "thin"
 )
 
-// Wake is a set of wake scopes (§4.9.2).
-type Wake uint8
+// The states of a registration (§4.9.1), and of a webhook (§4.9.4).
+const (
+	StateOn        = "on"
+	StateFailing   = "failing"
+	StatePaused    = "paused"
+	StateVerifying = "verifying"
+)
+
+// Triggers is a set of triggers (§4.9.2).
+type Triggers uint8
 
 const (
-	Mentions Wake = 1 << iota
+	Mentions Triggers = 1 << iota
 	Replies
 	Private
 	Joined
 	Records
-	// Urgent are the scopes that push with Urgency high; joined is normal
-	// (§4.9.3).
+	// Urgent are the triggers that push with Urgency high; joined is
+	// normal (§4.9.3).
 	Urgent = Mentions | Replies | Private
-	// Messages are the scopes that select new messages.
+	// Messages are the triggers that select new messages.
 	Messages = Mentions | Replies | Private | Joined
 )
 
-// wakeNames lists the scopes this server implements, in the order
+// triggerNames lists the triggers this server implements, in the order
 // server.push advertises them.
-var wakeNames = []struct {
-	name  string
-	scope Wake
+var triggerNames = []struct {
+	name    string
+	trigger Triggers
 }{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"records", Records}}
 
-// Supported is the set of scopes this server supports for a kind (§4.9.2),
-// none for a kind it does not offer.
-func Supported(kind string) Wake {
+// Supported is the set of triggers this server supports for a kind
+// (§4.9.2), none for a kind it does not offer.
+func Supported(kind string) Triggers {
 	switch kind {
 	case WebPush:
 		return Messages
@@ -103,38 +111,38 @@ func Supported(kind string) Wake {
 	return 0
 }
 
-// Default is the scopes of a registration of a kind without wake
+// Default is the triggers of a registration of a kind without triggers
 // (§4.9.2): mentions and replies, and private for a webhook.
-func Default(kind string) Wake {
+func Default(kind string) Triggers {
 	if kind == Webhook {
 		return Mentions | Replies | Private
 	}
 	return Mentions | Replies
 }
 
-// Names lists the scopes in a set, in advertised order.
-func (w Wake) Names() []string {
+// Names lists the triggers in a set, in advertised order.
+func (t Triggers) Names() []string {
 	names := []string{}
-	for _, scope := range wakeNames {
-		if w&scope.scope != 0 {
-			names = append(names, scope.name)
+	for _, trigger := range triggerNames {
+		if t&trigger.trigger != 0 {
+			names = append(names, trigger.name)
 		}
 	}
 	return names
 }
 
-// ParseWake reads a wake list, ignoring scopes this server does not
-// implement (§4.9.2).
-func ParseWake(names []string) Wake {
-	var wake Wake
+// ParseTriggers reads a list of triggers, ignoring those this server does
+// not implement (§4.9.2).
+func ParseTriggers(names []string) Triggers {
+	var triggers Triggers
 	for _, name := range names {
-		for _, scope := range wakeNames {
-			if scope.name == name {
-				wake |= scope.scope
+		for _, trigger := range triggerNames {
+			if trigger.name == name {
+				triggers |= trigger.trigger
 			}
 		}
 	}
-	return wake
+	return triggers
 }
 
 // Registration is one push endpoint of a user (§4.9.1), identified by the
@@ -159,23 +167,29 @@ type Registration struct {
 	// webhook it made, and a rotation hands it to the replacement.
 	Service [32]byte
 	// Keys, for webpush, encrypt the payload.
-	Keys *webpush.Keys
-	Wake Wake
+	Keys     *webpush.Keys
+	Triggers Triggers
 	// Renewed is when the client last registered it; a webpush
 	// registration expires Expiry later.
 	Renewed time.Time
 
-	// A webhook's settings and state (§4.9.4): its format, its endpoint
-	// ID, the address of the server it was registered on (§1), whether
-	// its url passed a verification, whether its calls are paused,
-	// whether it is failing, and the last failure.
-	Format     string
+	// How its deliveries go (§4.9.1): Failing once the server gave up on
+	// a delivery, or a webhook's verification, until one succeeds; and
+	// Reason, why the latest failed, "verification: " or "delivery: " and
+	// why.
+	Failing bool
+	Reason  string
+
+	// A webhook's settings and state (§4.9.4): its mode, its endpoint ID,
+	// the address of the server it was registered on (§1), whether its url
+	// passed a verification, whether its owner paused its calls, and
+	// whether the server stopped them, as they failed for long enough.
+	Mode       string
 	EndpointID string
 	Server     string
 	Verified   bool
 	Paused     bool
-	Failing    bool
-	Error      string
+	Stopped    bool
 }
 
 // New returns a registration as p has it.
@@ -192,19 +206,34 @@ func (p *Registration) Live(now time.Time) bool {
 	return p.Kind == Webhook || now.Before(p.Renewed.Add(Expiry))
 }
 
-// State is a webhook's state (§4.9.4): "paused" while its calls are
-// paused, "verifying" until its url passes a verification, "failing" once
-// the server gave up on a verification or a call, and "on" otherwise.
+// State is the registration's state (§4.9.1, §4.9.4): "paused" while its
+// owner pauses a webhook's calls, or the server stopped them; "failing"
+// once the server gave up on a delivery or a verification, until one
+// succeeds; "verifying" until a webhook's url passes a verification; and
+// "on" otherwise.
 func (p *Registration) State() string {
 	switch {
-	case p.Paused:
-		return "paused"
+	case p.Paused, p.Stopped:
+		return StatePaused
 	case p.Failing:
-		return "failing"
-	case !p.Verified:
-		return "verifying"
+		return StateFailing
+	case p.Kind == Webhook && !p.Verified:
+		return StateVerifying
 	}
-	return "on"
+	return StateOn
+}
+
+// StateReason is the registration's state, and its reason, which comes
+// only while something is wrong (§4.9.1): while it is verifying or
+// failing, or paused because the server stopped its failing calls, and
+// not while it is on, or paused by its owner.
+func (p *Registration) StateReason() (state, reason string) {
+	state = p.State()
+	switch {
+	case state == StateVerifying, state == StateFailing, state == StatePaused && p.Stopped && !p.Paused:
+		return state, p.Reason
+	}
+	return state, ""
 }
 
 // Target is where the deliverer sends a webpush registration's pushes.
@@ -370,17 +399,40 @@ type stored struct {
 	// P256DH and Auth are the subscription's keys, in base64url.
 	P256DH string `json:"p256dh,omitzero"`
 	Auth   string `json:"auth,omitzero"`
-	// Wake lists the registration's scopes.
+	// Wake lists the registration's triggers, under the name of version
+	// 10's wake scopes, which older servers read.
 	Wake    []string  `json:"wake"`
 	Renewed time.Time `json:"renewed,omitzero"`
-	// A webhook's settings and state.
+	// A webhook's settings and state. Format is its mode, under its older
+	// name, with thin as its older name, knock, which older servers read.
 	Format     string `json:"format,omitzero"`
 	EndpointID string `json:"endpoint_id,omitzero"`
 	Server     string `json:"server,omitzero"`
 	Verified   bool   `json:"verified,omitzero"`
 	Paused     bool   `json:"paused,omitzero"`
-	Failing    bool   `json:"failing,omitzero"`
-	Error      string `json:"error,omitzero"`
+	// Failing and Error are how its deliveries go, of any kind: Error is
+	// the reason, under its older name.
+	Failing bool   `json:"failing,omitzero"`
+	Error   string `json:"error,omitzero"`
+	Stopped bool   `json:"stopped,omitzero"`
+}
+
+// storedKnock is the stored name of the mode thin.
+const storedKnock = "knock"
+
+// storedMode is a mode as the store keeps it, and mode a stored one.
+func storedMode(mode string) string {
+	if mode == ModeThin {
+		return storedKnock
+	}
+	return mode
+}
+
+func mode(stored string) string {
+	if stored == storedKnock {
+		return ModeThin
+	}
+	return stored
 }
 
 func hexKey(key [32]byte) string {
@@ -410,9 +462,9 @@ func (t *Table) Entries() []store.Entry {
 			s := stored{
 				User: p.User, Kind: p.Kind, URL: p.URL, PushID: p.PushID,
 				Device: hexKey(p.Device), Session: hexKey(p.Session), Service: hexKey(p.Service),
-				Wake: p.Wake.Names(), Renewed: p.Renewed,
-				Format: p.Format, EndpointID: p.EndpointID, Server: p.Server,
-				Verified: p.Verified, Paused: p.Paused, Failing: p.Failing, Error: p.Error,
+				Wake: p.Triggers.Names(), Renewed: p.Renewed, Failing: p.Failing, Error: p.Reason,
+				Format: storedMode(p.Mode), EndpointID: p.EndpointID, Server: p.Server,
+				Verified: p.Verified, Paused: p.Paused, Stopped: p.Stopped,
 			}
 			if p.Keys != nil {
 				s.P256DH, s.Auth = webpush.EncodeBase64URL(p.Keys.P256DH), webpush.EncodeBase64URL(p.Keys.Auth)
@@ -455,9 +507,10 @@ func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registrati
 		p := New(Registration{
 			User: s.User, Kind: s.Kind, URL: s.URL, PushID: s.PushID,
 			Device: parseHexKey(s.Device), Session: parseHexKey(s.Session), Service: parseHexKey(s.Service),
-			Wake: ParseWake(s.Wake) & Supported(s.Kind), Renewed: s.Renewed,
-			Format: s.Format, EndpointID: s.EndpointID, Server: s.Server,
-			Verified: s.Verified, Paused: s.Paused, Failing: s.Failing, Error: s.Error,
+			Triggers: ParseTriggers(s.Wake) & Supported(s.Kind), Renewed: s.Renewed,
+			Failing: s.Failing, Reason: s.Error,
+			Mode: mode(s.Format), EndpointID: s.EndpointID, Server: s.Server,
+			Verified: s.Verified, Paused: s.Paused, Stopped: s.Stopped,
 		})
 		if s.P256DH != "" {
 			keys, err := webpush.ParseKeys(s.P256DH, s.Auth)
@@ -466,7 +519,7 @@ func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registrati
 			}
 			p.Keys = &keys
 		}
-		usable := p.Wake != 0 && (p.Kind == WebPush && p.Keys != nil || p.Kind == Webhook && p.EndpointID != "" && t.byEndpoint[p.EndpointID] == nil)
+		usable := p.Triggers != 0 && (p.Kind == WebPush && p.Keys != nil || p.Kind == Webhook && p.EndpointID != "" && t.byEndpoint[p.EndpointID] == nil)
 		if usable && keep(p) {
 			t.Add(p)
 		} else {

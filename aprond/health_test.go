@@ -95,7 +95,7 @@ func TestPushFault(t *testing.T) {
 		relay.failing.Store(true)
 		a := dialTestClient(t, httpServer)
 		carol := addAccount(t, app, "carol", a)
-		addPush(app, carol, pushRegistration{URL: relay.URL + "/flaky", Wake: wakeJoined})
+		addPush(app, carol, pushRegistration{URL: relay.URL + "/flaky", Triggers: triggerJoined})
 		save(t, a, "first", map[string]any{"body": map[string]any{"text": "one"}})
 		if got := relay.pushes(t, app, a); len(got) != 1 {
 			t.Fatalf("pushes %v", got)

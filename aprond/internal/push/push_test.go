@@ -3,19 +3,20 @@ package push
 import (
 	"encoding/json/jsontext"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestWake(t *testing.T) {
+func TestTriggers(t *testing.T) {
 	if got := (Urgent | Records).Names(); !slices.Equal(got, []string{"mentions", "replies", "private", "records"}) {
 		t.Fatalf("Names = %v", got)
 	}
-	if got := Wake(0).Names(); got == nil || len(got) != 0 {
-		t.Fatalf("no scopes = %#v, want []", got)
+	if got := Triggers(0).Names(); got == nil || len(got) != 0 {
+		t.Fatalf("no triggers = %#v, want []", got)
 	}
-	if ParseWake([]string{"joined", "ext:later", "badge", "replies"}) != Joined|Replies {
-		t.Fatal("ParseWake")
+	if ParseTriggers([]string{"joined", "ext:later", "badge", "replies"}) != Joined|Replies {
+		t.Fatal("ParseTriggers")
 	}
 	if Supported(WebPush)&Records != 0 || Supported(Webhook)&Records == 0 || Supported("relay") != 0 {
 		t.Fatal("Supported")
@@ -70,22 +71,37 @@ func TestTable(t *testing.T) {
 	}
 }
 
+// A registration's state, and its reason, which comes only while
+// verifying, failing, or paused because the server stopped the failing
+// calls (§4.9.1).
 func TestState(t *testing.T) {
 	p := Registration{Kind: Webhook}
-	for _, step := range []struct {
-		change func()
-		state  string
+	for i, step := range []struct {
+		change        func()
+		state, reason string
 	}{
-		{func() {}, "verifying"},
-		{func() { p.Failing = true }, "failing"},
-		{func() { p.Failing, p.Verified = false, true }, "on"},
-		{func() { p.Failing = true }, "failing"},
-		{func() { p.Paused = true }, "paused"},
+		{func() {}, "verifying", ""},
+		{func() { p.Reason = "verification: HTTP 500 from the URL" }, "verifying", "verification: HTTP 500 from the URL"},
+		{func() { p.Failing = true }, "failing", "verification: HTTP 500 from the URL"},
+		{func() { p.Failing, p.Verified, p.Reason = false, true, "" }, "on", ""},
+		{func() { p.Failing, p.Reason = true, "delivery: HTTP 503 from the URL" }, "failing", "delivery: HTTP 503 from the URL"},
+		{func() { p.Stopped = true }, "paused", "delivery: HTTP 503 from the URL"},
+		{func() { p.Paused = true }, "paused", ""},
+		{func() { p.Stopped = false }, "paused", ""},
 	} {
 		step.change()
-		if got := p.State(); got != step.state {
-			t.Fatalf("state %s, want %s", got, step.state)
+		if state, reason := p.StateReason(); state != step.state || reason != step.reason || p.State() != state {
+			t.Fatalf("step %d: state %s, reason %q; want %s, %q", i, state, reason, step.state, step.reason)
 		}
+	}
+	// Web Push has no verification: it is on until a push fails.
+	web := Registration{Kind: WebPush}
+	if state, _ := web.StateReason(); state != "on" {
+		t.Fatalf("webpush: %s", state)
+	}
+	web.Failing, web.Reason = true, "delivery: HTTP 500 from the push service"
+	if state, reason := web.StateReason(); state != "failing" || reason != web.Reason {
+		t.Fatalf("failing webpush: %s, %q", state, reason)
 	}
 }
 
@@ -102,7 +118,8 @@ func TestDay(t *testing.T) {
 // Restore keeps what keep accepts, deletes the others from the store, and
 // keeps a registration stored by its url alone by its key. It drops what
 // version 11 retired: relay registrations, and those that woke only for
-// badge.
+// badge. The store keeps older names, which older servers read: triggers
+// as wake, a reason as error, and the mode thin as the format knock.
 func TestRestore(t *testing.T) {
 	table := NewTable(nil)
 	keys := `"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"`
@@ -112,15 +129,15 @@ func TestRestore(t *testing.T) {
 		"ada https://web.example":   jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://web.example","device":"zz","wake":["replies"],` + keys + `}`),
 		"ada https://relay.example": jsontext.Value(`{"user":"ada","kind":"relay","url":"https://relay.example","token":"t","wake":["mentions"]}`),
 		"ada https://badge.example": jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://badge.example","wake":["badge"],` + keys + `}`),
-		"bot https://bot.example":   jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://bot.example","wake":["records"],"format":"knock","endpoint_id":"wh_1","verified":true,"error":"x"}`),
+		"bot https://bot.example":   jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://bot.example","wake":["records"],"format":"knock","endpoint_id":"wh_1","verified":true,"failing":true,"error":"delivery: HTTP 503 from the URL"}`),
 	}, func(p *Registration) bool { return p.User != "gone" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := table.Get("ada", "https://old.example"); p == nil || p.Wake != Mentions {
+	if p := table.Get("ada", "https://old.example"); p == nil || p.Triggers != Mentions {
 		t.Fatalf("restored %#v", p)
 	}
-	if p := table.Endpoint("wh_1"); p == nil || p.Format != FormatKnock || p.Wake != Records || p.State() != "on" || p.Error != "x" {
+	if p := table.Endpoint("wh_1"); p == nil || p.Mode != ModeThin || p.Triggers != Records || p.State() != "failing" || p.Reason != "delivery: HTTP 503 from the URL" {
 		t.Fatalf("restored webhook %#v", p)
 	}
 	var put, deleted []string
@@ -129,6 +146,11 @@ func TestRestore(t *testing.T) {
 			deleted = append(deleted, e.ID)
 		} else {
 			put = append(put, e.ID)
+		}
+		if e.ID == "bot https://bot.example" && !strings.Contains(string(e.Value), `"wake":["records"]`) ||
+			e.ID == "bot https://bot.example" && !strings.Contains(string(e.Value), `"format":"knock"`) ||
+			e.ID == "bot https://bot.example" && !strings.Contains(string(e.Value), `"error":"delivery: HTTP 503 from the URL"`) {
+			t.Fatalf("stored %s", e.Value)
 		}
 	}
 	slices.Sort(put)

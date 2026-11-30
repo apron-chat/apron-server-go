@@ -126,9 +126,20 @@ func TestLanesIsolateStalledRelays(t *testing.T) {
 		deliverer.Wait()
 	}()
 
-	// One user queues at most maxPushQueuedPerUser deliveries.
-	for range maxPushQueuedPerUser + 5 {
-		deliverer.Deliver(testTarget(t, "spammer", slow.URL+"/slow"), []byte("{}"), "normal", func(int) {})
+	// One user queues at most maxPushQueuedPerUser deliveries; done hears
+	// of each one past that as Dropped.
+	dropped := make(chan int, 5)
+	for i := range maxPushQueuedPerUser + 5 {
+		done := func(int) {}
+		if i >= maxPushQueuedPerUser {
+			done = func(status int) { dropped <- status }
+		}
+		deliverer.Deliver(testTarget(t, "spammer", slow.URL+"/slow"), []byte("{}"), "normal", done)
+	}
+	for range 5 {
+		if status := <-dropped; status != Dropped {
+			t.Fatalf("a dropped delivery's status: %d", status)
+		}
 	}
 	deliverer.mu.Lock()
 	queued := deliverer.users["spammer"]

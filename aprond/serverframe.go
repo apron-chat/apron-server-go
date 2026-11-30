@@ -144,17 +144,18 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		ext = ext.With("emoji", emoji)
 	}
 	if !s.config.DisablePush {
-		// Each kind's configuration carries the scopes the server supports
-		// for it (§4.9). This server's own compatibility choice, while
-		// clients of version 10 are deployed, which read the VAPID key from
-		// webpush.key and the scopes from push.wake whatever the server's
-		// version: it sends both too, with webpush's. To a client of version
-		// 11 they are unknown names, which it ignores (§1).
+		// Each kind's configuration carries the triggers the server
+		// supports for it (§4.9). This server's own compatibility choice,
+		// while clients of version 10 are deployed, which read the VAPID key
+		// from webpush.key and the wake scopes, now triggers, from push.wake
+		// whatever the server's version: it sends both too, with webpush's.
+		// To a client of version 11 they are unknown names, which it ignores
+		// (§1).
 		kinds := map[string]jsontext.Value{}
 		if s.offersKind(push.WebPush) {
-			scopes := push.Supported(push.WebPush).Names()
-			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Key: s.push.VAPID.Public, Wake: scopes})
-			kinds["wake"] = encodeJSON(scopes)
+			supported := push.Supported(push.WebPush).Names()
+			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Key: s.push.VAPID.Public, Triggers: supported})
+			kinds["wake"] = encodeJSON(supported)
 		}
 		if s.offersKind(push.Webhook) {
 			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
@@ -210,5 +211,5 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 type webpushConfig struct {
 	VAPIDKey string   `json:"vapid_key"`
 	Key      string   `json:"key"`
-	Wake     []string `json:"wake"`
+	Triggers []string `json:"triggers"`
 }

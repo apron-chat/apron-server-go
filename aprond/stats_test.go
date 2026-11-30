@@ -29,8 +29,8 @@ func TestStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/ok", Wake: wakeJoined})
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/gone", Wake: wakeJoined})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/ok", Triggers: triggerJoined})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/gone", Triggers: triggerJoined})
 	save(t, a, "first", map[string]any{"body": map[string]any{"text": "one"}})
 	if got := relay.pushes(t, app, a); len(got) != 2 {
 		t.Fatalf("pushes %v", got)

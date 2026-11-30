@@ -26,11 +26,11 @@ const (
 	// maxPushPayloadBytes bounds the JSON payload of a webpush push
 	// (§4.9.3).
 	maxPushPayloadBytes = 2048
-	// maxWakeScopes and maxWakeScopeBytes bound the wake names a server
-	// reads: those beyond the first maxWakeScopes, and longer ones, are
+	// maxTriggers and maxTriggerBytes bound the trigger names a server
+	// reads: those beyond the first maxTriggers, and longer ones, are
 	// ignored.
-	maxWakeScopes     = 16
-	maxWakeScopeBytes = 64
+	maxTriggers     = 16
+	maxTriggerBytes = 64
 	// pushExpiry is how long a webpush registration lasts unless
 	// registered again (§4.9.3, push.Expiry). pushSweepInterval is how
 	// often expired registrations are looked for.
@@ -41,21 +41,36 @@ const (
 	maxPushesPerUserDay = 1000
 )
 
-// pushRegistration is one push endpoint of a user (§4.9), and wakeScope a
-// set of wake scopes (push).
+// pushRegistration is one push endpoint of a user (§4.9), and triggers a
+// set of triggers (§4.9.2, push).
 type (
 	pushRegistration = push.Registration
-	wakeScope        = push.Wake
+	triggers         = push.Triggers
 )
 
 const (
-	wakeMentions = push.Mentions
-	wakeReplies  = push.Replies
-	wakePrivate  = push.Private
-	wakeJoined   = push.Joined
-	wakeRecords  = push.Records
-	urgentScopes = push.Urgent
+	triggerMentions = push.Mentions
+	triggerReplies  = push.Replies
+	triggerPrivate  = push.Private
+	triggerJoined   = push.Joined
+	triggerRecords  = push.Records
+	urgentTriggers  = push.Urgent
 )
+
+// pushResult is a push_register result (§4.9.1): the registration's state,
+// and its reason while something is wrong; a webhook's carries its
+// endpoint_id too (§4.9.4).
+type pushResult struct {
+	EndpointID string `json:"endpoint_id,omitzero"`
+	State      string `json:"state"`
+	Reason     string `json:"reason,omitzero"`
+}
+
+// resultOf is a registration's push_register result.
+func resultOf(p *pushRegistration) pushResult {
+	state, reason := p.StateReason()
+	return pushResult{EndpointID: p.EndpointID, State: state, Reason: reason}
+}
 
 // pushIDPattern is the shape of a client's push_id (§4.9.3).
 var pushIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -95,11 +110,16 @@ func (s *Server) offersKind(kind string) bool {
 // subscription with its keys (§4.9.3), or a webhook (§4.9.4,
 // registerWebhookLocked). A user has one registration for each url, of
 // any kind: registering a url again replaces the caller's registration of
-// it, also one of another kind, and renews it; other users' registrations
-// of the same url are their own. A user holds at most maxPushesPerUser:
-// another replaces the one least recently registered. A webpush
-// registration answers {} once it is kept; a webhook its endpoint_id and
-// state.
+// it, also one of another kind, and renews it, keeping the state of one
+// of the same kind; other users' registrations of the same url are their
+// own. A user holds at most maxPushesPerUser: another replaces the one
+// least recently registered. The result is the registration's state and
+// reason (resultOf), and a webhook's endpoint_id.
+//
+// As this server's compatibility choice for clients of version 10, such
+// as the released web client, it also reads version 10's names for
+// triggers and subscription_keys, wake and keys, when the new name is
+// absent.
 func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
 	d := r.Decoder()
 	kind := d.String("kind", required)
@@ -122,24 +142,30 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	if len(endpoint) > maxPushURLBytes {
 		return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("url is at most %d bytes", maxPushURLBytes)}
 	}
-	// Scopes the server does not support for the kind are ignored, and a
-	// wake left with none is invalid_params (§4.9.2).
+	// Triggers the server does not support for the kind are ignored, and a
+	// list left with none is invalid_params (§4.9.2).
 	supported := push.Supported(kind)
-	wake := push.Default(kind) & supported
-	if raw, has := r.Fields().Get("wake"); has {
+	chosen := push.Default(kind) & supported
+	name := "triggers"
+	raw, has := r.Fields().Get(name)
+	if !has {
+		name = "wake"
+		raw, has = r.Fields().Get(name)
+	}
+	if has {
 		var names []string
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &names) != nil || names == nil {
-			return invalidParams("wake must be an array of scope names")
+			return invalidParams("%s must be an array of trigger names", name)
 		}
-		// Past the bounds, names are ignored like unknown scopes.
-		names = names[:min(len(names), maxWakeScopes)]
-		names = slices.DeleteFunc(names, func(name string) bool { return len(name) > maxWakeScopeBytes })
-		if wake = push.ParseWake(names) & supported; wake == 0 {
-			return invalidParams("wake selects none of the scopes this server supports for %s: %s", kind, strings.Join(supported.Names(), ", "))
+		// Past the bounds, names are ignored like unknown triggers.
+		names = names[:min(len(names), maxTriggers)]
+		names = slices.DeleteFunc(names, func(name string) bool { return len(name) > maxTriggerBytes })
+		if chosen = push.ParseTriggers(names) & supported; chosen == 0 {
+			return invalidParams("%s has none of the triggers this server supports for %s: %s", name, kind, strings.Join(supported.Names(), ", "))
 		}
 	}
 	if kind == push.Webhook {
-		return s.registerWebhook(c, r, reply, endpoint, wake)
+		return s.registerWebhook(c, r, reply, endpoint, chosen)
 	}
 	pushID := d.String("push_id", optional)
 	if err := paramError(d.Err()); err != nil {
@@ -153,7 +179,7 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		return err
 	}
 	if keys == nil {
-		return invalidParams("A webpush registration needs keys with p256dh and auth")
+		return invalidParams("A webpush registration needs subscription_keys with p256dh and auth")
 	}
 
 	s.mu.Lock()
@@ -165,13 +191,20 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	now := time.Now()
 	s.expirePushesLocked(u, now)
 	s.makeRoomForPushLocked(u, endpoint)
+	p := push.New(pushRegistration{
+		User: u.id, Kind: push.WebPush, URL: endpoint, PushID: pushID, Device: c.device, Session: c.sessionKeyLocked(),
+		Keys: keys, Triggers: chosen, Renewed: now,
+	})
 	if old := s.pushes.Get(u.id, endpoint); old != nil {
+		// Registering again with the same url and kind keeps the state
+		// (§4.9.1).
+		if old.Kind == push.WebPush {
+			p.Failing, p.Reason = old.Failing, old.Reason
+		}
 		s.removePushLocked(old)
 	}
-	s.pushes.Add(push.New(pushRegistration{
-		User: u.id, Kind: push.WebPush, URL: endpoint, PushID: pushID, Device: c.device, Session: c.sessionKeyLocked(),
-		Keys: keys, Wake: wake, Renewed: now,
-	}))
+	s.pushes.Add(p)
+	_ = reply.Send(resultOf(p))
 	return nil
 }
 
@@ -194,27 +227,32 @@ func (s *Server) makeRoomForPushLocked(u *userState, endpoint string) {
 	}
 }
 
-// parseKeysParam reads a webpush registration's keys (§4.9.3).
+// parseKeysParam reads a webpush registration's subscription_keys
+// (§4.9.3), or, without them, version 10's keys (registerPush).
 func parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 	d := r.Decoder()
-	raw := d.Object("keys", optional)
-	if d.Err() != nil {
-		return nil, invalidParams("keys must be an object with p256dh and auth")
+	name := "subscription_keys"
+	if !d.Has(name) {
+		name = "keys"
 	}
-	if !d.Has("keys") {
+	raw := d.Object(name, optional)
+	if d.Err() != nil {
+		return nil, invalidParams("%s must be an object with p256dh and auth", name)
+	}
+	if !d.Has(name) {
 		return nil, nil
 	}
 	p256dh, err := parseString(raw, "p256dh", required)
 	if err != nil {
-		return nil, invalidParams("keys.p256dh must be a string")
+		return nil, invalidParams("%s.p256dh must be a string", name)
 	}
 	auth, err := parseString(raw, "auth", required)
 	if err != nil {
-		return nil, invalidParams("keys.auth must be a string")
+		return nil, invalidParams("%s.auth must be a string", name)
 	}
 	keys, problem := webpush.ParseKeys(p256dh, auth)
 	if problem != nil {
-		return nil, invalidParams("%s", problem.Error())
+		return nil, invalidParams("%s.%s", name, problem.Error())
 	}
 	return &keys, nil
 }
@@ -268,25 +306,28 @@ func (s *Server) sweepPushes() {
 	}
 }
 
-// wakeLocked pushes a message to the users it concerns (§4.9.2). previous
-// is the snapshot the save replaced, nil for a new message.
+// wakeLocked pushes a message to the users whose triggers it matches
+// (§4.9.2). previous is the snapshot the save replaced, nil for a new
+// message.
 //
-// A new message concerns the users its body.mentions lists (scope
-// mentions) and the author of the message it replies to (replies), in any
-// room they can see, the room's members (joined), and, in a private room
-// or a thread of one, the users who joined every private room on the way
-// up, members of the thread or not (private). An edit concerns only the
-// users it adds to body.mentions. Nobody is woken by their own message.
+// A new message matches mentions for the users its body.mentions lists
+// and replies for the author of the message it replies to, in any room
+// they can see, joined for the room's members, and, in a private room or a
+// thread of one, private for the users who joined every private room on
+// the way up, members of the thread or not. An edit matches only mentions,
+// for the users it adds to body.mentions. A user's own message matches no
+// trigger of theirs but records, which the log's records match
+// (webhookRecordLocked).
 //
-// Each concerned user's webhooks whose scopes select the message call with
-// it (wakeWebhooksLocked), whoever attends them. Their webpush
-// registrations are woken only when no connection of theirs is attended
-// (§4.5): their unscoped mute or a dnd status silences every scope; their
-// mute of the room, or of a room it is a thread of, every scope but
-// mentions, as in other chat apps (§4.9.3). Each live webpush
-// registration whose wake scopes select the message gets the payload with
-// its push_id and the user's unread count, with the most urgent Urgency of
-// the scopes that select it.
+// Each matched user's webhooks whose triggers it matches call with it
+// (wakeWebhooksLocked), whoever attends them. Their webpush registrations
+// are pushed to only when no connection of theirs is attended (§4.5):
+// their unscoped mute or a dnd status silences every trigger; their mute
+// of the room, or of a room it is a thread of, every trigger but mentions,
+// as in other chat apps (§4.9.3). Each live webpush registration whose
+// triggers the message matches gets the payload with its push_id and the
+// user's unread count, with the most urgent Urgency of the triggers it
+// matches.
 func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message) {
 	s.mustHoldLock()
 	// Transient notices, which have no message_id, are never pushed (§4.9.2).
@@ -294,18 +335,18 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 		return
 	}
 	r := s.rooms.Get(m.RoomID())
-	reasons := make(map[string]wakeScope)
+	reasons := make(map[string]triggers)
 	for _, id := range snapshot.Mentions() {
-		reasons[id] |= wakeMentions
+		reasons[id] |= triggerMentions
 	}
 	if previous == nil {
 		if replyID := snapshot.ReplyID(); replyID != "" {
 			if target := s.rooms.Message(replyID); target != nil {
-				reasons[target.Owner()] |= wakeReplies
+				reasons[target.Owner()] |= triggerReplies
 			}
 		}
 		for u := range s.pushedMembersLocked(r) {
-			reasons[u.id] |= wakeJoined
+			reasons[u.id] |= triggerJoined
 		}
 		// private selects messages in the private rooms the user joined and
 		// in their threads (§4.9.2): those who can see a private room's
@@ -313,7 +354,7 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 		if everyone, audience := r.Audience(); !everyone {
 			for id := range audience {
 				if s.pushes.Count(id) > 0 {
-					reasons[id] |= wakePrivate
+					reasons[id] |= triggerPrivate
 				}
 			}
 		}
@@ -338,22 +379,22 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 		}
 		if u.roomMuted(r, now) {
 			// A mention gets through a room mute; nothing else does.
-			if why &= wakeMentions; why == 0 {
+			if why &= triggerMentions; why == 0 {
 				continue
 			}
 		}
 		s.expirePushesLocked(u, now)
 		unread := -1
 		for _, p := range s.pushes.Of(id) {
-			scopes := why & p.Wake
-			if p.Kind != push.WebPush || scopes == 0 {
+			matched := why & p.Triggers
+			if p.Kind != push.WebPush || matched == 0 {
 				continue
 			}
 			if unread < 0 {
 				unread = s.unreadLocked(u, now)
 			}
 			urgency := "normal"
-			if scopes&urgentScopes != 0 {
+			if matched&urgentTriggers != 0 {
 				urgency = "high"
 			}
 			s.deliverPushLocked(p, pushPayload(p.PushID, unread, snapshot), urgency)
@@ -363,8 +404,11 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 
 // deliverPushLocked hands a webpush payload to the deliverer, unless the
 // user has had maxPushesPerUserDay pushes today. A push the endpoint
-// accepts, with a 2xx, counts toward them; one answered 404 or 410
-// forgets the registration (§4.9.1).
+// accepts, with a 2xx, counts toward them, and turns a failing
+// registration on; one answered 404 or 410 forgets the registration
+// (§4.9.1); one that fails otherwise, which is not retried, makes it
+// failing, with the reason. A push dropped before it reached the endpoint,
+// for a bound on the deliveries waiting, changes neither.
 func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency string) {
 	// Once the server is shutting down, Shutdown may already be waiting for
 	// the deliveries in progress: none is added, as live text that Shutdown
@@ -381,7 +425,7 @@ func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency 
 		gone := status == http.StatusNotFound || status == http.StatusGone
 		// A host that answers 5xx, or nothing, for a while is a fault.
 		switch {
-		case status == 0:
+		case status <= 0:
 			s.faults.set(fault, "push endpoints at the host do not answer", pushGrace)
 		case status >= 500:
 			s.faults.set(fault, fmt.Sprintf("push endpoints at the host answer %d", status), pushGrace)
@@ -393,14 +437,30 @@ func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency 
 		s.countPushLocked(push.WebPush, accepted)
 		u := s.users.Get(p.User)
 		switch {
-		case u == nil:
+		case u == nil, status == webpush.Dropped:
 		case accepted:
 			u.pushDay.Accepted(time.Now())
+			if p.Failing {
+				p.Failing, p.Reason = false, ""
+				s.pushes.Changed(p)
+			}
 		case gone:
 			s.removePushLocked(p)
+		default:
+			p.Failing, p.Reason = true, pushReason(status)
+			s.pushes.Changed(p)
 		}
 	}
 	s.push.Deliver(p.Target(), payload, urgency, done)
+}
+
+// pushReason is why a webpush push failed, as a registration's reason
+// says it (§4.9.1): "delivery: " and why.
+func pushReason(status int) string {
+	if status == 0 {
+		return "delivery: no answer from the push service"
+	}
+	return fmt.Sprintf("delivery: HTTP %d from the push service", status)
 }
 
 // pushPayload is the payload of a webpush push (§4.9.3): push_id, unread,

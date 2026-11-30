@@ -32,8 +32,8 @@ import (
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-// defaultWake is a webpush registration's scopes without wake (§4.9.2).
-const defaultWake = push.Mentions | push.Replies
+// defaultTriggers is a webpush registration's scopes without wake (§4.9.2).
+const defaultTriggers = push.Mentions | push.Replies
 
 type relayRequest struct {
 	path    string
@@ -205,8 +205,8 @@ func TestPushWakesMentionsAndRepliesOfIdleUsers(t *testing.T) {
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
 	alice := addAccount(t, app, "alice", a, b)
-	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice", PushID: "alice-phone", Wake: defaultWake})
-	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice/gone", Wake: defaultWake})
+	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice", PushID: "alice-phone", Triggers: defaultTriggers})
+	addPush(app, alice, pushRegistration{URL: relay.URL + "/alice/gone", Triggers: defaultTriggers})
 	post := func(id string, params map[string]any) string {
 		t.Helper()
 		messageID, _ := save(t, a, id, params)
@@ -325,34 +325,39 @@ func TestPushRegistration(t *testing.T) {
 		// relay retired in version 11 (§4.9).
 		{"kind": "relay", "url": endpoint, "token": "t"},
 		{"kind": "webpush"},
-		{"kind": "webpush", "url": "ftp://relay.example/a", "keys": keys},
-		{"kind": "webpush", "url": "/relative", "keys": keys},
-		{"kind": "webpush", "url": "https://user:pass@relay.example/a", "keys": keys},
-		{"kind": "webpush", "url": "https://relay.example/a b", "keys": keys},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": ""},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "has space"},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "dot.ted"},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": strings.Repeat("a", 65)},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": 7},
-		{"kind": "webpush", "url": endpoint, "keys": "abc"},
-		{"kind": "webpush", "url": endpoint, "keys": map[string]any{"p256dh": keys["p256dh"]}},
-		{"kind": "webpush", "url": endpoint, "keys": map[string]any{"p256dh": "AAAA", "auth": keys["auth"]}},
+		{"kind": "webpush", "url": "ftp://relay.example/a", "subscription_keys": keys},
+		{"kind": "webpush", "url": "/relative", "subscription_keys": keys},
+		{"kind": "webpush", "url": "https://user:pass@relay.example/a", "subscription_keys": keys},
+		{"kind": "webpush", "url": "https://relay.example/a b", "subscription_keys": keys},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": ""},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "has space"},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "dot.ted"},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": strings.Repeat("a", 65)},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": 7},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": "abc"},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": map[string]any{"p256dh": keys["p256dh"]}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": map[string]any{"p256dh": "AAAA", "auth": keys["auth"]}},
 		{"kind": "webpush", "url": endpoint},
-		{"kind": "webpush", "url": endpoint, "keys": map[string]any{"p256dh": keys["p256dh"], "auth": "AAAA"}},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": "mentions"},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"mentions", 5}},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": nil},
-		// A wake that selects no scope the server supports for the kind,
-		// an empty one included, is invalid_params (§4.9.2): badge retired,
-		// and webpush has no records.
-		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": map[string]any{"p256dh": keys["p256dh"], "auth": "AAAA"}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": "mentions"},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"mentions", 5}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": nil},
+		// Triggers with none the server supports for the kind, an empty
+		// list included, is invalid_params (§4.9.2): badge retired, and
+		// webpush has no records.
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
+		// Version 10's names, which stand in for the new ones when those
+		// are absent, are checked as those are.
+		{"kind": "webpush", "url": endpoint, "keys": "abc"},
 		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"badge"}},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"records", "ext:later"}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"badge"}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"records", "ext:later"}},
 	} {
 		a.expectError(t, "push_register", "bad-"+formatID(int64(i)), params, CodeInvalidParams)
 	}
 	// A url rejected for its size is too_large (§1.1).
-	a.expectError(t, "push_register", "long-url", map[string]any{"kind": "webpush", "url": "https://relay.example/" + strings.Repeat("a", maxPushURLBytes), "keys": keys}, CodeTooLarge)
+	a.expectError(t, "push_register", "long-url", map[string]any{"kind": "webpush", "url": "https://relay.example/" + strings.Repeat("a", maxPushURLBytes), "subscription_keys": keys}, CodeTooLarge)
 	// A guest may not register a webhook: only an account with the role
 	// bot may, as this server's policy (§4.9.1).
 	a.expectError(t, "push_register", "guest-webhook", map[string]any{"kind": "webhook", "url": "https://bot.example/apron"}, CodeDenied)
@@ -363,29 +368,43 @@ func TestPushRegistration(t *testing.T) {
 	}
 	// A registration belongs to its user and url: another user's of the
 	// same url is their own, and re-registering replaces only the caller's.
-	// Scopes the server does not implement are ignored.
-	a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "push_id": "t65S5XBst9bSDpjJ", "wake": []any{"mentions", "private", "ext:later", "unknown", "badge"}, "token": "ignored"})
+	// Triggers the server does not implement are ignored. The result is
+	// the state (§4.9.1).
+	if result := a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "t65S5XBst9bSDpjJ", "triggers": []any{"mentions", "private", "ext:later", "unknown", "badge"}, "token": "ignored"}); !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
+		t.Fatalf("webpush result: %#v", result)
+	}
 	b.result(t, "push_register", "other", webpushParams(t, endpoint))
 	first := registration(a.userID)
-	if first.Kind != "webpush" || first.PushID != "t65S5XBst9bSDpjJ" || first.Wake != wakeMentions|wakePrivate || first.Keys == nil {
+	if first.Kind != "webpush" || first.PushID != "t65S5XBst9bSDpjJ" || first.Triggers != triggerMentions|triggerPrivate || first.Keys == nil {
 		t.Fatalf("webpush registration: %#v", first)
 	}
-	if other := registration(b.userID); other.Kind != "webpush" || other.Wake != defaultWake || other.Keys == nil || other.Keys == first.Keys {
+	if other := registration(b.userID); other.Kind != "webpush" || other.Triggers != defaultTriggers || other.Keys == nil || other.Keys == first.Keys {
 		t.Fatalf("other registration: %#v", other)
 	}
-	a.result(t, "push_register", "again", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"joined"}})
-	if again := registration(a.userID); again == first || again.Kind != "webpush" || again.Keys == nil || again.PushID != "" || again.Wake != wakeJoined || again.Renewed.Before(first.Renewed) {
+	a.result(t, "push_register", "again", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"joined"}})
+	if again := registration(a.userID); again == first || again.Kind != "webpush" || again.Keys == nil || again.PushID != "" || again.Triggers != triggerJoined || again.Renewed.Before(first.Renewed) {
 		t.Fatalf("re-registration: %#v", again)
 	}
+	// Version 10's keys and wake, which the released web client sends, are
+	// read when subscription_keys and triggers are absent, as this server's
+	// compatibility choice, and ignored beside them.
+	a.result(t, "push_register", "v10", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"private"}})
+	if v10 := registration(a.userID); v10.Keys == nil || v10.Triggers != triggerPrivate {
+		t.Fatalf("a registration with version 10's names: %#v", v10)
+	}
+	a.result(t, "push_register", "both", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "keys": "ignored", "triggers": []any{"mentions"}, "wake": "ignored"})
+	if both := registration(a.userID); both.Keys == nil || both.Triggers != triggerMentions {
+		t.Fatalf("a registration with both names: %#v", both)
+	}
 	// Another spelling of the same endpoint is the same registration.
-	a.result(t, "push_register", "spelling", map[string]any{"kind": "webpush", "url": "HTTPS://Push.Example.NET:443/s/abc", "keys": keys, "wake": []any{"replies"}})
+	a.result(t, "push_register", "spelling", map[string]any{"kind": "webpush", "url": "HTTPS://Push.Example.NET:443/s/abc", "subscription_keys": keys, "triggers": []any{"replies"}})
 	app.mu.RLock()
 	spellings := app.pushes.Count(a.userID)
 	app.mu.RUnlock()
 	if spellings != 1 {
 		t.Fatalf("registrations of one endpoint under two spellings: %d", spellings)
 	}
-	a.expectError(t, "push_register", "long", map[string]any{"kind": "webpush", "keys": keys, "url": "https://push.example.net/" + strings.Repeat("a", maxPushURLBytes-len("https://push.example.net/")+1)}, CodeTooLarge)
+	a.expectError(t, "push_register", "long", map[string]any{"kind": "webpush", "subscription_keys": keys, "url": "https://push.example.net/" + strings.Repeat("a", maxPushURLBytes-len("https://push.example.net/")+1)}, CodeTooLarge)
 	// Unregistering removes only the caller's; an unknown url succeeds.
 	a.result(t, "push_unregister", "unregister", map[string]any{"url": "https://PUSH.example.net/s/abc"})
 	a.result(t, "push_unregister", "unknown", map[string]any{"url": "https://push.example.net/never"})
@@ -422,10 +441,10 @@ func TestPushWakeScopes(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	for name, wake := range map[string]wakeScope{
-		"default": defaultWake, "joined": wakeJoined, "private": wakePrivate, "replies": wakeReplies, "mentions": wakeMentions,
+	for name, wake := range map[string]triggers{
+		"default": defaultTriggers, "joined": triggerJoined, "private": triggerPrivate, "replies": triggerReplies, "mentions": triggerMentions,
 	} {
-		addPush(app, carol, pushRegistration{URL: relay.URL + "/" + name, Wake: wake})
+		addPush(app, carol, pushRegistration{URL: relay.URL + "/" + name, Triggers: wake})
 	}
 	post := func(params map[string]any) string {
 		t.Helper()
@@ -502,7 +521,7 @@ func TestPushRespectsMutes(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "all", webpushParams(t, relay.URL+"/b", map[string]any{"wake": []any{"joined", "mentions"}}))
+	b.result(t, "push_register", "all", webpushParams(t, relay.URL+"/b", map[string]any{"triggers": []any{"joined", "mentions"}}))
 	goIdle(t, b)
 	post := func(params map[string]any) {
 		t.Helper()
@@ -620,12 +639,12 @@ func TestWebPushDelivery(t *testing.T) {
 	guestAuth(t, c)
 	webpushConfig := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)
 	key := webpushConfig["vapid_key"].(string)
-	if webpushConfig["key"] != key || !reflect.DeepEqual(webpushConfig["wake"], []any{"mentions", "replies", "private", "joined"}) {
+	if webpushConfig["key"] != key || !reflect.DeepEqual(webpushConfig["triggers"], []any{"mentions", "replies", "private", "joined"}) {
 		t.Fatalf("server.push.webpush: %#v", webpushConfig)
 	}
 	browser, keys := testSubscription(t)
 	auth := mustDecode(t, keys["auth"].(string))
-	c.result(t, "push_register", "web", map[string]any{"kind": "webpush", "url": relay.URL + "/web", "keys": keys, "push_id": "web-1"})
+	c.result(t, "push_register", "web", map[string]any{"kind": "webpush", "url": relay.URL + "/web", "subscription_keys": keys, "push_id": "web-1"})
 	goIdle(t, c)
 	poster := dialTestClient(t, httpServer)
 	expectMembership(t, c, "general", poster.userID, true)
@@ -680,7 +699,7 @@ func TestWebPushDelivery(t *testing.T) {
 		t.Fatal("VAPID signature does not verify with server.push.webpush.vapid_key")
 	}
 	// A subscription that answers 404 is removed.
-	c.result(t, "push_register", "missing", map[string]any{"kind": "webpush", "url": relay.URL + "/web/missing", "keys": keys})
+	c.result(t, "push_register", "missing", map[string]any{"kind": "webpush", "url": relay.URL + "/web/missing", "subscription_keys": keys})
 	save(t, poster, "again", map[string]any{"body": map[string]any{"text": "again", "mentions": []any{"guest_1"}}})
 	c.notification(t, "message")
 	if got := paths(relay.pushes(t, app, poster)); !reflect.DeepEqual(got, []string{"/web", "/web/missing"}) {
@@ -691,6 +710,26 @@ func TestWebPushDelivery(t *testing.T) {
 	app.mu.RUnlock()
 	if kept {
 		t.Fatal("a webpush subscription answering 404 was kept")
+	}
+	// A push that fails otherwise, which is not retried, makes the
+	// registration failing, with the reason, which registering again keeps
+	// and says; a push that succeeds turns it on, without one (§4.9.1).
+	flaky := map[string]any{"kind": "webpush", "url": relay.URL + "/web/flaky", "subscription_keys": keys}
+	c.result(t, "push_register", "flaky", flaky)
+	relay.failing.Store(true)
+	save(t, poster, "fails", map[string]any{"body": map[string]any{"text": "fails", "mentions": []any{"guest_1"}}})
+	c.notification(t, "message")
+	relay.pushes(t, app, poster)
+	failing := map[string]any{"state": "failing", "reason": "delivery: HTTP 500 from the push service"}
+	if result := c.result(t, "push_register", "flaky-again", flaky); !reflect.DeepEqual(result, failing) {
+		t.Fatalf("registered again while failing: %#v", result)
+	}
+	relay.failing.Store(false)
+	save(t, poster, "works", map[string]any{"body": map[string]any{"text": "works", "mentions": []any{"guest_1"}}})
+	c.notification(t, "message")
+	relay.pushes(t, app, poster)
+	if result := c.result(t, "push_register", "flaky-on", flaky); !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
+		t.Fatalf("registered again once a push succeeded: %#v", result)
 	}
 }
 
@@ -758,8 +797,8 @@ func TestPushRegistrationsExpire(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	dora := addAccount(t, app, "dora", a)
-	stale := addPush(app, dora, pushRegistration{URL: relay.URL + "/stale", Wake: defaultWake, Renewed: time.Now().Add(-pushExpiry - time.Minute)})
-	addPush(app, dora, pushRegistration{URL: relay.URL + "/fresh", Wake: defaultWake, Renewed: time.Now().Add(-pushExpiry + time.Hour)})
+	stale := addPush(app, dora, pushRegistration{URL: relay.URL + "/stale", Triggers: defaultTriggers, Renewed: time.Now().Add(-pushExpiry - time.Minute)})
+	addPush(app, dora, pushRegistration{URL: relay.URL + "/fresh", Triggers: defaultTriggers, Renewed: time.Now().Add(-pushExpiry + time.Hour)})
 	save(t, a, "mention", map[string]any{"body": map[string]any{"text": "@dora", "mentions": []any{"dora"}}})
 	if got := paths(relay.pushes(t, app, a)); !reflect.DeepEqual(got, []string{"/fresh"}) {
 		t.Fatalf("deliveries: %v", got)
@@ -781,8 +820,8 @@ func TestPushUnread(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "phone", webpushParams(t, relay.URL+"/phone", map[string]any{"push_id": "phone", "wake": []any{"joined"}}))
-	b.result(t, "push_register", "web", webpushParams(t, relay.URL+"/mentions", map[string]any{"wake": []any{"mentions"}}))
+	b.result(t, "push_register", "phone", webpushParams(t, relay.URL+"/phone", map[string]any{"push_id": "phone", "triggers": []any{"joined"}}))
+	b.result(t, "push_register", "web", webpushParams(t, relay.URL+"/mentions", map[string]any{"triggers": []any{"mentions"}}))
 	goIdle(t, b)
 	// expect checks each delivery: its path, unread, Urgency, and that it
 	// carries a message.
@@ -893,7 +932,7 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 	subscription, _ := webpush.ParseKeys(keys["p256dh"].(string), keys["auth"].(string))
 	app.pushes.Add(push.New(pushRegistration{
 		User: "erin", Kind: "webpush", URL: "https://push.example/s", PushID: "p1", Keys: &subscription,
-		Wake: wakeJoined | wakeMentions, Renewed: time.Now(),
+		Triggers: triggerJoined | triggerMentions, Renewed: time.Now(),
 	}))
 	if finn, gail := app.users.Get("finn"), app.users.Get("gail"); finn.Presence.Chosen != statusInvisible || gail.Presence.Chosen != statusNone || erin.Presence.Chosen != statusOnline {
 		app.mu.Unlock()
@@ -916,7 +955,7 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 	app.mu.RLock()
 	erin = app.users.Get("erin")
 	web := app.pushes.Get("erin", "https://push.example/s")
-	if web == nil || web.Kind != "webpush" || web.PushID != "p1" || web.Wake != wakeJoined|wakeMentions || web.Keys == nil || webpush.EncodeBase64URL(web.Keys.Auth) != keys["auth"] {
+	if web == nil || web.Kind != "webpush" || web.PushID != "p1" || web.Triggers != triggerJoined|triggerMentions || web.Keys == nil || webpush.EncodeBase64URL(web.Keys.Auth) != keys["auth"] {
 		t.Fatalf("webpush registration after restart: %#v", web)
 	}
 	if app.pushes.Len() != 1 {
@@ -958,7 +997,7 @@ func TestPushesPerUserDay(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	dora := addAccount(t, app, "dora", a)
-	addPush(app, dora, pushRegistration{URL: relay.URL + "/broken/missing", Wake: defaultWake})
+	addPush(app, dora, pushRegistration{URL: relay.URL + "/broken/missing", Triggers: defaultTriggers})
 	mention := func() int {
 		t.Helper()
 		save(t, a, a.nextID("mention"), map[string]any{"body": map[string]any{"text": "@dora", "mentions": []any{"dora"}}})
@@ -974,7 +1013,7 @@ func TestPushesPerUserDay(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("a refused push counted: %d", count)
 	}
-	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Wake: defaultWake})
+	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Triggers: defaultTriggers})
 	if got := mention(); got != 1 {
 		t.Fatalf("deliveries: %d", got)
 	}
@@ -1009,7 +1048,7 @@ func TestDisabledPushIgnoresStoredRegistrations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.Apply(pushEntries(&pushRegistration{User: "erin", Kind: "webpush", URL: url, Keys: newTestKeys(), Wake: defaultWake, Renewed: time.Now()})); err != nil {
+	if err := memory.Apply(pushEntries(&pushRegistration{User: "erin", Kind: "webpush", URL: url, Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()})); err != nil {
 		t.Fatal(err)
 	}
 	pushesOf := func(app *Server) int {
@@ -1041,7 +1080,7 @@ func testRoomMuteExpiryRecounts(t *testing.T) {
 	relay := newMemoryRelay(t, app)
 	clients := dialGroup(t, httpServer, 2)
 	a, b := clients[0], clients[1]
-	b.result(t, "push_register", "joined", webpushParams(t, relay.URL+"/b", map[string]any{"wake": []any{"joined", "mentions"}}))
+	b.result(t, "push_register", "joined", webpushParams(t, relay.URL+"/b", map[string]any{"triggers": []any{"joined", "mentions"}}))
 	goIdle(t, b)
 	if frames := b.status(t, map[string]any{"room_id": "general", "mute": 1}); len(frames) != 1 {
 		t.Fatalf("room mute echo: %#v", frames)
@@ -1063,28 +1102,28 @@ func testRoomMuteExpiryRecounts(t *testing.T) {
 	}
 }
 
-// A wake list's names past the first maxWakeScopes, and names longer than
-// maxWakeScopeBytes, are ignored rather than refused (§4.9).
+// A wake list's names past the first maxTriggers, and names longer than
+// maxTriggerBytes, are ignored rather than refused (§4.9).
 func TestWakeNamesPastTheBoundsAreIgnored(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	endpoint := "http://127.0.0.1:1/p"
-	wakeOf := func(id string, wake []any) wakeScope {
+	wakeOf := func(id string, wake []any) triggers {
 		t.Helper()
-		a.result(t, "push_register", id, webpushParams(t, endpoint, map[string]any{"wake": wake}))
+		a.result(t, "push_register", id, webpushParams(t, endpoint, map[string]any{"triggers": wake}))
 		app.mu.RLock()
 		defer app.mu.RUnlock()
-		return app.pushes.Get(a.userID, endpoint).Wake
+		return app.pushes.Get(a.userID, endpoint).Triggers
 	}
-	many := make([]any, maxWakeScopes+4)
+	many := make([]any, maxTriggers+4)
 	for i := range many {
 		many[i] = "ext:filler"
 	}
-	many[0], many[maxWakeScopes] = "replies", "mentions"
-	if got := wakeOf("many", many); got != wakeReplies {
+	many[0], many[maxTriggers] = "replies", "mentions"
+	if got := wakeOf("many", many); got != triggerReplies {
 		t.Fatalf("wake of %d names: %v", len(many), got)
 	}
-	if got := wakeOf("long", []any{"mentions" + strings.Repeat(" ", maxWakeScopeBytes), "private"}); got != wakePrivate {
+	if got := wakeOf("long", []any{"mentions" + strings.Repeat(" ", maxTriggerBytes), "private"}); got != triggerPrivate {
 		t.Fatalf("wake with a long name: %v", got)
 	}
 }
@@ -1096,9 +1135,9 @@ func TestPrivateWakesForThreadsOfJoinedRooms(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/private", Wake: wakePrivate})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/private", Triggers: triggerPrivate})
 	addAccount(t, app, "dave", a)
-	addPush(app, app.users.Get("dave"), pushRegistration{URL: relay.URL + "/dave", Wake: wakePrivate | wakeJoined})
+	addPush(app, app.users.Get("dave"), pushRegistration{URL: relay.URL + "/dave", Triggers: triggerPrivate | triggerJoined})
 	secret, _ := saveRoom(t, a, "secret", map[string]any{"title": "Secret", "private": true})
 	a.request(t, "room_join", "add-carol", map[string]any{"room_id": secret, "user_id": "carol"})
 	thread, _ := saveRoom(t, a, "thread", map[string]any{"parent_room_id": secret, "private": false})
@@ -1126,9 +1165,9 @@ func TestMentionsWakeInPrivateRooms(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Wake: wakeMentions})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Triggers: triggerMentions})
 	dave := addAccount(t, app, "dave", a)
-	addPush(app, dave, pushRegistration{URL: relay.URL + "/dave", Wake: wakeMentions})
+	addPush(app, dave, pushRegistration{URL: relay.URL + "/dave", Triggers: triggerMentions})
 	dm, _ := saveRoom(t, a, "dm", map[string]any{"private": true})
 	a.request(t, "room_join", "add-carol", map[string]any{"room_id": dm, "user_id": "carol"})
 	relay.pushes(t, app, a)
@@ -1164,7 +1203,7 @@ func TestRoomMuteRecountsThreads(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Wake: wakeMentions})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Triggers: triggerMentions})
 	thread, _ := saveRoom(t, a, "thread", map[string]any{"parent_room_id": "general", "title": "T"})
 	a.request(t, "room_join", "add-carol", map[string]any{"room_id": thread, "user_id": "carol"})
 	save(t, a, "p1", map[string]any{"room_id": thread, "body": map[string]any{"text": "one"}})
@@ -1198,7 +1237,7 @@ func TestLeavingPrivateRoomRecountsThreads(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Wake: wakeReplies})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Triggers: triggerReplies})
 	secret, _ := saveRoom(t, a, "secret", map[string]any{"title": "Secret", "private": true})
 	a.request(t, "room_join", "add-carol", map[string]any{"room_id": secret, "user_id": "carol"})
 	thread, _ := saveRoom(t, a, "thread", map[string]any{"parent_room_id": secret, "private": false})
@@ -1223,7 +1262,7 @@ func TestShutdownStopsTimers(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	dora := addAccount(t, app, "dora", a)
-	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Wake: wakeMentions})
+	addPush(app, dora, pushRegistration{URL: relay.URL + "/dora", Triggers: triggerMentions})
 	app.mu.Lock()
 	now := time.Now()
 	app.users.SetMute(dora, "", muteState{Until: now.Add(time.Hour)})
@@ -1261,9 +1300,9 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := memory.Apply(pushEntries(
-		&pushRegistration{User: "erin", Kind: push.WebPush, URL: "https://push.example/erin", Keys: newTestKeys(), Wake: defaultWake, Renewed: time.Now()},
-		&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Wake: defaultWake, Renewed: time.Now()},
-		&pushRegistration{User: "erin", Kind: "future", URL: "https://future.example/erin", Wake: defaultWake, Renewed: time.Now()},
+		&pushRegistration{User: "erin", Kind: push.WebPush, URL: "https://push.example/erin", Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()},
+		&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
+		&pushRegistration{User: "erin", Kind: "future", URL: "https://future.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
 	)); err != nil {
 		t.Fatal(err)
 	}
