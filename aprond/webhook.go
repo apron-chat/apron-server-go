@@ -507,7 +507,7 @@ func (s *Server) sendWebhook(r webhook.Request) webhook.Response {
 	return s.hookClient.Send(s.extContext, r)
 }
 
-// Wake.
+// Triggers.
 
 // webhookOpenLocked reports whether calls to p may go out now: it passed
 // a verification, and is not paused or stopped. The account's open

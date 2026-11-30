@@ -494,7 +494,7 @@ func (t *Table) Snapshot() []store.Entry {
 // Restore takes the stored registrations that keep accepts, such as those
 // of a user that returns and has not expired, and deletes the others from
 // the store: those keep refuses, and those this version no longer takes,
-// such as the retired kind relay, and registrations whose scopes this
+// such as the retired kind relay, and registrations whose triggers this
 // server supports none of for their kind (§4.9.2), such as one that woke
 // only for the retired badge. A registration stored by its url alone is
 // kept by Key, and the entry of its url stays.
