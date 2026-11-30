@@ -73,7 +73,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
-      - uses: shazow/go-whatchanged@088d0c874c0389aa8b9f43955706b1fb3c16fc63 # v1.1.0
+      - uses: shazow/go-whatchanged@95dd98e4042e63080e2d02373e0c64b89c986190 # v1.2.0
         with:
           filter: public,api
           title: API changes
