@@ -9,12 +9,12 @@ import (
 	"testing"
 )
 
-// The schema is the protocol's, as testdata/apron has it, when this module
-// is in the server's repository; elsewhere there is nothing to compare.
+// The schema is the protocol's, as testdata/apron has it, in a checkout
+// with the submodule; elsewhere there is nothing to compare.
 func TestSchemaCopy(t *testing.T) {
 	protocol, err := os.ReadFile("../../testdata/apron/schema/apron.schema.json")
 	if errors.Is(err, fs.ErrNotExist) {
-		t.Skip("no testdata/apron: the apron module is not in the server's repository")
+		t.Skip("no testdata/apron: a copy of the module without the protocol's submodule")
 	}
 	if err != nil {
 		t.Fatal(err)

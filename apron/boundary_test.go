@@ -8,24 +8,33 @@ import (
 )
 
 // The packages both sides use, which a client imports, import nothing of
-// the server's: only the standard library, package apron, this module's
-// internal packages, package sharecheck, and the WebSocket package.
+// the server's: only the standard library, package apron, its internal
+// packages, package sharecheck, and the WebSocket package.
 var clientPackages = []string{".", "./archive", "./bot", "./client"}
 
 // No package a program is built with imports package testing, which
 // package sharecheck tells a test binary without.
 var programPackages = append([]string{"./server", "./server/commands", "./sharecheck"}, clientPackages...)
 
+// Every package under apron/, the engine and the test helpers included,
+// imports only the standard library, the packages under apron/, and the
+// WebSocket package: nothing of aprond's, nor its dependencies, so that a
+// program that embeds the protocol builds none of them, though they are
+// one module.
+var embeddedPackages = []string{"./..."}
+
 func TestBoundary(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("no go command to list the dependencies with")
 	}
-	const module = "github.com/apron-chat/apron-server-go/apron"
+	const apron = "github.com/apron-chat/apron-server-go/apron"
+	websocket := func(path string) bool {
+		return path == "github.com/coder/websocket" || strings.HasPrefix(path, "github.com/coder/websocket/")
+	}
 	allowed := func(path string) bool {
-		return path == module ||
-			strings.HasPrefix(path, module+"/internal/") || path == module+"/sharecheck" ||
-			path == "github.com/coder/websocket" || strings.HasPrefix(path, "github.com/coder/websocket/")
+		return path == apron ||
+			strings.HasPrefix(path, apron+"/internal/") || path == apron+"/sharecheck" || websocket(path)
 	}
 	for _, pkg := range programPackages {
 		client := slices.Contains(clientPackages, pkg)
@@ -42,6 +51,23 @@ func TestBoundary(t *testing.T) {
 			if path == "testing" || client && standard != "true" && !allowed(path) {
 				t.Errorf("%s imports %s", self, path)
 			}
+		}
+	}
+	// With -test, so that the test helpers' and the tests' own imports
+	// count too.
+	args := append([]string{"list", "-deps", "-test", "-f", "{{.ImportPath}} {{.Standard}}"}, embeddedPackages...)
+	out, err := exec.Command(gobin, args...).Output()
+	if err != nil {
+		t.Fatalf("go list -deps -test %v: %v", embeddedPackages, err)
+	}
+	for line := range strings.Lines(strings.TrimSpace(string(out))) {
+		path, standard, _ := strings.Cut(strings.TrimSpace(line), " ")
+		// A package as its tests build it lists as "p [p.test]", its test
+		// binary as "p.test", and its external tests as "p_test".
+		path, _, _ = strings.Cut(path, " ")
+		path = strings.TrimSuffix(strings.TrimSuffix(path, ".test"), "_test")
+		if standard != "true" && path != apron && !strings.HasPrefix(path, apron+"/") && !websocket(path) {
+			t.Errorf("a package under apron/ imports %s", path)
 		}
 	}
 }

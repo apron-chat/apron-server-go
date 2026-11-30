@@ -54,8 +54,8 @@ go tool pprof -list 'server.\(\*Conn\).Send' build/profile/mem.pprof
 
 ## Benchmarks
 
-Each runs alone with `go test -run '^$' -bench '<Name>' -benchmem <package>`
-(from `apron/` for the apron module's packages), or through `make bench
+Each runs alone with `go test -run '^$' -bench '<Name>' -benchmem <package>`,
+or through `make bench
 BENCH=<Name> BENCH_PKGS=<package>`. Besides the standard columns, many
 report their own metrics:
 

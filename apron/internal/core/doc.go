@@ -7,5 +7,6 @@
 // bounded write queue, writer, pinger, and in-order frame worker.
 //
 // It depends on the standard library and github.com/coder/websocket only,
-// as the apron module does, since programs that embed it import it too.
+// as every package under apron/ does (TestBoundary), since programs that
+// embed them import it too.
 package core
