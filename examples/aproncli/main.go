@@ -186,6 +186,12 @@ func parse(flags *flag.FlagSet, args []string, min, max int) error {
 	return nil
 }
 
+// connectOptions are more options for every connection, which only a test
+// sets: a transport that dials its server in memory, so that the test can
+// run in a synctest bubble, whose fake clock waits out a retry_after at
+// once, as it cannot while a connection waits on a real network.
+var connectOptions []client.Option
+
 // connect connects to the server, and signs in with the token, or as a
 // guest, unless signIn is false and the command line names neither.
 func (c *cli) connect(ctx context.Context, signIn bool, opts ...client.Option) (*client.Conn, error) {
@@ -195,6 +201,7 @@ func (c *cli) connect(ctx context.Context, signIn bool, opts ...client.Option) (
 	if c.maxWait > 0 {
 		opts = append(opts, client.HoldBack(c.maxWait))
 	}
+	opts = append(opts, connectOptions...)
 	conn, err := client.Connect(ctx, c.url, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", c.url, err)

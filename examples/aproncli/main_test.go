@@ -8,9 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -173,32 +175,84 @@ func TestMessage(t *testing.T) {
 }
 
 // A request refused with retry_after waits out the limit, as long as
-// --max-wait allows.
+// --max-wait allows. The limit refills one message a second, so the test
+// runs in a synctest bubble, whose fake clock waits that second at once:
+// the server is served, and aproncli dials it, in memory, as a real
+// network's waits are not the bubble's. aprondtest serves on a real
+// network, so ada signs in by email, for a token aproncli can use.
 func TestMessageRetryAfter(t *testing.T) {
-	config := aprond.DefaultConfig()
-	config.MessagesPerMinute = 60 // a burst of 60, then one a second
-	server := aprondtest.Serve(t, config)
-	ada := server.Member("ada")
-	for i := 0; ; i++ {
-		if _, err := ada.Post("general", fmt.Sprint(i)); err != nil {
-			if !errors.Is(err, apron.ErrRetryAfter) {
-				t.Fatal(err)
-			}
-			break
+	synctest.Test(t, func(t *testing.T) {
+		mail := &aprondtest.Mailbox{}
+		config := aprond.DefaultConfig()
+		config.MessagesPerMinute = 60 // a burst of 60, then one a second
+		config.EmailSender = mail
+		app, err := aprond.Open(config)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, _, err := aproncli(t, server, "", "--token", ada.Token, "--max-wait", "0", "message", "now"); err == nil || !strings.Contains(err.Error(), "error/retry_after") {
-		t.Fatalf("without waiting: %v", err)
-	}
-	start := time.Now()
-	ok(t, server, "--token", ada.Token, "message", "later")
-	if took := time.Since(start); took < 100*time.Millisecond {
-		t.Errorf("posted after %v: it did not wait", took)
-	}
-	got := messages(t, conn(t, server, apron.AuthParams{Scheme: "guest"}), "general")
-	if last := got[len(got)-1]; last.Body.Text != "later" {
-		t.Fatalf("last message %+v", last.Body)
-	}
+		httpServer := httptest.NewTestServer(t, app.Handler())
+		t.Cleanup(func() {
+			if err := app.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutting the server down: %v", err)
+			}
+		})
+		inMemory := client.HTTPClient(httpServer.Client())
+		connectOptions = []client.Option{inMemory}
+		t.Cleanup(func() { connectOptions = nil })
+		url := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws"
+		cli := func(args ...string) error {
+			var out, errOut bytes.Buffer
+			e := env{strings.NewReader(""), &out, &errOut, func(string) string { return "" }}
+			if err := run(t.Context(), append([]string{"--url", url}, args...), e); err != nil {
+				return fmt.Errorf("%w\n%s", err, errOut.String())
+			}
+			return nil
+		}
+
+		ada, err := client.Connect(t.Context(), url, inMemory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ada.Close()
+		const address = "ada@example.com"
+		if _, err := ada.Call(t.Context(), "auth", map[string]string{"scheme": "email", "email": address}); err != nil {
+			t.Fatal(err)
+		}
+		signedIn, err := ada.Auth(t.Context(), apron.AuthParams{Scheme: "email", Token: mail.Code(address, time.Second)})
+		if err != nil || signedIn.Token == "" {
+			t.Fatalf("signing in by email: %+v, %v", signedIn, err)
+		}
+		for i := 0; ; i++ {
+			if _, err := ada.Post(t.Context(), apron.MessageParams{Body: apron.Body{Text: fmt.Sprint(i)}}); err != nil {
+				if !errors.Is(err, apron.ErrRetryAfter) {
+					t.Fatal(err)
+				}
+				break
+			}
+		}
+
+		if err := cli("--token", signedIn.Token, "--max-wait", "0", "message", "now"); err == nil || !strings.Contains(err.Error(), "error/retry_after") {
+			t.Fatalf("without waiting: %v", err)
+		}
+		start := time.Now()
+		if err := cli("--token", signedIn.Token, "message", "later"); err != nil {
+			t.Fatalf("waiting: %v", err)
+		}
+		// The clock is the bubble's, which moved only as aproncli waited:
+		// for the refill of one message, a second.
+		if took := time.Since(start); took < time.Second || took > 2*time.Second {
+			t.Errorf("posted after %v, want a second's wait", took)
+		}
+		guest, err := client.Dial(t.Context(), url, apron.AuthParams{Scheme: "guest"}, inMemory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer guest.Close()
+		got := messages(t, guest, "general")
+		if last := got[len(got)-1]; last.Body.Text != "later" {
+			t.Fatalf("last message %+v", last.Body)
+		}
+	})
 }
 
 func TestRooms(t *testing.T) {
