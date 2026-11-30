@@ -48,6 +48,8 @@ type Server struct {
 	// broadcast; it is never changed once made.
 	connList []*Conn
 	network  int
+	// stats counts what Stats reports (stats.go).
+	stats    counters
 	closed   bool
 	dedup    *dedup
 	serving  sync.WaitGroup
@@ -377,6 +379,7 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 		c.Close()
 		return
 	case s.config.MaxConnections > 0 && s.network >= s.config.MaxConnections:
+		s.stats.refused++
 		s.mu.Unlock()
 		info := s.complete(s.backend.ServerInfo(ctx, c))
 		c.opened(info)
@@ -481,6 +484,7 @@ func (s *Server) newConn(ctx context.Context, cancel context.CancelFunc, w core.
 				fellBehind()
 				return
 			}
+			c.fellBehind()
 			s.logger().Warn("apron: closing a connection that fell behind", "remote", c.remote)
 		},
 	})
@@ -543,10 +547,17 @@ func (s *Server) openConns() []*Conn {
 func (s *Server) addConn(c *Conn) {
 	s.conns[c] = struct{}{}
 	s.connList = nil
+	s.stats.opened++
+	if c.local {
+		s.stats.local++
+	}
 }
 
 // forgetConn forgets a connection that ended, with s.mu held.
 func (s *Server) forgetConn(c *Conn) {
+	if _, open := s.conns[c]; open && c.local {
+		s.stats.local--
+	}
 	delete(s.conns, c)
 	s.connList = nil
 }

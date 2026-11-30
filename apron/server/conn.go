@@ -22,6 +22,9 @@ type Conn struct {
 	local   bool
 	ctx     context.Context
 	cancel  context.CancelFunc
+	// behind is set once the network connection fell behind, which is
+	// counted then (Stats.FellBehind).
+	behind atomic.Bool
 
 	// user is the connection's identity, nil before it signs in, and data
 	// the backend's value: each replaced, never changed, and read without
