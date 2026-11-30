@@ -121,7 +121,11 @@ type client struct {
 	// sentView is the view of the server frame the connection was last
 	// sent (frameView). Guarded by server.mu.
 	sentView frameView
-	origin   string
+	// address is the WebSocket address the connection came through
+	// (connectionAddress), "" for one without a request, such as a
+	// Session's.
+	address string
+	origin  string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account
 	// clears. Only the connection's own auth requests use them, one at a
@@ -734,6 +738,35 @@ func (s *Server) baseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	return (&url.URL{Scheme: scheme, Host: r.Host}).String()
+}
+
+// connectionAddress is the WebSocket address a request came through
+// (§1), such as a webhook's registration was made on (§4.9.4): its
+// scheme, ws, or wss over TLS, its host, and its path, as the client used
+// them, so that a server reachable at several addresses, such as a public
+// one and a local one, names the one the client knows. A request for the
+// host of Config.PublicURL came through it, behind a proxy that may end
+// TLS and strip a path prefix: its address is PublicURL's WebSocket URL.
+func (s *Server) connectionAddress(r *http.Request) string {
+	if public := s.config.PublicURL; public != "" {
+		if parsed, err := url.Parse(public); err == nil && strings.EqualFold(parsed.Host, r.Host) {
+			return webSocketURL(public)
+		}
+	}
+	if r.Host == "" {
+		return webSocketURL(s.baseURL(r))
+	}
+	path := r.URL.Path
+	if target, err := url.ParseRequestURI(r.RequestURI); err == nil && target.Path != "" {
+		// The path as the client sent it, before a handler that strips a
+		// prefix, such as http.StripPrefix.
+		path = target.Path
+	}
+	scheme := "ws"
+	if r.TLS != nil {
+		scheme = "wss"
+	}
+	return (&url.URL{Scheme: scheme, Host: r.Host, Path: path}).String()
 }
 
 // stopConnection ends the connection at once.

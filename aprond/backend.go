@@ -119,6 +119,7 @@ func (b backend) connected(_ context.Context, wc *server.Conn) error {
 		c.origin = r.Header.Get("Origin")
 		c.clientKey = clientKey(s.clientIP(r))
 		c.baseURL = s.baseURL(r)
+		c.address = s.connectionAddress(r)
 	}
 	c.request = wc.Context()
 	wc.SetData(c)

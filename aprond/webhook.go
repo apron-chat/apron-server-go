@@ -293,7 +293,7 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 	s.expirePushesLocked(u, now)
 	p := push.New(pushRegistration{
 		User: u.id, Kind: push.Webhook, URL: endpoint, Triggers: chosen, Mode: mode,
-		Server: webSocketURL(c.baseURL), Device: c.device, Session: c.sessionKeyLocked(), Service: c.service, Renewed: now,
+		Server: cmp.Or(c.address, webSocketURL(c.baseURL)), Device: c.device, Session: c.sessionKeyLocked(), Service: c.service, Renewed: now,
 	})
 	verify := true
 	if old := s.pushes.Get(u.id, endpoint); old != nil && old.Kind == push.Webhook {

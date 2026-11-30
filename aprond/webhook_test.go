@@ -3,6 +3,7 @@ package aprond
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -1339,4 +1340,44 @@ func TestWebhookRetryWhenBack(t *testing.T) {
 	resumed(webhookID)
 	waitHook(t, app, endpointID, "on")
 	none(t, bot.calls, "call")
+}
+
+// A call's server is the address the registration was made on (§4.9.4):
+// the one the registering connection came through, not Config.PublicURL
+// when that names another host.
+func TestWebhookServerIsTheRegistrationsAddress(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t, func(c *Config) { c.PublicURL = "https://chat.example" })
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	if verification := next(t, bot.verifications, "verification"); verification.params["server"] != wsURL(httpServer) {
+		t.Fatalf("server %v, want %s", verification.params["server"], wsURL(httpServer))
+	}
+	waitHook(t, app, endpointID, "on")
+
+	for _, c := range []struct {
+		target, host string
+		tls          bool
+		want         string
+	}{
+		// The connection's own address: its host and path, wss over TLS.
+		{"/ws", "127.0.0.1:8080", false, "ws://127.0.0.1:8080/ws"},
+		{"/ws", "localhost:8443", true, "wss://localhost:8443/ws"},
+		{"/chat/ws?x=1", "10.0.0.2", false, "ws://10.0.0.2/chat/ws"},
+		// PublicURL's host came through PublicURL, which a proxy in front
+		// may serve over TLS.
+		{"/ws", "chat.example", false, "wss://chat.example/ws"},
+		{"/ws", "CHAT.example", false, "wss://chat.example/ws"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://"+c.host+c.target, nil)
+		r.Host = c.host
+		if !c.tls {
+			r.TLS = nil
+		} else if r.TLS == nil {
+			r.TLS = new(tls.ConnectionState)
+		}
+		if got := app.connectionAddress(r); got != c.want {
+			t.Errorf("%s %s (TLS %v): %s, want %s", c.host, c.target, c.tls, got, c.want)
+		}
+	}
 }
