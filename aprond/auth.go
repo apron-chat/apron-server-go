@@ -132,7 +132,7 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 	if c.grant != nil {
 		// A call's token signs in as its account, and nothing more.
 		s.unlock()
-		return Denied("A webhook call's token signs in only as its account")
+		return grantRefusal("auth")
 	}
 	name, err := parseString(authParams(reply), "scheme", required)
 	if err != nil {

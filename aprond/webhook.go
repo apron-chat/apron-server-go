@@ -87,10 +87,12 @@ const (
 var webhookRetryDelays = []time.Duration{0, 5 * time.Second, 5 * time.Minute}
 
 // webhookGrantMethods are what a call's token allows (§4.9.4), and so the
-// frames of an answer: posting and saving the account's messages,
-// reacting, typing and read cursors, and reading history and the room
-// list, in the rooms the account can see.
-var webhookGrantMethods = map[string]bool{"message": true, "reactions": true, "activity": true, "history": true, "room_list": true}
+// frames of a response: posting and saving the account's messages,
+// reacting, typing and read cursors, reading history, and leaving, in the
+// rooms the account can see, which hold the account's rooms and those a
+// call lists in rooms; and listing its rooms, and reading and setting its
+// profile (me).
+var webhookGrantMethods = map[string]bool{"message": true, "reactions": true, "activity": true, "history": true, "room_leave": true, "room_list": true, "me": true}
 
 // webhookState is what the server keeps of a webhook beyond its
 // registration, in memory, by its endpoint ID. Guarded by s.mu.
@@ -346,7 +348,7 @@ func (s *Server) webhookRemovedLocked(p *pushRegistration) {
 		h.queue, h.verification = nil, h.verification+1
 		delete(s.hooks, p.EndpointID)
 	}
-	s.closeGrantsLocked(p, "This webhook was removed")
+	s.closeGrantsLocked(p, "token: the webhook was removed")
 }
 
 // closeGrantsLocked closes the connections that the call tokens of a
@@ -1320,7 +1322,7 @@ func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.A
 		ok = p != nil && p.User == g.User && !p.Paused && u != nil
 	}
 	if !ok {
-		return &Error{Code: CodeDenied, Message: "This webhook token is not valid"}
+		return &Error{Code: CodeDenied, Message: "auth: the webhook token is not valid, or expired"}
 	}
 	if err := s.admitLocked(u); err != nil {
 		return err
@@ -1334,7 +1336,7 @@ func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.A
 		s.mu.Lock()
 		defer s.unlock()
 		if c.grant == grant {
-			c.closeWithError(&Error{Code: CodeDenied, Message: "This webhook call's token expired"})
+			c.closeWithError(&Error{Code: CodeDenied, Message: "token: expired"})
 		}
 	})
 	return nil
@@ -1349,9 +1351,10 @@ func (s *Server) grantRefuses(c *client, method string) bool {
 	return grant != nil && !webhookGrantMethods[method]
 }
 
-// grantRefusal refuses what a call's token does not allow.
+// grantRefusal refuses what a call's token does not allow, as text for a
+// program, "<method>: " and why (§4.9.1's convention).
 func grantRefusal(method string) *Error {
-	return &Error{Code: CodeDenied, Message: fmt.Sprintf("A webhook call's token does not allow %s", method)}
+	return &Error{Code: CodeDenied, Message: method + ": not allowed with a webhook token"}
 }
 
 // Service tokens.
@@ -1450,7 +1453,7 @@ func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
 	h := s.webhookStateLocked(p.EndpointID)
 	if paused {
 		h.queue, h.since = nil, ""
-		s.closeGrantsLocked(p, "This webhook was paused")
+		s.closeGrantsLocked(p, "token: the webhook was paused")
 		return
 	}
 	p.Stopped, h.failingSince = false, time.Time{}

@@ -346,7 +346,9 @@ func TestWebhookCallsABot(t *testing.T) {
 	_ = robo.ws.CloseNow()
 
 	// The call's token signs in as the bot, with no token of its own, and
-	// allows only posting, reacting, typing, and reading.
+	// allows only what §4.9.4 lists: posting, reacting, typing, reading
+	// history, and leaving, listing the bot's rooms, and me. Its refusals
+	// say "<method>: " and why, for a program.
 	back, _ := dialRaw(t, httpServer)
 	auth := back.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": p["token"]})
 	if _, has := auth["token"]; has || auth["you"].(map[string]any)["user_id"] != "robo" {
@@ -355,10 +357,21 @@ func TestWebhookCallsABot(t *testing.T) {
 	back.userID = "robo"
 	back.drain(t)
 	back.result(t, "history", "read", map[string]any{"room_id": "general", "limit": 5})
-	back.expectError(t, "room_join", "join", map[string]any{"room_id": "general"}, CodeDenied)
-	back.expectError(t, "push_register", "push", map[string]any{"kind": "webhook", "url": bot.URL + "/other"}, CodeDenied)
-	back.expectError(t, "me", "me", map[string]any{"name": "Evil"}, CodeDenied)
-	back.expectError(t, "auth", "again", map[string]any{"scheme": "guest"}, CodeDenied)
+	back.result(t, "room_list", "list", map[string]any{"filter": "joined"})
+	if me := back.result(t, "me", "me", map[string]any{}); me["you"].(map[string]any)["user_id"] != "robo" {
+		t.Fatalf("me: %#v", me)
+	}
+	for method, params := range map[string]map[string]any{
+		"room_join":     {"room_id": "general"},
+		"room_set":      {"room_id": "general", "title": "Mine"},
+		"push_register": {"kind": "webhook", "url": bot.URL + "/other"},
+		"auth":          {"scheme": "guest"},
+	} {
+		refused := back.call(t, method, "refused-"+method, params)["error"].(map[string]any)
+		if refused["code"] != float64(CodeDenied) || refused["message"] != method+": not allowed with a webhook token" {
+			t.Fatalf("%s with the call's token: %#v", method, refused)
+		}
+	}
 	reply, _ := save(t, back, "reply", map[string]any{"body": map[string]any{"text": "Sunny"}, "reply_to": map[string]any{"message_id": mentionID}})
 	alice.notification(t, "message")
 
@@ -404,8 +417,7 @@ func TestWebhookCallsABot(t *testing.T) {
 		errorCall.header.Get("webhook-id") == third.header.Get("webhook-id") || !strings.HasPrefix(errorCall.header.Get("webhook-id"), "msg_") {
 		t.Fatalf("error call: %v %s", errorCall.header, errorCall.body)
 	}
-	errs := errorCall.params["errors"].([]any)
-	if refused := errs[0].(map[string]any); len(errs) != 1 || refused["id"] != "x-1" || refused["error"].(map[string]any)["code"] != float64(CodeDenied) {
+	if errs := errorCall.params["errors"]; !reflect.DeepEqual(errs, []any{map[string]any{"id": "x-1", "error": map[string]any{"code": float64(CodeDenied), "message": "room_set: not allowed with a webhook token"}}}) {
 		t.Fatalf("errors: %#v", errs)
 	}
 	alice.notification(t, "activity")
@@ -413,6 +425,54 @@ func TestWebhookCallsABot(t *testing.T) {
 	robo, _ = signInBot(t, httpServer, token)
 	if result := registerHook(t, robo, bot, "/apron", nil); !reflect.DeepEqual(result, map[string]any{"endpoint_id": endpointID, "state": "on"}) {
 		t.Fatalf("result after a refused frame: %#v", result)
+	}
+}
+
+// A response's frames may leave a room, as the call's token allows
+// (§4.9.4): the leave, a change to the bot's own membership, calls the
+// webhook in turn. A pause closes a connection the call's token signed
+// in, saying why for a program.
+func TestWebhookResponseLeavesARoom(t *testing.T) {
+	app, httpServer, _, host, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	side, _ := saveRoom(t, alice, "side", map[string]any{"title": "Side"})
+	alice.request(t, "room_join", "add-robo", map[string]any{"room_id": side, "user_id": "robo"})
+	if call := next(t, bot.calls, "joined call"); len(call.params["joined"].([]any)) != 1 {
+		t.Fatalf("joined call: %s", call.body)
+	}
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: `{"method":"room_leave","id":"leave","params":{"room_id":"` + side + `"}}`})
+	save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo leave", "mentions": []any{"robo"}}})
+	next(t, bot.calls, "call")
+	left := next(t, bot.calls, "left call")
+	if !reflect.DeepEqual(left.params["left"], []any{map[string]any{"room_id": side}}) || left.params["errors"] != nil {
+		t.Fatalf("left call: %s", left.body)
+	}
+	none(t, bot.calls, "error call")
+
+	back, _ := dialRaw(t, httpServer)
+	back.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": left.params["token"]})
+	back.userID = "robo"
+	back.drain(t)
+	host.PauseWebhook("robo", endpointID, true)
+	for {
+		frame := back.read(t)
+		if failure, ok := frame["error"].(map[string]any); ok {
+			if failure["message"] != "token: the webhook was paused" || frame["id"] != nil {
+				t.Fatalf("closed with %#v", frame)
+			}
+			break
+		}
+	}
+	other, _ := dialRaw(t, httpServer)
+	if failure := other.call(t, "auth", "stale", map[string]any{"scheme": "token", "token": left.params["token"]})["error"].(map[string]any); failure["message"] != "auth: the webhook token is not valid, or expired" {
+		t.Fatalf("auth with a paused webhook's token: %#v", failure)
 	}
 }
 
