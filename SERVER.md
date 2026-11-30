@@ -1734,7 +1734,9 @@ with what wakes it. The server's policies:
   for an hour without a success, the server stops calling until the bot
   registers again, which verifies the `url` again.
 - Frames: the body of a 2xx, up to 1 MiB, whatever its `Content-Type`, may
-  hold up to 10 frames, one a line, empty lines skipped (§1), which run in order as the account, within what the call's token
+  hold up to 10 frames, and 2 more for each message the call carries,
+  such as a reaction and an answer to each, one a line, empty lines
+  skipped (§1), which run in order as the account, within what the call's token
   allows, on a connection of their own that signs in with it: it receives
   no broadcast and shows the account to nobody. Requests are deduplicated
   as any of the account's (§1.2); their results go nowhere. A line that is

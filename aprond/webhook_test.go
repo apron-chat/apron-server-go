@@ -958,3 +958,69 @@ func TestWebhookCallsBatchAndSplit(t *testing.T) {
 	}
 	none(t, bot.calls, "call")
 }
+
+// An answer runs 2 frames for each message the call carries, beyond the
+// 10 any answer may hold (recipes/bot.md): a bot that reacts to and
+// answers each of a batch of mentions loses none of its answers.
+func TestWebhookAnswerFramesPerMessage(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	// The first call is held while the rest are posted, so that they come
+	// in one call.
+	hold := make(chan struct{})
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-hold
+		bot.serve(w, r)
+	}))
+	defer gate.Close()
+	app.mu.Lock()
+	p := app.pushes.Endpoint(endpointID)
+	app.pushes.Remove(p)
+	p.URL = gate.URL + "/apron"
+	app.pushes.Add(p)
+	app.unlock()
+	var posted []string
+	for i := range 12 {
+		id, _ := save(t, alice, "mention-"+strconv.Itoa(i), map[string]any{"body": map[string]any{"text": "@robo " + strconv.Itoa(i), "mentions": []any{"robo"}}})
+		posted = append(posted, id)
+	}
+	var frames strings.Builder
+	for _, id := range posted[1:] {
+		frames.WriteString(`{"method":"reactions","id":"r-` + id + `","params":{"message_id":"` + id + `","emojis":["👀"]}}` + "\n")
+		frames.WriteString(`{"method":"message","id":"a-` + id + `","params":{"room_id":"general","reply_to":{"message_id":"` + id + `"},"body":{"text":"ok"}}}` + "\n")
+	}
+	bot.answer("/apron", botAnswer{status: http.StatusAccepted}, botAnswer{status: http.StatusOK, body: frames.String()})
+	close(hold)
+	if n := len(next(t, bot.calls, "call").params["messages"].([]any)); n != 1 {
+		t.Fatalf("the first call carries %d messages", n)
+	}
+	if n := len(next(t, bot.calls, "call").params["messages"].([]any)); n != len(posted)-1 {
+		t.Fatalf("the second call carries %d messages, want %d", n, len(posted)-1)
+	}
+	answered := map[string]bool{}
+	for len(answered) < len(posted)-1 {
+		frame := alice.read(t)
+		if frame["method"] != "message" {
+			continue
+		}
+		m := frame["params"].(map[string]any)
+		if m["from"].(map[string]any)["user_id"] == "robo" {
+			answered[m["reply_to"].(map[string]any)["message_id"].(string)] = true
+		}
+	}
+	for _, id := range posted[1:] {
+		if !answered[id] {
+			t.Fatalf("no answer to %s", id)
+		}
+	}
+	if _, problem := hookState(app, endpointID); problem != "" {
+		t.Fatalf("error after the answer: %q", problem)
+	}
+}

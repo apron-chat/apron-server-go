@@ -69,10 +69,13 @@ const (
 	webhookStopAfter = time.Hour
 	// maxWebhookRetryAfter bounds how long a Retry-After delays a retry.
 	maxWebhookRetryAfter = time.Hour
-	// maxAnswerFrames bounds the frames of one answer that run, and
-	// maxAnswerFrameBytes each frame.
-	maxAnswerFrames     = 10
-	maxAnswerFrameBytes = 256 << 10
+	// maxAnswerFrames bounds the frames of one answer that run, besides
+	// answerFramesPerMessage for each message the call carries, such as a
+	// reaction and a reply to each (recipes/bot.md); maxAnswerFrameBytes
+	// bounds each frame.
+	maxAnswerFrames        = 10
+	answerFramesPerMessage = 2
+	maxAnswerFrameBytes    = 256 << 10
 	// maxWebhookErrorRunes bounds a registration's error.
 	maxWebhookErrorRunes = 300
 )
@@ -946,7 +949,7 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	}
 	s.unlock()
 	if response.OK() && len(bytes.TrimSpace(response.Body)) > 0 {
-		s.runAnswer(call.endpointID, call.url, token, response.Body)
+		s.runAnswer(call.endpointID, call.url, token, response.Body, maxAnswerFrames+answerFramesPerMessage*len(call.params.Messages))
 	}
 }
 
@@ -963,11 +966,11 @@ func callProblem(r webhook.Response) string {
 // runAnswer runs the frames that a call's 2xx answer holds, one a line,
 // empty lines skipped, whatever its Content-Type (§4.9.4, §1), in order, as the account, within what the call's token
 // allows: on a connection that signs in with the token, which no
-// broadcast reaches and which shows the account to nobody. Requests are
-// deduplicated as any request (§1.2); their results go nowhere. A frame
-// that is not one, that the token does not allow, or that fails sets the
-// webhook's error.
-func (s *Server) runAnswer(endpointID, url, token string, body []byte) {
+// broadcast reaches and which shows the account to nobody. At most limit
+// frames run. Requests are deduplicated as any request (§1.2); their
+// results go nowhere. A frame that is not one, that the token does not
+// allow, or that fails sets the webhook's error.
+func (s *Server) runAnswer(endpointID, url, token string, body []byte, limit int) {
 	var problems []string
 	var frames [][]byte
 	for i, line := range bytes.Split(body, []byte("\n")) {
@@ -975,8 +978,8 @@ func (s *Server) runAnswer(endpointID, url, token string, body []byte) {
 		if len(line) == 0 {
 			continue
 		}
-		if len(frames) == maxAnswerFrames {
-			problems = append(problems, fmt.Sprintf("the answer holds more than %d frames; the rest did not run", maxAnswerFrames))
+		if len(frames) == limit {
+			problems = append(problems, fmt.Sprintf("the answer holds more than %d frames; the rest did not run", limit))
 			break
 		}
 		if len(line) > maxAnswerFrameBytes {
