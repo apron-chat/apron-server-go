@@ -244,12 +244,14 @@ func TestPushFixtureWebhooks(t *testing.T) {
 	if !reflect.DeepEqual(got["matches"], []any{map[string]any{"message_id": message["message_id"], "triggers": []any{"mentions", "replies", "joined", "records"}}}) {
 		t.Fatalf("matches: %#v, fixture %#v", got["matches"], want["matches"])
 	}
-	// A thin call carries the fixture's keys but rooms, and since and a
-	// token.
+	// A thin call carries the fixture's keys, and since and a token; its
+	// rooms the keys of the fixture's.
 	gotThin := keysOf(calls["/thin"].params)
-	wantThin := slices.DeleteFunc(append(keysOf(cases["thin"]), "since", "token", "token_expires"), func(k string) bool { return k == "rooms" })
-	if !reflect.DeepEqual(gotThin, slices.Sorted(slices.Values(wantThin))) {
+	if wantThin := append(keysOf(cases["thin"]), "since", "token", "token_expires"); !reflect.DeepEqual(gotThin, slices.Sorted(slices.Values(wantThin))) {
 		t.Fatalf("thin %v, fixture %v", gotThin, keysOf(cases["thin"]))
+	}
+	if room := calls["/thin"].params["rooms"].([]any)[0]; !reflect.DeepEqual(keysOf(room), keysOf(cases["thin"]["rooms"].([]any)[0])) {
+		t.Fatalf("thin room %v, fixture %v", room, cases["thin"]["rooms"])
 	}
 }
 

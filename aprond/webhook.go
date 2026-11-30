@@ -717,17 +717,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	items := h.queue
 	if p.Mode == push.ModeThin {
 		h.queue = nil
-		call.params = base
-		// latest_log_id is the newest record that called the webhook
-		// (§4.9.4): one that matched, or the membership record of the
-		// account's own join or leave.
-		var latest int64
-		for _, item := range items {
-			latest = max(latest, item.logID)
-		}
-		if latest > 0 {
-			call.params.LatestLogID = formatID(latest)
-		}
+		call.params = s.thinCallLocked(base, u, items)
 	} else {
 		params, taken := s.fullCallLocked(base, u, items)
 		if taken == 0 {
@@ -752,6 +742,42 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	first := cmp.Or(call.params.FirstLogID, call.params.LatestLogID, formatID(s.log.Last()))
 	call.msgID = fmt.Sprintf("msg_%s_%d_%s", first, h.seq, strings.TrimPrefix(p.EndpointID, "wh_"))
 	return call
+}
+
+// thinCallLocked is a "thin" call of items (§4.9.4): latest_log_id, the
+// newest record that called the webhook, one that matched or the
+// membership record of the account's own join or leave; and rooms, each
+// room the account sees that has such a record, with only its room_id and
+// its latest_log_id (§4.2.1), in the order the records came.
+func (s *Server) thinCallLocked(params webhookParams, u *userState, items []webhookItem) webhookParams {
+	var latest int64
+	var roomIDs []string
+	for _, item := range items {
+		latest = max(latest, item.logID)
+		if item.record == nil {
+			continue
+		}
+		for _, id := range item.record.Rooms {
+			if !slices.Contains(roomIDs, id) {
+				roomIDs = append(roomIDs, id)
+			}
+		}
+	}
+	if latest > 0 {
+		params.LatestLogID = formatID(latest)
+	}
+	for _, id := range roomIDs {
+		if r := s.rooms.Get(id); r != nil && r.VisibleTo(u) {
+			params.Rooms = append(params.Rooms, encodeJSON(thinRoom{RoomID: id, LatestLogID: formatID(r.Log().Latest())}))
+		}
+	}
+	return params
+}
+
+// thinRoom is a room as a thin call lists it (§4.9.4).
+type thinRoom struct {
+	RoomID      string `json:"room_id"`
+	LatestLogID string `json:"latest_log_id"`
 }
 
 // fullCallLocked builds a "full" call (§4.9.4) of as many items from the

@@ -683,11 +683,14 @@ func TestWebhookRecordsAndThinCalls(t *testing.T) {
 		t.Fatalf("reaction call: %s", call.body)
 	}
 	// A mention calls thin: no records, matches, or users; latest_log_id is
-	// the newest record that matched. The full call lists every trigger it
-	// matches, mentions too, which that registration did not choose.
+	// the newest record that matched, and rooms each room with such a
+	// record, with only its room_id and latest_log_id. The full call lists
+	// every trigger the message matches, mentions too, which that
+	// registration did not choose.
 	mention, _ := save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
 	got = callsTo(2)
-	if call := got["/thin"]; call.params["latest_log_id"] != mention || !reflect.DeepEqual(keysOf(call.params), []string{"attempt", "latest_log_id", "server", "token", "token_expires", "you"}) {
+	if call := got["/thin"]; call.params["latest_log_id"] != mention || !reflect.DeepEqual(keysOf(call.params), []string{"attempt", "latest_log_id", "rooms", "server", "token", "token_expires", "you"}) ||
+		!reflect.DeepEqual(call.params["rooms"], []any{map[string]any{"room_id": "general", "latest_log_id": mention}}) {
 		t.Fatalf("thin call: %s", call.body)
 	}
 	if call := got["/full"]; !reflect.DeepEqual(call.params["matches"], []any{map[string]any{"message_id": mention, "triggers": []any{"mentions", "joined", "records"}}}) {
@@ -710,7 +713,8 @@ func TestWebhookRecordsAndThinCalls(t *testing.T) {
 	if joinedCall.params["first_log_id"] != join || joinedCall.params["last_log_id"] != join {
 		t.Fatalf("joined call's bounds, whose membership is %v: %s", join, joinedCall.body)
 	}
-	if call := got["/thin"]; call.params["since"] != mention || call.params["latest_log_id"] != join {
+	if call := got["/thin"]; call.params["since"] != mention || call.params["latest_log_id"] != join ||
+		!reflect.DeepEqual(call.params["rooms"], []any{map[string]any{"room_id": ops, "latest_log_id": join}}) {
 		t.Fatalf("thin call of a join, whose membership is %v: %s", join, call.body)
 	}
 	// Its own records come too, under records.
@@ -721,6 +725,11 @@ func TestWebhookRecordsAndThinCalls(t *testing.T) {
 	if call := got["/full"]; !reflect.DeepEqual(call.params["left"], []any{map[string]any{"room_id": ops}}) || len(call.params["memberships"].([]any)) != 1 ||
 		call.params["since"] != join || call.params["last_log_id"] != call.params["memberships"].([]any)[0].(map[string]any)["log_id"] {
 		t.Fatalf("left call: %s", call.body)
+	}
+	// A thin call lists no room the bot no longer sees, such as the private
+	// room it left.
+	if call, leave := got["/thin"], got["/full"].params["last_log_id"]; call.params["latest_log_id"] != leave || call.params["rooms"] != nil {
+		t.Fatalf("thin call of a leave, whose membership is %v: %s", leave, call.body)
 	}
 }
 
