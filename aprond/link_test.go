@@ -315,7 +315,7 @@ func TestRemoteUsers(t *testing.T) {
 		"account.sign_out":    map[string]any{"others": true},
 		"account.delegate":    map[string]any{"link": ircAddress},
 		"command":             apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-device phone"}},
-		"push_register":       map[string]any{"kind": "relay", "url": "https://push.example/x"},
+		"push_register":       map[string]any{"kind": "webhook", "url": "https://push.example/x"},
 	} {
 		if _, err := conn.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
 			t.Errorf("%s on a remote user's session: %v", method, err)
@@ -624,11 +624,17 @@ func TestDelegation(t *testing.T) {
 		"account.delegate":          map[string]any{"link": ircAddress},
 		"account.delegation_revoke": map[string]any{"link": ircAddress},
 		"status":                    map[string]any{"idle": 30},
-		"push_register":             map[string]any{"kind": "relay", "url": "https://push.example/x"},
 		"command":                   apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-device phone"}},
 	} {
 		if _, err := puppet.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
 			t.Errorf("%s as Ada by the link: %v", method, err)
+		}
+	}
+	// Nor register push of any kind: what it registered would go on
+	// waking an endpoint once the link may no longer act as Ada.
+	for _, kind := range []string{"webpush", "webhook"} {
+		if _, err := puppet.Call(ctx, "push_register", map[string]any{"kind": kind, "url": "https://push.example/x"}); !errors.Is(err, ErrDenied) {
+			t.Errorf("push_register of %s as Ada by the link: %v", kind, err)
 		}
 	}
 	for _, line := range []string{"/delegate " + ircAddress, "/undelegate " + ircAddress, "/avatar"} {
