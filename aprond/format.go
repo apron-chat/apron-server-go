@@ -4,7 +4,10 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
+	"slices"
 
+	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -24,11 +27,12 @@ import (
 // up, and storeUpgrades gets the step that brings the previous version's
 // entries to it.
 //
-// Version 2 has ghosts (Host.Ghost): users that no credential proves, and
-// that are no bot, which a server of version 1 would take for guests and
-// retire, logging their leaves, and whose user_ids it would keep as used,
-// so that their extension could not make them again. A store of version 1
-// has no ghost, so its entries are those of version 2 as they are.
+// Version 2 has owned users: users an extension manages, which carry its
+// name in owner, and bot set for its bot (users.Stored). Version 1 named
+// a bot's extension in bot, and had no ghost (Host.Ghost), a user that no
+// credential proves and that is no bot, which a server of version 1 would
+// take for a guest and retire, logging its leaves, and whose user_id it
+// would keep as used, so that its extension could not make it again.
 const storeFormat = 2
 
 // entryFormat is the meta entry that says a store's format.
@@ -39,10 +43,50 @@ type storedFormat struct {
 }
 
 // storeUpgrades[i] brings the entries of a store of format version i+1
-// to version i+2, as they are loaded, before anything reads them.
-var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) error{
-	// 1 to 2: ghosts are new, so nothing changes.
-	func(map[string]map[string]jsontext.Value) error { return nil },
+// to version i+2, as they are loaded, before anything reads them, and
+// returns the entries it changed, which are stored with the new format,
+// so that the store is never of one format with entries of another.
+var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) ([]store.Entry, error){
+	upgradeOwners,
+}
+
+// upgradeOwners brings users from format 1 to 2: a bot's extension moves
+// from bot, a string, to owner, and bot becomes true. The ghost of a
+// store that a development build of version 2 wrote names its extension
+// in ghost, which moves to owner too.
+func upgradeOwners(entries map[string]map[string]jsontext.Value) ([]store.Entry, error) {
+	var changed []store.Entry
+	for _, id := range slices.Sorted(maps.Keys(entries[users.EntryKind])) {
+		raw := entries[users.EntryKind][id]
+		var fields map[string]jsontext.Value
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, fmt.Errorf("stored %s %q: %w", users.EntryKind, id, err)
+		}
+		var owner string
+		bot := false
+		for _, name := range []string{"bot", "ghost"} {
+			value, ok := fields[name]
+			if !ok {
+				continue
+			}
+			if err := json.Unmarshal(value, &owner); err != nil {
+				return nil, fmt.Errorf("stored %s %q: %s is no extension's name: %s", users.EntryKind, id, name, value)
+			}
+			bot = name == "bot"
+			delete(fields, name)
+		}
+		if owner == "" {
+			continue
+		}
+		fields["owner"] = encodeJSON(owner)
+		if bot {
+			fields["bot"] = jsontext.Value("true")
+		}
+		raw = encodeJSON(fields)
+		entries[users.EntryKind][id] = raw
+		changed = append(changed, store.Entry{Kind: users.EntryKind, ID: id, Value: raw})
+	}
+	return changed, nil
 }
 
 // checkFormatLocked reads the format of the store's entries, refuses a
@@ -63,19 +107,25 @@ func (s *Server) checkFormatLocked(entries map[string]map[string]jsontext.Value)
 		return fmt.Errorf("the store is format version %d, newer than this aprond's %d: run an aprond that knows it", version, storeFormat)
 	}
 	for v := version; v < storeFormat; v++ {
-		if err := storeUpgrades[v-1](entries); err != nil {
+		changed, err := storeUpgrades[v-1](entries)
+		if err != nil {
 			return fmt.Errorf("upgrading the store from format version %d to %d: %w", v, v+1, err)
 		}
+		s.upgraded = append(s.upgraded, changed...)
 	}
 	s.formatDue = !stored || version != storeFormat
 	return nil
 }
 
-// formatEntry is the entry that says the store's format, when it is due.
+// formatEntryLocked is the entry that says the store's format, when it
+// is due, after the entries its upgrade changed: later entries of the
+// same batch, which the server's changes since make, replace them.
 func (s *Server) formatEntryLocked() []store.Entry {
 	if !s.formatDue {
 		return nil
 	}
 	s.formatDue = false
-	return []store.Entry{{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})}}
+	entries := append(s.upgraded, store.Entry{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})})
+	s.upgraded = nil
+	return entries
 }

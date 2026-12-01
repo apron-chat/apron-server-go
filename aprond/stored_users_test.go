@@ -62,7 +62,37 @@ func loadStoredUsers(t *testing.T) []storedUserLine {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
+	values := make(map[string]jsontext.Value)
+	for _, line := range lines {
+		if line.Kind == entryUser && bytes.Equal(line.Value, line.Stored) {
+			values[line.ID] = line.Value
+		}
+	}
+	upgradeStoredUsers(t, values)
+	for i, line := range lines {
+		if value, ok := values[line.ID]; ok && line.Kind == entryUser {
+			lines[i].Value, lines[i].Stored = value, value
+		}
+	}
 	return lines
+}
+
+// upgradeStoredUsers brings user entries of format 1, as the files hold
+// them, to the current format, as a server does as it loads a store
+// (storeUpgrades), each one it changes as the server then stores it.
+func upgradeStoredUsers(t *testing.T, entries map[string]jsontext.Value) {
+	t.Helper()
+	changed, err := upgradeOwners(map[string]map[string]jsontext.Value{entryUser: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range changed {
+		var value users.Stored
+		if err := json.Unmarshal(e.Value, &value); err != nil || value.Owner == "" {
+			t.Fatalf("user %s upgraded as %s: %v", e.ID, e.Value, err)
+		}
+		entries[e.ID] = encodeJSON(value)
+	}
 }
 
 // TestStoredUserShapesRoundTrip decodes each user the file holds as stored

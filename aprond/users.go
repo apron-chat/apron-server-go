@@ -638,9 +638,9 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	ext := u.Ext
 	if hasExt {
 		ext = mergeExt(u.Ext, extWrite)
-		if u.Ghost != "" {
+		if u.Ghost() {
 			// A ghost's ext keeps saying it is one (Host.Ghost).
-			ext = ghostExt(ext, u.Ghost)
+			ext = ghostExt(ext, u.Owner)
 		}
 		if encodedSize(ext) > maxProfileExtBytes {
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("Your profile's ext would be over %d bytes", maxProfileExtBytes)}
@@ -718,7 +718,7 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 		for _, granted := range u.Granted {
 			roles = append(roles, granted...)
 		}
-		if u.Bot != "" {
+		if u.Bot {
 			roles = append(roles, "bot")
 		}
 		slices.Sort(roles)

@@ -875,10 +875,12 @@ type User struct {
 	Roles []string
 	// Account is false for a guest.
 	Account bool
-	// Bot marks an extension's bot (Registrar.Bot), and Ghost a user an
-	// extension made to stand for someone on another network
-	// (Host.Ghost). Neither is a guest: Account is true.
-	Bot, Ghost bool
+	// Owner names the extension that manages the user, "" for a person or
+	// a guest: an owned user is the extension's bot (Registrar.Bot) when
+	// Bot is set, and else its ghost (Host.Ghost), which stands for
+	// someone on another network. Neither is a guest: Account is true.
+	Owner string
+	Bot   bool
 	// Email is the account's sign-in address, if any.
 	Email string
 	// Created is when the user was made, zero if not known, as for
@@ -894,7 +896,7 @@ func userViewOf(u *userState) User {
 		return User{}
 	}
 	return User{
-		ID: u.id, Name: u.Name, Roles: slices.Clone(u.roles), Account: u.Account(), Bot: u.Bot != "", Ghost: u.Ghost != "",
+		ID: u.id, Name: u.Name, Roles: slices.Clone(u.roles), Account: u.Account(), Owner: u.Owner, Bot: u.Bot,
 		Email: u.Identities[email.Name], Created: u.Created,
 	}
 }

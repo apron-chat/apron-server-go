@@ -181,6 +181,7 @@ func loadStoredAccounts(t *testing.T) map[string]map[string]jsontext.Value {
 		}
 		entries[line.Kind][line.ID] = jsontext.Value(line.Value)
 	}
+	upgradeStoredUsers(t, entries[entryUser])
 	return entries
 }
 

@@ -102,10 +102,10 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 	s.mu.Lock()
 	u := s.users.Get(userID)
 	switch {
-	case u != nil && u.Bot == r.name:
-	case u != nil && u.Bot != "":
+	case u != nil && u.OwnedBy(r.name) && u.Bot:
+	case u != nil && u.Owned():
 		s.unlock()
-		return nil, fmt.Errorf("apron: user_id %q is extension %s's bot", userID, u.Bot)
+		return nil, fmt.Errorf("apron: user_id %q is extension %s's", userID, u.Owner)
 	case u != nil:
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q belongs to someone who is not a bot", userID)
@@ -114,7 +114,7 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 			s.unlock()
 			return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 		}
-		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, bot: r.name})
+		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: r.name, bot: true})
 		// Its scope goes first, so that one without the default room does
 		// not join it.
 		s.setScopeLocked(u, newRoomScope(options.Scope))

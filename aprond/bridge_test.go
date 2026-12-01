@@ -55,7 +55,7 @@ func TestGhosts(t *testing.T) {
 		t.Fatalf("again: %v, %v", again, err)
 	}
 	user, ok := irc.User(alice.UserID())
-	if !ok || !user.Ghost || user.Bot || !user.Account || len(user.Roles) != 0 || user.Name != "Alice (IRC)" {
+	if !ok || user.Owner != "irc-bridge" || user.Bot || !user.Account || len(user.Roles) != 0 || user.Name != "Alice (IRC)" {
 		t.Fatalf("user %+v", user)
 	}
 	if got := app.Stats().Ghosts; got != 1 {
@@ -145,7 +145,7 @@ func TestGhosts(t *testing.T) {
 	config.Store = memory
 	app = openServer(t, config, 10*time.Second)
 	user, ok = hosts["irc-bridge"].User("irc-bridge:alice")
-	if !ok || !user.Ghost || user.Name != "Alice" {
+	if !ok || user.Owner != "irc-bridge" || user.Bot || user.Name != "Alice" {
 		t.Fatalf("after a restart: %+v, %v", user, ok)
 	}
 	if got := app.Stats().Ghosts; got != 3 {
@@ -433,5 +433,54 @@ func TestGhostLiveTextIsMarked(t *testing.T) {
 	}
 	if m := lastMessage(t, ctx, ghost, "general"); m.MessageID != w.MessageID() || string(m.Ext["irc"]) != `{"via":"irc"}` {
 		t.Fatalf("the live text's message: %+v, ext %s", m, m.Ext["irc"])
+	}
+}
+
+// A bot and a ghost are both owned by their extension, and nothing else:
+// an owned user is an account that the operator let in with its
+// extension, and its user object names its owner; a person's names none.
+func TestOwnedUsers(t *testing.T) {
+	ctx := testContext(t)
+	hosts := map[string]*Host{}
+	config := hostsConfig(hosts, "irc-bridge", "other")
+	config.Extensions = append(config.Extensions, testExtension{"helper", func(r *Registrar) error {
+		_, err := r.Bot("helper", BotOptions{Name: "Helper"})
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	ghost, err := hosts["irc-bridge"].Ghost(ctx, "alice", GhostOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol := addAccount(t, app, "carol")
+	app.mu.Lock()
+	// Sign-in restricted to nobody admits owned users all the same.
+	app.allowlist = &allowlist{principals: map[Principal]bool{}}
+	bot, alice := app.users.Get("helper"), app.users.Get(ghost.UserID())
+	for _, check := range []struct {
+		name string
+		got  bool
+	}{
+		{"the bot is owned", bot.Owned() && bot.OwnedBy("helper") && bot.Bot && !bot.Ghost()},
+		{"the ghost is owned", alice.Owned() && alice.OwnedBy("irc-bridge") && !alice.Bot && alice.Ghost()},
+		{"nobody else owns them", !bot.OwnedBy("other") && !alice.OwnedBy("other") && !alice.OwnedBy("")},
+		{"a person is not owned", !carol.Owned() && !carol.OwnedBy("") && !carol.Ghost()},
+		{"owned users are accounts", bot.Account() && alice.Account()},
+		{"owned users are admitted", app.admittedLocked(bot) && app.admittedLocked(alice) && !app.admittedLocked(carol)},
+	} {
+		if !check.got {
+			t.Errorf("%s: no", check.name)
+		}
+	}
+	app.allowlist = nil
+	app.mu.Unlock()
+	for id, want := range map[string]User{
+		"helper":       {Owner: "helper", Bot: true},
+		ghost.UserID(): {Owner: "irc-bridge"},
+		carol.id:       {},
+	} {
+		if got, _ := hosts["other"].User(id); got.Owner != want.Owner || got.Bot != want.Bot || !got.Account {
+			t.Errorf("%s: %+v", id, got)
+		}
 	}
 }

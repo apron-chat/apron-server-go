@@ -88,7 +88,7 @@ func (h *Host) Ghost(ctx context.Context, id string, options GhostOptions) (*Act
 	}
 	u := s.users.Get(userID)
 	switch {
-	case u != nil && u.Ghost == h.name:
+	case u != nil && u.Ghost() && u.OwnedBy(h.name):
 		s.unlock()
 		return h.actor(userID, actorGhost), nil
 	case u != nil:
@@ -98,7 +98,7 @@ func (h *Host) Ghost(ctx context.Context, id string, options GhostOptions) (*Act
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 	}
-	u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, ghost: h.name})
+	u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: h.name})
 	u.Avatar = options.Avatar
 	u.Ext = ghostExt(u.Ext, h.name)
 	s.ghosts++
@@ -156,12 +156,12 @@ func ghostExt(ext extObject, extension string) extObject {
 func (s *Server) actsAsLocked(a *Actor, u *userState) error {
 	switch a.kind {
 	case actorBot:
-		if u == nil || u.Bot != a.host.name {
+		if u == nil || !u.OwnedBy(a.host.name) || !u.Bot {
 			return fmt.Errorf("apron: %s is not extension %s's bot", a.userID, a.host.name)
 		}
 		return nil
 	case actorGhost:
-		if u == nil || u.Ghost != a.host.name {
+		if u == nil || !u.OwnedBy(a.host.name) || u.Bot {
 			return fmt.Errorf("apron: %s is not extension %s's ghost", a.userID, a.host.name)
 		}
 		return nil
@@ -224,7 +224,7 @@ func (s *Server) doublePuppetLocked(name string, u *userState) error {
 		return ErrDoublePuppetDisabled
 	case u == nil:
 		return errors.New("apron: no such user")
-	case !u.Account(), u.Bot != "", u.Ghost != "":
+	case !u.Account(), u.Owned():
 		return fmt.Errorf("apron: %s is no person's account, which a double puppet posts as", u.id)
 	case u.DoublePuppets[name] == 0:
 		return ErrDoublePuppetNotAllowed
@@ -319,7 +319,7 @@ func (s *Server) grantDoublePuppet(c *client, name string, userID string, live *
 		return Denied("The request's user is no longer signed in on its connection")
 	case !u.Account():
 		return Denied("Sign in with an account to let an extension post as you")
-	case u.Bot != "", u.Ghost != "", c.restrictedService():
+	case u.Owned(), c.restrictedService():
 		return Denied("Only a person's account lets an extension post as it")
 	}
 	if u.DoublePuppets == nil {

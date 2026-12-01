@@ -2,9 +2,11 @@ package aprond
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -77,5 +79,71 @@ func TestStoreFormat(t *testing.T) {
 	_ = broken.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`"one"`)}})
 	if _, err := Open(Config{Store: broken}); err == nil {
 		t.Fatal("a store with no format version opened")
+	}
+}
+
+// storedEntry is the value of the store's entry kind/id, or "".
+func storedEntry(t *testing.T, st store.Store, kind, id string) string {
+	t.Helper()
+	var value string
+	_ = st.Load(func(e store.Entry) error {
+		if e.Kind == kind && e.ID == id {
+			value = string(e.Value)
+		}
+		return nil
+	})
+	return value
+}
+
+// A store of format 1 names a bot's extension in bot, which the upgrade
+// to format 2 moves to owner, and stores with the new format: the bot is
+// its extension's owned bot once upgraded, and after a restart, which
+// reads format 2.
+func TestStoreUpgradeOwners(t *testing.T) {
+	memory := store.NewMemory()
+	hosts := map[string]*Host{}
+	config := hostsConfig(hosts, "helper")
+	config.Extensions = append(config.Extensions, testExtension{"maker", func(r *Registrar) error {
+		_, err := r.Bot("helper-bot", BotOptions{Name: "Helper"})
+		return err
+	}})
+	config.Store = memory
+	app, err := Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The bot as format 1 kept it, as the maker's bot.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(storedEntry(t, memory, users.EntryKind, "helper-bot")), &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "owner")
+	fields["bot"] = "maker"
+	_ = memory.Apply([]store.Entry{
+		{Kind: users.EntryKind, ID: "helper-bot", Value: encodeJSON(fields)},
+		{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)},
+	})
+
+	for _, when := range []string{"once upgraded", "after a restart"} {
+		app, err := Open(config)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		user, ok := hosts["helper"].User("helper-bot")
+		if !ok || user.Owner != "maker" || !user.Bot || !user.HasRole(RoleBot) {
+			t.Fatalf("%s: %+v", when, user)
+		}
+		if err := app.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedEntry(t, memory, users.EntryKind, "helper-bot"); !strings.Contains(got, `"owner":"maker"`) || !strings.Contains(got, `"bot":true`) {
+			t.Fatalf("%s: stored %s", when, got)
+		}
+		if got := storedFormatOf(t, memory); got != `{"version":2}` {
+			t.Fatalf("%s: format %s", when, got)
+		}
 	}
 }

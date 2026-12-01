@@ -2,14 +2,14 @@
 // connections and restarts (PROTOCOL.md §3.3): the profile, the identities
 // that prove an account and what each sign-in scheme keeps with them, the
 // roles they grant, the status (§4.5) and mutes, the rooms left and the
-// rooms that count toward unread (§4.9), and what made the account: an
-// extension's bot or ghost, an invitation, the rooms a scope limits it to,
-// and the apps and extensions it allowed. A Table finds users by user_id
-// and accounts by the identities that prove them, tracks the users
-// changed, and keeps them in the store, guests too, which the server
-// retires at its next start. It also ends its users' timed mutes, and
-// publishes their coalesced statuses, on timers that call the server back
-// (Timers).
+// rooms that count toward unread (§4.9), and what made the account: the
+// extension that owns it, as its bot or its ghost, an invitation, the
+// rooms a scope limits it to, and the apps and extensions it allowed. A
+// Table finds users by user_id and accounts by the identities that prove
+// them, tracks the users changed, and keeps them in the store, guests
+// too, which the server retires at its next start. It also ends its
+// users' timed mutes, and publishes their coalesced statuses, on timers
+// that call the server back (Timers).
 //
 // A Table knows its users only as values of the type U, such as the
 // server's user state, which holds a User with the user's live links:
@@ -60,13 +60,14 @@ type User struct {
 	// Created is when the user was made; zero for users stored before it
 	// was kept.
 	Created time.Time
-	// Bot names the extension whose bot the account is, which holds the
-	// "bot" role (§3.3.4).
-	Bot string
-	// Ghost names the extension whose ghost the user is: one it made to
-	// stand for someone on another network, which no credential proves
-	// and nobody signs in as.
-	Ghost string
+	// Owner names the extension that manages the user, "" for a person or
+	// a guest, who manages themself: the extension made the user, which no
+	// person signs up for. Bot marks an owned user that is the extension's
+	// bot, which holds the "bot" role (§3.3.4); one without it is a ghost,
+	// which stands for someone on a network the extension bridges, and
+	// which no credential proves and nobody signs in as.
+	Owner string
+	Bot   bool
 	// Enrolled is what the invitation that made the account left with it,
 	// nil if none did.
 	Enrolled *invitations.Enrollment
@@ -111,12 +112,23 @@ func New(name string, now time.Time) User {
 }
 
 // Account reports whether the user signed in with a credential (a passkey,
-// an email address, or an external identity) or is an extension's bot or
-// ghost, so it persists across connections and restarts, rather than
-// being a guest.
+// an email address, or an external identity) or is owned by an extension,
+// so it persists across connections and restarts, rather than being a
+// guest.
 func (u *User) Account() bool {
-	return len(u.Identities) > 0 || u.Bot != "" || u.Ghost != ""
+	return len(u.Identities) > 0 || u.Owned()
 }
+
+// Owned reports whether an extension manages the user (Owner): its bot or
+// its ghost, which the operator let in by adding the extension.
+func (u *User) Owned() bool { return u.Owner != "" }
+
+// OwnedBy reports whether the extension named owner manages the user.
+func (u *User) OwnedBy(owner string) bool { return owner != "" && u.Owner == owner }
+
+// Ghost reports whether the user is an extension's ghost: owned, and no
+// bot.
+func (u *User) Ghost() bool { return u.Owned() && !u.Bot }
 
 // Mute is a mute (§4.5): until a time, forever, or, when zero, none.
 type Mute struct {
@@ -278,11 +290,13 @@ type Stored struct {
 	RoomMutes map[string]storedMute `json:"room_mutes,omitzero"`
 	Pings     map[string]int64      `json:"pings,omitzero"`
 	// Created is when the user was made, in Unix milliseconds; absent for
-	// users stored before it was kept. Bot names the extension whose bot
-	// the account is, and Ghost the extension whose ghost the user is.
+	// users stored before it was kept. Owner names the extension that
+	// manages the user, and Bot marks the one's bot; format 1 kept a bot's
+	// extension in bot instead, which the upgrade to format 2 moves to
+	// owner (aprond's storeUpgrades).
 	Created int64  `json:"created,omitzero"`
-	Bot     string `json:"bot,omitzero"`
-	Ghost   string `json:"ghost,omitzero"`
+	Owner   string `json:"owner,omitzero"`
+	Bot     bool   `json:"bot,omitzero"`
 	// Enrolled is what the invitation that made the account left with it.
 	Enrolled *invitations.Enrollment `json:"enrolled,omitzero"`
 	// Scope is the rooms the account is limited to, and ViewChanged the
@@ -315,7 +329,7 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 	s := Stored{
 		Name: u.Name, Avatar: u.Avatar, Ext: u.Ext, AvatarEmbed: avatarEmbed, LeftAt: u.LeftAt, Pings: u.Pings,
 		Seen: u.Presence.Seen, Shown: u.Presence.Status != presence.Offline,
-		Bot: u.Bot, Ghost: u.Ghost, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
+		Owner: u.Owner, Bot: u.Bot, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
 		Enrolled: u.Enrolled, Consents: u.Consents, DoublePuppets: u.DoublePuppets, ViewChanged: u.ViewChanged,
@@ -394,7 +408,7 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 			return nil, fmt.Errorf("stored %s %q: %w", EntryKind, id, err)
 		}
 		restored := New(s.Name, time.Time{})
-		restored.Avatar, restored.Ext, restored.Bot, restored.Ghost = s.Avatar, s.Ext, s.Bot, s.Ghost
+		restored.Avatar, restored.Ext, restored.Owner, restored.Bot = s.Avatar, s.Ext, s.Owner, s.Bot
 		if s.Created != 0 {
 			restored.Created = time.UnixMilli(s.Created)
 		}

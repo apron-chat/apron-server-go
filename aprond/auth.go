@@ -521,16 +521,16 @@ type newAccount struct {
 	record jsontext.Value
 	roles  []string
 	// guest is the guest whose sign-up makes it (addProvenLocked); inv the
-	// invitation that makes it at now (enrollAccountLocked); bot the
-	// extension whose bot it is (Registrar.Bot); and ghost the extension
-	// whose ghost it is (Host.Ghost). Each is zero otherwise, as for an
+	// invitation that makes it at now (enrollAccountLocked); and owner the
+	// extension that owns it, as its bot (Registrar.Bot) when bot is set,
+	// else as its ghost (Host.Ghost). Each is zero otherwise, as for an
 	// account someone signs up for with an identity alone
 	// (provenAccountLocked).
 	guest *userState
 	inv   *invitation
 	now   time.Time
-	bot   string
-	ghost string
+	owner string
+	bot   bool
 }
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
@@ -550,11 +550,11 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 	u := a.guest
 	if u == nil {
 		userID := a.userID
-		if a.bot == "" && a.ghost == "" {
+		if a.owner == "" {
 			userID = s.assignAccountIDLocked(a.userID)
 		}
 		u = newUserState(userID, name)
-		u.Bot, u.Ghost = a.bot, a.ghost
+		u.Owner, u.Bot = a.owner, a.bot
 		if a.inv != nil {
 			u.Enrolled = a.inv.Enroll(a.now)
 		}

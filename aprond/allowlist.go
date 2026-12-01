@@ -211,13 +211,13 @@ func (s *Server) guestsAllowedLocked() bool {
 }
 
 // admittedLocked reports whether the account may sign in: always, unless
-// sign-in is restricted, and then when the list names it. An extension's
-// bot and ghosts always may, as they are the extension's, which the
-// operator added, and a ghost signs in only as its extension's Session; a
-// guest never may on a restricted server.
+// sign-in is restricted, and then when the list names it. A user an
+// extension owns, its bot or its ghost, always may, as the operator added
+// the extension, and a ghost is acted as only by its extension; a guest
+// never may on a restricted server.
 func (s *Server) admittedLocked(u *userState) bool {
 	switch {
-	case s.allowlist == nil, u.Bot != "", u.Ghost != "":
+	case s.allowlist == nil, u.Owned():
 		return true
 	case !u.Account():
 		return false
@@ -232,7 +232,7 @@ func (s *Server) admittedLocked(u *userState) bool {
 // identity.
 func (s *Server) admittedWithLocked(u *userState, id authn.Identity) bool {
 	switch {
-	case s.allowlist == nil, u.Bot != "", u.Ghost != "", u.Enrolled != nil && u.Enrolled.Admitted:
+	case s.allowlist == nil, u.Owned(), u.Enrolled != nil && u.Enrolled.Admitted:
 		return true
 	}
 	return s.allowlist.principals[principalOf(id)] || s.listedLocked(u)

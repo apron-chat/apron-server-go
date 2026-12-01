@@ -84,7 +84,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	r.Command(aprond.Command{
 		Name: "irc", Group: aprond.GroupMember,
 		// Only people's accounts may let the bridge post as them.
-		Available: func(u aprond.User, _ aprond.Room) bool { return u.Account && !u.Bot && !u.Ghost },
+		Available: func(u aprond.User, _ aprond.Room) bool { return u.Account && u.Owner == "" },
 		Forms: []aprond.Form{
 			{Name: "irc claim", Usage: "/irc claim <nick>", Help: "post what you say on IRC as <nick> as you, here", Run: b.claim},
 			{Name: "irc unclaim", Usage: "/irc unclaim <nick>", Help: "post what <nick> says on IRC as its ghost again", Run: b.unclaim},
