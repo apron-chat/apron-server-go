@@ -873,6 +873,83 @@ func TestWebhookCallFailures(t *testing.T) {
 	}
 }
 
+// A call's retries stop once its webhook is unregistered or paused: no
+// attempt goes out after it, with a fresh token, and a retry that waits
+// gives up then, not after its wait. A resumed webhook is called again at
+// once, without since, as what came while it was paused was not sent.
+func TestWebhookRetriesStopWhenGone(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	// A retry waits an hour, unless something ends the wait.
+	app.hookRetry = []time.Duration{time.Hour, time.Hour, time.Hour}
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	alice := dialTestClient(t, httpServer)
+	mention := func(id string) {
+		t.Helper()
+		save(t, alice, id, map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	}
+	// failOnce answers the next call's first attempt 503, so that the call
+	// waits to be retried, and returns the webhook's state.
+	failOnce := func(endpointID, id string) *webhookState {
+		t.Helper()
+		bot.answer("/apron", botAnswer{status: http.StatusServiceUnavailable})
+		mention(id)
+		if call := next(t, bot.calls, "call"); call.params["attempt"] != float64(1) {
+			t.Fatalf("attempt %v, want 1", call.params["attempt"])
+		}
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.hooks[endpointID]
+	}
+	// idle waits until no goroutine calls the webhook: none waits to retry.
+	idle := func(h *webhookState) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+			app.mu.RLock()
+			running := h.running
+			app.mu.RUnlock()
+			if !running {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("a call still waits to be retried")
+			}
+		}
+	}
+	register := func() string {
+		t.Helper()
+		robo.drain(t)
+		endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+		next(t, bot.verifications, "verification")
+		waitHook(t, app, endpointID, "on")
+		return endpointID
+	}
+
+	// push_unregister after the first attempt failed.
+	h := failOnce(register(), "unregistered")
+	robo.drain(t)
+	robo.result(t, "push_unregister", "unregister", map[string]any{"url": bot.URL + "/apron"})
+	idle(h)
+	none(t, bot.calls, "retry after push_unregister")
+
+	// /webhook pause after the first attempt failed.
+	endpointID := register()
+	h = failOnce(endpointID, "paused")
+	if _, reply := runCommand(t, robo, "/webhook pause"); reply["error"] != nil {
+		t.Fatalf("/webhook pause: %#v", reply)
+	}
+	idle(h)
+	none(t, bot.calls, "retry after /webhook pause")
+	if _, reply := runCommand(t, robo, "/webhook resume"); reply["error"] != nil {
+		t.Fatalf("/webhook resume: %#v", reply)
+	}
+	waitHook(t, app, endpointID, "on")
+	mention("resumed")
+	if call := next(t, bot.calls, "call"); call.params["attempt"] != float64(1) || call.params["since"] != nil {
+		t.Fatalf("call after a resume: attempt %v, since %v", call.params["attempt"], call.params["since"])
+	}
+}
+
 // records selects every record of the bot's rooms, its own included
 // (§4.9.2); a thin call carries none of them, only latest_log_id (§4.9.4);
 // joins and leaves always call. matches lists every trigger each message

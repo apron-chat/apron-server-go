@@ -120,11 +120,14 @@ type webhookState struct {
 	seq uint64
 	// retryNow cuts short the wait before a call's next retry: the account
 	// registered the webhook again, or its url passed a verification, so
-	// it is back, and calls resume at once rather than after the wait.
+	// it is back, and calls resume at once rather than after the wait; or
+	// the webhook was removed or paused, and the retry gives up at once
+	// (webhookCallStands) rather than after the wait.
 	retryNow chan struct{}
 }
 
-// retryNowLocked has a call that waits to be retried go out at once.
+// retryNowLocked ends the wait of a call that waits to be retried: it goes
+// out at once, or gives up if it may not (webhookCallStands).
 func (h *webhookState) retryNowLocked() {
 	select {
 	case h.retryNow <- struct{}{}:
@@ -346,14 +349,17 @@ func (s *Server) newEndpointIDLocked() string {
 }
 
 // webhookRemovedLocked follows a webhook's removal: its queue and state go,
-// a verification still retrying gives up, and the connections its call
-// tokens signed in close, as their tokens no longer sign in.
+// a verification still retrying gives up, so does a call waiting to be
+// retried, and the connections its call tokens signed in close, as their
+// tokens no longer sign in.
 func (s *Server) webhookRemovedLocked(p *pushRegistration) {
 	if p.EndpointID == "" || s.pushes.Endpoint(p.EndpointID) != nil {
 		return
 	}
 	if h := s.hooks[p.EndpointID]; h != nil {
 		h.queue, h.verification = nil, h.verification+1
+		// A retry that waits gives up now, not after its wait.
+		h.retryNowLocked()
 		delete(s.hooks, p.EndpointID)
 	}
 	s.closeGrantsLocked(p, "token: the webhook was removed")
@@ -493,8 +499,8 @@ func (s *Server) sleepWebhook(d time.Duration) bool {
 }
 
 // sleepWebhookRetry waits d before a call's retry, or less when the
-// webhook's account is back (retryNowLocked), and reports false if the
-// server shut down first.
+// webhook's account is back, or the webhook went or was paused
+// (retryNowLocked), and reports false if the server shut down first.
 func (s *Server) sleepWebhookRetry(h *webhookState, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -998,7 +1004,8 @@ func (s *Server) callRecordLocked(record *roomlog.Record, users map[string]bool,
 // 2xx runs the frames its body holds. Any other answer, or the last
 // failure, gives up: the webhook is failing, and once calls failed for
 // webhookStopAfter the server stops calling until the account registers
-// again. A 410 removes the registration (§4.9.1).
+// again. A 410 removes the registration (§4.9.1). No attempt goes out once
+// the webhook is unregistered, removed, or paused (webhookCallStands).
 func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	var response webhook.Response
 	var token string
@@ -1009,6 +1016,16 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	default:
 	}
 	for attempt := 1; ; attempt++ {
+		if !s.webhookCallStands(call) {
+			// The webhook went while the call waited, or may not be called
+			// now: what was sent so far failed, and the rest is not sent.
+			if attempt > 1 {
+				s.mu.Lock()
+				s.countPushLocked(push.Webhook, false)
+				s.unlock()
+			}
+			return
+		}
 		now := time.Now()
 		body := s.webhookBody(call, attempt, now)
 		response = s.sendWebhook(webhook.Request{
@@ -1083,6 +1100,18 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	if len(errs) > 0 {
 		s.sendErrorCall(h, call, errs)
 	}
+}
+
+// webhookCallStands reports whether a call may still go out, as each of its
+// attempts checks before it is sent: its webhook is registered, at the url
+// the call was made for, and may be called now (webhookOpenLocked). Once
+// it is unregistered, removed, paused, or stopped, a retry is not sent. It
+// takes s.mu.
+func (s *Server) webhookCallStands(call *webhookCall) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p := s.pushes.Endpoint(call.endpointID)
+	return p != nil && p.URL == call.url && s.webhookOpenLocked(p)
 }
 
 // callProblem says why a call, or a verification, failed, as a reason
@@ -1497,7 +1526,8 @@ func (h *Host) RemoveWebhook(userID, endpointID string) bool {
 }
 
 // pauseWebhookLocked pauses or resumes a webhook's calls. A pause drops
-// what waits, and closes the connections its call tokens signed in. A
+// what waits, a call waiting to be retried included, and closes the
+// connections its call tokens signed in. A
 // resume also ends a stop of calls that failed for long enough.
 func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
 	if p.Paused == paused && (paused || !p.Stopped) {
@@ -1508,6 +1538,8 @@ func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
 	h := s.webhookStateLocked(p.EndpointID)
 	if paused {
 		h.queue, h.since = nil, ""
+		// A retry that waits gives up now, not after its wait.
+		h.retryNowLocked()
 		s.closeGrantsLocked(p, "token: the webhook was paused")
 		return
 	}
