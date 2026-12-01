@@ -451,6 +451,14 @@ func TestExtensionBotsEventsAndViews(t *testing.T) {
 	if err := host.RoomNotice("general", "maintenance soon"); err != nil {
 		t.Fatal(err)
 	}
+	// A notice to one user reaches their connection alone, in a room they
+	// see; none goes to a user without one open, or in a room they do not.
+	if !host.Notice(c.userID, "general", "just you") || host.Notice("nobody", "general", "x") || host.Notice(c.userID, "nowhere", "x") {
+		t.Fatal("Notice reached the wrong connections")
+	}
+	if params := c.readUntil(t, isPrivateNotice)["params"].(map[string]any); params["room_id"] != "general" || params["body"].(map[string]any)["text"] != "just you" {
+		t.Fatalf("the notice %v", params)
+	}
 
 	// A closed session says why; the bot's own requests reconnect.
 	if err := watcher.Close(); err != nil {

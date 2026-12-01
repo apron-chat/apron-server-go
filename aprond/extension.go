@@ -1023,6 +1023,32 @@ func (h *Host) RoomNotice(roomID, text string) error {
 	return nil
 }
 
+// Notice sends a ~private notice (Appendix A.1), Markdown, in the room
+// roomID, to each connection the user userID has open as themself, as a
+// command's Notice does, such as to tell a person of something the
+// extension did for them outside a command: a bridge that stopped posting
+// as them on its network. It is neither logged nor kept for a later
+// sign-in, and Notice reports whether any connection was sent it: none is
+// when the user has none open, or does not see the room.
+func (h *Host) Notice(userID, roomID, text string) bool {
+	s := h.s
+	s.mu.Lock()
+	defer s.unlock()
+	u := s.users.Get(userID)
+	if u == nil || s.visibleRoomLocked(u, roomID) == nil {
+		return false
+	}
+	sent := false
+	for c := range u.clients {
+		if c.delegation.delegated() || c.session != nil {
+			continue
+		}
+		c.enqueue(privateNotice(roomID, text))
+		sent = true
+	}
+	return sent
+}
+
 // ErrServerClosed is returned by what an extension asks of a server that
 // shut down.
 var ErrServerClosed = errors.New("apron: the server is shut down")
