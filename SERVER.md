@@ -388,7 +388,8 @@ format 1. Format 2, today's, has
 manages names the principal's ID in `owner`, such as `~ext:irc-bridge`
 for an extension, and an extension's bot has `bot: true`, where format 1
 named a bot's extension in `bot`; a link's remote user has `remote`
-(`{"server", "user_id"}`), and `forgotten` once its link retired it,
+(`{"server", "user_id"}`, with `bot: true` for one its network marks as
+a bot), and `forgotten` once its link retired it,
 which a server of format 1 would take for a guest and retire, and whose
 user_id it would keep as used, so that its link could not make it again;
 and an account keeps the links it lets act as it in `delegations`, by the
@@ -2246,7 +2247,8 @@ request's `Host`, including its port, and must be one of the
 
 With passkeys on, the `server` frame of a signed-in connection lists
 capability `ext:account`, whose methods let an account manage how it signs
-in:
+in (with `--delegation` it lists it too, for the grants to links, see
+[Links, remote users, and delegation](#links-remote-users-and-delegation)):
 
 - `account.credentials` lists its passkeys as `credentials: [{scheme, id,
   name?, created?, last_used?, current?}]`, `id` being the credential ID in
@@ -2869,13 +2871,23 @@ server keeps for a link is kept by its address, and waits for it to be
 bound: its remote users, the people's grants, the message index, and the
 asks to delegate. A link's options are:
 
-- `Rooms`, the rooms it acts in, by `room_id`, threads included, each
+- `Rooms`, the rooms it acts in, by `room_id`, threads included but
+  private ones, which not every member of the room sees, and their
+  threads, so that nothing of them goes to the network, each
   with its room on the remote network (`Remote`, such as `#ops`) and its
   `Direction`: `LinkBoth`, the default, `LinkIn`, which brings the remote
   room in (the link posts, edits, deletes, reacts, types, joins, and
   leaves there as its users), or `LinkOut`, which sends the room out (the
   link reads it, as the people who granted it, records what it sent, and
-  is sent its records and typing). No rooms is no room.
+  is sent its records and typing). No rooms is no room. A room that
+  leaves the link's rooms, when the extension binds it again with other
+  options, its remote users leave, with its threads, as they would leave
+  themselves, not as removals, so their next write brings them back once
+  the room is the link's again; a room above one of the link's, which they
+  joined to see it, they keep. As links are not stored, the first binding
+  after a start does the same for the rooms that left while the server
+  was down; a link its extension does not bind again keeps their
+  memberships until it does.
 - `MessagesPerMinute`, a bound on the new messages of all of its users
   together, beyond each user's own; 0 for none.
 - `Capabilities`, what the remote network shows beyond new messages:
@@ -2895,9 +2907,15 @@ asks to delegate. A link's options are:
 checked before it is served, by the room it names and the room of the
 message it names: a write needs `LinkIn`, reading history `LinkOut`, and a
 request of no room, such as `room_list` or an extension's method, is
-refused, but `me` and `status`, which the delegation decides. Anything
-else is `denied`, with the error data of `ext:remote`, `{"ext":
-{"remote": "not_joined"}}`. A person's grant covers the link's rooms of
+refused, but `me` and `status`, which the delegation decides. A request
+in a room that the user it acts as sees, outside the link's rooms, a
+private thread of one of them too, is `denied`, with the error data of
+`ext:remote`, `{"ext": {"remote": "not_joined"}}`, which tells a mirror to
+stop mirroring the room; one in a room it does not see, or that does not
+exist, is `invalid_params` without data, as an unknown room is, so that a
+hidden room's ID tells nothing (§1.1). In a room of the link's, the wrong
+direction, or a room the person did not grant, is `denied` without data:
+the link is in the room. A person's grant covers the link's rooms of
 the time they granted it, which its consent names, and no room the link
 gets later, which it asks for again. A link opens no connection as a
 person (`Actor.Connect` is refused), as one would be sent what they see
@@ -2943,8 +2961,10 @@ track who joined; one that another user removed from the room is not
 joined again until someone adds it, and its writes there are `denied`,
 with `{"ext": {"remote": "removed"}}`. A person's account is never joined
 on their behalf: a post as them in a room they have not joined is posted
-as theirs would be. It is not a bot (no
-`bot` role; it holds only roles that `--role` grants its `user_id`), and
+as theirs would be. It is not the extension's bot: it holds the roles
+that `--role` grants its `user_id`, and the role `bot` only when its
+network marks it as a bot (`RemoteUserOptions.Bot`, such as Slack's
+`is_bot`), as the recipe lets a server give one; and it is
 not a guest: it is never retired. No credential proves it: no scheme,
 session token, device token, or service token signs in as it, and its
 link may not manage it (`account.*`, `/invite-device`, `/delegate`, and
@@ -2969,12 +2989,15 @@ message carries beside its `user_id` too; the server sets `server` and
 `user_id` itself, so that no extension claims another server's messages.
 `message_id` is opaque, a network's ID, such as Slack's `ts` or an IRCv3
 `msgid`, never read as a time: `at` is the time the network says its
-original was posted, in Unix milliseconds, which a client shows for a
-copy written late. An edit keeps the message's `remote`, the IDs it names
+original was posted, in log_id form (§2.1, Unix milliseconds as a
+decimal string, `apron.LogID`), which a client shows for a copy written
+late; a link's `at` that is no log_id is left out, and the rest kept. An edit keeps the message's `remote`, the IDs it names
 replacing the stored ones, and never gives one to a message that has
 none: a link's edit of what a person wrote here leaves it theirs, not a
-copy. A tombstone keeps `remote`, alone of `ext`, so a bridge that reads
-a deletion tells where it came from. The live text of a link's Actor is
+copy. A tombstone has no `ext`, `remote` neither (§4.13), as the recipe
+says: where a deleted message came from is the server's to keep, in the
+message index, so `Link.Find` and `Link.Remotes` still find it, and a
+resend of it answers the message. The live text of a link's Actor is
 marked the same way.
 
 A link's message pings only the members of its room (or of a room it is
@@ -3010,11 +3033,14 @@ before this. Messages a client saved with a `remote` before this keep it,
 as history. Bridges and clients read where a user or a message is from in
 `ext.remote`, never in the form of a `user_id`.
 
-The server does not advertise capability `ext:remote`: that promises the
-recipe's links to remote Apron servers (accounts that sign in from the
-network and act with `ext.remote.user_id`, invites, mirror rooms, and
-webhooks), none of which this server has. It uses the extension's shapes alone, which a client without
-the capability shows as ordinary users and messages, as the draft says.
+The server frame lists capability `ext:remote` once the server has a
+link, one bound at run time too, as the capability covers the shapes
+clients see, remote users and copies, which a server that only bridges
+has: a client with it shows where a user or a message is from, and one
+without shows them as ordinary users and messages, as the draft says.
+The recipe's link protocol is not implemented: no link accounts that
+remote Apron servers sign in as (acting with `ext.remote.user_id`),
+invites, mirror rooms, or webhooks for links.
 
 **Delegation and consent.** A principal may act as the users it owns: an
 extension as its bots, and a link as its remote users. A link may act as
@@ -3029,7 +3055,9 @@ admits, is refused from then on. A grant takes two consents:
   server's stops it from starting;
 - the person's: a grant to the link, stored with their account, which only
   the person makes, in a request of their own that the server handles:
-  `/delegate <address>`, or `account.delegate` (`{"link": <address>}`).
+  `/delegate <address>`, or `account.delegate` (`{"link": <address>}`),
+  one of capability `ext:account`'s methods, which the `server` frame
+  lists whenever `--delegation` is set.
   It is refused to a guest, a bot, a remote user, a restricted service
   token, and any link's act as the person, and when the operator does not
   list the link's extension. The reply waits until the grant is stored,
@@ -3315,7 +3343,10 @@ Notes on networks:
 stretches it: `server` is the address of a network that does not speak
 Apron (`ircs://`, `https://`), not an Apron server's `wss://`, and a
 remote user's message is also a copy, with `room_id` and `message_id`
-beside its `user_id`.
+beside its `user_id`; `at` is not in the draft yet. A change to the
+recipe proposes each of these, as it proposes that a bridge-only server
+advertises the capability, and that a remote user its network marks as
+a bot may hold the role `bot`.
 
 ### Room scopes
 
