@@ -121,7 +121,7 @@ type Options struct {
 
 	// compat_v10: the group goes with version 10's compatibility.
 	Compat struct {
-		DisableV10 bool `long:"disable-v10" description:"Speak protocol version 11 alone: leave version 10's push.webpush.key and push.wake out of the server frame, and read push_register's subscription_keys and triggers only, not version 10's keys and wake, which the released web client and other clients of version 10 send"`
+		DisableV10 bool `long:"disable-v10" description:"Speak protocol version 11 alone: leave version 10's push.webpush.key and push.wake out of the server frame, and read push_register's subscription_keys and triggers only, not version 10's keys and wake, which the released web client and other clients of version 10 send. Without it, push.wake is a key of server.push that is no push kind, which a version 11 client that goes through the kinds must skip. Version 10's push kind relay is not served either way"`
 	} `group:"Compatibility" namespace:"compat"`
 
 	TLS struct {

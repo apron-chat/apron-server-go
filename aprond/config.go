@@ -204,8 +204,11 @@ type Config struct {
 	// clients of protocol version 10, such as the released web client: the
 	// server frame's push.webpush.key and push.wake, and push_register's
 	// wake and keys for triggers and subscription_keys, with an empty wake
-	// unregistering (SERVER.md, Removing version 10 compatibility). Off,
-	// the server speaks version 11 alone.
+	// unregistering (SERVER.md, Removing version 10 compatibility). Set,
+	// the server speaks version 11 alone; unset, server.push has wake,
+	// which a client of version 11 reads as a push kind without triggers.
+	// Version 10's push kind relay is not served either way: its
+	// registrations are deleted at start, and push_register refuses it.
 	DisableV10Compat bool
 	// MaxConnections bounds concurrent WebSockets, not extensions' bots; 0
 	// is unlimited.

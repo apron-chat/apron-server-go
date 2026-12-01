@@ -153,8 +153,11 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 			// compat_v10: clients of version 10, which read the VAPID key
 			// from webpush.key and the wake scopes, now triggers, from
 			// push.wake whatever the server's version, get both too, with
-			// webpush's. To a client of version 11 they are unknown names,
-			// which it ignores (§1).
+			// webpush's. To a client of version 11 webpush.key is an
+			// unknown field, which it ignores (§1); wake is not: it reads
+			// as a push kind whose configuration is an array, which one
+			// that goes through every kind must skip (SERVER.md, Version
+			// 10 compatibility).
 			if !s.config.DisableV10Compat {
 				config.Key = config.VAPIDKey
 				kinds["wake"] = encodeJSON(supported)

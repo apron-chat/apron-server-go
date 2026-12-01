@@ -251,8 +251,13 @@ Flags (`aprond --help` lists them all):
   does the VAPID key. See [Webhooks](#webhooks).
 - `--compat.disable-v10` (`[compat] disable-v10 = true` in a config file)
   turns off what the server does for clients of protocol version 10, so
-  that it speaks version 11 alone; without it, they are served (see
-  [Version 10 compatibility](#version-10-compatibility)).
+  that it speaks version 11 alone; without it, they are served, but
+  `server.push` then has a key, `wake`, that is no push kind, which a
+  client of version 11 that goes through the kinds must skip. Either way,
+  version 10's push kind `relay` is not served: its registrations are
+  deleted at start, and `push_register` refuses it, so a client of
+  version 10 that pushes through a relay, such as a native app, gets no
+  push (see [Version 10 compatibility](#version-10-compatibility)).
 - `--tls.domain <domain>` (repeat for more) serves HTTPS itself, with
   certificates from Let's Encrypt, on `--tls.addr` (`:443`) in place of
   `--addr`, and answers ACME challenges and redirects to HTTPS on
@@ -1672,8 +1677,14 @@ released web client, apron-web, and StupidSocial among them, unless
 - The server frame carries version 10's `push.webpush.key`, the same value
   as `vapid_key`, and `push.wake`, webpush's triggers: clients of version
   10 read them whatever the server's version, and offer no web push
-  without them. To a client of version 11 they are unknown names, which it
-  ignores (§1).
+  without them. To a client of version 11, `push.webpush.key` is an
+  unknown field, which it ignores (§1), but `push.wake` is not: in version
+  11, `server.push` maps each push kind to its configuration (§4.9), so
+  `wake` reads as a kind, whose configuration is an array, not an object
+  with `triggers`. A client of version 11 that looks up the kinds it
+  knows, such as `webpush`, is not affected; one that goes through every
+  kind of `server.push` sees `wake`, and must skip it, as a value that is
+  not an object, or the server must run with `--compat.disable-v10`.
 - `push_register` reads version 10's `wake` for `triggers`, and `keys` for
   `subscription_keys`, when the new name is absent; beside it, the old one
   is ignored.
@@ -1687,6 +1698,15 @@ released web client, apron-web, and StupidSocial among them, unless
   nor paused, and a client of version 10 reads no result. The same
   `triggers`, of version 11, is `invalid_params`, as is `wake` for a
   `webhook`, a kind version 10 did not have.
+
+Version 10's push kind `relay` is not covered, with or without
+`--compat.disable-v10`: the server neither offers nor accepts it. Its
+registrations are deleted from the store at start, without telling their
+clients, and `push_register` with `kind: "relay"` is `invalid_params`. A
+client of version 10 that pushes through a relay, as native apps do,
+gets no push from this server: neither for its registrations from
+before, nor for new ones, until it registers a kind that `server.push`
+offers.
 
 With `--compat.disable-v10`, the frame has neither name, and
 `push_register` reads only `triggers` and `subscription_keys`: `keys`
