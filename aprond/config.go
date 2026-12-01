@@ -198,6 +198,13 @@ type Config struct {
 	// list the new key and the old one for a while, then the new one alone.
 	// Empty uses the key kept in Store, generated at the first start.
 	WebhookSigningKeys []string
+	// compat_v10: DisableV10Compat turns off what the server does for
+	// clients of protocol version 10, such as the released web client: the
+	// server frame's push.webpush.key and push.wake, and push_register's
+	// wake and keys for triggers and subscription_keys, with an empty wake
+	// unregistering (SERVER.md, Removing version 10 compatibility). Off,
+	// the server speaks version 11 alone.
+	DisableV10Compat bool
 	// MaxConnections bounds concurrent WebSockets, not extensions' bots; 0
 	// is unlimited.
 	MaxConnections int

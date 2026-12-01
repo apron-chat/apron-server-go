@@ -272,7 +272,7 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	const serverFrame = tap.received.find((frame) => frame.method === 'server');
 	evidence('server.push', serverFrame?.params?.push);
 	// Version 11's vapid_key (§4.9.3), and key, which aprond sends too for clients of version 10, as the pinned web
-	// client is.
+	// client is. compat_v10: the key line goes with them.
 	expect(serverFrame?.params?.push?.webpush?.vapid_key).toBe(vapidPublicFromPrivate(VAPID_PRIVATE));
 	expect(serverFrame?.params?.push?.webpush?.key).toBe(vapidPublicFromPrivate(VAPID_PRIVATE));
 	const authenticator = await signUpWithPasskey(page, context);
@@ -300,13 +300,14 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	expect(register.params.kind).toBe('webpush');
 	expect(register.params.url).toBe(endpoint);
 	// The pinned web client is of version 10, and sends keys and wake, which aprond reads when version 11's
-	// subscription_keys and triggers are absent.
+	// subscription_keys and triggers are absent. compat_v10: once it is of version 11, read subscription_keys alone.
 	expect(register.params.subscription_keys ?? register.params.keys).toEqual({ p256dh, auth });
 	expect(register.params.push_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
 	// The triggers are what the web client notifies about until an account chooses (its Preferences' What to notify
 	// about): mentions and replies, the protocol's default triggers, and every message in a private room, sent as the
 	// ones of them the server pushes (§4.9.2 server.push.webpush.triggers, and server.push.wake, which a client of
-	// version 10 reads), which aprond lists in full.
+	// version 10 reads), which aprond lists in full. compat_v10: once the pinned web client is of version 11, read
+	// webpush.triggers alone, and register.params.triggers.
 	const offeredWake: string[] = serverFrame?.params?.push?.wake ?? [];
 	evidence('server.push.wake', offeredWake);
 	expect(serverFrame?.params?.push?.webpush?.triggers).toEqual(offeredWake);

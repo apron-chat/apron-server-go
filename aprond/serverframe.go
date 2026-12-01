@@ -145,17 +145,21 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	}
 	if !s.config.DisablePush {
 		// Each kind's configuration carries the triggers the server
-		// supports for it (§4.9). This server's own compatibility choice,
-		// while clients of version 10 are deployed, which read the VAPID key
-		// from webpush.key and the wake scopes, now triggers, from push.wake
-		// whatever the server's version: it sends both too, with webpush's.
-		// To a client of version 11 they are unknown names, which it ignores
-		// (§1).
+		// supports for it (§4.9).
 		kinds := map[string]jsontext.Value{}
 		if s.offersKind(push.WebPush) {
 			supported := push.Supported(push.WebPush).Names()
-			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Key: s.push.VAPID.Public, Triggers: supported})
-			kinds["wake"] = encodeJSON(supported)
+			config := webpushConfig{VAPIDKey: s.push.VAPID.Public, Triggers: supported}
+			// compat_v10: clients of version 10, which read the VAPID key
+			// from webpush.key and the wake scopes, now triggers, from
+			// push.wake whatever the server's version, get both too, with
+			// webpush's. To a client of version 11 they are unknown names,
+			// which it ignores (§1).
+			if !s.config.DisableV10Compat {
+				config.Key = config.VAPIDKey
+				kinds["wake"] = encodeJSON(supported)
+			}
+			kinds[push.WebPush] = encodeJSON(config)
 		}
 		if s.offersKind(push.Webhook) {
 			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
@@ -206,10 +210,11 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	return info
 }
 
-// webpushConfig is the server frame's push.webpush (§4.9.3), with key, the
-// VAPID key's version 10 name, for clients of that version.
+// webpushConfig is the server frame's push.webpush (§4.9.3).
 type webpushConfig struct {
-	VAPIDKey string   `json:"vapid_key"`
-	Key      string   `json:"key"`
+	VAPIDKey string `json:"vapid_key"`
+	// compat_v10: Key is the VAPID key's version 10 name, for clients of
+	// that version.
+	Key      string   `json:"key,omitempty"`
 	Triggers []string `json:"triggers"`
 }

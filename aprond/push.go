@@ -116,10 +116,12 @@ func (s *Server) offersKind(kind string) bool {
 // least recently registered. The result is the registration's state and
 // reason (resultOf), and a webhook's endpoint_id.
 //
-// As this server's compatibility choice for clients of version 10, such
-// as the released web client, it also reads version 10's names for
+// compat_v10: as this server's compatibility choice for clients of version
+// 10, such as the released web client, it also reads version 10's names for
 // triggers and subscription_keys, wake and keys, when the new name is
-// absent.
+// absent, unless Config.DisableV10Compat; and a webpush registration whose
+// wake selects none of the triggers the server supports, which in version
+// 10 woke for nothing, unregisters its url.
 func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
 	d := r.Decoder()
 	kind := d.String("kind", required)
@@ -148,7 +150,8 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	chosen := push.Default(kind) & supported
 	name := "triggers"
 	raw, has := r.Fields().Get(name)
-	if !has {
+	// compat_v10: version 10's wake stands in for absent triggers.
+	if !has && !s.config.DisableV10Compat {
 		name = "wake"
 		raw, has = r.Fields().Get(name)
 	}
@@ -160,26 +163,21 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		// Past the bounds, names are ignored like unknown triggers.
 		names = names[:min(len(names), maxTriggers)]
 		names = slices.DeleteFunc(names, func(name string) bool { return len(name) > maxTriggerBytes })
-		if chosen = push.ParseTriggers(names) & supported; chosen == 0 {
+		chosen = push.ParseTriggers(names) & supported
+		// compat_v10: a webpush registration whose wake selects nothing.
+		if chosen == 0 && name == "wake" && kind == push.WebPush {
+			return s.unregisterWakeForNothing(c, r, reply, endpoint)
+		}
+		if chosen == 0 {
 			return invalidParams("%s has none of the triggers this server supports for %s: %s", name, kind, strings.Join(supported.Names(), ", "))
 		}
 	}
 	if kind == push.Webhook {
 		return s.registerWebhook(c, r, reply, endpoint, chosen)
 	}
-	pushID := d.String("push_id", optional)
-	if err := paramError(d.Err()); err != nil {
-		return err
-	}
-	if d.Has("push_id") && !pushIDPattern.MatchString(pushID) {
-		return invalidParams("push_id is 1 to 64 letters, digits, _ or -")
-	}
-	keys, err := parseKeysParam(r)
+	pushID, keys, err := s.parseWebPushParams(r)
 	if err != nil {
 		return err
-	}
-	if keys == nil {
-		return invalidParams("A webpush registration needs subscription_keys with p256dh and auth")
 	}
 
 	s.mu.Lock()
@@ -208,6 +206,52 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	return nil
 }
 
+// parseWebPushParams reads a webpush registration's push_id, optional, and
+// subscription_keys, required (§4.9.3).
+func (s *Server) parseWebPushParams(r *server.Request) (string, *webpush.Keys, *Error) {
+	d := r.Decoder()
+	pushID := d.String("push_id", optional)
+	if err := paramError(d.Err()); err != nil {
+		return "", nil, err
+	}
+	if d.Has("push_id") && !pushIDPattern.MatchString(pushID) {
+		return "", nil, invalidParams("push_id is 1 to 64 letters, digits, _ or -")
+	}
+	keys, err := s.parseKeysParam(r)
+	if err != nil {
+		return "", nil, err
+	}
+	if keys == nil {
+		return "", nil, invalidParams("A webpush registration needs subscription_keys with p256dh and auth")
+	}
+	return pushID, keys, nil
+}
+
+// compat_v10: unregisterWakeForNothing answers a webpush registration whose
+// wake, version 10's name for triggers, selects none of the triggers the
+// server supports, such as [] or ["badge"]. In version 10 such a
+// registration woke for nothing, which this server's registrations cannot
+// (§4.9.2), so, checked as any webpush registration, it removes the
+// caller's registration of the url, of any kind, as push_unregister does.
+// The result is a registration's (§4.9.1), with state on: a result always
+// carries a state, the registration gone is neither verifying, failing,
+// nor paused, and a client of version 10 reads no result.
+func (s *Server) unregisterWakeForNothing(c *client, r *server.Request, reply server.Reply[any], endpoint string) *Error {
+	if _, _, err := s.parseWebPushParams(r); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	if c.conn.Closing() {
+		return connectionClosing()
+	}
+	if registration := s.pushes.Get(c.user.id, endpoint); registration != nil {
+		s.removePushLocked(registration)
+	}
+	_ = reply.Send(pushResult{State: push.StateOn})
+	return nil
+}
+
 // offeredKinds lists the push kinds server.push offers.
 func (s *Server) offeredKinds() []string {
 	var kinds []string
@@ -228,11 +272,12 @@ func (s *Server) makeRoomForPushLocked(u *userState, endpoint string) {
 }
 
 // parseKeysParam reads a webpush registration's subscription_keys
-// (§4.9.3), or, without them, version 10's keys (registerPush).
-func parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
+// (§4.9.3).
+func (s *Server) parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 	d := r.Decoder()
 	name := "subscription_keys"
-	if !d.Has(name) {
+	// compat_v10: version 10's keys stand in for absent subscription_keys.
+	if !d.Has(name) && !s.config.DisableV10Compat {
 		name = "keys"
 	}
 	raw := d.Object(name, optional)

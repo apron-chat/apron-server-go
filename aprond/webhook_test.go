@@ -581,8 +581,9 @@ func TestWebhookErrorCalls(t *testing.T) {
 
 // Who may register a webhook, and with what (§4.9.1, §4.9.2): only an
 // account with the role bot, here; triggers with none the server supports
-// is invalid_params, as is a mode other than full and thin, version 10's
-// knock included; one registration for each url, of any kind.
+// is invalid_params, as is a mode other than full and thin, knock, the
+// stored name of thin, included; one registration for each url, of any
+// kind.
 func TestWebhookRegistration(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, config := signInBot(t, httpServer, token)
@@ -594,7 +595,6 @@ func TestWebhookRegistration(t *testing.T) {
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{}},
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{"badge", "ext:later"}},
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": "mentions"},
-		{"kind": "webhook", "url": bot.URL + "/a", "wake": []any{}},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": "jsonl"},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": "knock"},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": 5},
@@ -607,26 +607,16 @@ func TestWebhookRegistration(t *testing.T) {
 	robo.expectError(t, "push_register", "webpush", webpushParams(t, bot.URL+"/a"), CodeDenied)
 
 	// Unknown triggers are ignored; without triggers, the defaults are
-	// mentions, replies, and private (§4.9.2). Version 10's wake stands in
-	// for triggers when they are absent, as this server's compatibility
-	// choice, and is ignored beside them.
+	// mentions, replies, and private (§4.9.2).
 	defaults := registerHook(t, robo, bot, "/defaults", nil)
 	next(t, bot.verifications, "verification")
 	thin := registerHook(t, robo, bot, "/thin", map[string]any{"triggers": []any{"records", "ext:later"}, "mode": "thin"})
 	next(t, bot.verifications, "verification")
-	v10 := registerHook(t, robo, bot, "/v10", map[string]any{"wake": []any{"joined"}})
-	next(t, bot.verifications, "verification")
-	both := registerHook(t, robo, bot, "/both", map[string]any{"triggers": []any{"replies"}, "wake": []any{"joined"}})
-	next(t, bot.verifications, "verification")
 	app.mu.RLock()
 	d, k := app.pushes.Endpoint(defaults["endpoint_id"].(string)), app.pushes.Endpoint(thin["endpoint_id"].(string))
-	v, b := app.pushes.Endpoint(v10["endpoint_id"].(string)), app.pushes.Endpoint(both["endpoint_id"].(string))
 	app.mu.RUnlock()
 	if d.Triggers != triggerMentions|triggerReplies|triggerPrivate || d.Mode != "full" || k.Triggers != triggerRecords || k.Mode != "thin" || d.EndpointID == k.EndpointID {
 		t.Fatalf("registrations: %#v %#v", d, k)
-	}
-	if v.Triggers != triggerJoined || b.Triggers != triggerReplies {
-		t.Fatalf("triggers from wake %v, from triggers beside wake %v", v.Triggers.Names(), b.Triggers.Names())
 	}
 	// Registering again while verifying verifies again, keeping the
 	// endpoint_id.
@@ -918,7 +908,7 @@ func TestWebhookOwnMembershipCalls(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
-	endpointID := registerHook(t, robo, bot, "/apron", map[string]any{"wake": []any{"mentions"}})["endpoint_id"].(string)
+	endpointID := registerHook(t, robo, bot, "/apron", map[string]any{"triggers": []any{"mentions"}})["endpoint_id"].(string)
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, endpointID, "on")
 	_ = robo.ws.CloseNow()
@@ -1121,7 +1111,7 @@ func TestWebhookCallsBatchAndSplit(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
-	endpointID := registerHook(t, robo, bot, "/apron", map[string]any{"wake": []any{"joined"}})["endpoint_id"].(string)
+	endpointID := registerHook(t, robo, bot, "/apron", map[string]any{"triggers": []any{"joined"}})["endpoint_id"].(string)
 	next(t, bot.verifications, "verification")
 	waitHook(t, app, endpointID, "on")
 	alice := dialTestClient(t, httpServer)

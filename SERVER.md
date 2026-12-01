@@ -52,9 +52,10 @@ Defaults:
   (below); `server.push`: kinds `webpush` (with the server's VAPID key as
   `vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`)
   and `webhook` (with its `signature_keys`, `triggers`: those and
-  `records`, and `modes`: `full`, `thin`), and, for clients of version 10,
-  webpush's key again as `webpush.key` and its triggers as `push.wake` (see
-  [Push](#push)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
+  `records`, and `modes`: `full`, `thin`), and, for clients of version 10
+  unless `--compat.disable-v10`, webpush's key again as `webpush.key` and
+  its triggers as `push.wake` (see
+  [Version 10 compatibility](#version-10-compatibility)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
   seconds
 - seeded default room: `general` (title `General`)
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
@@ -245,6 +246,10 @@ Flags (`aprond --help` lists them all):
   until the bots trust the new one, then the new one alone. Without it the
   server generates one at its first start and keeps it in the store, as it
   does the VAPID key. See [Webhooks](#webhooks).
+- `--compat.disable-v10` (`[compat] disable-v10 = true` in a config file)
+  turns off what the server does for clients of protocol version 10, so
+  that it speaks version 11 alone; without it, they are served (see
+  [Version 10 compatibility](#version-10-compatibility)).
 - `--tls.domain <domain>` (repeat for more) serves HTTPS itself, with
   certificates from Let's Encrypt, on `--tls.addr` (`:443`) in place of
   `--addr`, and answers ACME challenges and redirects to HTTPS on
@@ -1503,16 +1508,9 @@ supports (§4.9.2): `webpush`, with the server's VAPID public key as
 `joined`; and `webhook` ([Webhooks](#webhooks)), with those and `records`,
 and `modes`: `full` and `thin`.
 
-As a compatibility choice of this server's, not the protocol's, the frame
-also carries version 10's `webpush.key`, the same value as `vapid_key`,
-and `push.wake`, webpush's triggers: the released web client, and others
-of version 10, read them whatever the server's version, and offer no web
-push without them. For the same clients, `push_register` reads version
-10's `wake` for `triggers`, and `keys` for `subscription_keys`, when the
-new name is absent; beside it, the old one is ignored. PROTOCOL.md no
-longer describes them; to a client of version 11 the frame's are unknown
-names, which it ignores (§1). They go once deployed clients, apron-web and
-StupidSocial among them, send and read the new names. Version 10's kind
+For clients of version 10, the frame also carries version 10's names, and
+`push_register` reads them, unless `--compat.disable-v10` (see
+[Version 10 compatibility](#version-10-compatibility)). Version 10's kind
 `relay` and scope `badge` are gone: `relay` is an unknown kind, and
 `badge` an unknown trigger.
 
@@ -1538,7 +1536,9 @@ kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
   `invalid_params`. Names past the first 16, names over 64 bytes, and
   names this server does not support for the kind, such as `badge`,
   `records` for `webpush`, and `ext:` ones, are ignored; `triggers` left
-  with none, `[]` included, is `invalid_params` (§4.9.2). Without
+  with none, `[]` included, is `invalid_params` (§4.9.2), but for
+  version 10's `wake` of a `webpush` registration (see
+  [Version 10 compatibility](#version-10-compatibility)). Without
   `triggers`, `mentions` and `replies`, and `private` too for a
   `webhook`.
 - Other fields, such as version 10's `token`, are ignored.
@@ -1655,6 +1655,61 @@ lose that push, which is not retried, and make the registration
 service`, or `delivery: no answer from the push service`), until a push
 succeeds, which turns it `on`. A push dropped for a bound on the
 deliveries waiting changes neither.
+
+### Version 10 compatibility
+
+As a compatibility choice of this server's, not the protocol's, the server
+serves clients of protocol version 10, which are still deployed, the
+released web client, apron-web, and StupidSocial among them, unless
+`--compat.disable-v10` (`Config.DisableV10Compat`):
+
+- The server frame carries version 10's `push.webpush.key`, the same value
+  as `vapid_key`, and `push.wake`, webpush's triggers: clients of version
+  10 read them whatever the server's version, and offer no web push
+  without them. To a client of version 11 they are unknown names, which it
+  ignores (§1).
+- `push_register` reads version 10's `wake` for `triggers`, and `keys` for
+  `subscription_keys`, when the new name is absent; beside it, the old one
+  is ignored.
+- A `webpush` registration whose `wake` selects none of the triggers the
+  server supports, such as `[]`, `["badge"]`, or `["ext:foo"]`, woke for
+  nothing in version 10, which a registration here cannot (§4.9.2). It is
+  checked as any `webpush` registration, then removes the caller's
+  registration of its `url`, of any kind, as `push_unregister` does, and
+  answers `{"state": "on"}`: every `push_register` result carries a
+  `state` (§4.9.1), the registration gone is neither verifying, failing,
+  nor paused, and a client of version 10 reads no result. The same
+  `triggers`, of version 11, is `invalid_params`, as is `wake` for a
+  `webhook`, a kind version 10 did not have.
+
+With `--compat.disable-v10`, the frame has neither name, and
+`push_register` reads only `triggers` and `subscription_keys`: `keys`
+alone is a `webpush` registration without `subscription_keys`, so
+`invalid_params`, and `wake` is an unknown field, ignored. Stored
+registrations keep their older field names, `wake` among them, either way
+([Storage](#storage)): that is the store's format, not version 10's
+protocol.
+
+#### Removing version 10 compatibility
+
+Once deployed clients send and read version 11's names, run with
+`--compat.disable-v10` for a while, then delete the compatibility:
+
+1. Delete every block marked `compat_v10:` (`grep -rn compat_v10 .`): in
+   `aprond` the field `Config.DisableV10Compat`, the server frame's
+   `key` and `wake` (`serverframe.go`), and `push_register`'s `wake`,
+   `keys`, and `unregisterWakeForNothing` (`push.go`); in `aproncmd` the
+   `Compat` group and its line in `serverConfig`; and the marked lines of
+   the tests and of the interop push test (`tests/interop/push.spec.ts`),
+   which then reads `triggers` alone, once the pinned web client is of
+   version 11.
+2. Delete `aprond/compat_v10_test.go` and the `--compat.disable-v10` case
+   of `aproncmd/config_test.go`.
+3. Delete this section, the mentions of it above, and `--compat.disable-v10`
+   from [Configuration](#configuration); a config file that still sets
+   `[compat] disable-v10` is then refused as an unknown setting, so
+   remove it from deployments first.
+4. Run `make check` and `make test`.
 
 ### Webhooks
 

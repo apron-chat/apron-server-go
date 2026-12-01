@@ -346,10 +346,10 @@ func TestPushRegistration(t *testing.T) {
 		// list included, is invalid_params (§4.9.2): badge retired, and
 		// webpush has no records.
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
-		// Version 10's names, which stand in for the new ones when those
-		// are absent, are checked as those are.
+		// compat_v10: version 10's keys, which stand in for
+		// subscription_keys when they are absent, are checked as those
+		// are (compat_v10_test.go).
 		{"kind": "webpush", "url": endpoint, "keys": "abc"},
-		{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"badge"}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"badge"}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"records", "ext:later"}},
@@ -384,17 +384,6 @@ func TestPushRegistration(t *testing.T) {
 	a.result(t, "push_register", "again", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"joined"}})
 	if again := registration(a.userID); again == first || again.Kind != "webpush" || again.Keys == nil || again.PushID != "" || again.Triggers != triggerJoined || again.Renewed.Before(first.Renewed) {
 		t.Fatalf("re-registration: %#v", again)
-	}
-	// Version 10's keys and wake, which the released web client sends, are
-	// read when subscription_keys and triggers are absent, as this server's
-	// compatibility choice, and ignored beside them.
-	a.result(t, "push_register", "v10", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"private"}})
-	if v10 := registration(a.userID); v10.Keys == nil || v10.Triggers != triggerPrivate {
-		t.Fatalf("a registration with version 10's names: %#v", v10)
-	}
-	a.result(t, "push_register", "both", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "keys": "ignored", "triggers": []any{"mentions"}, "wake": "ignored"})
-	if both := registration(a.userID); both.Keys == nil || both.Triggers != triggerMentions {
-		t.Fatalf("a registration with both names: %#v", both)
 	}
 	// Another spelling of the same endpoint is the same registration.
 	a.result(t, "push_register", "spelling", map[string]any{"kind": "webpush", "url": "HTTPS://Push.Example.NET:443/s/abc", "subscription_keys": keys, "triggers": []any{"replies"}})
@@ -627,8 +616,7 @@ func serverMessage(t *testing.T, app *Server, userID string) int64 {
 }
 
 // webpush deliveries are RFC 8291 ciphertext signed with VAPID (RFC 8292),
-// with the key server.push.webpush advertises as vapid_key (§4.9.3), and
-// as key for clients of version 10.
+// with the key server.push.webpush advertises as vapid_key (§4.9.3).
 func TestWebPushDelivery(t *testing.T) {
 	relay := newTestRelay(t)
 	config := DefaultConfig()
@@ -639,7 +627,7 @@ func TestWebPushDelivery(t *testing.T) {
 	guestAuth(t, c)
 	webpushConfig := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)
 	key := webpushConfig["vapid_key"].(string)
-	if webpushConfig["key"] != key || !reflect.DeepEqual(webpushConfig["triggers"], []any{"mentions", "replies", "private", "joined"}) {
+	if !reflect.DeepEqual(webpushConfig["triggers"], []any{"mentions", "replies", "private", "joined"}) {
 		t.Fatalf("server.push.webpush: %#v", webpushConfig)
 	}
 	browser, keys := testSubscription(t)
