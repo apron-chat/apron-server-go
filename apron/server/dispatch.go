@@ -84,6 +84,8 @@ type Request struct {
 	// rec, for a request on no connection, made by package aprontest, gets
 	// its reply.
 	rec testhook.Recorder
+	// as is the user the request acts as (As), set by Local.CallAs alone.
+	as string
 	// entry is the request's deduplication entry (§1.2), or nil, kept
 	// for userID by key; noDedup is set when its outcome is not to be
 	// kept even when it succeeds (Handler.NoDedup).
@@ -106,6 +108,15 @@ type Request struct {
 
 // Conn is the connection the request came on.
 func (r *Request) Conn() *Conn { return r.c }
+
+// As is the user_id of the user the request acts as, one other than its
+// connection's, or "" for a request of the connection's own user: every
+// request from the network, and every Local one but Local.CallAs's. The
+// backend decides whether the connection's user may act as that user,
+// and serves the request as that user if so; one that does not read As
+// serves every request as the connection's own user, so As grants
+// nothing by itself.
+func (r *Request) As() string { return r.as }
 
 // reply sends the request's result, raw, any value that encodes as a JSON
 // object, {} for nil, and reports whether it was queued: a duplicate's
@@ -290,12 +301,13 @@ func (s *Server) afterReply(ctx context.Context, method string, err error) {
 }
 
 // processFrame handles one frame from a connection, with ctx as its
-// requests' context. A panic while it does is logged, and answered
-// error/internal_error when the frame is a request; the connection goes on.
-func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte) {
+// requests' context, acting as the user as, if not "" (Local.CallAs). A
+// panic while it does is logged, and answered error/internal_error when
+// the frame is a request; the connection goes on.
+func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as string) {
 	parsed, failed := core.ParseRequest(payload)
 	fields := Fields{parsed.Fields}
-	r := &Request{Method: parsed.Method, ID: parsed.ID, params: parsed.Params, fields: fields, c: c, notification: !parsed.HasID, hasID: parsed.HasID}
+	r := &Request{Method: parsed.Method, ID: parsed.ID, params: parsed.Params, fields: fields, c: c, notification: !parsed.HasID, hasID: parsed.HasID, as: as}
 	if sharecheck.Enabled() {
 		// Deferred first, to run last, after a panic is recovered: a
 		// change it finds panics, out of the request.
@@ -324,7 +336,12 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte) {
 	}
 	if r.Method == "auth" {
 		// A request method sent without an id is ignored (§1.1).
-		if !r.notification {
+		switch {
+		case r.notification:
+		case as != "":
+			// auth signs the connection itself in.
+			r.fail(apron.Denied("auth signs in the connection, and acts as no other user"))
+		default:
 			s.authenticate(ctx, c, r)
 		}
 		return
@@ -351,6 +368,15 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte) {
 		return
 	}
 	userID, scope := c.dedupScope()
+	if as != "" && userID != "" {
+		// A request acting as another user is that user's for
+		// deduplication, as it is for the backend, and in a scope of its
+		// connection's user's own: a resend as the same user is a
+		// duplicate, and the ids of the user's own connections, and of
+		// those that act as other users, never meet it.
+		scope = "as\x00" + userID + "\x00" + scope
+		userID = as
+	}
 	switch {
 	case userID == "":
 		r.fail(apron.Denied("Sign in before sending requests"))

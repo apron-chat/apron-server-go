@@ -1,6 +1,9 @@
 package server
 
 import (
+	"context"
+	"encoding/json/jsontext"
+
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
@@ -20,4 +23,10 @@ func EncodeRaw(method string, params any) (apron.Frame, error) {
 func (c *Conn) NotifyRaw(method string, params any) bool {
 	frame, err := EncodeRaw(method, params)
 	return err == nil && c.Send(frame)
+}
+
+// Resend sends the connection's request number n again, acting as the
+// user as, if not "", as a client resends a request with its id (§1.2).
+func (l *Local) Resend(ctx context.Context, n uint64, as, method string, params any) (jsontext.Value, error) {
+	return l.callNumbered(ctx, n, as, method, params)
 }

@@ -270,9 +270,10 @@ func replyFor[T any](r *Request, params any) Reply[T] {
 			p.check = func(you *apron.CurrentUser) (any, error) { return meResult{You: *you}, nil }
 			// The connection takes the result as its identity when it is its
 			// own user's, renamed, say, and not when the request acted as
-			// another, such as a user a link acts as (ext:remote).
+			// another, such as a user a link acts as (ext:remote), or one
+			// Local.CallAs names (Request.As).
 			p.apply = func(you *apron.CurrentUser) {
-				if you.UserID == r.c.UserID() {
+				if r.as == "" && you.UserID == r.c.UserID() {
 					r.c.SetIdentity(you.User)
 				}
 			}

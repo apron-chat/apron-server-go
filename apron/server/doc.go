@@ -335,6 +335,18 @@
 // take: that waits forever, which the Server logs once it has waited ten
 // seconds.
 //
+// A Local connection may also send requests that act as another user than
+// its own ([Local.CallAs]), such as an extension's one connection posting
+// as each of the many users it acts as, which would otherwise hold a
+// connection each, and be sent each one's frames. The handler reads the
+// user with [Request.As], decides whether the connection's user may act
+// as it, and serves the request as that user. Only an in-process caller
+// sets it: As is "" for every request from the network, whatever its
+// frame says, so a backend that never reads As serves every request as
+// its connection's own user. Such a request is that user's for
+// deduplication, within a scope of the connection's user's own; it may
+// not auth, and its me result never becomes the connection's identity.
+//
 // OnDisconnect follows every connection OnConnect was told of, network or
 // Local, even one it refused: a backend undoes what OnConnect did in
 // OnDisconnect alone, whether OnConnect did all of it, or failed halfway.

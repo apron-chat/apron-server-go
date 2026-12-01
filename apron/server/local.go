@@ -326,10 +326,45 @@ func (l *Local) shut(err error) {
 // ErrReentrant, and one of a method that is only ever a notification, which
 // would wait for a reply forever, is ErrNotRequest.
 func (l *Local) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
+	return l.call(ctx, "", method, params)
+}
+
+// CallAs sends a request that acts as the user userID, as Call sends one
+// of the connection's own user: the backend reads userID from the
+// request (Request.As), decides whether the connection's user may act as
+// that user, and serves it as that user if so, such as an extension's
+// connection posting as each of the users it acts as, rather than
+// holding a connection for each. Only an in-process caller names the
+// user so: a request from the network never acts as another user. auth
+// is refused, as it signs the connection itself in.
+//
+// The request is that user's for deduplication (§1.2), within a scope of
+// the connection's user's own: a resend with the same id as the same user
+// gets the original's outcome, and neither the user's own requests, nor
+// those acting as another user, share it. A me result does not become
+// the connection's identity (Conn.Identity), which stays its own.
+//
+// CallAs is ordered with the connection's other requests as Call is: one
+// at a time, so a CallAs from inside the handling of another request on
+// the connection is ErrReentrant.
+func (l *Local) CallAs(ctx context.Context, userID, method string, params any) (jsontext.Value, error) {
+	if !apron.ValidID(userID) {
+		return nil, errors.New("apron: CallAs needs a user_id")
+	}
+	return l.call(ctx, userID, method, params)
+}
+
+// call sends a request, acting as the user as, if not "".
+func (l *Local) call(ctx context.Context, as, method string, params any) (jsontext.Value, error) {
+	return l.callNumbered(ctx, l.nextID.Add(1), as, method, params)
+}
+
+// callNumbered sends the connection's request number n, which its id
+// says.
+func (l *Local) callNumbered(ctx context.Context, n uint64, as, method string, params any) (jsontext.Value, error) {
 	if l.notificationOnly(method) {
 		return nil, ErrNotRequest
 	}
-	n := l.nextID.Add(1)
 	id := l.prefix + strconv.FormatUint(n, 10)
 	reply, _ := l.replies.Get().(chan localReply)
 	if reply == nil {
@@ -338,7 +373,7 @@ func (l *Local) Call(ctx context.Context, method string, params any) (jsontext.V
 	l.pendingMu.Lock()
 	l.pending[n] = reply
 	l.pendingMu.Unlock()
-	if err := l.process(ctx, method, id, params); err != nil {
+	if err := l.process(ctx, method, id, params, as); err != nil {
 		l.abandonCall(n, reply)
 		return nil, err
 	}
@@ -377,7 +412,7 @@ func (l *Local) abandonCall(n uint64, reply chan localReply) {
 // a request. Nothing answers a notification: a method that is not one, or
 // params that are not valid, are ignored (§1.1).
 func (l *Local) Notify(ctx context.Context, method string, params any) error {
-	return l.process(ctx, method, "", params)
+	return l.process(ctx, method, "", params, "")
 }
 
 // notificationOnly reports whether a method is only ever handled as a
@@ -390,9 +425,10 @@ func (l *Local) notificationOnly(method string) bool {
 	return found && m.notify != nil
 }
 
-// process sends a frame, a request with id or else a notification, and
-// handles it once the connection's frame before it is done.
-func (l *Local) process(ctx context.Context, method, id string, params any) error {
+// process sends a frame, a request with id or else a notification, acting
+// as the user as, if not "", and handles it once the connection's frame
+// before it is done.
+func (l *Local) process(ctx context.Context, method, id string, params any, as string) error {
 	if call, _ := ctx.Value(inFlight{l}).(*callContext); call != nil && call.running.Load() {
 		return ErrReentrant
 	}
@@ -422,7 +458,7 @@ func (l *Local) process(ctx context.Context, method, id string, params any) erro
 	call := &callContext{Context: ctx, l: l}
 	call.running.Store(true)
 	defer call.running.Store(false)
-	l.s.processFrame(call, l.c, payload)
+	l.s.processFrame(call, l.c, payload, as)
 	return nil
 }
 

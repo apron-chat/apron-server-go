@@ -467,7 +467,7 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	if _, owned := t.(ownedFrames); owned {
 		read = func() ([]byte, error) { return t.Read(ctx) }
 	}
-	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload) }, cancel)
+	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload, "") }, cancel)
 }
 
 func (s *Server) newConn(ctx context.Context, cancel context.CancelFunc, w core.Writer, queue int, fellBehind func()) *Conn {
