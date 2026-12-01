@@ -266,6 +266,15 @@ type Config struct {
 	// their account here (Link.Actor). Open refuses a name that is no
 	// extension of the server's. None by default.
 	Delegation []string
+	// SecretKeys are the keys that seal what extensions keep in
+	// Host.Secrets, such as a bridge's tokens of the people who signed in
+	// to its network, so that the store, and its backups, hold them
+	// sealed: each 32 random bytes in base64, such as openssl rand
+	// -base64 32 prints. The first seals, and each opens: to rotate, put a
+	// new key first, and remove the old one once each extension that
+	// keeps secrets has started with it, which reseals them. None leaves
+	// Secrets refusing, with ErrNoSecretKey.
+	SecretKeys []string
 	// EmailSender enables email sign-in (§4.11) and delivers its codes; nil
 	// disables it. LogEmailSender logs codes, for development.
 	EmailSender EmailSender

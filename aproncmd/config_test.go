@@ -128,6 +128,7 @@ func TestServerConfig(t *testing.T) {
 			func(c aprond.Config) any { return []any{c.PublicURL, c.WebAuthn == nil} }, []any{"https://chat.example", true}},
 		{"VAPID", []string{"--push.vapid-private-key", "key", "--push.vapid-subject", "mailto:ops@chat.example"},
 			func(c aprond.Config) any { return []string{c.VAPIDPrivateKey, c.VAPIDSubject} }, []string{"key", "mailto:ops@chat.example"}},
+		{"secret keys", []string{"--secret-key", "new", "--secret-key", "old"}, func(c aprond.Config) any { return c.SecretKeys }, []string{"new", "old"}},
 		{"insecure push", []string{"--push.allow-insecure"}, func(c aprond.Config) any { return c.AllowInsecurePush }, true},
 		{"webhooks", []string{"--push.disable-webhooks", "--push.webhook-key", "whsk_new", "--push.webhook-key", "whsk_old"},
 			func(c aprond.Config) any { return []any{c.DisableWebhooks, c.WebhookSigningKeys} }, []any{true, []string{"whsk_new", "whsk_old"}}},

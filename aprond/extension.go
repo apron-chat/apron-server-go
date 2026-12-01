@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -115,6 +116,9 @@ type Host struct {
 	acting *actingPool
 	// partitioned is the extension's FollowBy, nil for none.
 	partitioned *partitioned
+	// resealed is done once the extension's secrets are sealed with the
+	// first key (Secrets.reseal).
+	resealed sync.Once
 }
 
 // Registrar registers an extension's features during its Init. Its methods

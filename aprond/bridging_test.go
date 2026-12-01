@@ -1020,3 +1020,47 @@ func TestFollowByBounded(t *testing.T) {
 	default:
 	}
 }
+
+// OnRevoke hears of each grant to the link that ends, by the person or
+// by the extension, and of no other link's.
+func TestOnRevoke(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc", "hooks"}
+	_, httpServer := newTestServer(t, config)
+	revoked := make(chan string, 8)
+	links[ircAddress].OnRevoke(func(_ context.Context, userID string) { revoked <- userID })
+	ada, adaID := passkeyAccount(t, httpServer)
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case got := <-revoked:
+			if got != want {
+				t.Fatalf("revoked %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no revocation, want %q", want)
+		}
+	}
+	runLine(t, ada, "/delegate "+ircAddress)
+	runLine(t, ada, "/delegate "+hooksAddress)
+	runLine(t, ada, "/undelegate "+hooksAddress)
+	runLine(t, ada, "/undelegate "+ircAddress)
+	expect(adaID)
+	runLine(t, ada, "/delegate "+ircAddress)
+	if err := links[ircAddress].Revoke(ctx, adaID); err != nil {
+		t.Fatal(err)
+	}
+	expect(adaID)
+	// A revocation of nothing is none.
+	if err := links[ircAddress].Revoke(ctx, adaID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-revoked:
+		t.Fatalf("revoked %q again", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

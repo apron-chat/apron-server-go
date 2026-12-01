@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -77,8 +78,9 @@ type Link struct {
 	options LinkOptions
 	posts   *rate.Limiter
 	// typing is the link's feed of typing (OnTyping), nil until it has
-	// one.
-	typing *typingFeed
+	// one; revoked its feed of revocations (OnRevoke), likewise.
+	typing  *typingFeed
+	revoked *revokeFeed
 }
 
 // LinkOptions are a link's scope, its limit, and what its remote network
@@ -682,16 +684,86 @@ func (s *Server) grantDelegationLocked(c *client, l *Link) {
 // (connectSession), so there is none to close.
 func (s *Server) revokeDelegationLocked(u *userState, address, owner string) {
 	s.mustHoldLock()
+	l := s.links[address]
 	if d, ok := u.Delegations[address]; ok && (owner == "" || d.Principal == owner) {
 		delete(u.Delegations, address)
 		if len(u.Delegations) == 0 {
 			u.Delegations = nil
 		}
 		s.users.Touch(u.id)
+		if l != nil && l.revoked != nil && d.Principal == l.acting.principal.id() {
+			l.revoked.add(u.id)
+		}
 	}
-	if l := s.links[address]; l != nil {
+	if l != nil {
 		l.acting.forget(u.id)
 	}
+}
+
+// OnRevoke calls fn with the user_id of each person whose grant to the
+// link ends, once the server has it: revoked by the person, with
+// /undelegate or account.delegation_revoke, or by the extension
+// (Revoke). A bridge so lets go of what it holds for the person, such as
+// their token on its network, which it revokes there too. fn is called
+// on a goroutine of its own, never two calls at once, with a context
+// canceled at Shutdown, and a revocation waits for it however long it
+// takes. Revocations are not stored: one the server had not handed to fn
+// when it stopped, or that came before OnRevoke, is not sent again, so a
+// bridge that keeps something for each person also checks Delegated for
+// each at its start, as it binds the link. A link has one OnRevoke;
+// another call replaces fn.
+func (l *Link) OnRevoke(fn func(ctx context.Context, userID string)) {
+	s := l.host.s
+	s.mu.Lock()
+	feed := l.revoked
+	if feed == nil {
+		feed = &revokeFeed{wake: make(chan struct{}, 1)}
+		l.revoked = feed
+	}
+	s.unlock()
+	if feed.fn.Swap(&fn) != nil {
+		return
+	}
+	l.host.Go(func(ctx context.Context) {
+		for {
+			for _, userID := range feed.take() {
+				(*feed.fn.Load())(ctx, userID)
+			}
+			select {
+			case <-feed.wake:
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+}
+
+// revokeFeed is a link's feed of revocations (OnRevoke): queue holds the
+// user_ids that wait for fn, none of which it drops, as a revocation is
+// rare, and one a bridge misses leaves a token behind.
+type revokeFeed struct {
+	mu    sync.Mutex
+	queue []string
+	wake  chan struct{}
+	fn    atomic.Pointer[func(ctx context.Context, userID string)]
+}
+
+func (f *revokeFeed) add(userID string) {
+	f.mu.Lock()
+	f.queue = append(f.queue, userID)
+	f.mu.Unlock()
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (f *revokeFeed) take() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	queue := f.queue
+	f.queue = nil
+	return queue
 }
 
 // delegateCommand runs /delegate: with an address, it grants the link to

@@ -345,6 +345,9 @@ type Server struct {
 	// user_ids end with, which no two links share. They are made by
 	// extensions, during Init or later, and kept under s.mu.
 	links, linkHosts map[string]*Link
+	// sealers seal and open extensions' secrets (Config.SecretKeys,
+	// secrets.go), the first sealing; set at Open.
+	sealers []sealer
 	// remoteIndex is the links' message index, from a remote message to
 	// the message here (index.go); the messages keep the other direction.
 	remoteIndex map[rooms.RemoteID]*messageState
@@ -457,6 +460,11 @@ func Open(config Config) (*Server, error) {
 			s.roleHolders[role] = append(s.roleHolders[role], principals...)
 		}
 	}
+	sealers, err := newSealers(config.SecretKeys)
+	if err != nil {
+		return fail(err)
+	}
+	s.sealers = sealers
 	s.ops = s.operations()
 	s.newSrv()
 	s.push = webpush.NewDeliverer(config.AllowInsecurePush)
