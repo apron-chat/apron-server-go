@@ -17,6 +17,12 @@
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
 //     JSON, with the same header, and its message_id here as its id.
+//     The network may answer a new message with {"id": "..."}, its own
+//     ID of it, which the bridge records (aprond.Link.Record): a message
+//     handed to the bridge again, such as after a restart, is not sent
+//     again (bridge.Outbox). A network that answers 429 is sent the
+//     message again after its Retry-After, and --every spaces what the
+//     bridge sends.
 //
 // Someone here claims their user on the network with /hook claim <user>,
 // which gives them a code to send as that user: once it arrives, the
@@ -38,6 +44,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,15 +59,17 @@ func main() { aproncmd.Main(&Bridge{}) }
 // Bridge relays between a room and a network of webhooks.
 type Bridge struct {
 	Settings struct {
-		Address  string `long:"address" description:"The network's address, such as https://hooks.example, which its users' user_ids here end with"`
-		Secret   string `long:"secret" description:"The secret both ways' calls carry in X-Hook-Secret"`
-		Outbound string `long:"outbound" description:"The URL each message posted in the room is POSTed to"`
-		Channel  string `long:"channel" default:"main" description:"The network's channel bridged to the room, as ext.remote.room_id names it"`
-		Room     string `long:"room" default:"general" description:"The Apron room bridged to the network"`
+		Address  string        `long:"address" description:"The network's address, such as https://hooks.example, which its users' user_ids here end with"`
+		Secret   string        `long:"secret" description:"The secret both ways' calls carry in X-Hook-Secret"`
+		Outbound string        `long:"outbound" description:"The URL each message posted in the room is POSTed to"`
+		Channel  string        `long:"channel" default:"main" description:"The network's channel bridged to the room, as ext.remote.room_id names it"`
+		Room     string        `long:"room" default:"general" description:"The Apron room bridged to the network"`
+		Every    time.Duration `long:"every" description:"Send the network a message each this long at most (default: no limit)"`
 	}
 	host   *aprond.Host
 	link   *aprond.Link
 	claims *bridge.Claims
+	outbox *bridge.Outbox
 	client *http.Client
 }
 
@@ -94,6 +103,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 		return err
 	}
 	b.host, b.link, b.claims = r.Host, link, bridge.New(r.Host, link)
+	b.outbox = bridge.NewOutbox(r.Host, link, bridge.Limit{Every: b.Settings.Every, Burst: 1})
 	b.client = &http.Client{Timeout: 30 * time.Second}
 	r.Handle("POST /webhook-bridge/hook", http.HandlerFunc(b.inbound))
 	r.Command(aprond.Command{
@@ -215,30 +225,62 @@ func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Ac
 
 // outbound POSTs a message posted, edited, or deleted in the room to the
 // network, which the link's Outbound picked: not one from the network,
-// which the bridge's link wrote (Event.Link). A failed call fails the
-// event, which FollowBy sends again later.
+// which the bridge's link wrote (Event.Link). A message moved out of the
+// room is gone from it, and is sent as deleted. A new message is sent
+// once, through the outbox, which records the network's ID of it; a
+// failed call fails the event, which FollowBy sends again later.
 func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
 	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
-	body, err := json.Marshal(hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !m.Deleted, Deleted: m.Deleted})
+	deleted := m.Deleted || b.link.Moved(e)
+	out := hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !deleted, Deleted: deleted}
+	if deleted {
+		out.Text = ""
+	}
+	if m.PrevLogID != 0 {
+		return b.outbox.Send(ctx, b.Settings.Channel, func(ctx context.Context) error {
+			_, err := b.call(ctx, out)
+			return err
+		})
+	}
+	return b.outbox.Post(ctx, b.Settings.Channel, m.MessageID, []string{m.Body.Text}, func(ctx context.Context, _ int, _ string) (string, error) {
+		return b.call(ctx, out)
+	})
+}
+
+// call POSTs m to the network, and returns the network's ID of it, if it
+// answered one, or else m's own: an answer of 429 asks to call again
+// after its Retry-After.
+func (b *Bridge) call(ctx context.Context, m hookMessage) (string, error) {
+	body, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return "", err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.Settings.Outbound, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return "", err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(secretHeader, b.Settings.Secret)
 	response, err := b.client.Do(request)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer response.Body.Close()
-	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("the network answered %s", response.Status)
+	switch {
+	case response.StatusCode == http.StatusTooManyRequests:
+		seconds, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+		return "", bridge.RetryAfter(time.Duration(seconds)*time.Second, errors.New("the network answered "+response.Status))
+	case response.StatusCode/100 != 2:
+		return "", fmt.Errorf("the network answered %s", response.Status)
 	}
-	return nil
+	var answer struct {
+		ID string `json:"id"`
+	}
+	if raw, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10)); len(raw) > 0 && json.Unmarshal(raw, &answer) == nil && answer.ID != "" {
+		return answer.ID, nil
+	}
+	return m.ID, nil
 }

@@ -16,17 +16,22 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
 
-func TestBridge(t *testing.T) {
-	// A fake IRC server: it welcomes the bridge, confirms its join once
-	// the test lets it, says lines in the channel, and hands back what the
-	// bridge sends.
+// ircServer is a fake IRC server: it welcomes the bridge, offers
+// draft/relaymsg when relay is set, confirms its join once the test lets
+// it, says lines in the channel, and hands back what the bridge sends.
+type ircServer struct {
+	addr          string
+	sent, say     chan string
+	joined, start chan struct{}
+}
+
+func newIRCServer(t *testing.T, relay bool) *ircServer {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	sent, say := make(chan string, 16), make(chan string)
-	joined, letJoin := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { listener.Close() })
+	irc := &ircServer{addr: listener.Addr().String(), sent: make(chan string, 64), say: make(chan string), joined: make(chan struct{}), start: make(chan struct{})}
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -37,31 +42,51 @@ func TestBridge(t *testing.T) {
 		for lines.Scan() {
 			line := lines.Text()
 			switch {
-			case strings.HasPrefix(line, "USER "):
+			case line == "CAP LS 302" && relay:
+				conn.Write([]byte(":irc.test CAP * LS * :multi-prefix\r\n:irc.test CAP * LS :draft/relaymsg=/ sasl\r\n"))
+			case line == "CAP LS 302":
+				conn.Write([]byte(":irc.test CAP * LS :multi-prefix sasl\r\n"))
+			case line == "CAP REQ draft/relaymsg":
+				conn.Write([]byte(":irc.test CAP * ACK :draft/relaymsg\r\n"))
+			case line == "CAP END":
+				// Registration ends once the capabilities are agreed.
 				conn.Write([]byte(":irc.test 001 bridge :Welcome\r\n"))
 			case strings.HasPrefix(line, "JOIN "):
-				<-letJoin
+				<-irc.start
 				conn.Write([]byte(":bridge!b@test JOIN #apron\r\n"))
-				close(joined)
+				close(irc.joined)
 				go func() {
-					for line := range say {
+					for line := range irc.say {
 						conn.Write([]byte(line + "\r\n"))
 					}
 				}()
-			case strings.HasPrefix(line, "PRIVMSG "):
-				sent <- line
+			case strings.HasPrefix(line, "PRIVMSG "), strings.HasPrefix(line, "RELAYMSG "):
+				irc.sent <- line
 			}
 		}
 	}()
+	return irc
+}
 
+// bridgeTo is a bridge to the fake server, with no flood limit to speak
+// of.
+func bridgeTo(irc *ircServer) *Bridge {
 	b := &Bridge{}
-	b.Settings.Server, b.Settings.Plaintext, b.Settings.Nick = listener.Addr().String(), true, "bridge"
-	b.Settings.Channel = "#apron"
+	b.Settings.Server, b.Settings.Plaintext, b.Settings.Nick = irc.addr, true, "bridge"
+	b.Settings.Channel, b.Settings.Every = "#apron", time.Millisecond
+	return b
+}
+
+func TestBridge(t *testing.T) {
+	irc := newIRCServer(t, false)
+	sent, say := irc.sent, irc.say
+	joined, letJoin := irc.joined, irc.start
+	b := bridgeTo(irc)
 	config := aprond.DefaultConfig()
 	config.Delegation = []string{"irc-bridge"}
 	server := aprondtest.Serve(t, config, b)
 	ada := server.Member("ada")
-	address, host := "irc://"+listener.Addr().String(), listener.Addr().String()
+	address, host := "irc://"+irc.addr, irc.addr
 
 	// What is posted while the bridge is not in the channel is relayed
 	// once it is.
@@ -70,7 +95,7 @@ func TestBridge(t *testing.T) {
 	}
 	close(letJoin)
 	<-joined
-	expectSent(t, sent, "PRIVMSG #apron :<ada> while you were out")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> while you were out")
 
 	// A nick posts as its remote user, a copy of the line in the channel.
 	say <- ":Alice!a@test PRIVMSG #apron :hello from irc"
@@ -88,8 +113,8 @@ func TestBridge(t *testing.T) {
 	if _, err := ada.Post("general", "hi alice\nhow are you"); err != nil {
 		t.Fatal(err)
 	}
-	expectSent(t, sent, "PRIVMSG #apron :<ada> hi alice")
-	expectSent(t, sent, "PRIVMSG #apron :<ada> how are you")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> hi alice")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> how are you")
 	forged, err := ada.Post("general", "not from irc", aprond.WithRemote(apron.Remote{RoomID: "#apron"}), aprond.WithExt(map[string]any{"nick": "ada"}))
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +122,7 @@ func TestBridge(t *testing.T) {
 	if m := ada.Message(func(m apron.Message) bool { return m.MessageID == forged }); m.Ext["remote"] != nil {
 		t.Fatalf("a forged remote was kept: %s", m.Ext["remote"])
 	}
-	expectSent(t, sent, "PRIVMSG #apron :<ada> not from irc")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> not from irc")
 
 	// Ada claims her nick, and proves it on IRC: then the server asks her
 	// to let the bridge act as her, and once she does, what the nick
@@ -155,10 +180,73 @@ func TestBridge(t *testing.T) {
 		t.Fatalf("after the unclaim %+v", m)
 	}
 	// None went back to IRC, nor did the code.
-	if _, err := ada.Post("general", "bye"); err != nil {
+	bye, err := ada.Post("general", "bye")
+	if err != nil {
 		t.Fatal(err)
 	}
-	expectSent(t, sent, "PRIVMSG #apron :<ada> bye")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> bye")
+
+	// IRC has no edits: one that changes the text is a line of its own,
+	// with EditSuffix; one that does not is none, nor is a deletion.
+	if err := ada.Edit("general", bye, "bye"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ada.Edit("general", bye, "bye all"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> bye all (edited)")
+	if err := ada.Delete("general", bye); err != nil {
+		t.Fatal(err)
+	}
+	// Nor replies: one quotes what it replies to. A long line is sent in
+	// parts, each within an IRC line.
+	if _, err := ada.Post("general", "see you", aprond.ReplyTo(relayed.MessageID)); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> > A\u200blice (127.0.0.1): hello from irc")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> see you")
+	long := strings.Repeat("word ", 100)
+	if _, err := ada.Post("general", long); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for range 2 {
+		line := <-sent
+		if len(line) > 512 || !strings.HasPrefix(line, "PRIVMSG #apron :<a\u200bda> word") {
+			t.Fatalf("a part %q", line)
+		}
+		got = append(got, strings.TrimPrefix(line, "PRIVMSG #apron :<a\u200bda> "))
+	}
+	if strings.Join(got, " ") != strings.TrimSpace(long) {
+		t.Fatalf("the parts %q", got)
+	}
+	select {
+	case line := <-sent:
+		t.Fatalf("sent %q too", line)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// With IRCv3's draft/relaymsg, each line is relayed as a nick of the
+// person's name and the bridge's label, which the bridge does not post
+// back when the server echoes it.
+func TestRelayMsg(t *testing.T) {
+	irc := newIRCServer(t, true)
+	b := bridgeTo(irc)
+	server := aprondtest.Serve(t, aprond.DefaultConfig(), b)
+	ada := server.Member("ada")
+	close(irc.start)
+	<-irc.joined
+	if _, err := ada.Post("general", "relayed"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron relayed")
+	irc.say <- ":ada/apron!b@test PRIVMSG #apron :relayed"
+	irc.say <- ":bob!b@test PRIVMSG #apron :after the echo"
+	m := ada.Message(func(m apron.Message) bool { return m.From.UserID != "ada" })
+	if m.Body.Text != "after the echo" {
+		t.Fatalf("posted %+v", m)
+	}
 }
 
 // expectNotice waits for a ~private notice to c that has want in its

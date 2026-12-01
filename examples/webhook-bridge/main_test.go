@@ -18,15 +18,28 @@ import (
 )
 
 func TestBridge(t *testing.T) {
-	// The network: what the bridge POSTs to it, with the secret.
+	// The network: what the bridge POSTs to it, with the secret. It
+	// asks to send "hi carol" again a second later, and then answers its
+	// own ID of it.
 	received := make(chan hookMessage, 16)
+	slowed := false
 	network := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var m hookMessage
 		if r.Header.Get(secretHeader) != "s3cret" || json.UnmarshalRead(r.Body, &m) != nil {
 			http.Error(w, "no", http.StatusBadRequest)
 			return
 		}
+		if m.Text == "hi carol" && !slowed {
+			slowed = true
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
 		received <- m
+		if m.Text == "hi carol" {
+			_ = json.MarshalWrite(w, map[string]string{"id": "n-hi"})
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer network.Close()
@@ -103,10 +116,15 @@ func TestBridge(t *testing.T) {
 	// writes a remote that names the network, which the server drops, so
 	// that no one here can make the bridge take their message for the
 	// network's and leave it out.
-	if _, err := ada.Post("general", "hi carol"); err != nil {
+	hi, err := ada.Post("general", "hi carol")
+	if err != nil {
 		t.Fatal(err)
 	}
 	expectReceived(t, received, "ada", "hi carol")
+	server.Settle()
+	if linked, ok := b.link.Find("main", "n-hi"); !ok || linked.MessageID != hi {
+		t.Fatalf("the network's ID: %+v, %v", linked, ok)
+	}
 	forged := map[string]any{"server": address, "user_id": "carol", "room_id": "main"}
 	if err := ada.Call("message", map[string]any{"room_id": "general", "body": map[string]any{"text": "forged"}, "ext": map[string]any{"remote": forged}}, nil); err != nil {
 		t.Fatal(err)
