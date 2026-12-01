@@ -158,11 +158,21 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall) (map
 		return nil, aprond.InvalidParams("The owner refused the invite: " + err.Error())
 	}
 	defer conn.Close()
-	page, err := conn.History(ctx, apron.HistoryParams{RoomID: room, Limit: 1})
+	list, err := conn.RoomList(ctx, apron.RoomListParams{})
 	if err != nil {
-		return nil, aprond.InvalidParams("The invite's room cannot be read: " + err.Error())
+		return nil, err
 	}
-	s := &share{OwnerRoom: room, MirrorRoom: call.Room.ID, Start: page.LatestLogID, Cursor: page.LatestLogID}
+	i := slices.IndexFunc(list.Joined, func(v apron.RoomView) bool { return v.RoomID == room })
+	switch {
+	case i < 0:
+		return nil, aprond.InvalidParams("The owner does not share the invite's room with this server")
+	case list.Joined[i].Private && !call.Room.Restricted:
+		// The mirror room is private when the owner's is, so that its
+		// lock tells the truth.
+		return nil, aprond.InvalidParams("The owner's room is private: connect it in a private room")
+	}
+	latest := list.Joined[i].LatestLogID
+	s := &share{OwnerRoom: room, MirrorRoom: call.Room.ID, Start: latest, Cursor: latest}
 	kv := f.host.Store()
 	if err := kv.Put(mirrorPrefix+address+" token", token); err != nil {
 		return nil, err
@@ -516,9 +526,17 @@ func (m *mirror) applyMessage(ctx context.Context, s share, msg apron.Message, l
 func (m *mirror) recordOwn(ctx context.Context, s share, msg apron.Message, userID string) error {
 	remote, _ := msg.Ext.Remote()
 	if remote.RoomID == s.MirrorRoom {
-		if here, err := apron.ParseLogID(remote.MessageID); err == nil {
-			return m.p.link.Record(ctx, here, apron.Remote{RoomID: s.OwnerRoom, MessageID: msg.MessageID.String()})
+		here, err := apron.ParseLogID(remote.MessageID)
+		if err == nil {
+			err = m.p.link.Record(ctx, here, apron.Remote{RoomID: s.OwnerRoom, MessageID: msg.MessageID.String()})
 		}
+		if err != nil && ctx.Err() == nil {
+			// Such as a message here that is gone, or that the owner's
+			// record names wrongly: nothing to record.
+			m.f.host.Logger().Warn("recording the owner's record of a message of this server's", "message_id", remote.MessageID, "error", err)
+			return nil
+		}
+		return err
 	}
 	actor, err := m.p.link.Actor(ctx, userID)
 	if err != nil {
@@ -558,9 +576,11 @@ func textOf(msg apron.Message) string {
 }
 
 // applyReactions applies the owner's reactions record: each set of a
-// user of the owner's replaces that remote user's set here. Actor.React
-// changes one emoji at a time, so the mirror keeps each set it applied.
-// The sets of this server's users are theirs here already.
+// user of the owner's replaces that remote user's set here, with a
+// reactions request, as the record's sets are whole (Actor.React changes
+// one emoji). The sets of this server's users are theirs here already.
+// A set with an emoji this server refuses, such as a custom one it does
+// not have, is refused whole (the recipe leaves out only that emoji).
 func (m *mirror) applyReactions(ctx context.Context, s share, r apron.Reactions) error {
 	link, kv := m.p.link, m.f.host.Store()
 	ownerID := r.MessageID.String()
@@ -582,26 +602,8 @@ func (m *mirror) applyReactions(ctx context.Context, s share, r apron.Reactions)
 		if err != nil {
 			return err
 		}
-		setKey := m.key("reacted", s.OwnerRoom, ownerID, id)
-		var before []string
-		if _, err := kv.Get(setKey, &before); err != nil {
-			return err
-		}
-		for _, emoji := range reaction.Emojis {
-			if !slices.Contains(before, emoji) {
-				if err := actor.React(ctx, linked.MessageID, emoji, true); err != nil {
-					return err
-				}
-			}
-		}
-		for _, emoji := range before {
-			if !slices.Contains(reaction.Emojis, emoji) {
-				if err := actor.React(ctx, linked.MessageID, emoji, false); err != nil {
-					return err
-				}
-			}
-		}
-		if err := kv.Put(setKey, reaction.Emojis); err != nil {
+		emojis := append([]string{}, reaction.Emojis...)
+		if _, err := actor.Call(ctx, "reactions", map[string]any{"message_id": linked.MessageID, "emojis": emojis}); err != nil {
 			return err
 		}
 	}

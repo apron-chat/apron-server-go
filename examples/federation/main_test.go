@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -34,6 +37,8 @@ type world struct {
 	memory                *store.Memory
 	carol, dave, bob      *aprondtest.Client
 	ownerRoom, mirrorRoom string
+	// invite is the one Carol's /federation invite gave.
+	invite string
 }
 
 func serveOwner(t *testing.T) (*aprondtest.Server, *Federation) {
@@ -75,6 +80,7 @@ func setUp(t *testing.T) *world {
 		t.Fatalf("no invite in %q", notices[0])
 	}
 
+	w.invite = invite[1]
 	w.b, w.mirror = serveMirror(t, w.memory, w.a.WebSocketURL())
 	w.dave = w.b.Member("dave", aprond.RoleAdmin)
 	if w.mirrorRoom, err = w.dave.CreateRoom("Ops on a.example", false); err != nil {
@@ -472,5 +478,116 @@ func TestRefusals(t *testing.T) {
 	}
 	if _, err := w.dave.Command(w.mirrorRoom, "/federation connect `https://link.apron.chat/#server=wss://a.example/ws&room=general&token=wrong`"); err == nil {
 		t.Fatal("connected with a wrong token")
+	}
+}
+
+// TestLinkWire: what the mirror sends the owner, as the link account,
+// sent again: a request id of <user_id>:<id> sent again is a duplicate
+// (§1.2), and so, by the link's index, is the same message of the
+// mirror's in another request; a write outside the shared rooms is
+// refused with ext:remote's not_joined.
+func TestLinkWire(t *testing.T) {
+	w := setUp(t)
+	_, _, token, _ := parseInvite(w.invite)
+	link, err := client.Dial(t.Context(), w.a.WebSocketURL(), apron.AuthParams{Scheme: "token", Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	act := func(id string, params map[string]any) (apron.LogID, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		raw, err := link.CallID(ctx, id, "federation.act", map[string]any{"user_id": "eve", "name": "Eve", "method": "message", "params": params})
+		if err != nil {
+			return 0, err
+		}
+		var result apron.MessageResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.MessageID, nil
+	}
+	post := map[string]any{
+		"room_id": w.ownerRoom, "body": map[string]string{"text": "sent twice"},
+		"ext": map[string]any{"remote": map[string]string{"room_id": w.mirrorRoom, "message_id": "123"}},
+	}
+	first, err := act("eve:123", post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := act("eve:123", post)
+	if err != nil || again != first {
+		t.Fatalf("the same request again: %s, %v; want %s", again, err, first)
+	}
+	other, err := act("eve:other", post)
+	if err != nil || other != first {
+		t.Fatalf("the same message in another request: %s, %v; want %s", other, err, first)
+	}
+	count := 0
+	for _, line := range summary(messages(t, w.carol, w.ownerRoom)) {
+		if line == "eve@b.example: sent twice" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("Eve's message on A %d times", count)
+	}
+
+	_, err = act("eve:general", map[string]any{"room_id": "general", "body": map[string]string{"text": "elsewhere"}})
+	var e *apron.Error
+	if !errors.As(err, &e) || e.Code != apron.CodeDenied || !strings.Contains(string(e.Data.(jsontext.Value)), `"not_joined"`) {
+		t.Fatalf("a write outside the shared room: %v, %+v", err, e)
+	}
+}
+
+// TestRemovedOnOwner: the owner's admin removes Bob's remote user from
+// the room; his next write on B is refused by the owner, which B tells
+// him in a notice, but the message stays on B, which committed it before
+// the owner answered (the recipe writes it only once the owner's record
+// arrives).
+func TestRemovedOnOwner(t *testing.T) {
+	w := setUp(t)
+	if _, err := w.bob.Post(w.mirrorRoom, "joined"); err != nil {
+		t.Fatal(err)
+	}
+	w.carol.Message(func(m apron.Message) bool { return m.Body.Text == "joined" })
+	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": "bob@b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "after the removal"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := w.bob.Conn.Expect(ctx, func(f aprontest.Frame) bool {
+		var m apron.Message
+		return f.Method == "message" && json.Unmarshal(f.Params, &m) == nil && m.From.UserID == "~private" &&
+			strings.Contains(m.Body.Text, "Not sent to a.example") && strings.Contains(m.Body.Text, "removed")
+	}); err != nil {
+		t.Fatalf("no notice: %v", err)
+	}
+	if got := summary(messages(t, w.bob, w.mirrorRoom)); !slices.Contains(got, "bob: after the removal") {
+		t.Fatalf("B's room: %q", got)
+	}
+	for _, line := range summary(messages(t, w.carol, w.ownerRoom)) {
+		if strings.HasSuffix(line, "after the removal") {
+			t.Fatalf("A has it: %q", line)
+		}
+	}
+}
+
+// TestRename: Bob's name reaches A with his next write, as aprond tells
+// an extension of no profile change (the recipe's mirror sends a me).
+func TestRename(t *testing.T) {
+	w := setUp(t)
+	if err := w.bob.Call("me", map[string]string{"name": "Bob B."}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if m := w.carol.Message(func(m apron.Message) bool { return m.Body.Text == "renamed" }); m.From.Name != "Bob B." {
+		t.Fatalf("Bob's name on A: %+v", m.From)
 	}
 }
