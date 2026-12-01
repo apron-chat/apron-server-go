@@ -1260,6 +1260,57 @@ func TestWebhookKeysAndRestart(t *testing.T) {
 	c.expectError(t, "push_register", "hook", map[string]any{"kind": "webhook", "url": "https://bot.example/apron"}, CodeInvalidParams)
 }
 
+// With webhooks disabled (Config.DisableWebhooks), the webhooks in the
+// store stay, but the server neither calls nor verifies them, and their
+// call tokens do not sign in. Enabled again, they are called again.
+func TestWebhooksDisabledKeepTheirRegistrations(t *testing.T) {
+	memory := store.NewMemory()
+	app, httpServer, _, _, token := webhookTestServer(t, func(c *Config) { c.Store = memory })
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	on := registerHook(t, robo, bot, "/on", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, on, "on")
+	// One that never passed a verification.
+	bot.refuseChallenges("/never", true)
+	never := registerHook(t, robo, bot, "/never", nil)["endpoint_id"].(string)
+	for range len(app.hookRetry) + 1 {
+		next(t, bot.verifications, "verification")
+	}
+	waitHook(t, app, never, "failing")
+	bot.refuseChallenges("/never", false)
+	shutdown(t, app)
+
+	app, httpServer, _, host, _ := webhookTestServer(t, func(c *Config) { c.Store = memory; c.DisableWebhooks = true })
+	for endpointID, want := range map[string]string{on: "on", never: "failing"} {
+		if state, _ := hookState(app, endpointID); state != want {
+			t.Fatalf("webhook %s is %q while disabled, want %q", endpointID, state, want)
+		}
+	}
+	alice := dialTestClient(t, httpServer)
+	save(t, alice, "disabled", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	none(t, bot.calls, "call while disabled")
+	// A resume would verify the one that never passed.
+	host.PauseWebhook("robo", never, true)
+	host.PauseWebhook("robo", never, false)
+	none(t, bot.verifications, "verification while disabled")
+	minted := app.hookTokens.Mint(webhook.Grant{User: "robo", Endpoint: on, Expires: time.Now().Add(time.Minute)})
+	c, _ := dialRaw(t, httpServer)
+	if failure, _ := c.call(t, "auth", "auth", map[string]any{"scheme": "token", "token": minted})["error"].(map[string]any); failure["code"] != float64(CodeDenied) {
+		t.Fatalf("auth with a call token while disabled: %#v", failure)
+	}
+	shutdown(t, app)
+
+	app, httpServer, _, _, _ = webhookTestServer(t, func(c *Config) { c.Store = memory })
+	waitHook(t, app, on, "on")
+	alice = dialTestClient(t, httpServer)
+	save(t, alice, "enabled", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	if call := next(t, bot.calls, "call once enabled"); call.path != "/on" || call.params["since"] != nil {
+		t.Fatalf("call once enabled: %s %s", call.path, call.body)
+	}
+	none(t, bot.calls, "call")
+}
+
 // Records that come while a call is out ride in the next call, which
 // stays within maxWebhookCallBytes by splitting them over several calls,
 // each since where the last ended, in log_id order, none lost.

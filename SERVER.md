@@ -239,6 +239,9 @@ Flags (`aprond --help` lists them all):
   may use, a `mailto:` or `https:` URL (default `--public-url`; without
   either, VAPID tokens carry no `sub`, which some push services refuse).
   `--push.disable-webhooks` leaves the kind `webhook` out of `server.push`.
+  The webhooks already registered stay in the store, but are neither
+  called nor verified, and their call tokens do not sign in; without the
+  flag again, their calls resume, the first without `since`.
   `--push.webhook-key` (repeat for more) is a key webhook calls are signed
   with, `whsk_` and the base64 of an Ed25519 seed, as Standard Webhooks
   serializes it: every call is signed with each, and `signature_keys` lists

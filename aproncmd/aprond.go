@@ -115,7 +115,7 @@ type Options struct {
 		AllowInsecure   bool     `long:"allow-insecure" description:"Accept http push endpoints and ones on internal addresses, so any client can make the server POST into its network (tests only; refused with --public-url or --tls.domain)"`
 		VAPIDPrivateKey string   `long:"vapid-private-key" description:"Web Push VAPID private key, the P-256 scalar in base64url as web-push tools print it (default: one generated at the first start and kept in the store)"`
 		VAPIDSubject    string   `long:"vapid-subject" description:"Contact push services may use, a mailto: or https: URL, sent with Web Push (default: --public-url)"`
-		DisableWebhooks bool     `long:"disable-webhooks" description:"Do not offer the push kind webhook, which bots register"`
+		DisableWebhooks bool     `long:"disable-webhooks" description:"Do not offer the push kind webhook, which bots register, nor call or verify the webhooks registered, which are kept"`
 		WebhookKeys     []string `long:"webhook-key" description:"Ed25519 key webhook calls are signed with, whsk_ and the base64 of its 32-byte seed; repeat to sign with each while rotating, newest first (default: one generated at the first start and kept in the store)"`
 	} `group:"Push" namespace:"push"`
 

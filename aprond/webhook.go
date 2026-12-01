@@ -380,9 +380,10 @@ func (s *Server) closeGrantsLocked(p *pushRegistration, why string) {
 }
 
 // verifyWebhookLocked starts a verification of a webhook's url (§4.9.4),
-// which replaces one still retrying.
+// which replaces one still retrying, unless the server offers no webhooks
+// (Config.DisableWebhooks).
 func (s *Server) verifyWebhookLocked(p *pushRegistration) {
-	if s.closed {
+	if s.closed || s.config.DisableWebhooks {
 		return
 	}
 	u := s.users.Get(p.User)
@@ -528,11 +529,12 @@ func (s *Server) sendWebhook(r webhook.Request) webhook.Response {
 // Triggers.
 
 // webhookOpenLocked reports whether calls to p may go out now: it passed
-// a verification, and is not paused or stopped. The account's open
-// connections do not matter: they receive the records too, and the server
-// calls regardless (§4.9.4).
+// a verification, and is not paused or stopped, and the server offers
+// webhooks (Config.DisableWebhooks). The account's open connections do not
+// matter: they receive the records too, and the server calls regardless
+// (§4.9.4).
 func (s *Server) webhookOpenLocked(p *pushRegistration) bool {
-	return p.Verified && !p.Paused && !p.Stopped && !s.closed && s.users.Get(p.User) != nil
+	return p.Verified && !p.Paused && !p.Stopped && !s.closed && !s.config.DisableWebhooks && s.users.Get(p.User) != nil
 }
 
 // enqueueWebhookLocked queues an item for a webhook, merging it into the
@@ -1362,7 +1364,8 @@ func (s *Server) sendErrorCall(h *webhookState, call *webhookCall, errs []errorR
 
 // authenticateWebhookLocked signs the connection in with a call's token
 // (§4.9.4), from any origin, while the webhook whose call carried it is
-// registered and not paused: the result carries no token, and the
+// registered and not paused, and the server offers webhooks
+// (Config.DisableWebhooks): the result carries no token, and the
 // connection may do only what webhookGrantMethods allow, and closes when
 // the token expires.
 func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.AuthResult], token string) *Error {
@@ -1372,7 +1375,7 @@ func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.A
 	if ok {
 		p := s.pushes.Endpoint(g.Endpoint)
 		u = s.users.Get(g.User)
-		ok = p != nil && p.User == g.User && !p.Paused && u != nil
+		ok = p != nil && p.User == g.User && !p.Paused && u != nil && !s.config.DisableWebhooks
 	}
 	if !ok {
 		return &Error{Code: CodeDenied, Message: "auth: the webhook token is not valid, or expired"}

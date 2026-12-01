@@ -189,7 +189,9 @@ type Config struct {
 	// https: URL, sent in VAPID tokens. Empty uses PublicURL, if any.
 	VAPIDSubject string
 	// DisableWebhooks leaves the push kind webhook (§4.9.4) out of
-	// server.push, so that no account registers one.
+	// server.push, so that no account registers one. The webhooks in Store
+	// stay, but are neither called nor verified, and their call tokens do
+	// not sign in; without it again, their calls resume.
 	DisableWebhooks bool
 	// WebhookSigningKeys are the Ed25519 keys webhook calls are signed
 	// with (§4.9.4), each "whsk_" and the base64 of its 32-byte seed, as
