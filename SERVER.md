@@ -3044,6 +3044,11 @@ act as the person now; `Link.Actor(ctx, userID)` returns the Actor of a
 person who granted it, or of one of its remote users, the same one at
 each call, and refuses anyone else (`ErrDelegationDisabled`,
 `ErrNotDelegated`, or else `ErrMayNotAct`, which each of them is).
+Outside a command and an ask, `Host.Notice(userID, roomID, text)` sends
+the person's open connections a `~private` notice of the extension's own,
+such as a bridge's that the network refused their token; it is neither
+logged nor stored, and reports whether any connection got it, so that
+the extension can keep it for later.
 
 What an act may do follows from how it is delegated, never from what
 kind of user it acts as. Acting as anyone but itself (its bot is itself),
@@ -3181,8 +3186,10 @@ has the parts the examples share.
    no longer needs the grant: `Link.Revoke` drops it (`Claims.Release`).
    A grant that ends, by the person too, is heard of in `Link.OnRevoke`,
    where the bridge lets go of what it holds for them: the Slack bridge
-   ends the claim, so that a new grant takes a new sign-in; one that
-   posts as the person on the network revokes their token there.
+   ends the claim, so that a new grant takes a new sign-in, and revokes
+   the Slack token the person connected under it (`auth.revoke`).
+   Revocations are not stored: at its start, a bridge that keeps tokens
+   checks `Link.Delegated` of each person it saw grant the link.
 5. **Edit, delete, and react by the index.** For an edit, a deletion, or
    a reaction on the network, `Link.Find` its message, and `Edit`,
    `Delete`, or `React` it as the network's user; drop one `Find` does
@@ -3235,7 +3242,8 @@ has the parts the examples share.
    `--delegation <extension>`; without it, the network's users still post
    as remote users, and `/delegate` is not offered. A bridge that keeps
    people's tokens on its network needs `--secret-key` for
-   `Host.Secrets`.
+   `Host.Secrets`, and says so when someone asks to connect without it
+   (`ErrNoSecretKey`).
 
 Notes on networks:
 
@@ -3255,11 +3263,29 @@ Notes on networks:
   app's own on Slack, one of each emoji, so the bridge shows each emoji
   that someone here has, and takes it away once no one has. Sign in with
   Slack gives a token of the scopes `openid`, `profile`, and `email`
-  alone, which proves who the person is: posting as them on Slack takes
-  a user token with `chat:write`, from an OAuth v2 install with
-  `user_scope`, which a bridge would keep in `Host.Secrets`, post with
-  while `Link.Delegated` holds, and revoke (`auth.revoke`) in
-  `OnRevoke`; the example does not.
+  alone, which proves who the person is. Posting as them on Slack takes
+  a user token, from OAuth v2 with `user_scope=chat:write,reactions:write`
+  (`/slack connect`), whose `authed_user` names the Slack user, which the
+  bridge records as the person's, as a claim; it keeps the token in
+  `Host.Secrets`, posts, edits, deletes, and reacts with it, with no
+  `username` or `icon_url` (not the legacy `as_user`), and revokes it
+  (`auth.revoke`) on `/slack disconnect`, `/slack unclaim`, and in
+  `OnRevoke`. Only the token's user may change what it posted, and only
+  the app what the app did: a message posted before the person connected
+  is the app's to edit. A token Slack refuses (`invalid_auth`,
+  `token_revoked`, `account_inactive`) is dropped, the message sent as
+  the app's, and the person told (`Host.Notice`); with token rotation
+  on, `authed_user` carries a refresh token, sealed too, with which the
+  bridge gets a new token before it expires or on `token_expired`. What
+  the bridge posts with a person's token comes back from the Events API
+  as theirs, without the app's `bot_id`, possibly before
+  `chat.postMessage` answers with its `ts`: each post carries message
+  `metadata` (`event_type` `apron_bridge`, with the bridge's instance and
+  the message's `message_id`), which the events of the message carry,
+  and the bridge drops; without it, the index (`Link.Find`) drops it,
+  once the bridge recorded it, which it waits for while it posts as that
+  user. Reaction events carry no metadata, so the bridge drops those it
+  just sent as the person.
 - **Discord** (no example). A webhook posts as any name and avatar, which
   suits the messages of people here, but cannot reply to a message, nor
   read: a bridge reads with a bot, whose message text needs the

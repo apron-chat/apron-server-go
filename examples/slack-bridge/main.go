@@ -16,17 +16,19 @@
 //     again, as it does when it thinks one was lost (X-Slack-Retry-Num),
 //     is the same message here, as the link's index says (aprond.Link.Find).
 //     What the bridge posted to Slack itself comes back as events of the
-//     app's, which it drops.
+//     app's, or, posted as a person, of theirs, which it drops (below).
 //   - Each message posted, edited, or deleted in the room, and each
 //     reaction, but what came from Slack (aprond.Link.Outbound), goes to
 //     the channel with chat.postMessage, chat.update, chat.delete, and
-//     reactions.add and reactions.remove: a message as its author, by
-//     name and avatar, which the app's chat:write.customize scope lets
-//     it set (bridge.Identities), in parts of at most 4,000 bytes
-//     (bridge.Split), each of whose ts the bridge records against the
-//     message (bridge.Outbox, aprond.Link.Record), so that its edits and
-//     deletion reach them, and a reply in the thread of what it replies
-//     to, or, when Slack has no copy of that, quoting it (bridge.Quote).
+//     reactions.add and reactions.remove: a message as its author, as
+//     their own Slack user if they connected their Slack account (below),
+//     or else as the app, by their name and avatar, which the app's
+//     chat:write.customize scope lets it set (bridge.Identities), in
+//     parts of at most 4,000 bytes (bridge.Split), each of whose ts the
+//     bridge records against the message (bridge.Outbox,
+//     aprond.Link.Record), so that its edits and deletion reach them, and
+//     a reply in the thread of what it replies to, or, when Slack has no
+//     copy of that, quoting it (bridge.Quote).
 //     A message moved out of the room is deleted there. The channel's
 //     limit, about one message a second, and a 429's Retry-After, are
 //     the outbox's to keep.
@@ -42,27 +44,66 @@
 // claim too (aprond.Link.OnRevoke), so that granting it again takes a
 // new sign-in.
 //
-// What people here say goes to Slack as the app, with their name: the
-// bridge does not post as their Slack account. That takes a user token
-// with chat:write of each, which Sign in with Slack does not give (its
-// scopes are openid, profile, and email alone), but an OAuth v2 install
-// with user_scope=chat:write does: a bridge that asks for one keeps it
-// sealed (aprond.Host.Secrets), posts with it while the person grants
-// the link, and revokes it with auth.revoke from OnRevoke.
+// Someone here who is also on Slack can have what they post here appear
+// on Slack as them, not as the app with their name: /slack connect gives
+// them a link to OAuth v2's authorize, for a user token of the scopes
+// chat:write and reactions:write (user_scope), which Sign in with Slack
+// does not give; Slack's own consent screen is their consent. Its end, at
+// the same /slack-bridge/callback, which the state tells from a claim's
+// (Claims.Begin, Complete), redeems the code (oauth.v2.access), records
+// the Slack user it is of as theirs, as a claim does, and keeps the
+// token sealed in aprond.Host.Secrets under their user_id and the
+// workspace, never in the plain store or the log. From then on their
+// messages, edits, deletions, and reactions go to Slack with their token:
+// with no username or icon_url, chat.update and chat.delete of the parts
+// that are theirs there (the app's are the app's to change, such as
+// those posted before they connected), and reactions as their own. A
+// token that rotates is refreshed with its refresh token, kept sealed
+// too, before it expires, or once Slack says token_expired. A token Slack
+// refuses (invalid_auth, token_revoked, account_inactive, a failed
+// refresh) is dropped: the message goes as the app's, and the person is
+// told once, in a ~private notice (aprond.Host.Notice), or, without a
+// connection open, when they next post or run /slack status.
+// /slack disconnect revokes the token (auth.revoke) and forgets it, and
+// leaves the claim; /slack unclaim, or a grant that ends (OnRevoke),
+// which ends the claim, disconnects the token too, as it was connected
+// under the claim: a revoked grant leaves no token behind. At its start,
+// the bridge disconnects the tokens whose claim ended, or whose person
+// it saw grant the link and who does no more, revocations it missed
+// while stopped. /slack status says what is claimed and connected.
+//
+// What the bridge posts as a person comes back from the Events API as an
+// ordinary message of theirs, without the app's bot_id, maybe before
+// chat.postMessage answered with its ts. Each message the bridge posts
+// carries Slack message metadata, event_type apron_bridge with the
+// bridge's random instance ID and the message_id here, and an event
+// with it is the bridge's own, dropped; one without it, as when Slack
+// leaves it out, is dropped by the index, for which the bridge waits
+// while it posts as that Slack user (Link.Record), and an edit that
+// leaves the message's text as it is here is none. A reaction event
+// carries no metadata: the bridge drops one it sent as the person within
+// the minute before.
 //
 // The Slack app needs the bot scopes chat:write, chat:write.customize,
 // reactions:read, reactions:write, users:read, and channels:history (or
 // groups:history for a private channel), its bot in the channel, event
 // subscriptions to message.channels (message.groups), reaction_added,
 // and reaction_removed at https://<server>/slack-bridge/events, and, for
-// claims, Sign in with Slack's redirect URL
-// https://<server>/slack-bridge/callback.
+// claims and connections, the redirect URL
+// https://<server>/slack-bridge/callback (OAuth & Permissions), which
+// Sign in with Slack and OAuth v2 share. Connections take the user
+// scopes chat:write and reactions:write in the app's manifest
+// (oauth_config.scopes.user), and the server's --secret-key, without
+// which /slack connect says so. Slack puts a message's metadata in its
+// message events, which the bot scope metadata.message:read lets the
+// app read; without it, the index alone drops the echoes. Token rotation
+// may be on or off.
 //
 //	go run ./examples/slack-bridge --slack-bridge.token xoxb-... \
 //	  --slack-bridge.signing-secret ... --slack-bridge.channel C0123456789 \
 //	  --slack-bridge.client-id ... --slack-bridge.client-secret ... \
 //	  --slack-bridge.redirect-url https://chat.example/slack-bridge/callback \
-//	  --delegation slack-bridge
+//	  --delegation slack-bridge --secret-key <32 random bytes in base64, kept>
 package main
 
 import (
@@ -111,9 +152,9 @@ type Bridge struct {
 		Channel       string        `long:"channel" description:"The Slack channel's ID, such as C0123456789"`
 		Room          string        `long:"room" default:"general" description:"The Apron room bridged to the channel"`
 		Label         string        `long:"label" default:"apron" description:"What names of people here end with on Slack: Ada (apron)"`
-		ClientID      string        `long:"client-id" description:"The Slack app's client ID, for Sign in with Slack (/slack claim)"`
+		ClientID      string        `long:"client-id" description:"The Slack app's client ID, for Sign in with Slack (/slack claim) and OAuth v2 (/slack connect)"`
 		ClientSecret  string        `long:"client-secret" description:"The Slack app's client secret"`
-		RedirectURL   string        `long:"redirect-url" description:"Sign in with Slack's redirect URL, https://<this server>/slack-bridge/callback"`
+		RedirectURL   string        `long:"redirect-url" description:"Sign in with Slack's and OAuth v2's redirect URL, https://<this server>/slack-bridge/callback"`
 		Every         time.Duration `long:"every" default:"1s" description:"Post to the channel once each this long at most, after a burst of three"`
 		Slack         string        `long:"slack-url" default:"https://slack.com" description:"Slack's URL, whose /api/ is its Web API (for tests)"`
 	}
@@ -134,6 +175,16 @@ type Bridge struct {
 	bot *slackSelf
 	// users are the Slack users the bridge asked users.info of lately.
 	users map[string]slackUser
+	// inflight counts the sends under way as each Slack user, by remote
+	// ID (sending), and echoes are the reactions sent as people whose
+	// events Slack is to send back (expectEcho).
+	inflight map[string]int
+	echoes   map[string]time.Time
+
+	// instance names the bridge in the metadata of what it posts.
+	instance string
+	// tokenMu makes refreshes of people's tokens one at a time.
+	tokenMu sync.Mutex
 }
 
 // slackSelf is the app's bot on Slack: its workspace, user, and bot.
@@ -173,24 +224,33 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	b.client = &http.Client{Timeout: 30 * time.Second}
 	b.wake = make(chan struct{}, 1)
 	b.users = make(map[string]slackUser)
+	b.inflight, b.echoes = make(map[string]int), make(map[string]time.Time)
+	if err := b.loadInstance(); err != nil {
+		return err
+	}
 	r.Handle("POST /slack-bridge/events", http.HandlerFunc(b.events))
 	r.Handle("GET /slack-bridge/callback", http.HandlerFunc(b.callback))
 	r.Command(aprond.Command{
 		Name: "slack", Group: aprond.GroupMember,
-		// Only people's accounts claim Slack users, with Sign in with Slack.
+		// Only people's accounts claim Slack users, with Sign in with Slack,
+		// and connect their Slack accounts.
 		Available: func(u aprond.User, _ aprond.Room) bool {
 			return u.Account && u.Owner == "" && s.ClientID != "" && s.RedirectURL != ""
 		},
 		Forms: []aprond.Form{
 			{Name: "slack claim", Usage: "/slack claim", Help: "sign in with Slack, to have what you say there posted as you, here", Run: b.claim},
 			{Name: "slack unclaim", Usage: "/slack unclaim", Help: "post what you say on Slack as your Slack user again", Run: b.unclaim},
+			{Name: "slack connect", Usage: "/slack connect", Help: "connect your Slack account, to have what you post here appear on Slack as you", Run: b.connect},
+			{Name: "slack disconnect", Usage: "/slack disconnect", Help: "post what you post here on Slack as the app again", Run: b.disconnectCommand},
+			{Name: "slack status", Usage: "/slack status", Help: "show what of yours on Slack is claimed and connected", Run: b.status},
 		},
 	})
-	// A grant that ends ends the claim it was asked for: a new grant
-	// takes a new sign-in.
+	// A grant that ends ends the claim it was asked for, and the Slack
+	// token connected under it: a new grant takes a new sign-in.
 	link.OnRevoke(b.revoked)
 	r.FollowBy(link.Outbound, b.outbound)
 	r.Go(b.work)
+	r.Go(b.reconcile)
 	return nil
 }
 
@@ -333,6 +393,8 @@ type slackEvent struct {
 	ThreadTS string `json:"thread_ts"`
 	BotID    string `json:"bot_id"`
 	AppID    string `json:"app_id"`
+	// Metadata is a message's, such as that of what the bridge posted.
+	Metadata *slackMetadata `json:"metadata"`
 	// A message_changed's message and previous_message, and a
 	// message_deleted's deleted_ts.
 	Message   *slackEvent `json:"message"`
@@ -362,9 +424,11 @@ func (b *Bridge) inbound(ctx context.Context, raw jsontext.Value) error {
 	if err != nil {
 		return err
 	}
-	// What the app sent is what came from here.
+	// What the app sent is what came from here, and so is what the
+	// bridge posted as a person, with their token, which carries the
+	// bridge's metadata.
 	ours := func(e *slackEvent) bool {
-		return e.AppID == envelope.APIAppID && e.AppID != "" || e.BotID != "" && e.BotID == self.BotID || e.User == self.UserID
+		return e.AppID == envelope.APIAppID && e.AppID != "" || e.BotID != "" && e.BotID == self.BotID || e.User == self.UserID || b.mine(e.Metadata)
 	}
 	switch {
 	case e.Type == "message" && e.Channel == b.Settings.Channel:
@@ -397,7 +461,16 @@ func (b *Bridge) inbound(ctx context.Context, raw jsontext.Value) error {
 // post posts a message from Slack, as its user: a thread's reply in reply
 // to the thread's first message, if the bridge has it.
 func (b *Bridge) post(ctx context.Context, team string, e slackEvent) error {
-	actor, err := b.actor(ctx, cmp.Or(e.Team, team), e.User)
+	// One the bridge posted as a person, without its metadata, is known
+	// by the index, once the bridge recorded it, which it may not have
+	// when Slack sends it before it answers the post; and so is one Slack
+	// sends again.
+	team = cmp.Or(e.Team, team)
+	b.settle(ctx, remoteID(team, e.User))
+	if _, ok := b.link.Find(e.Channel, e.TS); ok {
+		return nil
+	}
+	actor, err := b.actor(ctx, team, e.User)
 	if err != nil {
 		return err
 	}
@@ -418,11 +491,18 @@ func (b *Bridge) edit(ctx context.Context, team string, m slackEvent) error {
 	if !ok || linked.Deleted {
 		return nil
 	}
+	// One whose text is the message's here already is none, such as the
+	// bridge's own edit of a person's message without its metadata; and
+	// one of a part of a message sent in parts is not this message's.
+	text := b.fromSlack(ctx, m.Text)
+	if current, ok := b.link.Message(linked.MessageID); ok && current.Body.Text == text || len(b.link.Remotes(linked.MessageID)) > 1 {
+		return nil
+	}
 	actor, err := b.actor(ctx, cmp.Or(m.Team, team), m.User)
 	if err != nil {
 		return err
 	}
-	return actor.Edit(ctx, linked.MessageID, b.fromSlack(ctx, m.Text))
+	return actor.Edit(ctx, linked.MessageID, text)
 }
 
 // delete deletes the message ts of the Slack user user, as them.
@@ -443,8 +523,8 @@ func (b *Bridge) delete(ctx context.Context, team, user, ts string) error {
 func (b *Bridge) react(ctx context.Context, team string, e slackEvent) error {
 	linked, ok := b.link.Find(e.Item.Channel, e.Item.TS)
 	emoji := emojiOf(e.Reaction)
-	if !ok || linked.Deleted || emoji == "" {
-		return nil
+	if !ok || linked.Deleted || emoji == "" || b.echoed(echoKey(e.Item.TS, e.Reaction, e.User, e.Type == "reaction_added")) {
+		return nil // or one the bridge sent as a person
 	}
 	actor, err := b.actor(ctx, team, e.User)
 	if err != nil {
@@ -609,7 +689,7 @@ func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 	switch {
 	case m.Deleted || b.link.Moved(e):
 		for _, part := range parts {
-			if err := b.send(ctx, "chat.delete", url.Values{"channel": {channel}, "ts": {part.MessageID}}, "message_not_found"); err != nil {
+			if err := b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.MessageID}}, "message_not_found", "cant_delete_message"); err != nil {
 				return err
 			}
 		}
@@ -625,7 +705,6 @@ func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 // postOut posts a new message to the channel, as its author, in parts,
 // each once (Outbox.Post).
 func (b *Bridge) postOut(ctx context.Context, m apron.Message) error {
-	channel, who := b.Settings.Channel, b.author(m)
 	text, thread := m.Body.Text, ""
 	if !m.ReplyTo.IsZero() {
 		thread = b.thread(m.ReplyTo.MessageID)
@@ -633,23 +712,59 @@ func (b *Bridge) postOut(ctx context.Context, m apron.Message) error {
 			text = bridge.Quote(parent, b.ids.Of(parent.From).Name, text)
 		}
 	}
-	parts := bridge.Split(toSlack(text), maxText)
-	return b.outbox.Post(ctx, channel, m.MessageID, parts, func(ctx context.Context, _ int, part string) (string, error) {
-		params := url.Values{"channel": {channel}, "text": {part}, "username": {who.Name}}
-		if who.Avatar != "" {
-			params.Set("icon_url", who.Avatar)
-		}
+	send, done, err := b.poster(ctx, m, thread)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return b.outbox.Post(ctx, b.Settings.Channel, m.MessageID, bridge.Split(toSlack(text), maxText), send)
+}
+
+// poster returns what posts each part of the message m to the channel,
+// in the thread, if any, for Outbox.Post: as its author on Slack, with
+// their token, when they connected their Slack account, or else as the
+// app, by their name and avatar (author), as it does too once Slack
+// refuses their token, which it drops. Each part carries the bridge's
+// metadata. done ends the sends, once Post recorded them.
+func (b *Bridge) poster(ctx context.Context, m apron.Message, thread string) (send func(ctx context.Context, i int, part string) (string, error), done func(), err error) {
+	userID := m.From.UserID
+	tok, err := b.token(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	b.pendingNotice(userID, func(text string) bool { return b.host.Notice(userID, b.Settings.Room, text) })
+	who, metadata := b.author(m), b.metadata(m.MessageID)
+	var sends []func()
+	send = func(ctx context.Context, _ int, part string) (string, error) {
+		params := url.Values{"channel": {b.Settings.Channel}, "text": {part}, "metadata": {metadata}}
 		if thread != "" {
 			params.Set("thread_ts", thread)
 		}
 		var posted struct {
 			TS string `json:"ts"`
 		}
-		if err := b.api(ctx, "chat.postMessage", params, &posted); err != nil {
-			return "", err
+		if tok != nil {
+			// Slack may send its event before it answers: settle waits.
+			sends = append(sends, b.sending(remoteID(tok.Team, tok.User)))
+			err := b.callAs(ctx, userID, tok, "chat.postMessage", params, &posted)
+			if !bridge.IsUnauthorized(err) {
+				return posted.TS, err
+			}
+			b.dropToken(userID, tok, err)
+			tok = nil
 		}
-		return posted.TS, nil
-	})
+		params.Set("username", who.Name)
+		if who.Avatar != "" {
+			params.Set("icon_url", who.Avatar)
+		}
+		err := b.api(ctx, "chat.postMessage", params, &posted)
+		return posted.TS, err
+	}
+	return send, func() {
+		for _, done := range sends {
+			done()
+		}
+	}, nil
 }
 
 // author is how the message's author is shown on Slack: by the name the
@@ -683,7 +798,9 @@ func (b *Bridge) thread(id apron.LogID) string {
 }
 
 // update sends an edit: each part Slack has gets the edit's part, the
-// parts it has no more are deleted, and the new ones posted.
+// parts it has no more are deleted, and the new ones posted, each as the
+// author, if they connected their Slack account, and the part is theirs
+// there, or else as the app.
 func (b *Bridge) update(ctx context.Context, m apron.Message, parts []apron.Remote) error {
 	channel := b.Settings.Channel
 	texts := bridge.Split(toSlack(m.Body.Text), maxText)
@@ -691,9 +808,10 @@ func (b *Bridge) update(ctx context.Context, m apron.Message, parts []apron.Remo
 		var err error
 		if i < len(texts) {
 			// One deleted on Slack meanwhile stays so.
-			err = b.send(ctx, "chat.update", url.Values{"channel": {channel}, "ts": {part.MessageID}, "text": {texts[i]}}, "message_not_found")
+			err = b.sendAs(ctx, m.From.UserID, "chat.update", url.Values{"channel": {channel}, "ts": {part.MessageID}, "text": {texts[i]}, "metadata": {b.metadata(m.MessageID)}},
+				"message_not_found", "cant_update_message")
 		} else {
-			err = b.send(ctx, "chat.delete", url.Values{"channel": {channel}, "ts": {part.MessageID}}, "message_not_found")
+			err = b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.MessageID}}, "message_not_found", "cant_delete_message")
 		}
 		if err != nil {
 			return err
@@ -702,24 +820,31 @@ func (b *Bridge) update(ctx context.Context, m apron.Message, parts []apron.Remo
 	if len(texts) <= len(parts) {
 		return nil
 	}
-	who := b.author(m)
-	return b.outbox.Post(ctx, channel, m.MessageID, texts, func(ctx context.Context, _ int, part string) (string, error) {
-		var posted struct {
-			TS string `json:"ts"`
-		}
-		err := b.api(ctx, "chat.postMessage", url.Values{"channel": {channel}, "text": {part}, "username": {who.Name}, "icon_url": {who.Avatar}, "thread_ts": {parts[0].MessageID}}, &posted)
-		return posted.TS, err
-	})
+	send, done, err := b.poster(ctx, m, parts[0].MessageID)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return b.outbox.Post(ctx, channel, m.MessageID, texts, send)
 }
 
 // reactedPrefix starts the store keys of the reactions people here have
-// on each message, by its message_id, which the app shows on Slack:
-// Slack shows one reaction of each emoji of an app's, so the app shows
-// those someone here has, and takes one away once no one has.
+// on each message, by its message_id, as the bridge shows them on Slack:
+// those of people who connected their Slack accounts as their own, and
+// the others' as the app's, which Slack shows one reaction of each emoji
+// of, so the app shows those someone has, and takes one away once no one
+// has.
 const reactedPrefix = "reacted "
 
+// reacted is a person's reactions here on a message, and whether the
+// bridge shows them on Slack as their own (Self), or as the app's.
+type reacted struct {
+	Emojis []string `json:"emojis"`
+	Self   bool     `json:"self,omitzero"`
+}
+
 // sendReactions shows on Slack the reactions people here have on a
-// message, as the app's: a reactions record replaces its user's set.
+// message: a reactions record replaces its user's set.
 func (b *Bridge) sendReactions(ctx context.Context, e aprond.Event) error {
 	var record apron.Reactions
 	if err := json.Unmarshal(e.Record, &record); err != nil {
@@ -737,18 +862,35 @@ func (b *Bridge) sendReactions(ctx context.Context, e aprond.Event) error {
 	}
 	kv := b.host.Store()
 	key := reactedPrefix + record.MessageID.String()
-	sets := map[string][]string{}
+	sets := map[string]reacted{}
 	if _, err := kv.Get(key, &sets); err != nil {
 		return err
 	}
-	before := union(sets)
+	before := appUnion(sets)
 	for _, reaction := range record.Reactions {
-		sets[reaction.From.UserID] = reaction.Emojis
-		if len(reaction.Emojis) == 0 {
-			delete(sets, reaction.From.UserID)
+		userID := reaction.From.UserID
+		old, now := sets[userID], reacted{Emojis: reaction.Emojis}
+		tok, err := b.token(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if tok != nil {
+			var shown []string
+			if old.Self {
+				shown = old.Emojis
+			}
+			if now.Self, err = b.reactAs(ctx, userID, tok, ts, shown, now.Emojis); err != nil {
+				return err
+			}
+		}
+		// Without a token, those shown as theirs stay on Slack, as no
+		// token is left to take them away with.
+		sets[userID] = now
+		if len(now.Emojis) == 0 {
+			delete(sets, userID)
 		}
 	}
-	after := union(sets)
+	after := appUnion(sets)
 	for _, emoji := range after {
 		if name := slackName(emoji); name != "" && !slices.Contains(before, emoji) {
 			if err := b.send(ctx, "reactions.add", url.Values{"channel": {b.Settings.Channel}, "timestamp": {ts}, "name": {name}}, "already_reacted"); err != nil {
@@ -769,11 +911,13 @@ func (b *Bridge) sendReactions(ctx context.Context, e aprond.Event) error {
 	return kv.Put(key, sets)
 }
 
-// union is the emoji of every set, sorted.
-func union(sets map[string][]string) []string {
+// appUnion is the emoji of every set the app shows, sorted.
+func appUnion(sets map[string]reacted) []string {
 	var all []string
 	for _, set := range sets {
-		all = append(all, set...)
+		if !set.Self {
+			all = append(all, set.Emojis...)
+		}
 	}
 	slices.Sort(all)
 	return slices.Compact(all)
@@ -880,7 +1024,8 @@ func (b *Bridge) claim(ctx context.Context, call *aprond.CommandCall) (map[strin
 }
 
 // unclaim gives the person's Slack users back to their remote users,
-// which revokes the link's grant.
+// which revokes the link's grant, and disconnects their Slack account,
+// which they connected as one of those users.
 func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
 	ids := b.claims.IDs(call.User.ID)
 	if len(ids) == 0 {
@@ -891,15 +1036,19 @@ func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[str
 			return nil, err
 		}
 	}
-	return nil, nil
+	return nil, b.disconnectAll(ctx, call.User.ID)
 }
 
-// revoked ends the claims of a person whose grant to the link ended.
+// revoked ends the claims of a person whose grant to the link ended, and
+// disconnects their Slack account: revokes its token, on Slack too.
 func (b *Bridge) revoked(ctx context.Context, userID string) {
 	for _, id := range b.claims.IDs(userID) {
 		if err := b.claims.Release(ctx, id, userID); err != nil {
 			b.host.Logger().Warn("releasing a Slack user once the grant ended", "user", userID, "error", err)
 		}
+	}
+	if err := b.disconnectAll(ctx, userID); err != nil {
+		b.host.Logger().Warn("disconnecting a Slack account once the grant ended", "user", userID, "error", err)
 	}
 }
 
@@ -907,11 +1056,18 @@ func (b *Bridge) revoked(ctx context.Context, userID string) {
 // asks Slack whose it is, and records that Slack user as the person
 // whose state the sign-in carried (Claims.Complete), and lets go of the
 // token, which the bridge needs no more.
+//
+// It is also the end of /slack connect's sign-in, whose state says so
+// (connected).
 func (b *Bridge) callback(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	state, code := query.Get("state"), query.Get("code")
 	if code == "" || state == "" {
 		http.Error(w, "Signing in with Slack did not finish: "+query.Get("error"), http.StatusBadRequest)
+		return
+	}
+	if state, ok := strings.CutPrefix(state, connectState); ok {
+		b.connected(w, r, state, code)
 		return
 	}
 	ctx := r.Context()
