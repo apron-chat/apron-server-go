@@ -481,6 +481,11 @@ func (m *mirror) applyMessage(ctx context.Context, s share, msg apron.Message, l
 	if _, err := kv.Get(seenKey, &seen); err != nil || msg.LogID <= seen || linked.Deleted {
 		return err
 	}
+	// Nothing to do for what is so here already, such as the owner's
+	// record of an edit of this server's user's, which came from here.
+	if current, ok := link.Message(linked.MessageID); !msg.Deleted && ok && current.Body.Text == textOf(msg) {
+		return kv.Put(seenKey, msg.LogID)
+	}
 	actor, err := link.Actor(ctx, linked.Author)
 	switch {
 	case errors.Is(err, aprond.ErrMayNotAct):
@@ -494,7 +499,7 @@ func (m *mirror) applyMessage(ctx context.Context, s share, msg apron.Message, l
 	}
 	if msg.Deleted {
 		err = actor.Delete(ctx, linked.MessageID)
-	} else if current, ok := link.Message(linked.MessageID); !ok || current.Body.Text != textOf(msg) {
+	} else {
 		err = actor.Edit(ctx, linked.MessageID, textOf(msg))
 	}
 	if err != nil {

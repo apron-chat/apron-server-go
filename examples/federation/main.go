@@ -36,7 +36,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -249,6 +248,3 @@ func ownerKey(address string) string { return ownerPrefix + address }
 const waitFor = 10 * time.Second
 
 var errNoConnection = errors.New("federation: not connected to the owner")
-
-// ctxDone reports whether ctx is done.
-func ctxDone(ctx context.Context) bool { return ctx.Err() != nil }
