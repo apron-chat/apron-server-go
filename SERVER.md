@@ -335,7 +335,9 @@ first call after a restart carries none, its queue of records, and its
 retries, and the webhook call tokens, which stop signing in. A
 verification still retrying starts again when the bot registers again.
 Version 10's `relay` registrations, and those that woke only for `badge`,
-are dropped at start. Guests exist only while connected, so at start every guest
+are dropped at start; a registration of a kind this server neither
+implements nor retired, such as one a newer server stored, is not loaded,
+and stays in the store as it is. Guests exist only while connected, so at start every guest
 left in the store is retired as if its last connection had just closed,
 logging its leaves; a write that had not finished fails, and its message is
 republished without the embed.
@@ -395,7 +397,8 @@ once), the connections signed in and not (`signed_in`, `not_signed_in`),
 the extensions' bots' sessions among them (`sessions`), the rooms, and
 the push deliveries answered since the server started, by kind, `sent`
 (a 2xx) and `failed` (anything else, no answer, or dropped at a queue's
-bound). Under `engine` are package `apron/server`'s counts
+bound); a webhook's call counts once, as its last attempt is answered,
+and its verifications and error calls not at all. Under `engine` are package `apron/server`'s counts
 (`server.Stats`): the network connections open, as `--max-connections`
 bounds them, and the Local ones (the bots' sessions), then, since the
 server started, the connections `opened`, `refused` at capacity, and

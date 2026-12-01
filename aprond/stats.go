@@ -32,7 +32,9 @@ type Stats struct {
 type PushStats struct {
 	// Sent counts the deliveries the endpoint accepted, with a 2xx, and
 	// Failed the others: those it refused, those it did not answer, and
-	// those dropped before they started, beyond a queue's bound.
+	// those dropped before they started, beyond a queue's bound. A
+	// webhook's call counts once, as its last attempt is answered, after
+	// its retries; its verifications and error calls are not counted.
 	Sent   int64 `json:"sent"`
 	Failed int64 `json:"failed"`
 }

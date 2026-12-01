@@ -315,6 +315,13 @@ func TestWebhookCallsABot(t *testing.T) {
 	if !strings.HasPrefix(call.header.Get("webhook-id"), "msg_") || p["attempt"] != float64(1) || p["server"] != wsURL(httpServer) {
 		t.Fatalf("call: %v %s", call.header, call.body)
 	}
+	// Stats counts the call once it is answered, as a webhook delivery
+	// sent.
+	for deadline := time.Now().Add(5 * time.Second); app.Stats().Pushes["webhook"].Sent != 1; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pushes %+v", app.Stats().Pushes)
+		}
+	}
 	// It carries the message as a history result does, its from as
 	// recorded; every trigger it matches, also those the registration did
 	// not choose (§4.9.4); the room; the complete current object of the

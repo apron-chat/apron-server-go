@@ -1023,6 +1023,8 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 		}
 	}
 	s.mu.Lock()
+	// A call counts once, as its last attempt was answered (Stats).
+	s.countPushLocked(push.Webhook, response.OK())
 	p := s.pushes.Endpoint(call.endpointID)
 	if p == nil || p.URL != call.url {
 		s.unlock()
