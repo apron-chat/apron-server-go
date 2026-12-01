@@ -261,30 +261,42 @@ func (m *mirror) session(ctx context.Context) error {
 		rooms = append(rooms, room)
 	}
 	m.f.mu.Unlock()
+	// The rooms caught up on: a live record of another, shared while the
+	// session runs, waits for its catching up, which reads it.
+	caughtUp := make(map[string]bool)
+	catchUp := func(room string) error {
+		err := m.catchUp(ctx, conn, room)
+		caughtUp[room] = err == nil
+		return err
+	}
 	for _, room := range rooms {
-		if err := m.catchUp(ctx, conn, room); err != nil {
+		if err := catchUp(room); err != nil {
 			return err
 		}
+	}
+	apply := func() error {
+		for _, frame := range queue.take() {
+			if err := m.applyFrame(ctx, frame, caughtUp); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case room := <-m.added:
-			if err := m.catchUp(ctx, conn, room); err != nil {
+			if err := catchUp(room); err != nil {
 				return err
 			}
 		case <-queue.ready:
-			for _, frame := range queue.take() {
-				if err := m.applyFrame(ctx, frame); err != nil {
-					return err
-				}
+			if err := apply(); err != nil {
+				return err
 			}
 		case <-conn.Done():
-			for _, frame := range queue.take() {
-				if err := m.applyFrame(ctx, frame); err != nil {
-					return err
-				}
+			if err := apply(); err != nil {
+				return err
 			}
 			return conn.Err()
 		}
@@ -364,8 +376,8 @@ func (m *mirror) catchUp(ctx context.Context, conn *client.Conn, ownerRoom strin
 	return nil
 }
 
-// applyFrame applies a frame the owner sent live.
-func (m *mirror) applyFrame(ctx context.Context, frame apron.Frame) error {
+// applyFrame applies a frame the owner sent live, of a room caught up on.
+func (m *mirror) applyFrame(ctx context.Context, frame apron.Frame, caughtUp map[string]bool) error {
 	head, err := frame.Head()
 	if err != nil {
 		return nil
@@ -373,13 +385,13 @@ func (m *mirror) applyFrame(ctx context.Context, frame apron.Frame) error {
 	switch head.Method {
 	case "message":
 		var msg apron.Message
-		if json.Unmarshal(head.Params, &msg) != nil || msg.MessageID == 0 {
+		if json.Unmarshal(head.Params, &msg) != nil || msg.MessageID == 0 || !caughtUp[msg.RoomID] {
 			return nil
 		}
 		return m.apply(ctx, msg.RoomID, record{logID: msg.LogID, message: &msg}, true)
 	case "reactions":
 		var r apron.Reactions
-		if json.Unmarshal(head.Params, &r) != nil {
+		if json.Unmarshal(head.Params, &r) != nil || !caughtUp[r.RoomID] {
 			return nil
 		}
 		return m.apply(ctx, r.RoomID, record{logID: r.LogID, reactions: &r}, true)

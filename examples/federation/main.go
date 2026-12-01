@@ -30,9 +30,11 @@
 //     mirror room go to A, through the method federation.act on the bot's
 //     connection, which A carries out as their remote user there.
 //
-//     go run ./examples/federation --federation.self wss://a.example/ws \
-//     --federation.mirror wss://b.example/ws
-//     go run ./examples/federation --federation.self wss://b.example/ws --delegation federation
+// The owner, then the mirror:
+//
+//	go run ./examples/federation --federation.self wss://a.example/ws \
+//	  --federation.mirror wss://b.example/ws
+//	go run ./examples/federation --federation.self wss://b.example/ws --delegation federation
 package main
 
 import (
@@ -197,7 +199,10 @@ func (f *Federation) bind(p *peer) error {
 		return err
 	}
 	f.mu.Lock()
-	p.link = link
+	// Binding again returns the same link: it is set once.
+	if p.link == nil {
+		p.link = link
+	}
 	f.mu.Unlock()
 	return nil
 }
@@ -236,8 +241,9 @@ const (
 	// ownerKey(address) holds the rooms shared with the mirror at address.
 	ownerPrefix = "owner "
 	// mirrorPrefix starts the keys of the mirror role: "<owner> token",
-	// "<owner> room <owner room>", "<owner> seen <owner room> <message>",
-	// and "<owner> reacted <owner room> <message> <user>".
+	// "<owner> room <owner room>", and the log_id of the latest record of
+	// each copy applied, "<owner> seen <owner room> <message>" and
+	// "<owner> reactions <owner room> <message>".
 	mirrorPrefix = "mirror "
 )
 
