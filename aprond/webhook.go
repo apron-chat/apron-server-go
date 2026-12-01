@@ -748,7 +748,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 			call.rooms = append(call.rooms, listed.RoomID)
 		}
 	} else {
-		params, taken := s.fullCallLocked(base, u, items)
+		taken := s.fullCallLocked(call, base, u, items)
 		if taken == 0 {
 			// The first record fits in no call: it is left out, and so is
 			// the since of the next call, so that the account reads history.
@@ -757,8 +757,6 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 			return s.nextWebhookCallLocked(h)
 		}
 		h.queue = slices.Clone(items[taken:])
-		call.rooms = recordRooms(items[:taken])
-		call.params = params
 	}
 	if since := cmp.Or(call.params.LastLogID, call.params.LatestLogID); since != "" {
 		h.since = since
@@ -828,25 +826,27 @@ type thinRoom struct {
 	LatestLogID string `json:"latest_log_id"`
 }
 
-// fullCallLocked builds a "full" call (§4.9.4) of as many items from the
-// front of the queue as fit within maxWebhookCallBytes and
-// maxWebhookCallRecords, and returns how many it took: none when the first
-// fits in no call. To fit, it first sends reply_to bare, then leaves out
-// the rooms and users, then takes fewer items.
-func (s *Server) fullCallLocked(base webhookParams, u *userState, items []webhookItem) (webhookParams, int) {
+// fullCallLocked makes call a "full" call (§4.9.4), its params and rooms,
+// of as many items from the front of the queue as fit within
+// maxWebhookCallBytes and maxWebhookCallRecords, and returns how many it
+// took: none when the first fits in no call. A call is measured as its
+// last attempt sends it, with a token minted for its rooms, which grows
+// with them, a few bytes for each. To fit, it first sends reply_to bare,
+// then leaves out the rooms and users, then takes fewer items.
+func (s *Server) fullCallLocked(call *webhookCall, base webhookParams, u *userState, items []webhookItem) int {
+	lastAttempt := len(s.hookRetry) + 1
 	n := min(len(items), maxWebhookCallRecords)
 	for n > 0 {
+		call.rooms = recordRooms(items[:n])
 		for _, lean := range []struct{ bareReplies, noExtras bool }{{false, false}, {true, false}, {true, true}} {
-			params := s.buildFullCallLocked(base, u, items[:n], lean.bareReplies, lean.noExtras)
-			// The token and attempt the body gets later take a few hundred
-			// bytes.
-			if len(notification("webhook", params))+512 <= maxWebhookCallBytes {
-				return params, n
+			call.params = s.buildFullCallLocked(base, u, items[:n], lean.bareReplies, lean.noExtras)
+			if len(s.webhookBody(call, lastAttempt, time.Now())) <= maxWebhookCallBytes {
+				return n
 			}
 		}
 		n /= 2
 	}
-	return base, 0
+	return 0
 }
 
 // buildFullCallLocked is a "full" call of items: the records that called

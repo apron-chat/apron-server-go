@@ -22,6 +22,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron/conformance"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -1375,6 +1376,62 @@ func TestWebhookCallsBatchAndSplit(t *testing.T) {
 		t.Fatalf("messages called %v, posted %v", got, posted)
 	}
 	none(t, bot.calls, "call")
+}
+
+// A full call stays within maxWebhookCallBytes with its token, which names
+// each room the call carries a record of, and so grows with them: a call
+// of maxWebhookCallRecords records, each in a room of its own, is measured
+// with the token its last attempt carries, whatever its size near the
+// bound.
+func TestWebhookFullCallFitsWithItsToken(t *testing.T) {
+	app, _, _, _, _ := webhookTestServer(t)
+	app.mu.Lock()
+	defer app.unlock()
+	p := &pushRegistration{User: "robo", Kind: "webhook", URL: "https://bot.example/apron", EndpointID: "wh_SIZE", Mode: "full", Triggers: triggerMentions, Verified: true}
+	app.pushes.Add(p)
+	h := app.webhookStateLocked(p.EndpointID)
+	// items are maxWebhookCallRecords messages, each in a room of its own,
+	// the first with pad bytes more text.
+	items := func(pad int) []webhookItem {
+		var list []webhookItem
+		for i := range maxWebhookCallRecords {
+			id := int64(1_000_000 + i)
+			text := "hello"
+			if i == 0 {
+				text += strings.Repeat("x", pad)
+			}
+			room := "room-" + strconv.Itoa(i)
+			record := roomlog.New(id, roomlog.KindMessage, map[string]any{
+				"message_id": formatID(id), "log_id": formatID(id), "room_id": room,
+				"from": map[string]any{"user_id": "alice"}, "body": map[string]any{"text": text},
+			})
+			record.Rooms, record.Message = []string{room}, formatID(id)
+			list = append(list, webhookItem{logID: id, record: record, matched: triggerMentions})
+		}
+		return list
+	}
+	// Without its token, the call of every item takes base bytes and pad.
+	u := app.users.Get("robo")
+	base := len(notification("webhook", app.buildFullCallLocked(webhookParams{Server: p.Server, You: u.object(completeUser, true)}, u, items(0), false, false)))
+	whole := 0
+	for pad := maxWebhookCallBytes - base - 2048; pad <= maxWebhookCallBytes-base; pad += 64 {
+		h.queue, h.since = items(pad), ""
+		for len(h.queue) > 0 {
+			call := app.nextWebhookCallLocked(h)
+			if call == nil {
+				t.Fatalf("pad %d: no call", pad)
+			}
+			if len(call.rooms) == maxWebhookCallRecords {
+				whole++
+			}
+			if size := len(app.webhookBody(call, len(app.hookRetry)+1, time.Now())); size > maxWebhookCallBytes {
+				t.Fatalf("pad %d: a call of %d records in %d rooms is %d bytes, over %d", pad, len(call.params.Messages), len(call.rooms), size, maxWebhookCallBytes)
+			}
+		}
+	}
+	if whole == 0 {
+		t.Fatal("no call carried every record: none came near the bound")
+	}
 }
 
 // An answer runs 2 frames for each message the call carries, beyond the
