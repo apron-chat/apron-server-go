@@ -147,18 +147,25 @@ const (
 // of the partition's own, so that an event fn cannot handle yet, such as
 // one for a remote channel that is down, holds up only its partition's
 // later events, while the others go on. An event partition names ""
-// for is skipped. partition is called on one goroutine, in log order, and
-// must be quick: it may read the server (Host, Link), but not wait.
+// for is skipped. partition must be quick and safe for concurrent use:
+// it may read the server (Host, Link), but not wait. It is called in log
+// order as the log is read, and again for a partition that fell behind,
+// as it reads the log again (below), so it names the same partition for
+// an event each time, but as the extension's own changes say, such as a
+// link's rooms.
 //
 // Each partition's place is kept in the store, and so is a floor below
 // which every event is handled, so that each event is handled at least
 // once across restarts, as with Follow: after a restart, the log is
 // read again from the floor, and each partition skips what it handled.
 // A partition that is behind keeps the events it has yet to handle in
-// memory meanwhile, its own alone. It starts from the latest record the
-// first time the extension follows the log, and from Follow's place for
-// an extension that followed it with Follow before. An extension follows
-// the log at most once, with Follow or FollowBy.
+// memory meanwhile, its own alone, up to a bound (1024 events): past it,
+// it lets go of the rest, and reads them from the log again once it has
+// handled those it kept, so that one channel down for a day holds no
+// day of the log in memory, and loses none of it. It starts from the
+// latest record the first time the extension follows the log, and from
+// Follow's place for an extension that followed it with Follow before.
+// An extension follows the log at most once, with Follow or FollowBy.
 func (r *Registrar) FollowBy(partition func(Event) string, fn func(ctx context.Context, e Event) error) {
 	if r.following {
 		r.errs = append(r.errs, errors.New("an extension follows the log once"))
@@ -187,13 +194,18 @@ func (r *Registrar) FollowBy(partition func(Event) string, fn func(ctx context.C
 	for _, key := range s.extData.Keys(kv.kind(), followPartitionPrefix) {
 		var at int64
 		if raw, ok := s.extData.Get(kv.kind(), key); ok && json.Unmarshal(raw, &at) == nil {
-			f.places[strings.TrimPrefix(key, followPartitionPrefix)] = &place{at: at}
+			f.places[strings.TrimPrefix(key, followPartitionPrefix)] = &place{at: at, scanned: at}
 		}
 	}
 	s.mu.RUnlock()
 	f.position = s.followers.add(fmt.Sprintf("extension %s's FollowBy", r.name), floor)
+	r.partitioned = f
 	r.Go(f.run)
 }
+
+// followBacklog bounds the events a partition keeps in memory that it
+// has yet to handle (FollowBy).
+var followBacklog = 1024
 
 // partitioned is a follower of the log with a place for each partition
 // (FollowBy). Its read goroutine reads the log in order, and hands each
@@ -214,12 +226,17 @@ type partitioned struct {
 }
 
 // place is a partition's: at is the log_id of the last event it handled,
-// queue the events read for it that it has yet to handle, and running
-// set while its goroutine runs.
+// queue the events read for it that it has yet to handle, at most
+// followBacklog, and running set while its goroutine runs. scanned is
+// the log_id up to which each of its events is handled or queued: the
+// read goroutine queues the partition's events while it is not behind,
+// and once its queue is full, it lets go of them (behind), and the
+// partition's goroutine reads them from the log again, after scanned.
 type place struct {
-	at      int64
-	queue   []Event
-	running bool
+	at, scanned int64
+	queue       []Event
+	running     bool
+	behind      bool
 }
 
 // run reads the log from the floor, and hands each event to its
@@ -252,7 +269,13 @@ func (f *partitioned) run(ctx context.Context) {
 					p = &place{}
 					f.places[name] = p
 				}
-				p.queue = append(p.queue, e)
+				if !p.behind && len(p.queue) >= followBacklog {
+					p.behind = true
+				}
+				if !p.behind {
+					p.queue = append(p.queue, e)
+					p.scanned = int64(e.LogID)
+				}
 				if !p.running {
 					p.running = true
 					f.h.Go(func(ctx context.Context) { f.handle(ctx, name, p) })
@@ -268,11 +291,19 @@ func (f *partitioned) run(ctx context.Context) {
 }
 
 // handle calls fn with each event of the partition's queue, in order,
-// until it is empty, and keeps its place in the store.
+// until it is empty, and keeps its place in the store; when the
+// partition is behind, it reads its events from the log again.
 func (f *partitioned) handle(ctx context.Context, name string, p *place) {
 	fault := FaultCode("follower:" + f.h.name + ".FollowBy")
 	for {
 		f.mu.Lock()
+		if len(p.queue) == 0 && p.behind {
+			f.mu.Unlock()
+			if !f.catchUp(ctx, name, p) {
+				return
+			}
+			continue
+		}
 		if len(p.queue) == 0 {
 			p.running = false
 			f.mu.Unlock()
@@ -287,6 +318,7 @@ func (f *partitioned) handle(ctx context.Context, name string, p *place) {
 			return // the store is closed
 		}
 		f.mu.Lock()
+		p.queue[0] = Event{}
 		p.queue = p.queue[1:]
 		p.at = int64(e.LogID)
 		f.mu.Unlock()
@@ -294,6 +326,56 @@ func (f *partitioned) handle(ctx context.Context, name string, p *place) {
 			return
 		}
 	}
+}
+
+// catchUp queues the events of the partition p, which is behind, read
+// from the log again after its place, up to followBacklog of them, up to
+// what the read goroutine has read: once it has them all, the partition
+// is no longer behind, and the read goroutine queues its next events. It
+// reports false once ctx is done.
+func (f *partitioned) catchUp(ctx context.Context, name string, p *place) bool {
+	s := f.h.s
+	f.mu.Lock()
+	cursor, upto := p.scanned, f.read
+	f.mu.Unlock()
+	var queue []Event
+	for cursor < upto && len(queue) < followBacklog {
+		if ctx.Err() != nil {
+			return false
+		}
+		s.mu.RLock()
+		records, _ := s.log.After(cursor, eventBatch)
+		batch := make([]Event, 0, len(records))
+		for _, r := range records {
+			if r.ID > upto {
+				break
+			}
+			batch = append(batch, eventOf(r))
+		}
+		s.mu.RUnlock()
+		if len(batch) == 0 {
+			// History retention discarded the rest.
+			cursor = upto
+			break
+		}
+		for _, e := range batch {
+			if len(queue) == followBacklog {
+				break
+			}
+			if f.partition(e) == name {
+				queue = append(queue, e)
+			}
+			cursor = int64(e.LogID)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p.queue = append(p.queue, queue...)
+	p.scanned = cursor
+	if cursor >= f.read {
+		p.behind = false
+	}
+	return true
 }
 
 // advance stores the floor, once it moved: the event before the first
@@ -304,8 +386,11 @@ func (f *partitioned) advance() error {
 	f.mu.Lock()
 	floor := f.read
 	for _, p := range f.places {
-		if len(p.queue) > 0 {
+		switch {
+		case len(p.queue) > 0:
 			floor = min(floor, int64(p.queue[0].LogID)-1)
+		case p.behind:
+			floor = min(floor, p.at)
 		}
 	}
 	if floor <= f.floor {

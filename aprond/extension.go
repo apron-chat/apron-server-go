@@ -113,6 +113,8 @@ type Host struct {
 	// Actors and the principal connections of the extension itself; each
 	// of its links keeps its own (principal.go).
 	acting *actingPool
+	// partitioned is the extension's FollowBy, nil for none.
+	partitioned *partitioned
 }
 
 // Registrar registers an extension's features during its Init. Its methods

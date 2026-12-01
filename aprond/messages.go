@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"time"
 
@@ -447,6 +448,21 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	m := s.visibleMessageLocked(u, messageID)
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)
+	}
+	if on, ok := reactDelta(c.request); ok && len(emojis) == 1 {
+		// Actor.React's change of one emoji, to the set stored now.
+		emoji, current := emojis[0], m.Emojis(u.id)
+		switch has := slices.Contains(current, emoji); {
+		case on && !has:
+			emojis = append(slices.Clone(current), emoji)
+		case !on && has:
+			emojis = slices.DeleteFunc(slices.Clone(current), func(e string) bool { return e == emoji })
+		default:
+			emojis = slices.Clone(current)
+		}
+		if len(emojis) > messages.MaxDistinctEmoji {
+			return Denied(fmt.Sprintf("At most %d distinct emoji per message", messages.MaxDistinctEmoji))
+		}
 	}
 	// A key must be a custom emoji (ext:emoji), unless the set has it
 	// already, so that a removed one does not keep the user from changing

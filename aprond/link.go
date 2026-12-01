@@ -1274,12 +1274,33 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 //	r.FollowBy(link.Outbound, b.send)
 //
 // A record of a thread is the thread's, and a move the room the message
-// moved to.
+// moved to. A move out of the link's rooms, to a room it does not send
+// out, goes out from the room the message left, as an edit does (it
+// needs CapEdits): the message is gone from there, and the bridge
+// deletes its copies on the network (Remotes), as it does a deletion's.
+// It tells one by the message's room_id (DecodeMessage), which is not
+// the room Outbound names, nor a thread of it: Moved reports it.
 func (l *Link) Outbound(e Event) string {
+	roomID, _ := l.outbound(e)
+	return roomID
+}
+
+// Moved reports whether the event e, which Outbound sends from a room,
+// is a move of a message out of the link's rooms: the bridge deletes the
+// message's copies on the network, as it does a deletion's.
+func (l *Link) Moved(e Event) bool {
+	roomID, left := l.outbound(e)
+	return roomID != "" && left
+}
+
+// outbound is Outbound, and whether the event is a move out of the
+// link's rooms, which goes out from the room the message left.
+func (l *Link) outbound(e Event) (roomID string, left bool) {
 	if e.Link == l.address || len(e.Rooms) == 0 {
-		return ""
+		return "", false
 	}
 	roomID, want := e.Rooms[len(e.Rooms)-1], Capabilities(0)
+	var from string
 	switch e.Kind {
 	case EventMessage:
 		var m struct {
@@ -1288,24 +1309,36 @@ func (l *Link) Outbound(e Event) string {
 			Deleted   bool   `json:"deleted"`
 		}
 		if json.Unmarshal(e.Record, &m) != nil {
-			return ""
+			return "", false
 		}
 		roomID = m.RoomID
 		if m.PrevLogID != "" || m.Deleted {
 			want = CapEdits
+		}
+		// A move's record is in both rooms' logs: the other is the room
+		// it left.
+		for _, id := range e.Rooms {
+			if id != m.RoomID {
+				from = id
+			}
 		}
 	case EventReactions:
 		want = CapReactions
 	case EventMembership:
 		want = CapMemberships
 	default:
-		return ""
+		return "", false
 	}
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if l.options.Capabilities&want != want || !l.mayActLocked(roomID, LinkOut) {
-		return ""
+	switch {
+	case l.options.Capabilities&want != want:
+		return "", false
+	case l.mayActLocked(roomID, LinkOut):
+		return roomID, false
+	case from != "" && l.mayActLocked(from, LinkOut):
+		return from, true
 	}
-	return roomID
+	return "", false
 }

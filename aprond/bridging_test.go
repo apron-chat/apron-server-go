@@ -3,9 +3,11 @@ package aprond
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -808,5 +810,213 @@ func TestFollowBy(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"g3", "s1", "s2"}; !slices.Equal(got, want) {
 		t.Fatalf("after the restart: %q, want %q", got, want)
+	}
+}
+
+// Actor.React changes one emoji of the user's set on the server, under
+// its lock: reactions made at once by the Actors of two links that act
+// as a person all stay, and so does the set the person's own connection
+// set before. (The person's own reactions request replaces their whole
+// set, as §4.7 says: a client sends the set it knows.)
+func TestReactIsAtomic(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc", "hooks"}
+	app, httpServer := newTestServer(t, config)
+	ada, adaID := passkeyAccount(t, httpServer)
+	var actors []*Actor
+	for _, address := range []string{ircAddress, hooksAddress} {
+		runLine(t, ada, "/delegate "+address)
+		actor, err := links[address].Actor(ctx, adaID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actors = append(actors, actor)
+	}
+	id := ada.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "react"}})["result"].(map[string]any)["message_id"].(string)
+	set := func() []string {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return slices.Sorted(slices.Values(app.rooms.Message(id).Emojis(adaID)))
+	}
+	emojis := []string{"😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩"}
+	for round := range 3 { // within the limit on changes (actionBurst)
+		ada.reply(t, "reactions", map[string]any{"message_id": id, "emojis": []any{"⭐"}})
+		var wg sync.WaitGroup
+		errs := make(chan error, len(emojis))
+		for i, emoji := range emojis {
+			wg.Go(func() { errs <- actors[i%2].React(ctx, logIDOf(id), emoji, true) })
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := set()
+		for _, emoji := range append(emojis, "⭐") {
+			if !slices.Contains(got, emoji) {
+				t.Fatalf("round %d: %s was lost: %v", round, emoji, got)
+			}
+		}
+		// Taking each away leaves Ada's own.
+		for i, emoji := range emojis {
+			if err := actors[i%2].React(ctx, logIDOf(id), emoji, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := set(); !slices.Equal(got, []string{"⭐"}) {
+			t.Fatalf("round %d: once taken away: %v", round, got)
+		}
+		ada.reply(t, "reactions", map[string]any{"message_id": id, "emojis": []any{}})
+	}
+}
+
+// A move out of a link's rooms goes out from the room the message left,
+// as a move away (Moved), so that the bridge deletes its copies there; a
+// move in goes out from the room it moved to, as an edit.
+func TestOutboundMoves(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"hooks", []string{hooksAddress}})
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	hooks := links[hooksAddress]
+	guest := dialTestClient(t, httpServer)
+	other := newRoomAs(t, guest, "Other")
+	id := guest.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "moving"}})["result"].(map[string]any)["message_id"].(string)
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": other, "body": map[string]any{"text": "moved out"}})
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": other, "body": map[string]any{"text": "edited elsewhere"}})
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": "general", "body": map[string]any{"text": "moved back"}})
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	var got []string
+	for _, e := range events {
+		if room := hooks.Outbound(e); room != "" && e.Kind == EventMessage {
+			m, _ := DecodeMessage(e)
+			got = append(got, fmt.Sprintf("%s %s %v", room, m.Body.Text, hooks.Moved(e)))
+		}
+	}
+	if want := []string{"general moving false", "general moved out true", "general moved back false"}; !slices.Equal(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+}
+
+// A partition that falls behind keeps at most followBacklog of its
+// events in memory, and reads the rest from the log again once it
+// handled those: each is handled once, in order, while the others go on.
+func TestFollowByBounded(t *testing.T) {
+	ctx := testContext(t)
+	defer func(n int) { followBacklog = n }(followBacklog)
+	followBacklog = 4
+	release := make(chan struct{})
+	var stuckRoom atomic.Value
+	stuckRoom.Store("")
+	handled := make(chan string, 256)
+	var host *Host
+	var bot *Bot
+	config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
+		var err error
+		host = r.Host
+		bot, err = r.Bot("follower", BotOptions{})
+		r.FollowBy(func(e Event) string {
+			if e.Kind != EventMessage {
+				return ""
+			}
+			return e.Rooms[0]
+		}, func(ctx context.Context, e Event) error {
+			if e.Rooms[0] == stuckRoom.Load() {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			m, _ := DecodeMessage(e)
+			handled <- m.Body.Text
+			return nil
+		})
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	room := newRoom(t, ctx, bot.Actor, "Stuck")
+	stuckRoom.Store(room)
+	const n = 30
+	var first apron.LogID
+	for i := range n {
+		id, err := bot.Post(ctx, room, fmt.Sprintf("s%02d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = id
+		}
+		if i%3 == 0 {
+			if _, err := bot.Post(ctx, "general", fmt.Sprintf("g%02d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for i := 0; i < n; i += 3 {
+		if got, want := <-handled, fmt.Sprintf("g%02d", i); got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	// The general room is handled, and the stuck one holds up to the
+	// bound, once the read goroutine has read the whole log.
+	f := host.partitioned
+	app.mu.RLock()
+	last := app.log.Last()
+	app.mu.RUnlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		p := f.places[room]
+		done := f.read == last && p != nil && p.behind
+		f.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stuck partition is not behind")
+		}
+	}
+	f.mu.Lock()
+	if queued := len(f.places[room].queue); queued > followBacklog {
+		t.Fatalf("%d events kept in memory, past the bound %d", queued, followBacklog)
+	}
+	f.mu.Unlock()
+	// The floor a restart reads from is below what is unhandled.
+	var floor int64
+	if _, err := host.Store().Get(followCursorKey, &floor); err != nil || floor >= int64(first) {
+		t.Fatalf("the floor %d, the first unhandled %d: %v", floor, first, err)
+	}
+	close(release)
+	for i := range n {
+		if got, want := <-handled, fmt.Sprintf("s%02d", i); got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-handled:
+		t.Fatalf("handled %q again", got)
+	default:
 	}
 }

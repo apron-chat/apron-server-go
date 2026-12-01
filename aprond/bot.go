@@ -63,8 +63,6 @@ type Actor struct {
 
 	mu      sync.Mutex
 	session *Session
-	// reacting makes the Actor's React calls take turns.
-	reacting sync.Mutex
 }
 
 // Bot is an account an extension owns and speaks through: it holds the
@@ -284,38 +282,32 @@ func (a *Actor) Delete(ctx context.Context, id apron.LogID) error {
 
 // React adds emoji to the Actor's user's reactions to the message id
 // (§4.7), or with on false, takes it away, and leaves its other
-// reactions as they are: the server keeps each user's whole set, which a
-// reactions request replaces, so React reads the set and sends it with
-// emoji added or removed. The Actor's React calls take turns, so that
-// two of them do not lose one another's reaction; a reaction the user
-// changes meanwhile on a connection of its own, as a person who granted
-// the link may, can be lost.
+// reactions as they are. A reactions request replaces the user's whole
+// set, so React sends the server the change alone, in-process, which it
+// applies to the set it stores, under its lock: no reaction the user
+// makes meanwhile is lost, by another of the extension's calls, another
+// link's, or a connection of the person's own. A change that leaves the
+// set as it is logs nothing.
 func (a *Actor) React(ctx context.Context, id apron.LogID, emoji string, on bool) error {
-	a.reacting.Lock()
-	defer a.reacting.Unlock()
-	s := a.s
-	s.mu.RLock()
-	u := s.users.Get(a.userID)
-	m := s.visibleMessageLocked(u, id.String())
-	var emojis []string
-	if m != nil {
-		emojis = slices.Clone(m.Emojis(a.userID))
-	}
-	s.mu.RUnlock()
-	if m == nil {
-		return invalidParams("Unknown message %q", id.String())
-	}
-	has := slices.Contains(emojis, emoji)
-	switch {
-	case on && has, !on && !has:
-		return nil
-	case on:
-		emojis = append(emojis, emoji)
-	default:
-		emojis = slices.DeleteFunc(emojis, func(e string) bool { return e == emoji })
-	}
-	_, err := a.send(ctx, "reactions", map[string]any{"message_id": id, "emojis": emojis})
+	ctx = context.WithValue(ctx, reactDeltaKey{}, on)
+	_, err := a.send(ctx, "reactions", map[string]any{"message_id": id, "emojis": []string{emoji}})
 	return err
+}
+
+// reactDeltaKey is the context key of a reactions request that changes
+// one emoji of the user's set, rather than replacing it (Actor.React):
+// its value is true to add the request's one emoji, false to take it
+// away. Only an in-process caller sets it.
+type reactDeltaKey struct{}
+
+// reactDelta reports whether the request whose context ctx is changes
+// one emoji of the set, and whether it adds it.
+func reactDelta(ctx context.Context) (on, ok bool) {
+	if ctx == nil {
+		return false, false
+	}
+	on, ok = ctx.Value(reactDeltaKey{}).(bool)
+	return on, ok
 }
 
 // Typing shows the Actor's user typing in the room for d, rounded up to
