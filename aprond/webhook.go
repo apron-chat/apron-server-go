@@ -385,8 +385,12 @@ func (s *Server) verifyWebhookLocked(p *pushRegistration) {
 	}
 	h := s.webhookStateLocked(p.EndpointID)
 	h.verification++
+	// What the goroutine needs is read now, under the lock: a registration
+	// that comes before it runs numbers a newer verification, which this
+	// one must not take for its own.
+	generation, url, endpointID := h.verification, p.URL, p.EndpointID
 	body := notification("webhook", webhookParams{Server: p.Server, You: u.object(completeUser, true)})
-	s.hookWork.Go(func() { s.verifyWebhook(h, h.verification, p.URL, p.EndpointID, body) })
+	s.hookWork.Go(func() { s.verifyWebhook(h, generation, url, endpointID, body) })
 }
 
 // verifyWebhook sends a verification, and retries it on webhookRetryDelays

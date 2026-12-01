@@ -721,6 +721,70 @@ func TestWebhookVerificationFails(t *testing.T) {
 	}
 }
 
+// Registering again while the url is verifying starts a new verification,
+// which replaces the one the server is still retrying (§4.9.4): the older
+// gives up, and only the newer retries. Each verification knows its own
+// number from when it started, under the server's lock, not from when its
+// goroutine runs, which the race detector checks.
+func TestWebhookVerificationReplaced(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	bot.refuseChallenges("/apron", true)
+	// verifications counts the verifications that come until none has for
+	// a while.
+	verifications := func() int {
+		t.Helper()
+		n := 0
+		for {
+			select {
+			case <-bot.verifications:
+				n++
+			case <-time.After(300 * time.Millisecond):
+				return n
+			}
+		}
+	}
+	// Two registrations in quick succession, both sent before either
+	// result. The bot answers no verification before it knows the
+	// endpoint_id, so the first is still out when the second comes.
+	params := map[string]any{"kind": "webhook", "url": bot.URL + "/apron"}
+	robo.write(t, map[string]any{"method": "push_register", "id": "first", "params": params})
+	robo.write(t, map[string]any{"method": "push_register", "id": "second", "params": params})
+	var endpointID string
+	for replies := 0; replies < 2; {
+		frame := robo.read(t)
+		if frame["id"] != "first" && frame["id"] != "second" {
+			continue
+		}
+		replies++
+		result, _ := frame["result"].(map[string]any)
+		if result["state"] != "verifying" || (endpointID != "" && result["endpoint_id"] != endpointID) {
+			t.Fatalf("push_register: %#v", frame)
+		}
+		endpointID = result["endpoint_id"].(string)
+	}
+	bot.serveAs("/apron", endpointID)
+	// The newer makes every attempt; the older at most the one it had out.
+	attempts := len(app.hookRetry) + 1
+	if n := verifications(); n < attempts || n > attempts+1 {
+		t.Fatalf("%d verifications, want %d of the newer and at most 1 of the older", n, attempts)
+	}
+	waitHook(t, app, endpointID, "failing")
+
+	// Two verifications started under one hold of the lock, as two
+	// registrations that come together start them: the older has not run
+	// yet when the newer is numbered, so it sends nothing.
+	app.mu.Lock()
+	p := app.pushes.Endpoint(endpointID)
+	app.verifyWebhookLocked(p)
+	app.verifyWebhookLocked(p)
+	app.unlock()
+	if n := verifications(); n != attempts {
+		t.Fatalf("%d verifications, want %d of the newer alone", n, attempts)
+	}
+}
+
 // A call that fails is retried with the same webhook-id while the url
 // times out or answers 429 or 5xx; one answered 4xx is not. Once the server
 // gives up the webhook is failing, with the reason, which alone does not
