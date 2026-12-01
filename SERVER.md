@@ -1,7 +1,7 @@
 # aprond
 
 `cmd/aprond` serves the reference Apron backend: it implements protocol v11
-as of apron [6996159](https://github.com/shazow/apron/blob/699615997afd2e3507f9adeaeb4083178f9b520f/PROTOCOL.md),
+as of apron [d5c7814](https://github.com/shazow/apron/blob/d5c7814f1a77fc21dea8135bddfd11c37648ceba/PROTOCOL.md),
 the commit `testdata/apron` pins
 ([PROTOCOL.md](https://github.com/shazow/apron/blob/main/PROTOCOL.md)), every capability, private rooms,
 roles, passkey and email sign-in, and liveness ping, but not the designs
