@@ -109,9 +109,13 @@ type client struct {
 	conn    *server.Conn
 	session *Session
 	// delegation is how the connection acts as its user: as itself, or,
-	// for an extension's Session, by the extension's delegation
-	// (mayActAsLocked), which decides what it may do.
+	// for an extension's Session, or a request an extension sends as a
+	// user (actingClient), by the extension's delegation
+	// (mayActAsLocked), which decides what it may do. principal is set
+	// on an extension's principal connection, which acts as no user of
+	// its own, each of its requests as the user it names (principal.go).
 	delegation delegation
+	principal  bool
 	// request is the context of the request being processed, which the
 	// extension code it runs gets: canceled when the connection closes. It
 	// is set by whoever processes the connection's frames, one at a time.

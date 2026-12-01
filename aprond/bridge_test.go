@@ -3,6 +3,7 @@ package aprond
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -111,8 +112,8 @@ func TestGhosts(t *testing.T) {
 		t.Fatalf("after SetProfile: %q, ext %s", name, ext)
 	}
 
-	// Nobody signs in as it, nor manages it: not even its extension's
-	// session.
+	// Nobody signs in as it, nor manages it: not even its extension, by
+	// its requests or on a session of its.
 	conn, err := alice.Conn()
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +127,9 @@ func TestGhosts(t *testing.T) {
 	} {
 		if _, err := conn.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
 			t.Errorf("%s on a ghost's session: %v", method, err)
+		}
+		if _, err := alice.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
+			t.Errorf("%s as a ghost: %v", method, err)
 		}
 	}
 
@@ -345,6 +349,9 @@ func TestDoublePuppets(t *testing.T) {
 		if _, err := conn.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
 			t.Errorf("%s on a double puppet's session: %v", method, err)
 		}
+		if _, err := puppet.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
+			t.Errorf("%s as a double puppet: %v", method, err)
+		}
 	}
 	app.mu.RLock()
 	shown := app.users.Get(adaID).shownStatus()
@@ -494,5 +501,94 @@ func TestOwnedUsers(t *testing.T) {
 		if got, _ := hosts["other"].User(id); got.Owner != want.Owner || got.Bot != want.Bot || !got.Account {
 			t.Errorf("%s: %+v", id, got)
 		}
+	}
+}
+
+// An extension's Actors act through its one connection, however many
+// users they act as: a bridge's ghosts each post, join, and read as
+// their own user, with their own limits, and the engine holds one
+// connection for them all, which keeps its own identity, and acts as no
+// user it does not name. Only an Actor that connects opens one more.
+func TestActorsShareOneConnection(t *testing.T) {
+	ctx := testContext(t)
+	hosts := map[string]*Host{}
+	config := hostsConfig(hosts, "irc")
+	config.MessagesPerMinute = 2
+	app := openServer(t, config, 10*time.Second)
+	irc := hosts["irc"]
+
+	const ghosts = 40
+	actors := make([]*Actor, ghosts)
+	for i := range actors {
+		ghost, err := irc.Ghost(ctx, fmt.Sprintf("nick%d", i), GhostOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ghost.Join(ctx, "general"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := ghost.Post(ctx, "general", "hello from "+ghost.UserID()); err != nil {
+				t.Fatalf("%s: %v", ghost.UserID(), err)
+			}
+		}
+		actors[i] = ghost
+	}
+	// Each ghost's limit is its own (MessagesPerMinute), and its posts
+	// are its own.
+	if _, err := actors[0].Post(ctx, "general", "a third"); !errors.Is(err, ErrRetryAfter) {
+		t.Fatalf("a third post in a minute: %v", err)
+	}
+	history, err := actors[1].History(ctx, "general", HistoryOptions{})
+	if err != nil || len(history) == 0 || history[len(history)-1].From.UserID != actors[ghosts-1].UserID() {
+		t.Fatalf("history of %d: %v", len(history), err)
+	}
+	stats := app.Stats()
+	if stats.Engine.Local != 1 || stats.Sessions != 0 || stats.SignedIn != 0 || stats.Ghosts != ghosts {
+		t.Fatalf("%d ghosts hold %+v", ghosts, stats)
+	}
+
+	// The connection keeps its own identity, a system one, as its Actors
+	// change their profiles, and acts as no user it does not name, nor as
+	// one it may not act as.
+	if err := actors[0].SetProfile(ctx, apron.MeParams{Name: apron.To("Nick")}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := irc.principal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.conn.Identity(); got.UserID != "~ext:irc" {
+		t.Fatalf("the extension's connection is %+v", got)
+	}
+	if user, _ := irc.User("~ext:irc"); user.ID != "" {
+		t.Fatalf("the extension's identity is a user: %+v", user)
+	}
+	if _, err := p.conn.Call(ctx, "message", apron.MessageParams{RoomID: "general", Body: apron.Body{Text: "as nobody"}}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("a request of no user: %v", err)
+	}
+	carol := addAccount(t, app, "carol")
+	if _, err := p.conn.CallAs(ctx, carol.id, "room_join", apron.RoomJoinParams{RoomID: "general"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("a request as a user it may not act as: %v", err)
+	}
+
+	// An Actor that is to see its user's frames connects, which is the
+	// one connection more; no other connection acts as another user.
+	session, err := actors[0].Connect(SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats := app.Stats(); stats.Engine.Local != 2 || stats.Sessions != 1 {
+		t.Fatalf("with a Session: %+v", stats)
+	}
+	if _, err := session.Conn().CallAs(ctx, actors[1].UserID(), "room_leave", apron.RoomLeaveParams{RoomID: "general"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("a Session acting as another user: %v", err)
+	}
+	// Ghosts show offline, connected or not: their extension acts as them.
+	app.mu.RLock()
+	shown := app.users.Get(actors[0].UserID()).shownStatus()
+	app.mu.RUnlock()
+	if shown != statusOffline {
+		t.Fatalf("a ghost shows %q", shown)
 	}
 }

@@ -32,7 +32,7 @@ func TestBotConn(t *testing.T) {
 	if conn.Identity().UserID != "helper" {
 		t.Fatalf("Conn signed in as %q", conn.Identity().UserID)
 	}
-	posted, err := callAs[apron.MessageResult](ctx, conn, "message", apron.MessageParams{
+	posted, err := callResult[apron.MessageResult](ctx, conn.Call, "message", apron.MessageParams{
 		RoomID: "general",
 		Body:   apron.Body{Text: "**hi** @" + c.userID, Format: apron.Markdown, Mentions: []string{c.userID}},
 		Ext:    apron.Ext{}.With("helper", map[string]any{"n": 1}),
@@ -53,7 +53,7 @@ func TestBotConn(t *testing.T) {
 		t.Fatalf("/help: %v", err)
 	}
 
-	page, err := callAs[apron.HistoryResult](ctx, conn, "history", apron.HistoryParams{RoomID: "general", Limit: 10})
+	page, err := callResult[apron.HistoryResult](ctx, conn.Call, "history", apron.HistoryParams{RoomID: "general", Limit: 10})
 	if err != nil || len(page.Messages) != 1 {
 		t.Fatalf("History = %+v, %v", page, err)
 	}

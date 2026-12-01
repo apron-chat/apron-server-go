@@ -471,8 +471,10 @@ func (s *Server) detachLocked(c *client) {
 // throughout; what is the connection's own, such as its sign-in, its
 // sessions, and the frames only it receives, stays c.user. ext is the
 // request's ext (§4.13) as it arrived, before clientExt, nil for a request
-// that carries none. No request acts as another user
-// yet, so the actor is the connection's user, whatever ext says.
+// that carries none. A request an extension sends as one of the users it
+// acts as is served as a client of that user's already (actingClient),
+// whose user is the actor; no request's ext names another user yet, so
+// the actor is the connection's user, whatever ext says.
 func (c *client) actorLocked(ext extObject) *userState {
 	return c.user
 }

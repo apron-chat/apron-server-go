@@ -55,7 +55,7 @@ type GhostOptions struct {
 // first call with an id makes the ghost, with options, and returns once
 // it is stored; later calls, at this start or a later one, return the
 // same user, and ignore options. Each call returns the same Actor, which
-// holds one connection once it makes a request (Stats.Sessions).
+// Host.Actor returns too, and which holds no connection of its own.
 //
 // Its user_id is the extension's name, a colon, and id lowercased, such
 // as irc-bridge:alice for Alice: user_ids are told apart ignoring case,
@@ -63,12 +63,14 @@ type GhostOptions struct {
 // and -, starting and ending with a letter, a digit, or _; a bridge maps
 // the other network's IDs to that, such as an IRC nick's [ or | to _.
 //
-// A ghost is the extension's alone: no other extension gets its Actor.
-// It is an ordinary member otherwise, which joins rooms, posts, and
-// reacts under the same rules and limits as anyone, but it is no bot,
-// holds no role but those Config.Roles grants its user_id, and is no
-// guest: it is never retired, and stays until the store is deleted. No
-// credential proves it and nobody signs in as it, by any scheme or token.
+// A ghost is owned by the extension (User.Owner), and is its alone: no
+// other extension gets its Actor. It is an ordinary member otherwise,
+// which joins rooms, posts, reacts, and changes its profile under the
+// same rules and limits as anyone, but it is no bot, holds no role but
+// those Config.Roles grants its user_id, and is no guest: it is never
+// retired, and stays until the store is deleted. No credential proves it
+// and nobody signs in as it, by any scheme or token. It shows offline, as
+// its extension acts as it, and is not it.
 // Its user objects carry {"ghost": true} under the extension's name in
 // ext (§4.13), and what it posts carries {"via": "<extension>"} there
 // unless the extension writes that key itself. It joins no room until
@@ -159,8 +161,9 @@ func ghostExt(ext extObject, extension string) extObject {
 // everywhere (Server.SignOut, account.sign_out with others) closes them as
 // it closes every connection of the account, and leaves the grant, as
 // Slack's sign-out leaves the apps a person allowed: the extension's
-// Actor connects again at its next request, which a server whose
-// allowlist no longer admits the account refuses.
+// Actor goes on acting as the account, which a server whose allowlist no
+// longer admits the account refuses. Whether the extension may act as the
+// account at all is decided with its other users, in mayActAsLocked.
 
 // Errors of acting as users (Host.Actor), each of which is ErrMayNotAct:
 // errors.Is tells it from other errors, such as a closed server's.

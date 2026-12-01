@@ -380,8 +380,9 @@
 // what it receives, such as a message that mentions it, or names it in its
 // text (Bot.Mentioned, Bot.Addressed, Bot.Reply), and as the user the
 // backend made it (Bot.User). It takes its connection from a Dialer, and a
-// *Local is one. Package aprond's bots make their requests on their own
-// Local connections, and examples/minimal has a Bot. The params of the
+// *Local is one. Package aprond's extensions make the requests of the
+// users they act as, their bots among them, on one Local connection each
+// (Local.CallAs), and examples/minimal has a Bot. The params of the
 // requests a client sends, such as [apron.MessageParams], encode as it
 // sends them.
 //

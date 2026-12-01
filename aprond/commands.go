@@ -48,15 +48,6 @@ type serverCommands struct {
 // name, and replyTo the command's reply_to, if any.
 type coreRun func(s *Server, c *client, r *roomState, body *apron.Body, args, replyTo string) (apron.CommandResult, *Error)
 
-// clientOf is the client of a command's connection.
-func clientOf(wc *server.Conn) (*client, *Error) {
-	c, ok := wc.Data().(*client)
-	if !ok {
-		return nil, internalError()
-	}
-	return c, nil
-}
-
 // replyIDOf is the message_id a command replies to, or "".
 func replyIDOf(p apron.CommandParams) string {
 	if p.ReplyTo.IsZero() {
@@ -78,9 +69,9 @@ func replyError(err *Error) error {
 // it can see, under s.mu, which May takes. A user who sees no room may
 // use no command in "some room": each runs in a room.
 func mayLocked(may func(s *Server, c *client, r *roomState) bool) func(context.Context, *server.Conn, string) bool {
-	return func(_ context.Context, wc *server.Conn, roomID string) bool {
-		c, ok := wc.Data().(*client)
-		if !ok {
+	return func(ctx context.Context, wc *server.Conn, roomID string) bool {
+		c, err := clientOf(ctx, wc)
+		if err != nil {
 			return false
 		}
 		s := c.server
@@ -338,8 +329,8 @@ func (s *Server) command(c *client, p apron.CommandParams, reply server.Reply[ap
 // open, the room, the default room for a command without room_id, which
 // the call then names, one the user may see, and reply_to a message the
 // user may see.
-func beforeCommand(_ context.Context, call *commands.Call) error {
-	c, err := clientOf(call.Conn)
+func beforeCommand(ctx context.Context, call *commands.Call) error {
+	c, err := clientOf(ctx, call.Conn)
 	if err != nil {
 		return err
 	}
@@ -379,8 +370,8 @@ func (s *Server) checkCommand(c *client, call *commands.Call) *Error {
 // and its result goes while s.mu is held, after the frames the command
 // sent (§1).
 func runCore(run coreRun) func(context.Context, *commands.Call) error {
-	return func(_ context.Context, call *commands.Call) error {
-		c, err := clientOf(call.Conn)
+	return func(ctx context.Context, call *commands.Call) error {
+		c, err := clientOf(ctx, call.Conn)
 		if err != nil {
 			return err
 		}
@@ -442,7 +433,7 @@ func (s *Server) postRoomNoticeLocked(r *roomState, text string) {
 // lists the command forms the sender may use there, as Markdown: what
 // ext:command_list lists, narrowed to the room.
 func runHelp(ctx context.Context, call *commands.Call) error {
-	c, err := clientOf(call.Conn)
+	c, err := clientOf(ctx, call.Conn)
 	if err != nil {
 		return err
 	}

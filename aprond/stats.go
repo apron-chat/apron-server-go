@@ -13,8 +13,11 @@ type Stats struct {
 	// connections it has; SignedIn counts the connections signed in now,
 	// and NotSignedIn those open that are not, before auth (§3.2) or
 	// after a sign-out. Sessions counts the Sessions of the extensions'
-	// Actors open now, their bots', ghosts', and double puppets', which
-	// SignedIn counts too: each Actor in use holds one.
+	// Actors open now (Actor.Connect), their bots', ghosts', and double
+	// puppets', which SignedIn counts too: each bot holds one, and other
+	// Actors only those the extension opens. The extensions' own
+	// connections, through which their Actors' requests go, one of each
+	// extension once it acts, are counted by Engine's Local alone.
 	Users       int `json:"users"`
 	SignedIn    int `json:"signed_in"`
 	NotSignedIn int `json:"not_signed_in"`

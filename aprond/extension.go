@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -110,10 +109,9 @@ type Host struct {
 	name   string
 	logger *slog.Logger
 
-	// actors are the extension's Actors, one of each user it acts as
-	// (Host.actor).
-	actorsMu sync.Mutex
-	actors   map[string]*Actor
+	// acting is what the extension keeps for acting as users: its Actors
+	// and its principal connection (principal.go).
+	acting *hostActors
 }
 
 // Registrar registers an extension's features during its Init. Its methods
@@ -145,7 +143,7 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("extension %q is added twice", name)
 		}
 		names[name] = true
-		r := &Registrar{Host: &Host{s: s, name: name, logger: s.logger.With("extension", name)}}
+		r := &Registrar{Host: &Host{s: s, name: name, logger: s.logger.With("extension", name), acting: new(hostActors)}}
 		err := extension.Init(r)
 		r.done.Store(true)
 		if err = errors.Join(append(r.errs, err)...); err != nil {
@@ -472,9 +470,9 @@ func (c Command) forms() ([]Form, error) {
 // for "", in some room it can see: fn runs outside s.mu, with copies of the
 // user and the rooms made under it.
 func available(fn func(u User, r Room) bool) func(ctx context.Context, c *server.Conn, roomID string) bool {
-	return func(_ context.Context, wc *server.Conn, roomID string) bool {
-		c, ok := wc.Data().(*client)
-		if !ok {
+	return func(ctx context.Context, wc *server.Conn, roomID string) bool {
+		c, err := clientOf(ctx, wc)
+		if err != nil {
 			return false
 		}
 		s := c.server
@@ -506,7 +504,7 @@ func available(fn func(u User, r Room) bool) func(ctx context.Context, c *server
 // CommandResult, whose Unknown keeps any field of the extension's own, and
 // its error as the extension's.
 func (h *Host) runCommand(ctx context.Context, call *commands.Call, run func(context.Context, *CommandCall) (map[string]any, error)) error {
-	c, err := clientOf(call.Conn)
+	c, err := clientOf(ctx, call.Conn)
 	if err != nil {
 		return err
 	}
