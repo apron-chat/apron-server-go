@@ -164,9 +164,12 @@ type client struct {
 	// may do only what the token allows (webhookGrantMethods); answer marks
 	// the connection a call's answer runs its frames on, which is no
 	// connection of its user's: it receives no broadcast, and shows the
-	// user to nobody (webhook.go). Guarded by server.mu.
-	grant  *webhookGrant
-	answer bool
+	// user to nobody (webhook.go); answerAuth is set once its one auth, with
+	// the call's token, came, after which it refuses any other. Guarded by
+	// server.mu.
+	grant      *webhookGrant
+	answer     bool
+	answerAuth bool
 }
 
 // Server is an Apron server, which Open starts. It serves the protocol
@@ -496,6 +499,9 @@ func Open(config Config) (*Server, error) {
 		s.rooms.Create(defaultRoomID, nil, false, "", roomlog.RoomRecord{Title: "General"})
 	}
 	s.files.RemoveStale(files)
+	// A verification the server ended as it stopped, or one that a server
+	// that offered no webhooks did not start, starts again.
+	s.verifyPendingWebhooksLocked()
 	s.unlock()
 	go s.sweepPushes()
 	if s.retaining() {

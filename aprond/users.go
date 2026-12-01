@@ -76,6 +76,10 @@ type userState struct {
 	// to the user today, against maxPushesPerUserDay.
 	unread  map[string]int
 	pushDay push.Day
+	// hookSlots are the slots of the requests to the user's webhooks that
+	// are out, at most maxAccountWebhookCalls (sendWebhook); nil until one
+	// goes out.
+	hookSlots chan struct{}
 
 	// shownFrame is the latest statusFrame, rendered for the status and
 	// seen it holds, which a sign-in sends to the user's sharers' new
@@ -563,10 +567,12 @@ func (s *Server) notifyProfileLocked(u *userState, except *client, before userVi
 // rolesChangedLocked follows a change to the roles u holds
 // (grantRolesLocked): the change goes out as notifyProfileLocked sends it,
 // and what u sees is computed again, as a policy may decide it by u's roles
-// (viewChangedLocked).
+// (viewChangedLocked); without the role bot, its webhooks' call tokens no
+// longer sign in (webhookRolesChangedLocked).
 func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
 	s.notifyProfileLocked(u, except, before)
 	s.viewChangedLocked(u)
+	s.webhookRolesChangedLocked(u)
 }
 
 // publishUserLocked tells of a change to u since before (notifyProfileLocked),

@@ -241,7 +241,8 @@ Flags (`aprond --help` lists them all):
   `--push.disable-webhooks` leaves the kind `webhook` out of `server.push`.
   The webhooks already registered stay in the store, but are neither
   called nor verified, and their call tokens do not sign in; without the
-  flag again, their calls resume, the first without `since`.
+  flag again, their calls resume, the first without `since`, and those
+  still `verifying` are verified.
   `--push.webhook-key` (repeat for more) is a key webhook calls are signed
   with, `whsk_` and the base64 of an Ed25519 seed, as Standard Webhooks
   serializes it: every call is signed with each, and `signature_keys` lists
@@ -341,7 +342,7 @@ deduplication, email proposals, live text that had not ended, the unread counts 
 room, which are counted again when needed, a webhook's `since`, so the
 first call after a restart carries none, its queue of records, and its
 retries, and the webhook call tokens, which stop signing in. A
-verification still retrying starts again when the bot registers again.
+verification that had not passed or failed starts again at start.
 Version 10's `relay` registrations, and those that woke only for `badge`,
 are dropped at start; a registration of a kind this server neither
 implements nor retired, such as one a newer server stored, is not loaded,
@@ -1756,7 +1757,11 @@ with the records that match its triggers. The server's policies:
   over a session or device token ends with it, as other registrations do.
   The server calls a webhook whatever connections its account has open,
   such as an extension's bot's own or one signed in with a call's
-  `token`, which may get the same records as broadcasts.
+  `token`, which may get the same records as broadcasts. An account that
+  no longer holds the role `bot`, or that an [extension's allowlist](#extensions) no
+  longer admits, keeps its webhooks, but they are neither verified nor
+  called, and their call tokens do not sign in, until it does again; a
+  loss of the role closes the connections they signed in.
 - `mode` is `full` (the default) or `thin`; any other, version 10's
   `knock` included, is `invalid_params`.
 - The result is `{endpoint_id, state, reason?}`. `endpoint_id` is `wh_`
@@ -1779,7 +1784,8 @@ with the records that match its triggers. The server's policies:
   `verification: no answer within 30s` or `verification: no
   webhook-challenge-response in the answer`. Registering again while it is
   `verifying` or `failing` starts a new verification, which replaces one
-  still retrying; the state stays until the `url` passes. A `url` that
+  still retrying, at once, also one waiting to retry or for a slot
+  (Limits); the state stays until the `url` passes. A `url` that
   answers `410` loses its registration. Nothing calls a `url` that has not
   passed.
 - `state` is `verifying` until the `url` passes, then `on`; `failing` once
@@ -1838,7 +1844,8 @@ with the records that match its triggers. The server's policies:
 - Each call carries `token`, which signs in as the account for 15 minutes
   (`token_expires`), `apron_webhook_` and a signed payload kept in no
   store, so a restart ends it. It signs in from any origin, while the
-  webhook whose call carried it is registered and not paused; the `auth`
+  webhook whose call carried it is registered, neither paused nor stopped,
+  and its account may have one (Who); the `auth`
   result carries no `token`; and its connection may send only `message`
   (new messages and saves, by the account's own rules), `reactions`,
   `activity`, `history`, and `room_leave`, and `room_list` and `me`, and
@@ -1860,8 +1867,9 @@ with the records that match its triggers. The server's policies:
   What only such a connection gets is written for a program, as
   `<subject>: <reason>`: a token that does not sign in is `auth: the
   webhook token is not valid, or expired`, and the connection closes with
-  `token: expired`, `token: the webhook was paused`, or `token: the
-  webhook was removed`.
+  `token: expired`, `token: the webhook was paused`, `token: the
+  webhook's calls stopped`, `token: the webhook was removed`, or `token:
+  the account may no longer have a webhook`.
 - Signatures: `v2a` with each signing key ([Configuration](#configuration),
   `--push.webhook-key`), the `endpoint_id` as the endpoint ID;
   `webhook-id` is `msg_`, the call's first `log_id`, a number, and the
@@ -1888,7 +1896,11 @@ with the records that match its triggers. The server's policies:
   such as a reaction and an answer to each, one a line, empty and
   whitespace lines skipped (§1), which run in order as the account, within
   what the call's token allows, on a connection of their own that signs in
-  with it: it receives no broadcast and shows the account to nobody.
+  with it: it receives no broadcast and shows the account to nobody, and
+  refuses any `auth` among the frames. When the token no longer signs in,
+  as when the webhook was paused or removed since the call, no frame runs,
+  and each request is refused, `denied` as `<method>: not run, as the
+  call's token did not sign in (<why>)`.
   Requests are deduplicated as any of the account's (§1.2); their results
   go nowhere. Each request past the frames allowed is refused, `denied` as
   `<method>: past the <n> frames this response may run`; a notification
@@ -1912,7 +1924,10 @@ with the records that match its triggers. The server's policies:
   stay within 256 KiB.
 - Limits: 10,000 calls a UTC day for each webhook, 100,000 for the
   server; past either, calls are skipped, and the next call counts them in
-  `skipped`. At most 32 calls and verifications are out at once.
+  `skipped`. At most 32 calls and verifications are out at once, and 4 of
+  one account's webhooks; one that waited for a slot goes out only if it
+  is still wanted once it has one: a call whose webhook is still
+  registered and may be called, a verification that nothing replaced.
 - Owner controls: `/webhook [@bot]` shows a bot's webhooks, its own for a
   bot, any account's for an admin; `/webhook pause`, `/webhook resume`, and
   `/webhook remove` pause, resume, and remove them. A pause keeps the

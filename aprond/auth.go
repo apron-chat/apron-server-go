@@ -129,11 +129,14 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 		s.unlock()
 		return Denied("A bot's session stays signed in as its bot")
 	}
-	if c.grant != nil {
-		// A call's token signs in as its account, and nothing more.
+	if c.grant != nil || (c.answer && c.answerAuth) {
+		// A call's token signs in as its account, and nothing more; an
+		// answer's frames run with its call's token alone (§4.9.4), which
+		// its first auth presents, whether or not it signed in.
 		s.unlock()
 		return grantRefusal("auth")
 	}
+	c.answerAuth = c.answer
 	name, err := parseString(authParams(reply), "scheme", required)
 	if err != nil {
 		s.unlock()

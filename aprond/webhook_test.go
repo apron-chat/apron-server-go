@@ -901,8 +901,11 @@ func TestWebhookCallFailures(t *testing.T) {
 	if problem := waitHook(t, app, endpointID, "on"); problem != "" {
 		t.Fatalf("reason after a success: %q", problem)
 	}
+	signedIn, _ := dialRaw(t, httpServer)
+	signedIn.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": call.params["token"]})
 
-	// Calls that fail for webhookStopAfter stop.
+	// Calls that fail for webhookStopAfter stop, and their tokens no longer
+	// sign in, as with a pause.
 	app.mu.Lock()
 	app.hookStopAfter = 0
 	app.unlock()
@@ -914,6 +917,9 @@ func TestWebhookCallFailures(t *testing.T) {
 	}
 	mention("stopped")
 	none(t, bot.calls, "call")
+	expectClosed(t, signedIn)
+	again, _ := dialRaw(t, httpServer)
+	again.expectError(t, "auth", "auth", map[string]any{"scheme": "token", "token": call.params["token"]}, CodeDenied)
 	// Registering again ends the stop: the webhook is failing until its url
 	// passes the verification that starts.
 	robo, _ = signInBot(t, httpServer, token)
@@ -1929,4 +1935,260 @@ func TestWebhookTokenRooms(t *testing.T) {
 		denied(inThread, "history", "thread-side", map[string]any{"room_id": side})
 		break
 	}
+}
+
+// A response's frames run only on a connection the call's token signed in
+// (§4.9.4): when it does not, such as when the webhook was paused between
+// the call and its answer, none runs, and each request is refused; and an
+// auth among them never signs the connection in as anyone else.
+func TestWebhookAnswerRunsOnlyWithItsToken(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	answer := strings.Join([]string{
+		`{"method":"auth","id":"again","params":{"scheme":"guest"}}`,
+		`{"method":"activity","params":{"room_id":"general","typing":3}}`,
+		`{"method":"message","id":"post","params":{"room_id":"general","body":{"text":"answered"}}}`,
+	}, "\n")
+
+	minted := app.hookTokens.Mint(webhook.Grant{User: "robo", Endpoint: endpointID, Expires: time.Now().Add(time.Minute)})
+	host := &Host{s: app}
+	host.PauseWebhook("robo", endpointID, true)
+	errs := app.runAnswer(minted, []byte(answer), maxAnswerFrames)
+	why := "not run, as the call's token did not sign in (the webhook token is not valid, or expired)"
+	want := []errorReply{
+		{ID: new("again"), Error: &Error{Code: CodeDenied, Message: "auth: " + why}},
+		{ID: new("post"), Error: &Error{Code: CodeDenied, Message: "message: " + why}},
+	}
+	if !reflect.DeepEqual(errs, want) {
+		t.Fatalf("errors of an answer whose token does not sign in: %s, want %s", encodeJSON(errs), encodeJSON(want))
+	}
+	alice.expectQuiet(t)
+
+	// With a token that signs in, an auth is refused, and what follows runs
+	// as the bot.
+	host.PauseWebhook("robo", endpointID, false)
+	errs = app.runAnswer(minted, []byte(answer), maxAnswerFrames)
+	want = []errorReply{{ID: new("again"), Error: grantRefusal("auth")}}
+	if !reflect.DeepEqual(errs, want) {
+		t.Fatalf("errors of an answer with an auth: %s, want %s", encodeJSON(errs), encodeJSON(want))
+	}
+	var posted map[string]any
+	for _, frame := range alice.drain(t) {
+		if frame["method"] == "message" {
+			posted = frame["params"].(map[string]any)
+		}
+	}
+	if posted == nil || posted["from"].(map[string]any)["user_id"] != "robo" || posted["body"].(map[string]any)["text"] != "answered" {
+		t.Fatalf("the answer's message: %#v", posted)
+	}
+}
+
+// The requests to one account's webhooks share maxAccountWebhookCalls
+// slots, so that it cannot hold every slot of the server's, and one that
+// waited for a slot goes out only if it is still wanted once it has one,
+// or gives up while it waits as its verification ends.
+func TestWebhookSlots(t *testing.T) {
+	app, httpServer, _, _, _ := webhookTestServer(t)
+	dialTestClient(t, httpServer)
+	arrived, release := make(chan string, 16), make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- r.Header.Get("webhook-id")
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(slow.Close)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	app.mu.RLock()
+	var guest string
+	for _, id := range app.users.IDs() {
+		if u := app.users.Get(id); !u.Account() {
+			guest = id
+		}
+	}
+	app.mu.RUnlock()
+	request := func(id string) webhook.Request {
+		return webhook.Request{URL: slow.URL, Keys: app.webhookKeys(), EndpointID: "wh_SLOTS", MsgID: id, Body: []byte(`{}`), Now: time.Now()}
+	}
+	results := make(chan error, 16)
+	send := func(user, id string, wanted func() bool, ended chan struct{}) {
+		go func() { results <- app.sendWebhook(user, request(id), wanted, ended).Err }()
+	}
+	always := func() bool { return true }
+	for i := range maxAccountWebhookCalls {
+		send("robo", fmt.Sprint("msg_", i), always, nil)
+	}
+	for range maxAccountWebhookCalls {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a request within the account's slots did not go out")
+		}
+	}
+	// The account's slots are full: its next requests wait, another
+	// account's goes out.
+	var mu sync.Mutex
+	stillWanted := true
+	send("robo", "msg_unwanted", func() bool { mu.Lock(); defer mu.Unlock(); return stillWanted }, nil)
+	ended := make(chan struct{})
+	send("robo", "msg_ended", always, ended)
+	send(guest, "msg_other", always, nil)
+	select {
+	case id := <-arrived:
+		if id != "msg_other" {
+			t.Fatalf("%s went out past the account's slots", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("another account's request waited for this one's slots")
+	}
+	close(ended)
+	select {
+	case err := <-results:
+		if !errors.Is(err, errWebhookUnwanted) {
+			t.Fatalf("a request whose wait ended: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request whose wait ended still waits")
+	}
+	mu.Lock()
+	stillWanted = false
+	mu.Unlock()
+	close(release)
+	var unwanted int
+	for range maxAccountWebhookCalls + 2 {
+		select {
+		case err := <-results:
+			if errors.Is(err, errWebhookUnwanted) {
+				unwanted++
+			} else if err != nil {
+				t.Fatalf("a request: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a request did not end")
+		}
+	}
+	if unwanted != 1 {
+		t.Fatalf("%d requests were not sent, want the one no longer wanted", unwanted)
+	}
+	select {
+	case id := <-arrived:
+		t.Fatalf("%s went out", id)
+	default:
+	}
+}
+
+// A verification that a newer one replaced gives up at once, also while
+// it waits to retry.
+func TestWebhookReplacedVerificationEndsItsWait(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	// A verification that waits an hour to retry once it is refused.
+	bot.refuseChallenges("/apron", true)
+	app.mu.Lock()
+	p := app.pushes.Endpoint(endpointID)
+	p.Verified = false
+	app.hookRetry = []time.Duration{time.Hour}
+	app.verifyWebhookLocked(p)
+	h := app.hooks[endpointID]
+	ended := h.verificationEnded
+	app.unlock()
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "verifying")
+	bot.refuseChallenges("/apron", false)
+	registerHook(t, robo, bot, "/apron", nil)
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a replaced verification did not end")
+	}
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+}
+
+// A webhook still verifying when the server stops is verified once it
+// starts again, and so is one resumed while the server offered no
+// webhooks, once it offers them again.
+func TestWebhookVerifiesAfterRestart(t *testing.T) {
+	memory := store.NewMemory()
+	app, httpServer, _, _, token := webhookTestServer(t, func(c *Config) { c.Store = memory })
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	bot.refuseChallenges("/apron", true)
+	app.mu.Lock()
+	app.hookRetry = []time.Duration{time.Hour}
+	app.unlock()
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "verifying")
+	bot.refuseChallenges("/apron", false)
+	shutdown(t, app)
+
+	app, _, _, host, _ := webhookTestServer(t, func(c *Config) { c.Store = memory; c.DisableWebhooks = true })
+	host.PauseWebhook("robo", endpointID, true)
+	host.PauseWebhook("robo", endpointID, false)
+	none(t, bot.verifications, "verification while disabled")
+	waitHook(t, app, endpointID, "verifying")
+	shutdown(t, app)
+
+	app, _, _, _, _ = webhookTestServer(t, func(c *Config) { c.Store = memory })
+	next(t, bot.verifications, "verification after a restart")
+	waitHook(t, app, endpointID, "on")
+}
+
+// A webhook whose account no longer holds the role bot is not called,
+// and its call tokens no longer sign in: the connections they signed in
+// close. With the role again, it is called again.
+func TestWebhookFollowsTheRoleBot(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	mention := func(id string) {
+		t.Helper()
+		save(t, alice, id, map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	}
+	mention("before")
+	signedIn, _ := dialRaw(t, httpServer)
+	signedIn.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": next(t, bot.calls, "call").params["token"]})
+
+	setRoles := func(roles []string) {
+		app.mu.Lock()
+		defer app.unlock()
+		u := app.users.Get("robo")
+		before := u.views()
+		u.roles = roles
+		app.rolesChangedLocked(u, nil, before)
+	}
+	setRoles(nil)
+	expectClosed(t, signedIn)
+	alice.drain(t)
+	mention("without the role")
+	none(t, bot.calls, "call without the role")
+	minted := app.hookTokens.Mint(webhook.Grant{User: "robo", Endpoint: endpointID, Expires: time.Now().Add(time.Minute)})
+	c, _ := dialRaw(t, httpServer)
+	c.expectError(t, "auth", "auth", map[string]any{"scheme": "token", "token": minted}, CodeDenied)
+
+	setRoles([]string{RoleBot})
+	alice.drain(t)
+	mention("with the role")
+	next(t, bot.calls, "call with the role again")
 }

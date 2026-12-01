@@ -63,8 +63,10 @@ const (
 	maxWebhookCallsPerDay       = 10_000
 	maxServerWebhookCallsPerDay = 100_000
 	// maxConcurrentWebhookCalls bounds the calls and verifications out at
-	// once, server-wide.
+	// once, server-wide, and maxAccountWebhookCalls those of one account's
+	// webhooks, so that one account does not take every slot.
 	maxConcurrentWebhookCalls = 32
+	maxAccountWebhookCalls    = 4
 	// webhookStopAfter is how long calls go on failing before the server
 	// stops calling, until the account registers again.
 	webhookStopAfter = time.Hour
@@ -111,7 +113,10 @@ type webhookState struct {
 	calls push.Day
 	// verification numbers the latest verification: an older one that is
 	// still retrying gives up when it sees a newer one (§4.9.4).
-	verification uint64
+	// verificationEnded closes when the latest is replaced, or the webhook
+	// removed, which ends its wait for a retry or a slot at once.
+	verification      uint64
+	verificationEnded chan struct{}
 	// failingSince is when calls began to fail, zero while they succeed:
 	// once they failed for webhookStopAfter, the server stops them until
 	// the account registers again (Registration.Stopped).
@@ -122,17 +127,18 @@ type webhookState struct {
 	// registered the webhook again, or its url passed a verification, so
 	// it is back, and calls resume at once rather than after the wait; or
 	// the webhook was removed or paused, and the retry gives up at once
-	// (webhookCallStands) rather than after the wait.
+	// (webhookCallStandsLocked) rather than after the wait.
 	retryNow chan struct{}
 	// grants are the connections its call tokens signed in, which close
-	// when it is paused or removed (closeGrantsLocked): those of clients,
-	// and those its calls' answers run their frames on, which are none of
-	// its account's connections.
+	// when it is paused, stopped, or removed, or its account loses the role
+	// bot (closeGrantsLocked): those of clients, and those its calls'
+	// answers run their frames on, which are none of its account's
+	// connections.
 	grants map[*client]struct{}
 }
 
 // retryNowLocked ends the wait of a call that waits to be retried: it goes
-// out at once, or gives up if it may not (webhookCallStands).
+// out at once, or gives up if it may not (webhookCallStandsLocked).
 func (h *webhookState) retryNowLocked() {
 	select {
 	case h.retryNow <- struct{}{}:
@@ -274,7 +280,27 @@ const webhookDenied = "Only a bot can register a webhook on this server; an admi
 // recipe also allows federation links (ext:remote), which this server
 // does not have yet.
 func mayRegisterWebhook(c *client) bool {
-	return c.user != nil && c.user.Account() && c.user.hasRole(webhookRole)
+	return mayHaveWebhook(c.user)
+}
+
+// mayHaveWebhook reports whether u may have webhooks, which the server
+// verifies and calls and whose call tokens sign in: an account with the
+// role bot (mayRegisterWebhook). One that no longer has it keeps its
+// registrations, unused, for when it has it again.
+func mayHaveWebhook(u *userState) bool {
+	return u != nil && u.Account() && u.hasRole(webhookRole)
+}
+
+// webhookAllowedLocked reports whether the server's policy lets p be
+// verified and called now: the server offers webhooks
+// (Config.DisableWebhooks), and its account may have them (mayHaveWebhook)
+// and is admitted to sign in (admitLocked).
+func (s *Server) webhookAllowedLocked(p *pushRegistration) bool {
+	if s.closed || s.config.DisableWebhooks {
+		return false
+	}
+	u := s.users.Get(p.User)
+	return mayHaveWebhook(u) && s.admittedLocked(u)
 }
 
 // registerWebhook registers a webhook for the caller (§4.9.4): its url, its
@@ -362,8 +388,10 @@ func (s *Server) webhookRemovedLocked(p *pushRegistration) {
 		return
 	}
 	if h := s.hooks[p.EndpointID]; h != nil {
-		h.queue, h.verification = nil, h.verification+1
-		// A retry that waits gives up now, not after its wait.
+		h.queue = nil
+		// A verification, or a call's retry, that waits gives up now, not
+		// after its wait.
+		h.endVerificationLocked()
 		h.retryNowLocked()
 		s.closeGrantsLocked(h, "token: the webhook was removed")
 		delete(s.hooks, p.EndpointID)
@@ -396,24 +424,68 @@ func (s *Server) endGrantLocked(c *client) {
 }
 
 // verifyWebhookLocked starts a verification of a webhook's url (§4.9.4),
-// which replaces one still retrying, unless the server offers no webhooks
-// (Config.DisableWebhooks).
+// which replaces one still retrying, unless the server's policy does not
+// let it be verified now (webhookAllowedLocked).
 func (s *Server) verifyWebhookLocked(p *pushRegistration) {
-	if s.closed || s.config.DisableWebhooks {
+	if !s.webhookAllowedLocked(p) {
 		return
 	}
 	u := s.users.Get(p.User)
-	if u == nil {
-		return
-	}
 	h := s.webhookStateLocked(p.EndpointID)
-	h.verification++
+	h.endVerificationLocked()
+	h.verificationEnded = make(chan struct{})
 	// What the goroutine needs is read now, under the lock: a registration
 	// that comes before it runs numbers a newer verification, which this
 	// one must not take for its own.
-	generation, url, endpointID := h.verification, p.URL, p.EndpointID
-	body := notification("webhook", webhookParams{Server: p.Server, You: u.object(completeUser, true)})
-	s.hookWork.Go(func() { s.verifyWebhook(h, generation, url, endpointID, body) })
+	v := webhookVerification{
+		h: h, generation: h.verification, ended: h.verificationEnded, retry: s.hookRetry,
+		url: p.URL, endpointID: p.EndpointID, user: p.User,
+		body: notification("webhook", webhookParams{Server: p.Server, You: u.object(completeUser, true)}),
+	}
+	s.hookWork.Go(func() { s.verifyWebhook(v) })
+}
+
+// verifyPendingWebhooksLocked starts a verification of each webhook that
+// has yet to pass one and is neither failing nor paused, as one the
+// server restored, whose verification ended with the server before it
+// passed or failed, or one resumed while the server offered no webhooks.
+func (s *Server) verifyPendingWebhooksLocked() {
+	for p := range s.pushes.Webhooks() {
+		if !p.Verified && !p.Failing && !p.Paused && !p.Stopped {
+			s.verifyWebhookLocked(p)
+		}
+	}
+}
+
+// endVerificationLocked ends a webhook's verification, if one runs: it
+// gives up, at once if it waits.
+func (h *webhookState) endVerificationLocked() {
+	h.verification++
+	if h.verificationEnded != nil {
+		close(h.verificationEnded)
+		h.verificationEnded = nil
+	}
+}
+
+// webhookVerification is a verification of a webhook's url, as it starts:
+// its number (webhookState.verification), the channel that closes when it
+// ends, the waits before its retries, and what it sends.
+type webhookVerification struct {
+	h                     *webhookState
+	generation            uint64
+	ended                 chan struct{}
+	retry                 []time.Duration
+	url, endpointID, user string
+	body                  []byte
+}
+
+// verificationCurrentLocked reports whether v may still go on: no newer
+// verification replaced it, its webhook is registered at the url it
+// verifies, and the server's policy lets it be verified
+// (webhookAllowedLocked).
+func (s *Server) verificationCurrentLocked(v webhookVerification) bool {
+	p := s.pushes.Endpoint(v.endpointID)
+	return v.h.verification == v.generation && p != nil && p.URL == v.url && s.webhookAllowedLocked(p)
 }
 
 // verifyWebhook sends a verification, and retries it on webhookRetryDelays
@@ -421,26 +493,24 @@ func (s *Server) verifyWebhookLocked(p *pushRegistration) {
 // gives up: the webhook is then failing. Each attempt that fails sets the
 // reason (§4.9.1); a pass turns the webhook on, without one. A url that
 // answers 410 loses its registration (§4.9.1).
-func (s *Server) verifyWebhook(h *webhookState, generation uint64, url, endpointID string, body []byte) {
+func (s *Server) verifyWebhook(v webhookVerification) {
+	h := v.h
 	for attempt := 0; ; attempt++ {
-		if attempt > 0 && !s.sleepWebhook(s.hookRetry[attempt-1]) {
-			return
-		}
-		s.mu.RLock()
-		current := h.verification == generation && !s.closed
-		s.mu.RUnlock()
-		if !current {
+		if attempt > 0 && !s.sleepWebhook(v.retry[attempt-1], v.ended) {
 			return
 		}
 		challenge := webhook.NewChallenge()
-		response := s.sendWebhook(webhook.Request{
-			URL: url, Keys: s.webhookKeys(), EndpointID: endpointID, MsgID: "verify_" + rand.Text()[:20],
-			Body: body, Challenge: challenge, Now: time.Now(),
-		})
-		passed := response.OK() && webhook.CheckChallengeResponse(response.ChallengeResponse, s.webhookKeys(), endpointID, challenge)
+		response := s.sendWebhook(v.user, webhook.Request{
+			URL: v.url, Keys: s.webhookKeys(), EndpointID: v.endpointID, MsgID: "verify_" + rand.Text()[:20],
+			Body: v.body, Challenge: challenge, Now: time.Now(),
+		}, func() bool { return s.verificationCurrentLocked(v) }, v.ended)
+		if errors.Is(response.Err, errWebhookUnwanted) {
+			return
+		}
+		passed := response.OK() && webhook.CheckChallengeResponse(response.ChallengeResponse, s.webhookKeys(), v.endpointID, challenge)
 		s.mu.Lock()
-		p := s.pushes.Endpoint(endpointID)
-		if h.verification != generation || p == nil || p.URL != url {
+		p := s.pushes.Endpoint(v.endpointID)
+		if h.verification != v.generation || p == nil || p.URL != v.url {
 			s.unlock()
 			return
 		}
@@ -460,7 +530,7 @@ func (s *Server) verifyWebhook(h *webhookState, generation uint64, url, endpoint
 		}
 		// The reason comes while it is verifying, and stays once it is
 		// failing, when the server gives up.
-		last := attempt >= len(s.hookRetry)
+		last := attempt >= len(v.retry)
 		p.Reason = webhookReason("verification: " + verificationProblem(response))
 		if last {
 			p.Failing = true
@@ -495,11 +565,14 @@ func webhookReason(text string) string {
 	return text
 }
 
-// sleepWebhook waits d, and reports false if the server shut down first.
-func (s *Server) sleepWebhook(d time.Duration) bool {
+// sleepWebhook waits d, and reports false if the server shut down, or
+// ended closed, first.
+func (s *Server) sleepWebhook(d time.Duration, ended <-chan struct{}) bool {
 	if d <= 0 {
 		select {
 		case <-s.stopped:
+			return false
+		case <-ended:
 			return false
 		default:
 			return true
@@ -509,6 +582,8 @@ func (s *Server) sleepWebhook(d time.Duration) bool {
 	defer timer.Stop()
 	select {
 	case <-s.stopped:
+		return false
+	case <-ended:
 		return false
 	case <-timer.C:
 		return true
@@ -530,27 +605,60 @@ func (s *Server) sleepWebhookRetry(h *webhookState, d time.Duration) bool {
 	return true
 }
 
-// sendWebhook sends a request, at most maxConcurrentWebhookCalls at once,
-// and cancels it when the server shuts down.
-func (s *Server) sendWebhook(r webhook.Request) webhook.Response {
-	select {
-	case s.hookSlots <- struct{}{}:
-	case <-s.stopped:
-		return webhook.Response{Err: ErrServerClosed}
+// errWebhookUnwanted is the error of a request that sendWebhook did not
+// send, as it was no longer wanted.
+var errWebhookUnwanted = errors.New("webhook request: no longer wanted")
+
+// sendWebhook sends a request to a webhook of the account userID, at most
+// maxAccountWebhookCalls of the account's at once and
+// maxConcurrentWebhookCalls in all, and cancels it when the server shuts
+// down. wantedLocked, called holding s.mu, says whether the request is
+// still wanted, before it waits for a slot and once it has one: one that
+// is not, or whose wait ends as ended closes, is not sent, and its
+// response has errWebhookUnwanted.
+func (s *Server) sendWebhook(userID string, r webhook.Request, wantedLocked func() bool, ended <-chan struct{}) webhook.Response {
+	unwanted := webhook.Response{Err: errWebhookUnwanted}
+	s.mu.Lock()
+	u := s.users.Get(userID)
+	if u == nil || !wantedLocked() {
+		s.unlock()
+		return unwanted
 	}
-	defer func() { <-s.hookSlots }()
+	if u.hookSlots == nil {
+		u.hookSlots = make(chan struct{}, maxAccountWebhookCalls)
+	}
+	account := u.hookSlots
+	s.unlock()
+	for _, slots := range []chan struct{}{account, s.hookSlots} {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ended:
+			return unwanted
+		case <-s.stopped:
+			return webhook.Response{Err: ErrServerClosed}
+		}
+	}
+	// What changed while it waited, such as a newer registration, or a
+	// pause, may leave it unwanted.
+	s.mu.RLock()
+	wanted := wantedLocked()
+	s.mu.RUnlock()
+	if !wanted {
+		return unwanted
+	}
 	return s.hookClient.Send(s.extContext, r)
 }
 
 // Triggers.
 
 // webhookOpenLocked reports whether calls to p may go out now: it passed
-// a verification, and is not paused or stopped, and the server offers
-// webhooks (Config.DisableWebhooks). The account's open connections do not
-// matter: they receive the records too, and the server calls regardless
-// (§4.9.4).
+// a verification, and is not paused or stopped, and the server's policy
+// lets it be called (webhookAllowedLocked). The account's open
+// connections do not matter: they receive the records too, and the server
+// calls regardless (§4.9.4).
 func (s *Server) webhookOpenLocked(p *pushRegistration) bool {
-	return p.Verified && !p.Paused && !p.Stopped && !s.closed && !s.config.DisableWebhooks && s.users.Get(p.User) != nil
+	return p.Verified && !p.Paused && !p.Stopped && s.webhookAllowedLocked(p)
 }
 
 // enqueueWebhookLocked queues an item for a webhook, merging it into the
@@ -1023,7 +1131,7 @@ func (s *Server) callRecordLocked(record *roomlog.Record, users map[string]bool,
 // failure, gives up: the webhook is failing, and once calls failed for
 // webhookStopAfter the server stops calling until the account registers
 // again. A 410 removes the registration (§4.9.1). No attempt goes out once
-// the webhook is unregistered, removed, or paused (webhookCallStands).
+// the webhook is unregistered, removed, or paused (webhookCallStandsLocked).
 func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	var response webhook.Response
 	var token string
@@ -1034,7 +1142,12 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	default:
 	}
 	for attempt := 1; ; attempt++ {
-		if !s.webhookCallStands(call) {
+		now := time.Now()
+		body := s.webhookBody(call, attempt, now)
+		response = s.sendWebhook(call.user, webhook.Request{
+			URL: call.url, Keys: s.webhookKeys(), EndpointID: call.endpointID, MsgID: call.msgID, Body: body, Now: now,
+		}, func() bool { return s.webhookCallStandsLocked(call) }, nil)
+		if errors.Is(response.Err, errWebhookUnwanted) {
 			// The webhook went while the call waited, or may not be called
 			// now: what was sent so far failed, and the rest is not sent.
 			if attempt > 1 {
@@ -1044,11 +1157,6 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 			}
 			return
 		}
-		now := time.Now()
-		body := s.webhookBody(call, attempt, now)
-		response = s.sendWebhook(webhook.Request{
-			URL: call.url, Keys: s.webhookKeys(), EndpointID: call.endpointID, MsgID: call.msgID, Body: body, Now: now,
-		})
 		if response.OK() {
 			var sent struct {
 				Params struct {
@@ -1099,6 +1207,8 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 			p.Stopped = true
 			p.Reason = webhookReason(fmt.Sprintf("delivery: %s; calls failed for %v, so they stopped until the webhook is registered again", callProblem(response), s.hookStopAfter))
 			s.logger.Warn("a webhook's calls fail; the server stopped calling it", "endpoint_id", p.EndpointID, "user_id", p.User)
+			// As with a pause, its call tokens no longer sign in.
+			s.closeGrantsLocked(h, "token: the webhook's calls stopped")
 		}
 		s.pushes.Changed(p)
 	}
@@ -1120,14 +1230,13 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	}
 }
 
-// webhookCallStands reports whether a call may still go out, as each of its
-// attempts checks before it is sent: its webhook is registered, at the url
+// webhookCallStandsLocked reports whether a call may still go out, as each
+// of its attempts, and its error call, checks before it waits for a slot
+// and once it has one (sendWebhook): its webhook is registered, at the url
 // the call was made for, and may be called now (webhookOpenLocked). Once
-// it is unregistered, removed, paused, or stopped, a retry is not sent. It
-// takes s.mu.
-func (s *Server) webhookCallStands(call *webhookCall) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+// it is unregistered, removed, paused, or stopped, or the server's policy
+// no longer lets it be called, it is not sent.
+func (s *Server) webhookCallStandsLocked(call *webhookCall) bool {
 	p := s.pushes.Endpoint(call.endpointID)
 	return p != nil && p.URL == call.url && s.webhookOpenLocked(p)
 }
@@ -1263,11 +1372,13 @@ func (answerAddr) String() string  { return "webhook answer" }
 // runAnswerFrames runs frames on a connection of their own that signs in
 // with token, and returns the error replies their requests got, each with
 // the line of its request, which lines has by request id; an error about
-// the connection as a whole, without an id, comes after them all.
+// the connection as a whole, without an id, comes after them all. If the
+// token does not sign in, such as when the webhook was paused since the
+// call, no frame runs, and each request is refused with why.
 func (s *Server) runAnswerFrames(token string, frames [][]byte, lines map[string]int) []answerError {
 	ctx, cancel := context.WithTimeout(s.extContext, webhook.Timeout)
 	defer cancel()
-	t := &answerTransport{done: make(chan struct{}), lines: lines}
+	t := &answerTransport{done: make(chan struct{}), authed: make(chan struct{}), lines: lines}
 	t.authID, t.endID = "webhook-auth-"+rand.Text()[:12], "webhook-end-"+rand.Text()[:12]
 	t.feed = append(t.feed, encodeJSON(map[string]any{"method": "auth", "id": t.authID, "params": map[string]any{"scheme": "token", "token": token}}))
 	t.feed = append(t.feed, frames...)
@@ -1277,14 +1388,41 @@ func (s *Server) runAnswerFrames(token string, frames [][]byte, lines map[string
 	s.srv.ServeTransport(ctx, server.OwnedFrames(t), answerAddr{}, nil)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.authErr != nil {
+		return refuseAnswerFrames(frames, lines, t.authErr)
+	}
 	if !t.ended && ctx.Err() != nil {
 		s.logger.Debug("a webhook response's frames did not finish in time", "timeout", webhook.Timeout)
 	}
 	return t.errs
 }
 
-// answerTransport carries an answer's frames to the server, then waits for
-// the reply to the last, and keeps the error replies the frames got.
+// refuseAnswerFrames refuses each request of frames, none of which ran as
+// the call's token did not sign in, with why: "<method>: " and the auth's
+// error.
+func refuseAnswerFrames(frames [][]byte, lines map[string]int, authErr *Error) []answerError {
+	var errs []answerError
+	refused := make(map[string]bool)
+	for _, line := range frames {
+		frame, _, _ := parseAnswerLine(line)
+		var id string
+		if frame.ID == nil || answerNotifications[frame.Method] || json.Unmarshal(frame.ID, &id) != nil || refused[id] {
+			continue
+		}
+		refused[id] = true
+		why := authErr.Message
+		if _, after, ok := strings.Cut(why, ": "); ok {
+			why = after
+		}
+		errs = append(errs, answerError{lines[id], errorReply{ID: &id, Error: &Error{Code: CodeDenied, Message: frame.Method + ": not run, as the call's token did not sign in (" + why + ")"}}})
+	}
+	return errs
+}
+
+// answerTransport carries an answer's frames to the server: its auth
+// first, and the rest once the auth succeeded, none if it failed; then it
+// waits for the reply to the last, and keeps the error replies the frames
+// got.
 type answerTransport struct {
 	authID, endID string
 	feed          [][]byte
@@ -1292,14 +1430,36 @@ type answerTransport struct {
 	// lines are the lines of the response's requests, by id.
 	lines map[string]int
 
-	mu    sync.Mutex
-	errs  []answerError
-	ended bool
-	done  chan struct{}
-	once  sync.Once
+	mu   sync.Mutex
+	errs []answerError
+	// authed closes when the auth's reply comes, which sets authReplied,
+	// or the connection closes first; authErr is the reply's error, if the
+	// auth failed.
+	authed      chan struct{}
+	authReplied bool
+	authErr     *Error
+	authOnce    sync.Once
+	ended       bool
+	done        chan struct{}
+	once        sync.Once
 }
 
 func (t *answerTransport) Read(ctx context.Context) ([]byte, error) {
+	if t.next == 1 {
+		// The frames after the auth wait for its reply, so that none runs
+		// on a connection the call's token did not sign in.
+		select {
+		case <-t.authed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		t.mu.Lock()
+		signedIn := t.authReplied && t.authErr == nil
+		t.mu.Unlock()
+		if !signedIn {
+			return nil, io.EOF
+		}
+	}
 	if t.next < len(t.feed) {
 		frame := t.feed[t.next]
 		t.next++
@@ -1329,9 +1489,11 @@ func (t *answerTransport) Write(_ context.Context, frame []byte) error {
 	case hasID && id == t.endID:
 		t.ended = true
 		t.once.Do(func() { close(t.done) })
-	case reply.Error == nil, hasID && id == t.authID:
-		// A result goes nowhere; a token that does not sign in fails each
-		// request after it, which says so.
+	case hasID && id == t.authID:
+		t.authReplied, t.authErr = true, reply.Error
+		t.authOnce.Do(func() { close(t.authed) })
+	case reply.Error == nil:
+		// A result goes nowhere.
 	case hasID:
 		if line, ok := t.lines[id]; ok {
 			t.errs = append(t.errs, answerError{line, errorReply{ID: &id, Error: reply.Error}})
@@ -1347,6 +1509,7 @@ func (t *answerTransport) Ping(context.Context) error { return nil }
 
 func (t *answerTransport) Close() error {
 	t.once.Do(func() { close(t.done) })
+	t.authOnce.Do(func() { close(t.authed) })
 	return nil
 }
 
@@ -1373,17 +1536,18 @@ func (s *Server) sendErrorCall(h *webhookState, call *webhookCall, errs []errorR
 		params.Errors = params.Errors[:len(params.Errors)/2]
 		body = notification("webhook", params)
 	}
-	s.sendWebhook(webhook.Request{URL: call.url, Keys: s.webhookKeys(), EndpointID: call.endpointID, MsgID: msgID, Body: body, Now: time.Now()})
+	s.sendWebhook(call.user, webhook.Request{URL: call.url, Keys: s.webhookKeys(), EndpointID: call.endpointID, MsgID: msgID, Body: body, Now: time.Now()},
+		func() bool { return s.webhookCallStandsLocked(call) }, nil)
 }
 
 // Call tokens.
 
 // authenticateWebhookLocked signs the connection in with a call's token
 // (§4.9.4), from any origin, while the webhook whose call carried it is
-// registered and not paused, and the server offers webhooks
-// (Config.DisableWebhooks): the result carries no token, and the
-// connection may do only what webhookGrantMethods allow, and closes when
-// the token expires.
+// registered, neither paused nor stopped, and the server's policy lets it
+// be called (webhookAllowedLocked), its account admitted to sign in: the
+// result carries no token, and the connection may do only what
+// webhookGrantMethods allow, and closes when the token expires.
 func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.AuthResult], token string) *Error {
 	now := time.Now()
 	g, ok := s.hookTokens.Parse(token, now)
@@ -1391,7 +1555,7 @@ func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.A
 	if ok {
 		p := s.pushes.Endpoint(g.Endpoint)
 		u = s.users.Get(g.User)
-		ok = p != nil && p.User == g.User && !p.Paused && u != nil && !s.config.DisableWebhooks
+		ok = p != nil && p.User == g.User && !p.Paused && !p.Stopped && mayHaveWebhook(u) && !s.closed && !s.config.DisableWebhooks
 	}
 	if !ok {
 		return &Error{Code: CodeDenied, Message: "auth: the webhook token is not valid, or expired"}
@@ -1543,6 +1707,20 @@ func (h *Host) RemoveWebhook(userID, endpointID string) bool {
 	}
 	s.removePushLocked(p)
 	return true
+}
+
+// webhookRolesChangedLocked follows a change to the roles of u: once it
+// may no longer have webhooks (mayHaveWebhook), the connections its call
+// tokens signed in close, as their tokens no longer sign in.
+func (s *Server) webhookRolesChangedLocked(u *userState) {
+	if mayHaveWebhook(u) {
+		return
+	}
+	for _, p := range s.webhooksOfLocked(u.id) {
+		if h := s.hooks[p.EndpointID]; h != nil {
+			s.closeGrantsLocked(h, "token: the account may no longer have a webhook")
+		}
+	}
 }
 
 // pauseWebhookLocked pauses or resumes a webhook's calls. A pause drops
