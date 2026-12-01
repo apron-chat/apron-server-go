@@ -111,7 +111,10 @@ func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]
 	if nick == "" || strings.ContainsAny(nick, " !@") {
 		return nil, call.UsageError("")
 	}
-	code := b.claims.Start(call.User.ID, call.Room.ID, remoteID(nick))
+	code, err := b.claims.Start(call.User.ID, call.Room.ID, remoteID(nick))
+	if err != nil {
+		return nil, err
+	}
 	call.Notice("To prove that **" + nick + "** is you, say `!apron " + code + "` in " + b.Settings.Channel +
 		" as " + nick + " within ten minutes. The server then asks you to let the bridge post what you say there as you.")
 	return nil, nil

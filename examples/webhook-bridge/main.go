@@ -117,7 +117,10 @@ func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]
 	if _, err := apron.RemoteUserID(user, b.link.Address()); err != nil {
 		return nil, call.UsageError("")
 	}
-	code := b.claims.Start(call.User.ID, call.Room.ID, user)
+	code, err := b.claims.Start(call.User.ID, call.Room.ID, user)
+	if err != nil {
+		return nil, err
+	}
 	call.Notice("To prove that **" + user + "** is you, send `!apron " + code + "` as " + user +
 		" within ten minutes. The server then asks you to let the bridge post what you send there as you.")
 	return nil, nil

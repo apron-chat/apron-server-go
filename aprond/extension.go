@@ -855,9 +855,13 @@ func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Err
 
 // User is a user as extensions see it: a copy, which does not change.
 type User struct {
-	// ID is the user_id, and Name the display name.
-	ID   string
-	Name string
+	// ID is the user_id, and Name the display name. Avatar is its avatar,
+	// an https: URL or a data:image URL (§4.8.6), "" for none, which a
+	// message's recorded user object (from) does not carry: a bridge that
+	// shows the author's avatar on its network reads it here.
+	ID     string
+	Name   string
+	Avatar string
 	// Roles are the server roles the user holds (§3.3.4), sorted: those
 	// that grant it what they permit, which its user objects show, but not
 	// a role the server only shows of it.
@@ -887,7 +891,7 @@ func userViewOf(u *userState) User {
 		return User{}
 	}
 	return User{
-		ID: u.id, Name: u.Name, Roles: slices.Clone(u.roles), Account: u.Account(), Owner: u.Owner, Bot: u.Bot,
+		ID: u.id, Name: u.Name, Avatar: u.Avatar, Roles: slices.Clone(u.roles), Account: u.Account(), Owner: u.Owner, Bot: u.Bot,
 		Remote: u.remote(), Email: u.Identities[email.Name], Created: u.Created,
 	}
 }

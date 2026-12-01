@@ -14,6 +14,7 @@ import (
 // linking is an extension that links to a remote server, and keeps its
 // claims.
 type linking struct {
+	host   *aprond.Host
 	link   *aprond.Link
 	claims *bridge.Claims
 }
@@ -23,7 +24,7 @@ func (*linking) Name() string { return "bridge" }
 func (l *linking) Init(r *aprond.Registrar) error {
 	var err error
 	l.link, err = r.Remote("ircs://irc.example:6697", aprond.LinkOptions{Rooms: map[string]aprond.LinkRoom{"general": {Remote: "#general"}}})
-	l.claims = bridge.New(r.Host, l.link)
+	l.host, l.claims = r.Host, bridge.New(r.Host, l.link)
 	return err
 }
 
@@ -44,7 +45,10 @@ func TestClaims(t *testing.T) {
 	if err != nil || person || actor.UserID() != "ada_irc@irc.example:6697" {
 		t.Fatalf("an unclaimed ID: %v, %v, %v", actor, person, err)
 	}
-	code := claims.Start("ada", "general", "ada_irc")
+	code, err := claims.Start("ada", "general", "ada_irc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, wrong := range []string{"", "x", code + "x"} {
 		if _, ok, err := claims.Prove(ctx, "ada_irc", wrong); ok || err != nil {
 			t.Fatalf("Prove(%q) = %v, %v", wrong, ok, err)
@@ -93,5 +97,59 @@ func TestClaims(t *testing.T) {
 	}
 	if _, ok := claims.Owner("ada_irc"); ok {
 		t.Fatal("released, still owned")
+	}
+}
+
+// A sign-in's claim: Begin's state, carried through the network's
+// sign-in, ties its end to the person, once, and only while it is fresh;
+// Complete records the ID the network named, and asks for the grant.
+func TestClaimsBySignIn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	l := &linking{}
+	config := aprond.DefaultConfig()
+	config.Delegation = []string{"bridge"}
+	server := aprondtest.Serve(t, config, l)
+	server.Member("ada")
+	claims := l.claims
+
+	state, err := claims.Begin("ada", "general")
+	if err != nil || state == "" {
+		t.Fatalf("Begin = %q, %v", state, err)
+	}
+	for _, wrong := range []string{"", "x", state + "x"} {
+		if _, err := claims.Complete(ctx, wrong, "T1:U1"); !errors.Is(err, bridge.ErrUnknownState) {
+			t.Fatalf("Complete(%q) = %v", wrong, err)
+		}
+	}
+	if userID, err := claims.Complete(ctx, state, "T1:U1"); userID != "ada" || err != nil {
+		t.Fatalf("Complete = %q, %v", userID, err)
+	}
+	if _, err := claims.Complete(ctx, state, "T1:U2"); !errors.Is(err, bridge.ErrUnknownState) {
+		t.Fatalf("a state used twice: %v", err)
+	}
+	if owner, ok := claims.Owner("t1:u1"); !ok || owner != "ada" {
+		t.Fatalf("Owner = %q, %v", owner, ok)
+	}
+	if _, err := claims.Start("ada", "general", "ada_irc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := claims.Confirm(ctx, "ADA_IRC", "ada", "general"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := claims.IDs("ada"); len(ids) != 2 || ids[0] != "ada_irc" || ids[1] != "t1:u1" {
+		t.Fatalf("IDs = %q", ids)
+	}
+	if ids := claims.IDs("bob"); len(ids) != 0 {
+		t.Fatalf("Bob's IDs = %q", ids)
+	}
+
+	// An expired one is no claim, and goes with the next Begin.
+	expired := "claim-state " + l.link.Address() + " old"
+	if err := l.host.Store().Put(expired, map[string]any{"user_id": "ada", "room_id": "general", "expires": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claims.Complete(ctx, "old", "T1:U3"); !errors.Is(err, bridge.ErrUnknownState) {
+		t.Fatalf("an expired state: %v", err)
 	}
 }

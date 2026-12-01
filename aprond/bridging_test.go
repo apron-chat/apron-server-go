@@ -915,6 +915,14 @@ func TestOutboundMoves(t *testing.T) {
 	if want := []string{"general moving false", "general moved out true", "general moved back false"}; !slices.Equal(got, want) {
 		t.Fatalf("sent %q, want %q", got, want)
 	}
+	// Message reads a message of a room the link sends out, and no other.
+	if m, ok := hooks.Message(logIDOf(id)); !ok || m.Body.Text != "moved back" || m.RoomID != "general" {
+		t.Fatalf("Message = %+v, %v", m, ok)
+	}
+	elsewhere := guest.reply(t, "message", map[string]any{"room_id": other, "body": map[string]any{"text": "not sent"}})["result"].(map[string]any)["message_id"].(string)
+	if _, ok := hooks.Message(logIDOf(elsewhere)); ok {
+		t.Fatal("Message of a room the link does not send out")
+	}
 }
 
 // A partition that falls behind keeps at most followBacklog of its
