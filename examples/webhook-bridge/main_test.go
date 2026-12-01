@@ -1,0 +1,192 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
+)
+
+func TestBridge(t *testing.T) {
+	// The network: what the bridge POSTs to it, with the secret.
+	received := make(chan hookMessage, 16)
+	network := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m hookMessage
+		if r.Header.Get(secretHeader) != "s3cret" || json.UnmarshalRead(r.Body, &m) != nil {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		received <- m
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer network.Close()
+
+	const address = "https://hooks.example"
+	b := &Bridge{}
+	b.Settings.Address, b.Settings.Secret, b.Settings.Outbound = address, "s3cret", network.URL
+	b.Settings.Channel, b.Settings.Room = "main", "general"
+	config := aprond.DefaultConfig()
+	config.Delegation = []string{"webhook-bridge"}
+	server := aprondtest.Serve(t, config, b)
+	ada := server.Member("ada")
+
+	hook := func(secret string, body any) (int, map[string]string) {
+		t.Helper()
+		encoded, _ := json.Marshal(body)
+		request, _ := http.NewRequest(http.MethodPost, server.URL+"/webhook-bridge/hook", bytes.NewReader(encoded))
+		request.Header.Set(secretHeader, secret)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var result map[string]string
+		_ = json.UnmarshalRead(response.Body, &result)
+		return response.StatusCode, result
+	}
+	if status, _ := hook("wrong", hookMessage{User: "carol", Text: "hi"}); status != http.StatusUnauthorized {
+		t.Fatalf("a call with the wrong secret: %d", status)
+	}
+	for _, bad := range []any{"not an object", hookMessage{User: "carol"}, hookMessage{User: "a@b", Text: "hi"}, hookMessage{User: "a b", Text: "hi"}} {
+		if status, _ := hook("s3cret", bad); status != http.StatusBadRequest {
+			t.Fatalf("%v: %d", bad, status)
+		}
+	}
+
+	// Inbound: a user posts as its remote user, a copy of the network's
+	// message, which is not sent back.
+	status, result := hook("s3cret", hookMessage{User: "carol", Name: "Carol", Text: "hello from the network", ID: "h1"})
+	if status != http.StatusOK || result["message_id"] == "" {
+		t.Fatalf("inbound: %d, %v", status, result)
+	}
+	relayed := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello from the network" })
+	if remote, _ := relayed.Ext.Remote(); relayed.From.UserID != "carol@hooks.example" || relayed.From.Name != "Carol" ||
+		relayed.MessageID.String() != result["message_id"] || remote != (apron.Remote{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
+		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
+	}
+
+	// Outbound: what Ada posts is sent to the network, also when she
+	// writes a remote that names the network, which the server drops, so
+	// that no one here can make the bridge take their message for the
+	// network's and leave it out.
+	if _, err := ada.Post("general", "hi carol"); err != nil {
+		t.Fatal(err)
+	}
+	expectReceived(t, received, "ada", "hi carol")
+	forged := map[string]any{"server": address, "user_id": "carol", "room_id": "main"}
+	if err := ada.Call("message", map[string]any{"room_id": "general", "body": map[string]any{"text": "forged"}, "ext": map[string]any{"remote": forged}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "forged" }); m.Ext["remote"] != nil || m.From.UserID != "ada" {
+		t.Fatalf("a forged remote: %+v", m)
+	}
+	expectReceived(t, received, "ada", "forged")
+
+	// Ada claims carol: a wrong code proves nothing, and posts nothing;
+	// the right one, sent as carol, makes the server ask Ada to let the
+	// bridge act as her.
+	notices, err := ada.Command("general", "/hook claim carol")
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("/hook claim: %v, %v", notices, err)
+	}
+	code := regexp.MustCompile("`!apron (\\w+)`").FindStringSubmatch(notices[0])
+	if code == nil {
+		t.Fatalf("no code in %q", notices[0])
+	}
+	if status, _ := hook("s3cret", hookMessage{User: "carol", Text: "!apron wrong"}); status != http.StatusNoContent {
+		t.Fatalf("a wrong code: %d", status)
+	}
+	if b.link.Delegated("ada") {
+		t.Fatal("delegated before the proof")
+	}
+	if status, _ := hook("s3cret", hookMessage{User: "Carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {
+		t.Fatalf("the code: %d", status)
+	}
+	if asked := expectNotice(t, ada, "/delegate "+address); !strings.Contains(asked, "You proved that Carol on "+address+" is you") {
+		t.Fatalf("the ask: %q", asked)
+	}
+	// Proved, but not yet granted: carol still posts as her remote user.
+	hook("s3cret", hookMessage{User: "carol", Text: "before the grant", ID: "h2"})
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "before the grant" }); m.From.UserID != "carol@hooks.example" {
+		t.Fatalf("before the grant: %+v", m)
+	}
+	if _, err := ada.Command("general", "/delegate "+address); err != nil {
+		t.Fatal(err)
+	}
+	hook("s3cret", hookMessage{User: "carol", Text: "as ada now", ID: "h3"})
+	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "as ada now" })
+	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || remote != (apron.Remote{Server: address, RoomID: "main", MessageID: "h3"}) {
+		t.Fatalf("as ada: %+v, ext %s", puppeted, puppeted.Ext["remote"])
+	}
+
+	// Ada revokes it: carol posts as her remote user again.
+	if _, err := ada.Command("general", "/undelegate "+address); err != nil {
+		t.Fatal(err)
+	}
+	hook("s3cret", hookMessage{User: "carol", Text: "once revoked", ID: "h4"})
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "once revoked" }); m.From.UserID != "carol@hooks.example" {
+		t.Fatalf("once revoked: %+v", m)
+	}
+	// She grants it again and unclaims carol, which revokes it too.
+	if _, err := ada.Command("general", "/delegate "+address); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ada.Command("general", "/hook unclaim carol"); err != nil || b.link.Delegated("ada") {
+		t.Fatalf("/hook unclaim: %v, delegated %v", err, b.link.Delegated("ada"))
+	}
+	if _, err := ada.Command("general", "/hook unclaim carol"); err == nil {
+		t.Fatal("unclaimed twice")
+	}
+
+	// Nothing from the network went back to it, nor did the codes.
+	if _, err := ada.Post("general", "bye"); err != nil {
+		t.Fatal(err)
+	}
+	expectReceived(t, received, "ada", "bye")
+}
+
+func expectReceived(t *testing.T, received chan hookMessage, user, text string) {
+	t.Helper()
+	select {
+	case m := <-received:
+		if m.User != user || m.Text != text || m.ID == "" {
+			t.Fatalf("the network received %+v, want %s's %q", m, user, text)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the network received nothing, want %s's %q", user, text)
+	}
+}
+
+// expectNotice waits for a ~private notice to c that has want in its
+// text, and returns the text.
+func expectNotice(t *testing.T, c *aprondtest.Client, want string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var text string
+	_, err := c.Conn.Expect(ctx, func(f aprontest.Frame) bool {
+		var notice struct {
+			From apron.User `json:"from"`
+			Body apron.Body `json:"body"`
+		}
+		if f.Method != "message" || json.Unmarshal(f.Params, &notice) != nil || notice.From.UserID != "~private" {
+			return false
+		}
+		text = notice.Body.Text
+		return strings.Contains(text, want)
+	})
+	if err != nil {
+		t.Fatalf("no notice with %q: %v", want, err)
+	}
+	return text
+}
