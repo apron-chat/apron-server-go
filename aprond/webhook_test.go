@@ -936,6 +936,111 @@ func TestWebhookCallFailures(t *testing.T) {
 	}
 }
 
+// A Retry-After longer than the server's own wait delays the retry
+// (§4.9.4's 429 and 5xx), which repeats the call's records under the same
+// webhook-id, with a webhook-timestamp and a token of its own.
+func TestWebhookRetryAfter(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	// The server's own wait before the first retry is none (hookRetry).
+	bot.answer("/apron", botAnswer{status: http.StatusServiceUnavailable, header: map[string]string{"Retry-After": "1"}})
+	save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	first := next(t, bot.calls, "attempt")
+	sent := time.Now()
+	retry := next(t, bot.calls, "retry")
+	if waited := time.Since(sent); waited < 900*time.Millisecond {
+		t.Fatalf("the retry came after %v, not after Retry-After's second", waited)
+	}
+	stamp := func(call botCall) int64 {
+		stamp, _ := strconv.ParseInt(call.header.Get("webhook-timestamp"), 10, 64)
+		return stamp
+	}
+	if first.params["attempt"] != float64(1) || retry.params["attempt"] != float64(2) || first.header.Get("webhook-id") != retry.header.Get("webhook-id") {
+		t.Fatalf("attempts %v and %v, webhook-ids %s and %s", first.params["attempt"], retry.params["attempt"], first.header.Get("webhook-id"), retry.header.Get("webhook-id"))
+	}
+	if stamp(retry) <= stamp(first) || retry.params["token"] == first.params["token"] {
+		t.Fatalf("the retry's webhook-timestamp %d after %d, token the same: %v", stamp(retry), stamp(first), retry.params["token"] == first.params["token"])
+	}
+	for _, field := range []string{"first_log_id", "last_log_id", "messages", "matches", "rooms", "users", "since"} {
+		if !reflect.DeepEqual(first.params[field], retry.params[field]) {
+			t.Fatalf("%s: %v, then %v", field, first.params[field], retry.params[field])
+		}
+	}
+	waitHook(t, app, endpointID, "on")
+}
+
+// Past maxWebhookQueue records waiting for a call, they are dropped, and
+// the next call carries no since (§4.9.4), so that the bot reads history.
+func TestWebhookQueueOverflow(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	// The first call is held, so that what comes after waits for it.
+	arrived, hold := make(chan struct{}, 1), make(chan struct{})
+	held := true
+	release := func() {
+		if held {
+			held = false
+			close(hold)
+		}
+	}
+	defer release()
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		<-hold
+		bot.serve(w, r)
+	}))
+	defer gate.Close()
+	app.mu.Lock()
+	p := app.pushes.Endpoint(endpointID)
+	app.pushes.Remove(p)
+	p.URL = gate.URL + "/apron"
+	app.pushes.Add(p)
+	app.unlock()
+	mention := func(id string) string {
+		t.Helper()
+		messageID, _ := save(t, alice, id, map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+		return messageID
+	}
+	mention("held")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no call came")
+	}
+	// The queue is full: the rooms the bot left, which no record of its
+	// own left, wait in it.
+	app.mu.Lock()
+	h := app.hooks[endpointID]
+	for len(h.queue) < maxWebhookQueue {
+		h.queue = append(h.queue, webhookItem{logID: app.log.Last(), left: "gone-" + strconv.Itoa(len(h.queue))})
+	}
+	app.unlock()
+	overflow := mention("overflow")
+	release()
+	next(t, bot.calls, "held call")
+	call := next(t, bot.calls, "call")
+	messages, _ := call.params["messages"].([]any)
+	if len(messages) != 1 || messages[0].(map[string]any)["message_id"] != overflow || call.params["left"] != nil || call.params["since"] != nil {
+		t.Fatalf("the call after the queue was full: %s", call.body)
+	}
+	none(t, bot.calls, "call")
+}
+
 // A call's retries stop once its webhook is unregistered or paused: no
 // attempt goes out after it, with a fresh token, and a retry that waits
 // gives up then, not after its wait. A resumed webhook is called again at

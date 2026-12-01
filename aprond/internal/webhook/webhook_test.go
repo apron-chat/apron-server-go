@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -213,6 +214,30 @@ func TestClientSendsStandardHeaders(t *testing.T) {
 	// Internal addresses are refused unless allowed.
 	if response := NewClient(false).Send(context.Background(), Request{URL: server.URL, Keys: []*Key{key}, EndpointID: "wh_1", MsgID: "m", Body: []byte(`{}`), Now: now}); response.Err == nil {
 		t.Fatalf("internal address reached: %+v", response)
+	}
+}
+
+// A redirect is never followed, for a call or a verification: its status
+// is the answer, which is no 2xx, so the call fails, and the location it
+// names gets nothing.
+func TestClientFollowsNoRedirect(t *testing.T) {
+	key, _ := NewKey()
+	var followed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Store(true)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client := NewClient(true)
+	for _, challenge := range []string{"", NewChallenge()} {
+		response := client.Send(context.Background(), Request{URL: server.URL + "/apron", Keys: []*Key{key}, EndpointID: "wh_1", MsgID: "msg_1", Body: []byte(`{}`), Challenge: challenge, Now: time.Now()})
+		if response.Status != http.StatusTemporaryRedirect || response.OK() || followed.Load() {
+			t.Fatalf("challenge %q: %+v, followed %v", challenge, response, followed.Load())
+		}
 	}
 }
 
