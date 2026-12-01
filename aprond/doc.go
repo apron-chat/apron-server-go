@@ -48,7 +48,14 @@
 //     ([Registrar.FilterMessage]);
 //   - bots ([Registrar.Bot]): accounts the extension speaks through, whose
 //     requests get the same checks as a client's, and which can stream live
-//     text ([Bot.StreamAppend]);
+//     text ([Actor.StreamAppend]);
+//   - for a bridge to another network, ghosts ([Host.Ghost]), users that
+//     stand for the people there, such as irc-bridge:alice, and double
+//     puppets ([Host.DoublePuppet]), the accounts of people here who let
+//     the extension post as them ([CommandCall.AllowDoublePuppet]), which
+//     the operator allows too ([Config].DoublePuppet); a bot, a ghost, and
+//     a double puppet are each an [Actor], and what a ghost or a double
+//     puppet posts is marked as the extension's in its ext;
 //   - followers of the log ([Registrar.OnEvent], [Registrar.OnEventFrom],
 //     and [Registrar.Follow], which keeps its place across restarts), with
 //     [DecodeMessage] to read messages;
@@ -73,7 +80,7 @@
 // ([Host.Go]), and copies of users and rooms ([User], [Room]).
 //
 // Extension code never runs while the server holds its lock, so it may call
-// any Host, Bot, or Session method. Values it hands the server, such as
+// any Host, Actor, Bot, or Session method. Values it hands the server, such as
 // results, advertised data, and ext, are encoded when they are handed over,
 // so one that is not JSON is the extension's error and never reaches a
 // client. [Host.Visible] says whether a user may see a room, and

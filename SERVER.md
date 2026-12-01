@@ -156,6 +156,9 @@ Flags (`aprond --help` lists them all):
 - `--role <role>=<holder>` (repeat for more), with a `user_id`, an email
   address, or `scheme:subject`, grants a role, which
   is lowercased, to an account; see [Identity and profiles](#identity-and-profiles).
+- `--double-puppet <extension>` (repeat for more) lets an extension, such
+  as a bridge, post as the accounts whose owners allow it; none may by
+  default. See [Ghosts and double puppets](#ghosts-and-double-puppets).
 - `--email.enable` turns on [email sign-in](#email-sign-in), which is off
   by default. `--email.sender` chooses how its codes are delivered: `smtp`
   (the default) sends them through `--email.smtp-addr host:port` from `--email.from`, with
@@ -357,9 +360,15 @@ accounts are converted when they load, and every account is still stored with
 those fields too, so an older server can read what a newer one stored.
 
 A store says which format its entries are in, with one entry (meta
-`format`, `{"version": 1}`), written when the server first writes to a new
+`format`, `{"version": 2}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
-format 1, today's. aprond opens a store of its format, or of an older one,
+format 1. Format 2, today's, has [ghosts](#ghosts-and-double-puppets),
+which a server of format 1 would take for guests and retire, and whose
+user_ids it would keep as used, so that their extension could not make
+them again; a store of format 1 has none, and is format 2 as it is. A
+server from before format versions does not read the version, so open a
+store that has ghosts with none of those. aprond opens a store of its
+format, or of an older one,
 which it upgrades as it loads, a step for each version, and refuses one of
 a newer format, naming both versions: run an aprond that knows it, as an
 older one could misread what a newer one stored. Upgrades are one way;
@@ -403,13 +412,15 @@ its page is frozen or gone.
 `--debug-addr` shows how busy the server is in expvar, under
 `aprond.stats` (`Server.Stats`): the users signed in now (`users`, each
 once), the connections signed in and not (`signed_in`, `not_signed_in`),
-the extensions' bots' sessions among them (`sessions`), the rooms, and
+the sessions of the extensions' bots, ghosts, and double puppets among
+them (`sessions`), the ghosts the extensions made, connected or not
+(`ghosts`, which only grows: ghosts are never retired), the rooms, and
 the push deliveries answered since the server started, by kind, `sent`
 (a 2xx) and `failed` (anything else, no answer, or dropped at a queue's
 bound); a webhook's call counts once, as its last attempt is answered,
 and its verifications and error calls not at all. Under `engine` are package `apron/server`'s counts
 (`server.Stats`): the network connections open, as `--max-connections`
-bounds them, and the Local ones (the bots' sessions), then, since the
+bounds them, and the Local ones (the extensions' sessions), then, since the
 server started, the connections `opened`, `refused` at capacity, and
 closed because they `fell_behind`, their queue full, and the
 `requests` handlers served and `duplicates` answered from deduplication
@@ -662,8 +673,9 @@ unless its requested ID is honored, so the latest guest number is roughly
 how many guests the server has admitted (the counter is kept in the store). No `user_id` is ever reissued.
 
 Accounts are users who signed in with a passkey, an email address, or an
-extension's external sign-in, and extensions' bots ([Extensions](#extensions));
-they keep their profile, rooms, and push registrations across connections and
+extension's external sign-in, and extensions' bots and
+[ghosts](#ghosts-and-double-puppets) ([Extensions](#extensions)); they
+keep their profile, rooms, and push registrations across connections and
 restarts. An account has at most one identity of each scheme (an email
 address, its passkeys, an external sign-in), and an identity belongs to one
 account. `--role` grants them roles, such as
@@ -2741,6 +2753,11 @@ rest of the server does:
   person's or another extension's. A bot's live text needs `--public-url`
   for its address, except in development on a loopback host. Bot
   connections do not count toward `--max-connections`.
+- A bridge to another network acts as more users than its bot: the
+  [ghosts](#ghosts-and-double-puppets) it makes for the people there, and,
+  with their consent and the operator's, the accounts of people here, as
+  double puppets. Each is an `Actor`, as a bot is, on connections in the
+  server's process with the checks and limits of that user.
 - An extension may offer [external sign-in](#external-sign-in): the
   server's sign-in page hands the person to it, and it completes the
   sign-in with the identity it proved, such as with an OpenID Connect
@@ -2765,6 +2782,97 @@ rest of the server does:
   page, when a newcomer sees it: guests may sign in, and the room is not
   private, nor a thread of one, nor outside what the server's policy shows
   a new guest.
+
+### Ghosts and double puppets
+
+An extension acts as users through an `Actor`: its bot (`Registrar.Bot`,
+whose `Bot` is an `Actor` with service tokens besides), a ghost
+(`Host.Ghost`), or a double puppet (`Host.DoublePuppet`). An Actor's
+requests (`Post`, `Join`, `History`, `Call`, `SetProfile`, the streams,
+and `Connect`'s sessions) go through a connection of its own in the
+server's process, with the checks, limits, scope, delivery, and push of
+its user, which `Stats` counts among `sessions`. The names follow
+mautrix's bridges (ghosts, double puppeting), as do Matrix appservices'
+namespaces, Zulip's mirror dummies, and Slack's per-user consent.
+
+A **ghost** stands for someone on the network an extension bridges, such
+as an IRC nick: `Host.Ghost(ctx, id, GhostOptions{Name, Avatar})` makes it
+the first time, and returns the same user, and the same Actor, at every
+later call, across restarts too. Its `user_id` is the extension's name, a
+colon, and `id` lowercased, such as `irc-bridge:alice`: `id` is 1 to 64
+letters, digits, `_`, `.`, and `-`, starting and ending with a letter, a
+digit, or `_` (a digit may start it, as many networks' IDs do), and is
+lowercased because `user_id`s are told apart ignoring case. The form keeps
+ghosts apart from everyone else's: the suggested convention keeps `@` and
+`:` out of the IDs users choose (Appendix A.3, §5.3), and this server
+honors no requested `user_id` with them, so no person or bot can pose as a
+ghost; `@` is a federated user's (`carol@b.example`, the trusted
+federation recipe), which a ghost does not use; and the extension's name
+before the colon namespaces its ghosts, as a Matrix appservice's namespace
+does, so one extension never gets another's.
+
+A ghost is an ordinary member: it joins rooms (none until it joins one),
+posts, reacts, and is limited as anyone is. It is not a bot (no `bot`
+role; it holds only roles that `--role` grants its `user_id`), and not a
+guest: it is never retired, and stays until the store is deleted, so
+ghosts only grow (`Stats.Ghosts` counts them). No credential proves it:
+no scheme, session token, device token, or service token signs in as it,
+and its extension's sessions may not manage it (`account.*`,
+`/invite-device`, and `push_register` are `denied`). A server whose
+sign-in an extension restricts admits it, as it admits bots. Its current
+user objects carry `{"ghost": true}` under the extension's name in `ext`,
+which its `me` keeps, beside what else the extension writes there.
+
+A **double puppet** is a person's account that an extension posts as, such
+as a bridge posting what someone says on IRC as their account here, which
+takes two consents:
+
+- the operator's: `--double-puppet <extension>` (TOML `double-puppet =
+  ["irc-bridge"]`, `Config.DoublePuppet`) lists the extensions that may
+  double puppet, none by default; one that names no extension of the
+  server's stops it from starting;
+- the person's: a grant to the extension, stored with their account, made
+  only in a request of their own that the extension handles, a command
+  (`CommandCall.AllowDoublePuppet`) or a method
+  (`MethodCall.AllowDoublePuppet`), while it runs. It is refused to a
+  guest, a bot, a ghost, a restricted service token, and an extension's
+  own sessions, and when the operator does not list the extension. The
+  reply to the request waits until the grant is stored.
+
+`Host.DoublePuppet(ctx, userID)` is refused without both
+(`ErrDoublePuppetDisabled`, `ErrDoublePuppetNotAllowed`), for anyone but a
+person's account, and for an account a restricted sign-in no longer
+admits; each connection the Actor makes checks again. Its requests are
+the account's, but it may not manage the account (`account.*`,
+`/invite-device`, `push_register`) nor change its profile or status (`me`,
+`status`), and its connections do not count toward the account's
+presence (§4.5): the person may well be away.
+
+The person lists their grants with `account.double_puppets`
+(`{"double_puppets": [{"extension", "allowed"}]}`, `allowed` in Unix
+milliseconds), and revokes one with `account.double_puppet_revoke`
+(`{"extension": "irc-bridge"}`, `invalid_params` for one they did not
+grant), which needs no reauthentication, as it only takes access away;
+the extension, or the program, revokes one with `Host.RevokeDoublePuppet`.
+A revocation is stored before its answer, and closes the extension's
+connections as the account at once: their requests fail with
+`ErrDoublePuppetNotAllowed`. Signing the account out everywhere
+(`Server.SignOut`, `account.sign_out` with `others`, or an allowlist
+taking it off) closes them too, as it closes every connection of the
+account, but leaves the grant, as Slack's sign-out leaves the apps a
+person allowed: the Actor connects again at its next request, unless the
+account may no longer sign in. Accounts are never deleted, so no grant
+outlives its account.
+
+**Marking.** Every message a ghost or a double puppet saves of its own,
+new or an edit, a move included, and the message of its live text, carries
+`{"via": "<extension>"}` under the extension's name in `ext` (§4.13),
+unless the extension writes that key itself, as a bridge does with its own
+IDs (`WithExt`); a later save keeps it, as `ext` merges. So clients, and
+the bridge itself, tell what was posted through it from what the person
+wrote here; recorded `from` objects carry no `ext`. A save of another's
+shared text (ext:editors) is not marked, and is told by its `edited_by`.
+A bot's posts are not marked.
 
 ### Room scopes
 
@@ -2831,9 +2939,11 @@ embedding program's or extension's own policy must fit in:
 | Upload and live text writes (HTTP `PUT`, `LiveWriter`) | the write's author, while they may sign in and see the room | when the write starts, when an upload finishes, and at once when the author is signed out, leaves a private room, or is scoped out |
 | A live text's end by its duration limit | the server | whatever the author's access, the text written so far is kept |
 | File, live text, and emoji URLs (`GET`) | whoever holds the URL | never: they are bearer capabilities (see [Embeds](#embeds-uploads-and-live-text)) |
-| `account.*`, `/invite-device` | the account itself, not a restricted service token; removal and signing out others after a reauthentication | per request |
+| `account.*`, `/invite-device` | the account itself, not a restricted service token, nor an extension's session as a ghost or double puppet; removal and signing out others after a reauthentication | per request |
 | Extension commands, methods, filters | signed-in users; what else is the extension's (`Command.Available`, its own checks) | per request |
-| `Host`, `Bot`, and `Server` methods | the extension or program, which decides; a `Bot` gets a client's checks | — |
+| A ghost's sessions | its extension alone; no sign-in, scheme, or token | at each connection |
+| A double puppet's sessions | an extension `--double-puppet` lists, of an account that allowed it in a request of its own; not `account.*`, `/invite-device`, `push_register`, `me`, or `status` | at each connection; a revocation closes them at once |
+| `Host`, `Actor`, `Bot`, and `Server` methods | the extension or program, which decides; an `Actor` gets a client's checks | — |
 
 An extension that shows messages anywhere checks `Host.Visible`, which
 applies a scope too. An extension's own policy belongs in a message filter
