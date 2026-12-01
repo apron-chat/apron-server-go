@@ -319,6 +319,12 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 		return err
 	}
 	c.conn = wc
+	if c.acting() {
+		// It may not do all its user's other connections may do
+		// (actingRefusal), so their requests are no duplicates of its
+		// (server.Conn.SetDedupScope).
+		wc.SetDedupScope("acting")
+	}
 	c.baseURL = s.sessionBaseURLLocked()
 	c.request = s.extContext
 	s.clients[c] = struct{}{}

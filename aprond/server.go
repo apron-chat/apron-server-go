@@ -325,8 +325,10 @@ type Server struct {
 	allowlist *allowlist
 	logger    *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
-	// MaxConnections does not bound.
+	// MaxConnections does not bound; ghosts counts the extensions' ghosts
+	// (Host.Ghost).
 	sessionCount int
+	ghosts       int
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).

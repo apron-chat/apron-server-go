@@ -12,12 +12,17 @@ type Stats struct {
 	// Users counts the users signed in now, each once, however many
 	// connections it has; SignedIn counts the connections signed in now,
 	// and NotSignedIn those open that are not, before auth (§3.2) or
-	// after a sign-out. Sessions counts the extensions' bots' Sessions
-	// open now, which SignedIn counts too.
+	// after a sign-out. Sessions counts the Sessions of the extensions'
+	// Actors open now, their bots', ghosts', and double puppets', which
+	// SignedIn counts too: each Actor in use holds one.
 	Users       int `json:"users"`
 	SignedIn    int `json:"signed_in"`
 	NotSignedIn int `json:"not_signed_in"`
 	Sessions    int `json:"sessions"`
+	// Ghosts counts the users the extensions made to stand for people on
+	// the networks they bridge (Host.Ghost), connected or not: they are
+	// never retired, so they only grow.
+	Ghosts int `json:"ghosts"`
 	// Rooms counts the rooms (§4.2).
 	Rooms int `json:"rooms"`
 	// Pushes count the push deliveries (§4.9) answered since the server
@@ -47,7 +52,7 @@ func (s *Server) Stats() Stats {
 	s.mu.RLock()
 	stats.Users, stats.SignedIn = s.online, s.signedIn
 	stats.NotSignedIn = len(s.clients) - s.signedIn
-	stats.Sessions = s.sessionCount
+	stats.Sessions, stats.Ghosts = s.sessionCount, s.ghosts
 	stats.Rooms = s.rooms.Len()
 	for _, kind := range push.Kinds {
 		stats.Pushes[kind] = s.pushStats[kind]

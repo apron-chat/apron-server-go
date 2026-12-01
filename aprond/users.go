@@ -633,6 +633,10 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	ext := u.Ext
 	if hasExt {
 		ext = mergeExt(u.Ext, extWrite)
+		if u.Ghost != "" {
+			// A ghost's ext keeps saying it is one (Host.Ghost).
+			ext = ghostExt(ext, u.Ghost)
+		}
 		if encodedSize(ext) > maxProfileExtBytes {
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("Your profile's ext would be over %d bytes", maxProfileExtBytes)}
 		}

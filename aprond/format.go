@@ -23,7 +23,13 @@ import (
 // that makes it lose what a newer one keeps, takes one: storeFormat goes
 // up, and storeUpgrades gets the step that brings the previous version's
 // entries to it.
-const storeFormat = 1
+//
+// Version 2 has ghosts (Host.Ghost): users that no credential proves, and
+// that are no bot, which a server of version 1 would take for guests and
+// retire, logging their leaves, and whose user_ids it would keep as used,
+// so that their extension could not make them again. A store of version 1
+// has no ghost, so its entries are those of version 2 as they are.
+const storeFormat = 2
 
 // entryFormat is the meta entry that says a store's format.
 const entryFormat = "format"
@@ -33,9 +39,11 @@ type storedFormat struct {
 }
 
 // storeUpgrades[i] brings the entries of a store of format version i+1
-// to version i+2, as they are loaded, before anything reads them; none
-// yet.
-var storeUpgrades []func(entries map[string]map[string]jsontext.Value) error
+// to version i+2, as they are loaded, before anything reads them.
+var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) error{
+	// 1 to 2: ghosts are new, so nothing changes.
+	func(map[string]map[string]jsontext.Value) error { return nil },
+}
 
 // checkFormatLocked reads the format of the store's entries, refuses a
 // newer one than the server knows, and upgrades an older one; it marks

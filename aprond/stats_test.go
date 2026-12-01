@@ -54,7 +54,7 @@ func TestStats(t *testing.T) {
 	}
 	var fields map[string]any
 	_ = json.Unmarshal(encoded, &fields)
-	for _, name := range []string{"users", "signed_in", "not_signed_in", "sessions", "rooms", "pushes", "engine"} {
+	for _, name := range []string{"users", "signed_in", "not_signed_in", "sessions", "ghosts", "rooms", "pushes", "engine"} {
 		if _, ok := fields[name]; !ok {
 			t.Errorf("%s has no %s", encoded, name)
 		}

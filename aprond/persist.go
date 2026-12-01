@@ -318,6 +318,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		if u := s.users.Get(id); !u.Account() {
 			s.retireLocked(u)
 		} else {
+			if u.Ghost != "" {
+				s.ghosts++
+			}
 			s.grantRolesLocked(u)
 			s.viewChangedLocked(u)
 			s.users.ScheduleMutes(u)

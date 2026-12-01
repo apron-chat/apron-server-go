@@ -521,21 +521,24 @@ type newAccount struct {
 	record jsontext.Value
 	roles  []string
 	// guest is the guest whose sign-up makes it (addProvenLocked); inv the
-	// invitation that makes it at now (enrollAccountLocked); and bot the
-	// extension whose bot it is (Registrar.Bot). Each is zero otherwise, as
-	// for an account someone signs up for with an identity alone
+	// invitation that makes it at now (enrollAccountLocked); bot the
+	// extension whose bot it is (Registrar.Bot); and ghost the extension
+	// whose ghost it is (Host.Ghost). Each is zero otherwise, as for an
+	// account someone signs up for with an identity alone
 	// (provenAccountLocked).
 	guest *userState
 	inv   *invitation
 	now   time.Time
 	bot   string
+	ghost string
 }
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
 // an identity someone signs up with, an invitation, a guest's sign-up, or
-// an extension's bot. It decides the account's user_id (§3.3): the one
-// asked for if this server would assign it, else user_<n>
-// (assignAccountIDLocked); a bot's own, which Registrar.Bot claimed; and a
+// an extension's bot or ghost. It decides the account's user_id (§3.3):
+// the one asked for if this server would assign it, else user_<n>
+// (assignAccountIDLocked); a bot's or a ghost's own, which Registrar.Bot
+// or Host.Ghost claimed; and a
 // guest's own: the guest becomes the account in place (attachLocked),
 // keeping its user_id, so the one its sign-up asked for goes unused, and
 // its name unless the proof asks for another. An invitation admits the
@@ -547,11 +550,11 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 	u := a.guest
 	if u == nil {
 		userID := a.userID
-		if a.bot == "" {
+		if a.bot == "" && a.ghost == "" {
 			userID = s.assignAccountIDLocked(a.userID)
 		}
 		u = newUserState(userID, name)
-		u.Bot = a.bot
+		u.Bot, u.Ghost = a.bot, a.ghost
 		if a.inv != nil {
 			u.Enrolled = a.inv.Enroll(a.now)
 		}
