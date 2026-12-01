@@ -346,6 +346,8 @@
 // its connection's own user. Such a request is that user's for
 // deduplication, within a scope of the connection's user's own; it may
 // not auth, and its me result never becomes the connection's identity.
+// [Local.NotifyAs] does the same for a notification, such as typing,
+// whose handler reads the user from its context with [As].
 //
 // OnDisconnect follows every connection OnConnect was told of, network or
 // Local, even one it refused: a backend undoes what OnConnect did in

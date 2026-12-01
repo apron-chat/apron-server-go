@@ -118,6 +118,21 @@ func (r *Request) Conn() *Conn { return r.c }
 // nothing by itself.
 func (r *Request) As() string { return r.as }
 
+// notifyAsKey is the context key of the user a notification acts as
+// (Local.NotifyAs).
+type notifyAsKey struct{}
+
+// As is the user_id of the user that the notification whose handler ctx
+// is the context of acts as, one other than its connection's
+// (Local.NotifyAs), or "" for a notification of the connection's own
+// user: every one from the network, and every Local one but NotifyAs's.
+// It is to a notification's handler, such as an ActivityHandler's, what
+// Request.As is to a request's, and grants nothing by itself.
+func As(ctx context.Context) string {
+	as, _ := ctx.Value(notifyAsKey{}).(string)
+	return as
+}
+
 // reply sends the request's result, raw, any value that encodes as a JSON
 // object, {} for nil, and reports whether it was queued: a duplicate's
 // outcome, or the {} of a handler that returned without sending.
@@ -353,6 +368,11 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 		// (§3.2.2).
 		r.notification = true
 		if c.UserID() != "" && !c.Closing() {
+			if as != "" {
+				// A notification has no Request for its handler to read As
+				// from, so its context carries it.
+				ctx = context.WithValue(ctx, notifyAsKey{}, as)
+			}
 			m.notify(ctx, c, r)
 		}
 		return

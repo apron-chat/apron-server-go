@@ -415,6 +415,22 @@ func (l *Local) Notify(ctx context.Context, method string, params any) error {
 	return l.process(ctx, method, "", params, "")
 }
 
+// NotifyAs sends a notification that acts as the user userID, as Notify
+// sends one of the connection's own user, and CallAs a request: its
+// handler reads userID from its context (As), decides whether the
+// connection's user may act as that user, and applies it as that user if
+// so, such as an extension's connection relaying typing (§4.6) for each
+// of the users it acts as. Only an in-process caller names the user so: a
+// notification from the network never acts as another user, and As is
+// "" for it. A handler that does not read As applies the notification
+// as the connection's own user, so As grants nothing by itself.
+func (l *Local) NotifyAs(ctx context.Context, userID, method string, params any) error {
+	if !apron.ValidID(userID) {
+		return errors.New("apron: NotifyAs needs a user_id")
+	}
+	return l.process(ctx, method, "", params, userID)
+}
+
 // notificationOnly reports whether a method is only ever handled as a
 // notification (§1.1): ping, and the methods registered as notifications.
 func (l *Local) notificationOnly(method string) bool {
