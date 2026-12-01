@@ -619,6 +619,11 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	s.mu.Lock()
 	defer s.unlock()
 	u := c.actorLocked(p.Ext)
+	if !c.present() {
+		// A double puppet posts for the person, and leaves their profile
+		// and status to them (Host.DoublePuppet).
+		return actingRefusal()
+	}
 	if hasAvatar && avatar != "" && avatar != u.Avatar && !validAvatar(avatar) {
 		if strings.HasPrefix(avatar, "data:") && len(avatar) > maxAvatarDataURLBytes {
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("An avatar data: URL is at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)}

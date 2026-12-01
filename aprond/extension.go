@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,7 +34,7 @@ import (
 // server for as long as it runs: keep it, not the Registrar.
 //
 // Extension code never runs while the server holds its lock, so a callback
-// may call any Host, Bot, or Session method. A callback that runs for a
+// may call any Host, Actor, Bot, or Session method. A callback that runs for a
 // request, such as a command, method, or filter, delays that request's
 // connection until it returns, and gets a context that is canceled when the
 // connection closes; long work belongs in Host.Go.
@@ -108,6 +109,11 @@ type Host struct {
 	s      *Server
 	name   string
 	logger *slog.Logger
+
+	// actors are the extension's Actors, one of each user it acts as, of
+	// each kind (Host.actor).
+	actorsMu sync.Mutex
+	actors   map[actorKey]*Actor
 }
 
 // Registrar registers an extension's features during its Init. Its methods
@@ -122,6 +128,11 @@ type Registrar struct {
 
 // initExtensions runs each extension's Init, in order.
 func (s *Server) initExtensions(extensions []Extension) error {
+	for _, name := range s.config.DoublePuppet {
+		if !slices.ContainsFunc(extensions, func(e Extension) bool { return e.Name() == name }) {
+			return fmt.Errorf("Config.DoublePuppet names %q, which is no extension of the server's (aprond --double-puppet)", name)
+		}
+	}
 	names := make(map[string]bool)
 	for _, extension := range extensions {
 		name := extension.Name()
@@ -348,6 +359,11 @@ type CommandCall struct {
 	Body apron.Body
 
 	call *commands.Call
+	// host is the extension whose command runs, client the connection
+	// that ran it, and live set while Run runs (AllowDoublePuppet).
+	host   *Host
+	client *client
+	live   *atomic.Bool
 }
 
 // Notice sends a ~private notice (Appendix A.1), Markdown, to the connection
@@ -498,8 +514,11 @@ func (h *Host) runCommand(ctx context.Context, call *commands.Call, run func(con
 	if callErr != nil {
 		return callErr
 	}
+	cc.host, cc.client, cc.live = h, c, new(atomic.Bool)
+	cc.live.Store(true)
 	var typed apron.CommandResult
 	result, runErr := run(ctx, cc)
+	cc.live.Store(false)
 	if runErr == nil {
 		typed, runErr = commandResult(call.Form.Name, result)
 	}
@@ -551,6 +570,13 @@ type MethodCall struct {
 	// when it had none): the call's own copy, which the extension may
 	// keep.
 	Params jsontext.Value
+
+	// host is the extension whose method answers, client the connection
+	// that sent the request, and live set while the method runs
+	// (AllowDoublePuppet).
+	host   *Host
+	client *client
+	live   *atomic.Bool
 }
 
 // decodeOptions match JSON names to Go fields as encoding/json/v2's
@@ -607,7 +633,10 @@ func (r *Registrar) Method(name string, fn MethodFunc) {
 			s.mu.RLock()
 			user := userViewOf(c.user)
 			s.mu.RUnlock()
-			result, err := fn(s.requestContext(c), &MethodCall{User: user, Params: slices.Clone(r.Params())})
+			call := &MethodCall{User: user, Params: slices.Clone(r.Params()), host: h, client: c, live: new(atomic.Bool)}
+			call.live.Store(true)
+			result, err := fn(s.requestContext(c), call)
+			call.live.Store(false)
 			if err != nil {
 				return h.protocolError(err)
 			}

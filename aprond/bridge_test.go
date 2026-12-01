@@ -162,3 +162,276 @@ func TestGhosts(t *testing.T) {
 		t.Fatalf("Stats.Ghosts = %d once the ghost is found again", got)
 	}
 }
+
+// reply sends a request and returns its reply, skipping the notifications
+// before it.
+func (c *testClient) reply(t *testing.T, method string, params map[string]any) map[string]any {
+	t.Helper()
+	id := commandID()
+	c.write(t, map[string]any{"method": method, "id": id, "params": params})
+	for {
+		if frame := c.read(t); frame["id"] == id {
+			return frame
+		}
+	}
+}
+
+// runLine runs a command line in general on c and returns its reply.
+func runLine(t *testing.T, c *testClient, line string) map[string]any {
+	t.Helper()
+	return c.reply(t, "command", map[string]any{"room_id": "general", "body": map[string]any{"text": line}})
+}
+
+// lastMessage is the room's newest message, as a reads it.
+func lastMessage(t *testing.T, ctx context.Context, a *Actor, roomID string) apron.Message {
+	t.Helper()
+	history, err := a.History(ctx, roomID, HistoryOptions{})
+	if err != nil || len(history) == 0 {
+		t.Fatalf("history: %v, %v", history, err)
+	}
+	return history[len(history)-1]
+}
+
+// An extension posts as a person's account only when the operator lets it
+// and the person allowed it in a request of their own; revoking that ends
+// its sessions at once; what it posts as them is marked as its.
+func TestDoublePuppets(t *testing.T) {
+	ctx := testContext(t)
+	hosts := map[string]*Host{}
+	var kept *CommandCall
+	var bot *Bot
+	allowing := func(name string, more func(r *Registrar) error) Extension {
+		return testExtension{name, func(r *Registrar) error {
+			hosts[name] = r.Host
+			r.Command(Command{Name: name + "-allow", Run: func(_ context.Context, call *CommandCall) (map[string]any, error) {
+				kept = call
+				return nil, call.AllowDoublePuppet()
+			}})
+			if more != nil {
+				return more(r)
+			}
+			return nil
+		}}
+	}
+	config := DefaultConfig()
+	config.WebAuthn = testWebAuthn(t)
+	config.DoublePuppet = []string{"irc"}
+	config.Extensions = []Extension{
+		allowing("irc", func(r *Registrar) error {
+			r.Method("irc.allow", func(_ context.Context, call *MethodCall) (any, error) {
+				return nil, call.AllowDoublePuppet()
+			})
+			var err error
+			bot, err = r.Bot("relay", BotOptions{})
+			return err
+		}),
+		allowing("other", nil),
+	}
+	app, httpServer := newTestServer(t, config)
+	irc, other := hosts["irc"], hosts["other"]
+	ada, adaID := passkeyAccount(t, httpServer)
+	guest := dialTestClient(t, httpServer)
+	ghost, err := irc.Ghost(ctx, "carol", GhostOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Neither layer of consent yet: the operator lets irc, not other, and
+	// Ada allowed neither.
+	if _, err := irc.DoublePuppet(ctx, adaID); !errors.Is(err, ErrDoublePuppetNotAllowed) {
+		t.Fatalf("before Ada allowed it: %v", err)
+	}
+	if _, err := other.DoublePuppet(ctx, adaID); !errors.Is(err, ErrDoublePuppetDisabled) {
+		t.Fatalf("an extension the operator did not list: %v", err)
+	}
+	if reply := runLine(t, ada, "/other-allow"); errorCode(reply) != CodeInternalError {
+		t.Fatalf("/other-allow: %#v", reply)
+	}
+	// Only a person's own request allows it: not a guest's, nor an
+	// extension's session as its bot or ghost.
+	if reply := runLine(t, guest, "/irc-allow"); errorCode(reply) != CodeDenied {
+		t.Fatalf("a guest's /irc-allow: %#v", reply)
+	}
+	for _, actor := range []*Actor{bot.Actor, ghost} {
+		if _, err := actor.Call(ctx, "command", apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/irc-allow"}}); !errors.Is(err, ErrDenied) {
+			t.Fatalf("%s's /irc-allow: %v", actor.UserID(), err)
+		}
+	}
+	// Nor anyone but a person's account, whatever they allowed.
+	for _, userID := range []string{guest.userID, bot.UserID(), ghost.UserID(), "nobody"} {
+		if _, err := irc.DoublePuppet(ctx, userID); err == nil {
+			t.Fatalf("a double puppet of %s", userID)
+		}
+	}
+
+	if reply := runLine(t, ada, "/irc-allow"); reply["result"] == nil {
+		t.Fatalf("Ada's /irc-allow: %#v", reply)
+	}
+	if err := kept.AllowDoublePuppet(); err == nil {
+		t.Fatal("AllowDoublePuppet once the command returned")
+	}
+	listed := ada.reply(t, "account.double_puppets", map[string]any{})["result"].(map[string]any)["double_puppets"].([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["extension"] != "irc" || listed[0].(map[string]any)["allowed"] == nil {
+		t.Fatalf("account.double_puppets: %#v", listed)
+	}
+
+	puppet, err := irc.DoublePuppet(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posted, err := puppet.Post(ctx, "general", "from irc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID != posted || m.From.UserID != adaID || string(m.Ext["irc"]) != `{"via":"irc"}` {
+		t.Fatalf("the double puppet's post: %+v, ext %s", m, m.Ext["irc"])
+	}
+	// The extension's own value under its key stays as it wrote it.
+	if _, err := puppet.Post(ctx, "general", "with ext", WithExt(map[string]any{"nick": "ada"})); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, puppet, "general"); string(m.Ext["irc"]) != `{"nick":"ada"}` {
+		t.Fatalf("ext %s", m.Ext["irc"])
+	}
+	// An edit of what Ada wrote herself is marked too; a ghost's posts
+	// are, and a bot's are not.
+	mine := ada.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "mine"}})["result"].(map[string]any)["message_id"].(string)
+	conn, err := puppet.Conn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Call(ctx, "message", map[string]any{"message_id": mine, "room_id": "general", "body": map[string]any{"text": "mine, edited"}}); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID.String() != mine || string(m.Ext["irc"]) != `{"via":"irc"}` {
+		t.Fatalf("the edit: %+v, ext %s", m, m.Ext["irc"])
+	}
+	if _, err := ghost.Post(ctx, "general", "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, puppet, "general"); m.From.UserID != ghost.UserID() || string(m.Ext["irc"]) != `{"via":"irc"}` {
+		t.Fatalf("the ghost's post: %+v", m)
+	}
+	if _, err := bot.Post(ctx, "general", "from the bot"); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, puppet, "general"); m.From.UserID != bot.UserID() || m.Ext != nil {
+		t.Fatalf("the bot's post: %+v", m)
+	}
+	// It may not manage the account, nor change its profile or status, and
+	// does not show Ada present.
+	if err := puppet.SetProfile(ctx, apron.MeParams{Name: apron.To("Not Ada")}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("SetProfile: %v", err)
+	}
+	for method, params := range map[string]any{
+		"account.credentials":          map[string]any{},
+		"account.double_puppet_revoke": map[string]any{"extension": "other"},
+		"status":                       map[string]any{"idle": 30},
+		"push_register":                map[string]any{"kind": "relay", "url": "https://push.example/x"},
+		"command":                      apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-device phone"}},
+	} {
+		if _, err := conn.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
+			t.Errorf("%s on a double puppet's session: %v", method, err)
+		}
+	}
+	app.mu.RLock()
+	shown := app.users.Get(adaID).shownStatus()
+	app.mu.RUnlock()
+	if shown != statusOnline {
+		t.Fatalf("Ada, connected, shows %q", shown)
+	}
+
+	// The extension revokes it: its sessions close, and it posts as Ada
+	// no more.
+	session, err := puppet.Connect(SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := irc.RevokeDoublePuppet(ctx, adaID); err != nil {
+		t.Fatal(err)
+	}
+	<-session.Done()
+	if !errors.Is(session.Err(), ErrDoublePuppetNotAllowed) {
+		t.Fatalf("the session closed with %v", session.Err())
+	}
+	if _, err := puppet.Post(ctx, "general", "after"); !errors.Is(err, ErrDoublePuppetNotAllowed) {
+		t.Fatalf("posted once revoked: %v", err)
+	}
+	if _, err := irc.DoublePuppet(ctx, adaID); !errors.Is(err, ErrDoublePuppetNotAllowed) {
+		t.Fatalf("once revoked: %v", err)
+	}
+
+	// Ada allows it again, with the extension's method, and then revokes
+	// it herself.
+	if reply := ada.reply(t, "irc.allow", map[string]any{}); reply["result"] == nil {
+		t.Fatalf("irc.allow: %#v", reply)
+	}
+	if _, err := puppet.Post(ctx, "general", "again"); err != nil {
+		t.Fatal(err)
+	}
+	session, err = puppet.Connect(SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := ada.reply(t, "account.double_puppet_revoke", map[string]any{"extension": "irc"}); reply["result"] == nil {
+		t.Fatalf("account.double_puppet_revoke: %#v", reply)
+	}
+	<-session.Done()
+	if reply := ada.reply(t, "account.double_puppet_revoke", map[string]any{"extension": "irc"}); errorCode(reply) != CodeInvalidParams {
+		t.Fatalf("revoked twice: %#v", reply)
+	}
+	if _, err := puppet.Post(ctx, "general", "after"); err == nil {
+		t.Fatal("posted once Ada revoked it")
+	}
+
+	// Signing Ada out everywhere closes the extension's sessions as her,
+	// and leaves her grant, so that it connects again.
+	if reply := runLine(t, ada, "/irc-allow"); reply["result"] == nil {
+		t.Fatalf("/irc-allow again: %#v", reply)
+	}
+	session, err = puppet.Connect(SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SignOut(ctx, adaID); err != nil {
+		t.Fatal(err)
+	}
+	<-session.Done()
+	waitDisconnected(t, app, adaID)
+	if _, err := puppet.Post(ctx, "general", "after a sign-out"); err != nil {
+		t.Fatalf("after a sign-out: %v", err)
+	}
+	// With Ada away, the extension's session does not show her present.
+	app.mu.RLock()
+	shown = app.users.Get(adaID).shownStatus()
+	app.mu.RUnlock()
+	if shown != statusOffline {
+		t.Fatalf("Ada, signed out, shows %q", shown)
+	}
+}
+
+// Live text a ghost streams is marked as its extension's, as its posts are.
+func TestGhostLiveTextIsMarked(t *testing.T) {
+	ctx := testContext(t)
+	hosts := map[string]*Host{}
+	config := hostsConfig(hosts, "irc")
+	config.PublicURL = "https://chat.example"
+	openServer(t, config, 10*time.Second)
+	ghost, err := hosts["irc"].Ghost(ctx, "carol", GhostOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := ghost.StreamAppend(ctx, "general", "Here:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("text")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, ghost, "general"); m.MessageID != w.MessageID() || string(m.Ext["irc"]) != `{"via":"irc"}` {
+		t.Fatalf("the live text's message: %+v, ext %s", m, m.Ext["irc"])
+	}
+}

@@ -15,8 +15,9 @@ import (
 )
 
 // Account management (capability ext:account): an account lists its
-// credentials, such as passkeys, names them, removes one it lost, and signs
-// out its other sessions. Removing a credential and signing out others need
+// credentials, such as passkeys, names them, removes one it lost, signs
+// out its other sessions, and lists and revokes the extensions it allowed
+// to post as it (bridge.go). Removing a credential and signing out others need
 // a recent reauthentication on the asking connection (reauthWindow): a
 // passkey login as the same account, which a stolen session token cannot
 // make. An account always keeps one identity to sign in with. The changes
@@ -232,6 +233,8 @@ func accountOps(ops map[string]operation) {
 	ops[accountExt+".credential_rename"] = (*Server).renameCredential
 	ops[accountExt+".credential_remove"] = (*Server).removeCredential
 	ops[accountExt+".sign_out"] = (*Server).signOut
+	ops[accountExt+".double_puppets"] = (*Server).listDoublePuppets
+	ops[accountExt+".double_puppet_revoke"] = (*Server).revokeDoublePuppet
 }
 
 // accountLocked refuses the account methods to a guest, and to a

@@ -4,11 +4,12 @@
 // roles they grant, the status (§4.5) and mutes, the rooms left and the
 // rooms that count toward unread (§4.9), and what made the account: an
 // extension's bot or ghost, an invitation, the rooms a scope limits it to,
-// and the apps it allowed. A Table finds users by user_id and accounts by
-// the identities that prove them, tracks the users changed, and keeps them in
-// the store, guests too, which the server retires at its next start. It
-// also ends its users' timed mutes, and publishes their coalesced
-// statuses, on timers that call the server back (Timers).
+// and the apps and extensions it allowed. A Table finds users by user_id
+// and accounts by the identities that prove them, tracks the users
+// changed, and keeps them in the store, guests too, which the server
+// retires at its next start. It also ends its users' timed mutes, and
+// publishes their coalesced statuses, on timers that call the server back
+// (Timers).
 //
 // A Table knows its users only as values of the type U, such as the
 // server's user state, which holds a User with the user's live links:
@@ -78,6 +79,9 @@ type User struct {
 	// Consents are the https redirect URIs of apps the account allowed on
 	// the external sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64
+	// DoublePuppets are the extensions the account allowed to post as it
+	// (double puppeting), by name, with when, in Unix milliseconds.
+	DoublePuppets map[string]int64
 	// LeftAt maps each room the user left, and has not rejoined, to the
 	// log_id of the leave, for room_list's `left` (§4.2.1); Pings maps the
 	// rooms they have not joined where a message mentioned or replied to
@@ -288,8 +292,11 @@ type Stored struct {
 	// Consents are the hosts of apps the account allowed on the external
 	// sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64 `json:"consents,omitzero"`
-	External string           `json:"external,omitzero"`
-	Granted  []string         `json:"granted,omitzero"`
+	// DoublePuppets are the extensions the account allowed to post as it,
+	// with when, in Unix milliseconds.
+	DoublePuppets map[string]int64 `json:"double_puppets,omitzero"`
+	External      string           `json:"external,omitzero"`
+	Granted       []string         `json:"granted,omitzero"`
 }
 
 type storedMute struct {
@@ -311,7 +318,7 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 		Bot: u.Bot, Ghost: u.Ghost, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
-		Enrolled: u.Enrolled, Consents: u.Consents, ViewChanged: u.ViewChanged,
+		Enrolled: u.Enrolled, Consents: u.Consents, DoublePuppets: u.DoublePuppets, ViewChanged: u.ViewChanged,
 	}
 	if u.Scope != nil {
 		s.Scope = &storedScope{Rooms: u.Scope.Rooms(), Threads: u.Scope.Threads()}
@@ -399,7 +406,7 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 			restored.Scope = rooms.NewScope(s.Scope.Rooms, s.Scope.Threads)
 		}
 		restored.ViewChanged = s.ViewChanged
-		restored.Enrolled, restored.Consents = s.Enrolled, s.Consents
+		restored.Enrolled, restored.Consents, restored.DoublePuppets = s.Enrolled, s.Consents, s.DoublePuppets
 		if s.LeftAt != nil {
 			restored.LeftAt = s.LeftAt
 		}

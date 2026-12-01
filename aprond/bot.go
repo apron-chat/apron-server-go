@@ -131,9 +131,29 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 	return b, nil
 }
 
-// actor is the extension's Actor of the user userID, of kind.
+// actor is the extension's Actor of the user userID, of kind: the same
+// one each time, so that each user it acts as holds one connection,
+// however often the extension asks for its Actor (Host.Ghost,
+// Host.DoublePuppet).
 func (h *Host) actor(userID string, kind actorKind) *Actor {
-	return &Actor{s: h.s, host: h, userID: userID, kind: kind}
+	h.actorsMu.Lock()
+	defer h.actorsMu.Unlock()
+	key := actorKey{userID, kind}
+	a := h.actors[key]
+	if a == nil {
+		a = &Actor{s: h.s, host: h, userID: userID, kind: kind}
+		if h.actors == nil {
+			h.actors = make(map[actorKey]*Actor)
+		}
+		h.actors[key] = a
+	}
+	return a
+}
+
+// actorKey names an Actor of a Host's.
+type actorKey struct {
+	userID string
+	kind   actorKind
 }
 
 // UserID is the user_id of the user the Actor acts as.
@@ -212,7 +232,8 @@ func (a *Actor) History(ctx context.Context, roomID string, options HistoryOptio
 // SetProfile changes the Actor's profile with a `me` request (§3.3) on
 // its connection: a field the params set replaces the current value, one
 // they leave out stays, and an empty value clears it. A bridge keeps a
-// ghost's name and avatar in step with the other network's with it.
+// ghost's name and avatar in step with the other network's with it. A
+// double puppet's is denied: the person's profile is theirs to change.
 func (a *Actor) SetProfile(ctx context.Context, params apron.MeParams) error {
 	session, err := a.conn()
 	if err != nil {

@@ -125,6 +125,11 @@ func (s *Server) status(c *client, p apron.StatusParams, reply server.Reply[apro
 	s.mu.Lock()
 	defer s.unlock()
 	u := c.user
+	if !c.present() {
+		// A double puppet leaves the person's status and mutes to them
+		// (Host.DoublePuppet).
+		return actingRefusal()
+	}
 	// A room mute the user has stays clearable after the room is no longer
 	// visible to them, such as a private room they left, so it does not keep
 	// counting toward maxRoomMutes, or come back if they are added again.
@@ -287,11 +292,22 @@ func (u *userState) roomMuted(r *roomState, now time.Time) bool {
 	return false
 }
 
-// attended reports whether any connection of the user has not said it is
-// idle (§4.5).
+// attended reports whether any connection of the user that shows it
+// present (client.present) has not said it is idle (§4.5).
 func (u *userState) attended() bool {
 	for c := range u.clients {
-		if !c.idle {
+		if c.present() && !c.idle {
+			return true
+		}
+	}
+	return false
+}
+
+// connected reports whether the user has a connection that shows it
+// present (client.present): an extension's double puppet does not.
+func (u *userState) connected() bool {
+	for c := range u.clients {
+		if c.present() {
 			return true
 		}
 	}
@@ -301,7 +317,7 @@ func (u *userState) attended() bool {
 // shownStatus is the user's shown status, from the chosen status and the
 // presence (§4.5.1).
 func (u *userState) shownStatus() string {
-	return u.Presence.Shown(u.attended(), len(u.clients) > 0)
+	return u.Presence.Shown(u.attended(), u.connected())
 }
 
 // you is the user's own current object (§3.3): its profile, with the
@@ -314,7 +330,7 @@ func (u *userState) you() apron.CurrentUser {
 // status or its connections, and when it has just become offline, the
 // time it did. Others do not see it until it is published.
 func (s *Server) noteShownLocked(u *userState) {
-	u.Presence.Note(u.attended(), len(u.clients) > 0, time.Now())
+	u.Presence.Note(u.attended(), u.connected(), time.Now())
 }
 
 // publishLocked notes u's shown status and makes it the one others see

@@ -56,6 +56,7 @@ type Options struct {
 	Avatar                 string   `long:"avatar" description:"Square icon of this server, at least 256 pixels wide (server.avatar): an https: URL or a small data:image URL; an admin's /server avatar overrides it"`
 	DisableGuests          bool     `long:"disable-guests" description:"Do not offer guest sign-in, so only accounts sign in: by passkey, email, or an extension's external sign-in"`
 	Roles                  []string `long:"role" description:"Grant a role to an account as role=user_id, role=email, or role=scheme:subject, such as admin=ada; repeat for more. admin and moderator may remove others from rooms, and admin may replace and remove custom emoji and set the server's title, description, and avatar with /server"`
+	DoublePuppet           []string `long:"double-puppet" description:"Let this extension post as the accounts whose owners allow it (double puppeting), such as a bridge posting what someone says on another network as them; repeat for more (default: none)"`
 
 	WebAuthn struct {
 		RPID             string   `long:"rp-id" default:"localhost" description:"Passkey relying party domain; empty disables passkeys"`
@@ -281,6 +282,9 @@ func serverConfig(options Options) (aprond.Config, error) {
 			config.Roles = make(map[string][]string)
 		}
 		config.Roles[role] = append(config.Roles[role], holder)
+	}
+	for _, name := range options.DoublePuppet {
+		config.DoublePuppet = append(config.DoublePuppet, strings.TrimSpace(name))
 	}
 	config.DisablePush = options.Push.Disable
 	if options.Push.AllowInsecure && (options.PublicURL != "" || len(options.TLS.Domains) > 0) {

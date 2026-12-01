@@ -17,6 +17,7 @@ func TestServerConfigForCustomRunner(t *testing.T) {
 		"--webauthn.origin", "https://chat.example.test",
 		"--disable-guests", "--push.disable",
 		"--upload.max-mb", "3",
+		"--double-puppet", "irc-bridge",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -27,6 +28,9 @@ func TestServerConfigForCustomRunner(t *testing.T) {
 	}
 	if config.PublicURL != options.PublicURL || !config.DisableGuests || !config.DisablePush {
 		t.Fatalf("custom runner lost URL or admission options")
+	}
+	if len(config.DoublePuppet) != 1 || config.DoublePuppet[0] != "irc-bridge" {
+		t.Fatalf("double puppeting for %v", config.DoublePuppet)
 	}
 	if len(config.OriginPatterns) != 1 || config.OriginPatterns[0] != options.PublicURL {
 		t.Fatalf("unexpected origins: %v", config.OriginPatterns)
