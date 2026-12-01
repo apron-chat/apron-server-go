@@ -39,6 +39,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
 	"github.com/apron-chat/apron-server-go/aprond/internal/uploads"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webpush"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
 	"github.com/apron-chat/apron-server-go/internal/auth/passkey"
@@ -120,7 +121,11 @@ type client struct {
 	// sentView is the view of the server frame the connection was last
 	// sent (frameView). Guarded by server.mu.
 	sentView frameView
-	origin   string
+	// address is the WebSocket address the connection came through
+	// (connectionAddress), "" for one without a request, such as a
+	// Session's.
+	address string
+	origin  string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account
 	// clears. Only the connection's own auth requests use them, one at a
@@ -155,6 +160,16 @@ type client struct {
 	// idle reports that nobody is attending the connection (§4.5): false
 	// until the connection says otherwise. Guarded by server.mu.
 	idle bool
+	// grant is set on a connection a webhook call's token signed in, which
+	// may do only what the token allows (webhookGrantMethods); answer marks
+	// the connection a call's answer runs its frames on, which is no
+	// connection of its user's: it receives no broadcast, and shows the
+	// user to nobody (webhook.go); answerAuth is set once its one auth, with
+	// the call's token, came, after which it refuses any other. Guarded by
+	// server.mu.
+	grant      *webhookGrant
+	answer     bool
+	answerAuth bool
 }
 
 // Server is an Apron server, which Open starts. It serves the protocol
@@ -166,13 +181,13 @@ type Server struct {
 	// message_id (rooms), the store writer and its fences (durable), user_ids
 	// (accounts), what the server keeps of each user and the accounts by
 	// identity (users, whose timed mutes and coalesced statuses take mu),
-	// users' statuses (presence), push registrations (push, whose badge pushes
-	// take mu), sessions (sessions), device tokens (devices), service tokens
+	// users' statuses (presence), push registrations (push), sessions (sessions), device tokens (devices), service tokens
 	// (services, whose expiry takes mu), invitations (invitations), hosted
 	// embeds (embeds), the custom emoji (emoji), the profile set with /server
 	// (profile), out-of-band sign-in proposals (proposals), and the
 	// extensions' values (kv), whose methods are called holding mu; and push
-	// delivery (webpush, which also keeps the VAPID key the server made), live
+	// delivery (webpush, which also keeps the VAPID key the server made, and
+	// webhook, whose calls take mu, webhook.go), live
 	// text (livetext), and upload files (uploads), which own their own locks
 	// or atomics. Each module that keeps state in the store tracks its own
 	// changes and renders its own entries (persist.go). Server keeps what ties
@@ -262,8 +277,28 @@ type Server struct {
 	// storedVAPID is the webpush key (§4.9) the server made, which push
 	// signs with unless Config sets one.
 	storedVAPID webpush.StoredKey
-	// stopped ends the background sweep of expired push registrations.
+	// stopped ends the background sweep of expired push registrations,
+	// and the webhooks' waits.
 	stopped chan struct{}
+	// The webhooks (webhook.go): their state by endpoint ID, the keys
+	// their calls are signed with, current first, and whether the server
+	// made the one it keeps and has yet to store it; the call tokens;
+	// the client that sends the calls, at most maxConcurrentWebhookCalls
+	// at once; the calls made today, server-wide; and the goroutines
+	// that call and verify, which Shutdown waits for.
+	hooks        map[string]*webhookState
+	hookKeys     []*webhook.Key
+	hookKeyDirty bool
+	hookTokens   *webhook.Tokens
+	hookClient   *webhook.Client
+	hookSlots    chan struct{}
+	hookCalls    push.Day
+	hookWork     sync.WaitGroup
+	// hookRetry and hookStopAfter are webhookRetryDelays and
+	// webhookStopAfter, which a test may shorten before any webhook is
+	// registered.
+	hookRetry     []time.Duration
+	hookStopAfter time.Duration
 
 	// commands are the core commands, then the extensions' (§4.1).
 	commands *serverCommands
@@ -368,7 +403,15 @@ func Open(config Config) (*Server, error) {
 		logger:     logger,
 	}
 	s.services = services.New(s.serviceExpired)
-	s.pushes = push.NewTable(s.logger, s.badgeDue)
+	s.pushes = push.NewTable(s.logger)
+	s.hooks = make(map[string]*webhookState)
+	s.hookTokens = webhook.NewTokens()
+	s.hookClient = webhook.NewClient(config.AllowInsecurePush)
+	s.hookSlots = make(chan struct{}, maxConcurrentWebhookCalls)
+	s.hookRetry, s.hookStopAfter = webhookRetryDelays, webhookStopAfter
+	// Each record logged reaches the webhooks that wake for every record
+	// (§4.9.2), as it is logged, holding s.mu.
+	log.OnAppend = s.webhookRecordLocked
 	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
 
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
@@ -456,6 +499,9 @@ func Open(config Config) (*Server, error) {
 		s.rooms.Create(defaultRoomID, nil, false, "", roomlog.RoomRecord{Title: "General"})
 	}
 	s.files.RemoveStale(files)
+	// A verification the server ended as it stopped, or one that a server
+	// that offered no webhooks did not start, starts again.
+	s.verifyPendingWebhooksLocked()
 	s.unlock()
 	go s.sweepPushes()
 	if s.retaining() {
@@ -598,10 +644,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			e.endLive()
 		}
 		s.services.Stop()
-		// Pending badge pushes would only be dropped once they fire, and
-		// the ends of timed mutes and coalesced statuses would find the
+		// The ends of timed mutes and coalesced statuses would find the
 		// server closed: none is kept waiting past it.
-		s.pushes.Stop()
 		s.users.Stop()
 		s.files.Close()
 		s.faults.stop()
@@ -615,9 +659,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		if s.srv != nil {
 			_ = s.srv.Shutdown(ctx)
 		}
-		s.pushes.Wait()
 		s.sweeping.Wait()
 		s.push.Wait()
+		s.hookWork.Wait()
 		s.schemeWork.Wait()
 		// Extensions may keep values as they stop, so the store closes
 		// after them.
@@ -700,6 +744,35 @@ func (s *Server) baseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	return (&url.URL{Scheme: scheme, Host: r.Host}).String()
+}
+
+// connectionAddress is the WebSocket address a request came through
+// (§1), such as a webhook's registration was made on (§4.9.4): its
+// scheme, ws, or wss over TLS, its host, and its path, as the client used
+// them, so that a server reachable at several addresses, such as a public
+// one and a local one, names the one the client knows. A request for the
+// host of Config.PublicURL came through it, behind a proxy that may end
+// TLS and strip a path prefix: its address is PublicURL's WebSocket URL.
+func (s *Server) connectionAddress(r *http.Request) string {
+	if public := s.config.PublicURL; public != "" {
+		if parsed, err := url.Parse(public); err == nil && strings.EqualFold(parsed.Host, r.Host) {
+			return webSocketURL(public)
+		}
+	}
+	if r.Host == "" {
+		return webSocketURL(s.baseURL(r))
+	}
+	path := r.URL.Path
+	if target, err := url.ParseRequestURI(r.RequestURI); err == nil && target.Path != "" {
+		// The path as the client sent it, before a handler that strips a
+		// prefix, such as http.StripPrefix.
+		path = target.Path
+	}
+	scheme := "ws"
+	if r.TLS != nil {
+		scheme = "wss"
+	}
+	return (&url.URL{Scheme: scheme, Host: r.Host, Path: path}).String()
 }
 
 // stopConnection ends the connection at once.

@@ -55,7 +55,7 @@ func TestServerFrame(t *testing.T) {
 	_, httpServer := newTestServer(t, DefaultConfig())
 	_, frame := dialRaw(t, httpServer)
 	params := frame["params"].(map[string]any)
-	if params["apron"] != float64(10) || params["agent"] != "apron-go/10" || params["ping"] != float64(30) {
+	if params["apron"] != float64(11) || params["agent"] != "apron-go/11" || params["ping"] != float64(30) {
 		t.Fatalf("version, agent, and ping: %#v", params)
 	}
 	// The capabilities of the handlers and methods the server has, and of
@@ -75,15 +75,26 @@ func TestServerFrame(t *testing.T) {
 	if _, has := params["signup"]; !reflect.DeepEqual(params["auth"], []any{"guest"}) || has {
 		t.Fatalf("auth: %#v, signup: %#v", params["auth"], params["signup"])
 	}
-	// push offers relay and webpush, with the server's VAPID key, and the
-	// wake scopes it implements (§4.9).
+	// push offers webpush, with the server's VAPID key, and webhook, with
+	// the keys its calls are signed with and its modes, each with the
+	// triggers it supports (§4.9).
 	push, _ := params["push"].(map[string]any)
 	web, _ := push["webpush"].(map[string]any)
-	key, _ := web["key"].(string)
-	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || len(web) != 1 {
+	// compat_v10: version 10's names, which compat_v10_test.go checks.
+	delete(push, "wake")
+	delete(web, "key")
+	key, _ := web["vapid_key"].(string)
+	triggers := []any{"mentions", "replies", "private", "joined"}
+	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || !reflect.DeepEqual(web["triggers"], triggers) || len(web) != 2 {
 		t.Fatalf("push.webpush: %#v", push["webpush"])
 	}
-	if !reflect.DeepEqual(push["relay"], map[string]any{}) || !reflect.DeepEqual(push["wake"], []any{"mentions", "replies", "private", "joined", "badge"}) || len(push) != 3 {
+	hook, _ := push["webhook"].(map[string]any)
+	signing, _ := hook["signature_keys"].([]any)
+	if len(signing) != 1 || !strings.HasPrefix(signing[0].(string), "whpk_") || !reflect.DeepEqual(hook["triggers"], append(triggers, "records")) ||
+		!reflect.DeepEqual(hook["modes"], []any{"full", "thin"}) || len(hook) != 3 {
+		t.Fatalf("push.webhook: %#v", push["webhook"])
+	}
+	if len(push) != 2 {
 		t.Fatalf("push: %#v", push)
 	}
 	// ext is a capability (§4.12); the server frame's ext carries the
@@ -141,7 +152,7 @@ func TestServerFrame(t *testing.T) {
 		t.Fatal("push advertised while disabled")
 	}
 	guestAuth(t, c)
-	c.expectError(t, "push_register", "p", map[string]any{"kind": "relay", "url": "https://relay.example/p"}, CodeUnsupported)
+	c.expectError(t, "push_register", "p", webpushParams(t, "https://relay.example/p"), CodeUnsupported)
 }
 
 // signup lists webauthn only where a registration can make an account

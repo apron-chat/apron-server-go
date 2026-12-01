@@ -362,6 +362,7 @@ func (s *Server) dumpLocked() []store.Entry {
 		records = append(records, rooms.MessageEntry(m.Message))
 	}
 	records = append(records, s.storedVAPID.Snapshot()...)
+	records = append(records, s.webhookKeyEntries(true)...)
 	meta := s.metaLocked()
 	records = append(records, s.users.Snapshot(avatarEmbedID)...)
 	records = append(records, s.pushes.Snapshot()...)

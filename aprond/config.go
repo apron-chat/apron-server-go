@@ -188,6 +188,28 @@ type Config struct {
 	// VAPIDSubject is the contact push services may use, a mailto: or
 	// https: URL, sent in VAPID tokens. Empty uses PublicURL, if any.
 	VAPIDSubject string
+	// DisableWebhooks leaves the push kind webhook (§4.9.4) out of
+	// server.push, so that no account registers one. The webhooks in Store
+	// stay, but are neither called nor verified, and their call tokens do
+	// not sign in; without it again, their calls resume.
+	DisableWebhooks bool
+	// WebhookSigningKeys are the Ed25519 keys webhook calls are signed
+	// with (§4.9.4), each "whsk_" and the base64 of its 32-byte seed, as
+	// Standard Webhooks serializes them. Each call carries a signature by
+	// every key, and server.push.webhook lists every public key: to rotate,
+	// list the new key and the old one for a while, then the new one alone.
+	// Empty uses the key kept in Store, generated at the first start.
+	WebhookSigningKeys []string
+	// compat_v10: DisableV10Compat turns off what the server does for
+	// clients of protocol version 10, such as the released web client: the
+	// server frame's push.webpush.key and push.wake, and push_register's
+	// wake and keys for triggers and subscription_keys, with an empty wake
+	// unregistering (SERVER.md, Removing version 10 compatibility). Set,
+	// the server speaks version 11 alone; unset, server.push has wake,
+	// which a client of version 11 reads as a push kind without triggers.
+	// Version 10's push kind relay is not served either way: its
+	// registrations are deleted at start, and push_register refuses it.
+	DisableV10Compat bool
 	// MaxConnections bounds concurrent WebSockets, not extensions' bots; 0
 	// is unlimited.
 	MaxConnections int

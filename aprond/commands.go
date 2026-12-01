@@ -204,6 +204,20 @@ func coreCommands() *serverCommands {
 			},
 			run: (*Server).kickCommand,
 		},
+		{
+			command: commands.Command{
+				Name: "webhook",
+				Forms: []commands.Form{
+					// A bot's own webhooks, or, for an admin, any account's
+					// (bot.md's owner controls).
+					{Name: "webhook", Group: commands.GroupMember, Hint: "[@bot]", Help: "show the webhooks of a bot: yours, or, for an admin, the one mentioned", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook pause", Group: commands.GroupMember, Hint: "[@bot]", Help: "pause the calls to a bot's webhooks, keeping their settings", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook resume", Group: commands.GroupMember, Hint: "[@bot]", Help: "resume the calls to a bot's paused webhooks", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook remove", Group: commands.GroupMember, Hint: "[@bot]", Help: "remove a bot's webhooks", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+				},
+			},
+			run: (*Server).webhookCommand,
+		},
 	} {
 		command := core.command
 		// The server's own commands check the command line, the fields

@@ -17,7 +17,6 @@ func TestStats(t *testing.T) {
 	}})
 	config.AllowInsecurePush = true
 	app, httpServer := newTestServer(t, config)
-	app.pushes.SetBadgeDelay(0)
 	relay := newMemoryRelay(t, app)
 
 	a := dialTestClient(t, httpServer)
@@ -30,8 +29,8 @@ func TestStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	carol := addAccount(t, app, "carol", a)
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/ok", Wake: wakeJoined})
-	addPush(app, carol, pushRegistration{URL: relay.URL + "/gone", Wake: wakeJoined})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/ok", Triggers: triggerJoined})
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/gone", Triggers: triggerJoined})
 	save(t, a, "first", map[string]any{"body": map[string]any{"text": "one"}})
 	if got := relay.pushes(t, app, a); len(got) != 2 {
 		t.Fatalf("pushes %v", got)
@@ -41,8 +40,8 @@ func TestStats(t *testing.T) {
 	if got.Users != 2 || got.SignedIn != 3 || got.NotSignedIn != 1 || got.Sessions != 2 || got.Rooms != app.rooms.Len() || got.Rooms == 0 {
 		t.Fatalf("got %+v", got)
 	}
-	if want := (PushStats{Sent: 1, Failed: 1}); got.Pushes["relay"] != want || got.Pushes["webpush"] != (PushStats{}) {
-		t.Fatalf("pushes %+v, want relay %+v", got.Pushes, want)
+	if want := (PushStats{Sent: 1, Failed: 1}); got.Pushes["webpush"] != want || got.Pushes["webhook"] != (PushStats{}) || len(got.Pushes) != 2 {
+		t.Fatalf("pushes %+v, want webpush %+v", got.Pushes, want)
 	}
 	// The engine counts the network connections, and the Sessions as
 	// Local ones.

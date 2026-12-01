@@ -111,11 +111,18 @@ type Options struct {
 	} `group:"External sign-in" namespace:"external"`
 
 	Push struct {
-		Disable         bool   `long:"disable" description:"Do not offer push registration"`
-		AllowInsecure   bool   `long:"allow-insecure" description:"Accept http push endpoints and ones on internal addresses, so any client can make the server POST into its network (tests only; refused with --public-url or --tls.domain)"`
-		VAPIDPrivateKey string `long:"vapid-private-key" description:"Web Push VAPID private key, the P-256 scalar in base64url as web-push tools print it (default: one generated at the first start and kept in the store)"`
-		VAPIDSubject    string `long:"vapid-subject" description:"Contact push services may use, a mailto: or https: URL, sent with Web Push (default: --public-url)"`
+		Disable         bool     `long:"disable" description:"Do not offer push registration"`
+		AllowInsecure   bool     `long:"allow-insecure" description:"Accept http push endpoints and ones on internal addresses, so any client can make the server POST into its network (tests only; refused with --public-url or --tls.domain)"`
+		VAPIDPrivateKey string   `long:"vapid-private-key" description:"Web Push VAPID private key, the P-256 scalar in base64url as web-push tools print it (default: one generated at the first start and kept in the store)"`
+		VAPIDSubject    string   `long:"vapid-subject" description:"Contact push services may use, a mailto: or https: URL, sent with Web Push (default: --public-url)"`
+		DisableWebhooks bool     `long:"disable-webhooks" description:"Do not offer the push kind webhook, which bots register, nor call or verify the webhooks registered, which are kept"`
+		WebhookKeys     []string `long:"webhook-key" description:"Ed25519 key webhook calls are signed with, whsk_ and the base64 of its 32-byte seed; repeat to sign with each while rotating, newest first (default: one generated at the first start and kept in the store)"`
 	} `group:"Push" namespace:"push"`
+
+	// compat_v10: the group goes with version 10's compatibility.
+	Compat struct {
+		DisableV10 bool `long:"disable-v10" description:"Speak protocol version 11 alone: leave version 10's push.webpush.key and push.wake out of the server frame, and read push_register's subscription_keys and triggers only, not version 10's keys and wake, which the released web client and other clients of version 10 send. Without it, push.wake is a key of server.push that is no push kind, which a version 11 client that goes through the kinds must skip. Version 10's push kind relay is not served either way"`
+	} `group:"Compatibility" namespace:"compat"`
 
 	TLS struct {
 		Domains  []string `long:"domain" description:"Serve HTTPS with Let's Encrypt certificates for this domain; repeat for more. Replaces --addr with --tls.addr"`
@@ -282,6 +289,9 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.AllowInsecurePush = options.Push.AllowInsecure
 	config.VAPIDPrivateKey = options.Push.VAPIDPrivateKey
 	config.VAPIDSubject = options.Push.VAPIDSubject
+	config.DisableWebhooks = options.Push.DisableWebhooks
+	config.WebhookSigningKeys = options.Push.WebhookKeys
+	config.DisableV10Compat = options.Compat.DisableV10 // compat_v10
 	if subject := config.VAPIDSubject; subject != "" && !strings.HasPrefix(subject, "mailto:") && !strings.HasPrefix(subject, "https://") {
 		return config, fmt.Errorf("invalid --push.vapid-subject %q: use a mailto: or https: URL", subject)
 	}

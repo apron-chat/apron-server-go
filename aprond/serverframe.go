@@ -1,12 +1,14 @@
 package aprond
 
 import (
+	"encoding/json/jsontext"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
 	"github.com/apron-chat/apron-server-go/internal/auth/passkey"
 	"github.com/apron-chat/apron-server-go/internal/authn"
@@ -142,7 +144,32 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		ext = ext.With("emoji", emoji)
 	}
 	if !s.config.DisablePush {
-		info.Push = s.pushConfig()
+		// Each kind's configuration carries the triggers the server
+		// supports for it (§4.9).
+		kinds := map[string]jsontext.Value{}
+		if s.offersKind(push.WebPush) {
+			supported := push.Supported(push.WebPush).Names()
+			config := webpushConfig{VAPIDKey: s.push.VAPID.Public, Triggers: supported}
+			// compat_v10: clients of version 10, which read the VAPID key
+			// from webpush.key and the wake scopes, now triggers, from
+			// push.wake whatever the server's version, get both too, with
+			// webpush's. To a client of version 11 webpush.key is an
+			// unknown field, which it ignores (§1); wake is not: it reads
+			// as a push kind whose configuration is an array, which one
+			// that goes through every kind must skip (SERVER.md, Version
+			// 10 compatibility).
+			if !s.config.DisableV10Compat {
+				config.Key = config.VAPIDKey
+				kinds["wake"] = encodeJSON(supported)
+			}
+			kinds[push.WebPush] = encodeJSON(config)
+		}
+		if s.offersKind(push.Webhook) {
+			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
+		}
+		if len(kinds) > 0 {
+			info.Push = kinds
+		}
 	}
 	if s.config.Welcome != "" {
 		info.Welcome = s.config.Welcome
@@ -184,4 +211,13 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Signup = signup
 	}
 	return info
+}
+
+// webpushConfig is the server frame's push.webpush (§4.9.3).
+type webpushConfig struct {
+	VAPIDKey string `json:"vapid_key"`
+	// compat_v10: Key is the VAPID key's version 10 name, for clients of
+	// that version.
+	Key      string   `json:"key,omitempty"`
+	Triggers []string `json:"triggers"`
 }

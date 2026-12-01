@@ -28,7 +28,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 )
 
-// Web Push (§4.9, push kind webpush, and relay with keys), with the
+// Web Push (§4.9.3, push kind webpush), with the
 // standard library only.
 
 const (
@@ -77,14 +77,14 @@ func EncodeBase64URL(data []byte) string {
 func ParseKeys(p256dh, auth string) (Keys, error) {
 	point, err := DecodeBase64URL(p256dh)
 	if err != nil || len(point) != P256PointBytes || point[0] != 4 {
-		return Keys{}, errors.New("keys.P256DH must be an uncompressed P-256 point in base64url")
+		return Keys{}, errors.New("p256dh must be an uncompressed P-256 point in base64url")
 	}
 	if _, err := ecdh.P256().NewPublicKey(point); err != nil {
-		return Keys{}, errors.New("keys.P256DH is not a point on P-256")
+		return Keys{}, errors.New("p256dh is not a point on P-256")
 	}
 	secret, err := DecodeBase64URL(auth)
 	if err != nil || len(secret) != authSecretBytes {
-		return Keys{}, errors.New("keys.Auth must be 16 bytes in base64url")
+		return Keys{}, errors.New("auth must be 16 bytes in base64url")
 	}
 	return Keys{P256DH: point, Auth: secret}, nil
 }

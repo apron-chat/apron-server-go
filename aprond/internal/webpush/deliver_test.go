@@ -1,13 +1,13 @@
 package webpush
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +19,7 @@ func TestRefusesInternalAddresses(t *testing.T) {
 	defer relay.Close()
 	deliverer := NewDeliverer(false)
 	called := false
-	deliverer.Deliver(Target{URL: relay.URL}, []byte("{}"), "normal", "", func(status int) { called = status != 0 })
+	deliverer.Deliver(testTarget(t, "u", relay.URL), []byte("{}"), "normal", func(status int) { called = status != 0 })
 	deliverer.Wait()
 	if hits.Load() != 0 || called {
 		t.Fatalf("delivered to a loopback address: hits=%d called=%v", hits.Load(), called)
@@ -49,50 +49,57 @@ func TestRefusesInternalAddresses(t *testing.T) {
 	}
 }
 
-// Badge deliveries for one registration that have not started give way to
-// the latest; lanes are per host, ignoring case.
-func TestDeliveriesCoalesceBadges(t *testing.T) {
+// testDeliverer is a deliverer with a VAPID key, and testTarget a
+// subscription of its own, so that deliveries reach their endpoint.
+func testDeliverer(t *testing.T) *Deliverer {
+	t.Helper()
+	deliverer := NewDeliverer(true)
+	key, err := NewVAPIDKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliverer.VAPID = key
+	return deliverer
+}
+
+func testTarget(t *testing.T, userID, url string) Target {
+	t.Helper()
+	private, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := make([]byte, authSecretBytes)
+	_, _ = rand.Read(auth)
+	return Target{UserID: userID, URL: url, Keys: &Keys{P256DH: private.PublicKey().Bytes(), Auth: auth}}
+}
+
+// Lanes are per host, ignoring case.
+func TestLanesIgnoreCase(t *testing.T) {
 	release := make(chan struct{})
-	var bodies []string
-	var mu sync.Mutex
+	var count atomic.Int32
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies = append(bodies, string(body))
-		mu.Unlock()
+		_, _ = io.ReadAll(r.Body)
+		count.Add(1)
 		<-release
 	}))
 	defer relay.Close()
-	deliverer := NewDeliverer(true)
+	deliverer := testDeliverer(t)
 	// Fill the host's lane so later deliveries wait.
 	local := strings.Replace(relay.URL, "127.0.0.1", "localhost", 1)
 	for range maxPushPerHost {
-		deliverer.Deliver(Target{UserID: "filler", URL: local + "/busy"}, []byte("{}"), "normal", "", func(int) {})
+		deliverer.Deliver(testTarget(t, "filler", local+"/busy"), []byte("{}"), "normal", func(int) {})
 	}
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		mu.Lock()
-		busy := len(bodies) == maxPushPerHost
-		mu.Unlock()
-		if busy {
-			break
-		}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && count.Load() < maxPushPerHost; time.Sleep(5 * time.Millisecond) {
 	}
 	upper := strings.Replace(relay.URL, "127.0.0.1", "LocalHost", 1)
-	for i := range 3 {
-		deliverer.Deliver(Target{UserID: "u", URL: upper + "/badge"}, []byte(strconv.Itoa(i)), "low", "u "+upper+"/badge", func(int) {})
-	}
+	deliverer.Deliver(testTarget(t, "u", upper+"/other"), []byte("{}"), "high", func(int) {})
 	deliverer.mu.Lock()
-	lanes, queued := len(deliverer.hosts), deliverer.users["u"]
+	lanes := len(deliverer.hosts)
 	deliverer.mu.Unlock()
 	close(release)
 	deliverer.Wait()
-	if lanes != 1 || queued != 1 {
-		t.Fatalf("lanes %d, queued badge deliveries %d", lanes, queued)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Contains(bodies, "2") || slices.Contains(bodies, "0") || slices.Contains(bodies, "1") {
-		t.Fatalf("delivered bodies: %v", bodies)
+	if lanes != 1 || count.Load() != maxPushPerHost+1 {
+		t.Fatalf("lanes %d, deliveries %d", lanes, count.Load())
 	}
 }
 
@@ -113,15 +120,26 @@ func TestLanesIsolateStalledRelays(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer fast.Close()
-	deliverer := NewDeliverer(true)
+	deliverer := testDeliverer(t)
 	defer func() {
 		close(release)
 		deliverer.Wait()
 	}()
 
-	// One user queues at most maxPushQueuedPerUser deliveries.
-	for range maxPushQueuedPerUser + 5 {
-		deliverer.Deliver(Target{UserID: "spammer", URL: slow.URL + "/slow"}, []byte("{}"), "normal", "", func(int) {})
+	// One user queues at most maxPushQueuedPerUser deliveries; done hears
+	// of each one past that as Dropped.
+	dropped := make(chan int, 5)
+	for i := range maxPushQueuedPerUser + 5 {
+		done := func(int) {}
+		if i >= maxPushQueuedPerUser {
+			done = func(status int) { dropped <- status }
+		}
+		deliverer.Deliver(testTarget(t, "spammer", slow.URL+"/slow"), []byte("{}"), "normal", done)
+	}
+	for range 5 {
+		if status := <-dropped; status != Dropped {
+			t.Fatalf("a dropped delivery's status: %d", status)
+		}
 	}
 	deliverer.mu.Lock()
 	queued := deliverer.users["spammer"]
@@ -130,7 +148,7 @@ func TestLanesIsolateStalledRelays(t *testing.T) {
 		t.Fatalf("queued deliveries for one user: %d", queued)
 	}
 	for i := range maxConcurrentPushPOST {
-		deliverer.Deliver(Target{UserID: "user" + strconv.Itoa(i), URL: slow.URL + "/slow"}, []byte("{}"), "normal", "", func(int) {})
+		deliverer.Deliver(testTarget(t, "user"+strconv.Itoa(i), slow.URL+"/slow"), []byte("{}"), "normal", func(int) {})
 	}
 	deadline := time.Now().Add(time.Second)
 	for stalled.Load() < maxPushPerHost && time.Now().Before(deadline) {
@@ -140,7 +158,7 @@ func TestLanesIsolateStalledRelays(t *testing.T) {
 		t.Fatalf("concurrent deliveries to one host: %d", got)
 	}
 	// Another push host has its own lane.
-	deliverer.Deliver(Target{UserID: "victim", URL: fast.URL + "/fast"}, []byte("{}"), "normal", "", func(int) {})
+	deliverer.Deliver(testTarget(t, "victim", fast.URL+"/fast"), []byte("{}"), "normal", func(int) {})
 	select {
 	case <-delivered:
 	case <-time.After(2 * time.Second):
@@ -177,44 +195,5 @@ func TestRefusesNonPublicRanges(t *testing.T) {
 		if got := PublicAddress(host); got != want {
 			t.Errorf("PublicAddress(%s) = %v, want %v", host, got, want)
 		}
-	}
-}
-
-// A badge delivery that replaces one still queued goes with the
-// registration as it is now, its token included, not as it was when the
-// first was queued.
-func TestCoalescedBadgeUsesLatestRegistration(t *testing.T) {
-	release := make(chan struct{})
-	var mu sync.Mutex
-	tokens := map[string]string{}
-	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		tokens[string(body)] = r.Header.Get("Authorization")
-		mu.Unlock()
-		<-release
-	}))
-	defer relay.Close()
-	deliverer := NewDeliverer(true)
-	for range maxPushPerHost {
-		deliverer.Deliver(Target{UserID: "filler", URL: relay.URL + "/busy"}, []byte("{}"), "normal", "", func(int) {})
-	}
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		mu.Lock()
-		busy := len(tokens) > 0
-		mu.Unlock()
-		if busy {
-			break
-		}
-	}
-	key := "u " + relay.URL + "/badge"
-	deliverer.Deliver(Target{UserID: "u", URL: relay.URL + "/badge", Token: "old"}, []byte("1"), "low", key, func(int) {})
-	deliverer.Deliver(Target{UserID: "u", URL: relay.URL + "/badge", Token: "new"}, []byte("2"), "low", key, func(int) {})
-	close(release)
-	deliverer.Wait()
-	mu.Lock()
-	defer mu.Unlock()
-	if _, sent := tokens["1"]; sent || tokens["2"] != "Bearer new" {
-		t.Fatalf("badge deliveries: %#v", tokens)
 	}
 }

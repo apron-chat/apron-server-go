@@ -1,17 +1,14 @@
 // Package push keeps users' push registrations (PROTOCOL.md §4.9): each
-// endpoint's kind, url, token or keys, push_id, and wake scopes, the
-// sign-in that registered it, and when it was last registered, which it
-// expires a while after. A Table finds the registrations by user, tracks
-// the ones changed, and keeps them in the store. Each registration also
-// keeps what its deliveries left: the unread count its endpoint last
-// accepted, and the push in flight, so a badge push goes out only when the
-// count differs; and a Day counts the pushes a user's endpoints accepted
-// on one UTC day. A Table also schedules each user's badge pushes, after
-// BadgeDelay, which it hands back to the server to send.
+// endpoint's kind, url, keys or webhook settings, push_id, and triggers,
+// how its deliveries go (state and reason), the sign-in that registered
+// it, and when it was last registered, which a webpush registration expires a while after. A Table
+// finds the registrations by user, tracks the ones changed, and keeps
+// them in the store; a Day counts the pushes a user's endpoints accepted
+// on one UTC day.
 //
-// Delivery itself is webpush's, and who is woken, and the unread counts,
-// the server's. A Table is not safe for concurrent use: the server calls
-// it holding its lock.
+// Delivery itself is webpush's and the server's, and which messages match
+// whose triggers, and the unread counts, the server's. A Table is not safe for concurrent use: the
+// server calls it holding its lock.
 package push
 
 import (
@@ -36,88 +33,126 @@ const (
 	// named by Key, or by the url alone before registrations belonged to
 	// their user.
 	EntryKind = "push"
-	// MaxPerUser bounds one user's registrations.
+	// MaxPerUser bounds one user's registrations, of every kind.
 	MaxPerUser = 10
-	// Expiry is how long a registration lasts unless registered again;
-	// clients register on each connection.
+	// Expiry is how long a webpush registration lasts unless registered
+	// again; clients register on each connection. A webhook needs no
+	// renewal (§4.9.4).
 	Expiry = 30 * 24 * time.Hour
 )
 
-// Wake is a set of wake scopes (§4.9).
-type Wake uint8
+// The push kinds (§4.9.3, §4.9.4).
+const (
+	WebPush = "webpush"
+	Webhook = "webhook"
+)
+
+// Kinds lists the push kinds this server implements, in the order
+// server.push offers them; Retired those it no longer does, whose stored
+// registrations Restore deletes. A stored registration of any other kind,
+// such as one a newer server stored, is no business of this server's
+// (Known).
+var (
+	Kinds   = []string{WebPush, Webhook}
+	Retired = []string{"relay"}
+)
+
+// Known reports whether kind is one this server implements or retired.
+func Known(kind string) bool {
+	return slices.Contains(Kinds, kind) || slices.Contains(Retired, kind)
+}
+
+// The modes of a webhook's calls (§4.9.4).
+const (
+	ModeFull = "full"
+	ModeThin = "thin"
+)
+
+// The states of a registration (§4.9.1), and of a webhook (§4.9.4).
+const (
+	StateOn        = "on"
+	StateFailing   = "failing"
+	StatePaused    = "paused"
+	StateVerifying = "verifying"
+)
+
+// Triggers is a set of triggers (§4.9.2).
+type Triggers uint8
 
 const (
-	Mentions Wake = 1 << iota
+	Mentions Triggers = 1 << iota
 	Replies
 	Private
 	Joined
-	Badge
-	// DefaultWake is the scopes of a registration without wake.
-	DefaultWake = Mentions | Replies
-	// Urgent are the scopes that push with Urgency high; joined is normal,
-	// badge low.
+	Records
+	// Urgent are the triggers that push with Urgency high; joined is
+	// normal (§4.9.3).
 	Urgent = Mentions | Replies | Private
+	// Messages are the triggers that select new messages.
+	Messages = Mentions | Replies | Private | Joined
 )
 
-// Kind is what a registration knows of its push kind (§4.9): its name,
-// and the wake scopes the kind supports. A registration keeps the scopes
-// it was registered with that this server implements (ParseWake), also
-// those its kind does not support, which wake it for nothing.
-type Kind struct {
-	Name string
-	Wake Wake
+// triggerNames lists the triggers this server implements, in the order
+// server.push advertises them.
+var triggerNames = []struct {
+	name    string
+	trigger Triggers
+}{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"records", Records}}
+
+// Supported is the set of triggers this server supports for a kind
+// (§4.9.2), none for a kind it does not offer.
+func Supported(kind string) Triggers {
+	switch kind {
+	case WebPush:
+		return Messages
+	case Webhook:
+		return Messages | Records
+	}
+	return 0
 }
 
-var (
-	// Relay supports every scope this server implements.
-	Relay = Kind{Name: "relay", Wake: Mentions | Replies | Private | Joined | Badge}
-	// Webpush supports all but badge, which servers ignore for it (§4.9.4).
-	Webpush = Kind{Name: "webpush", Wake: Mentions | Replies | Private | Joined}
-	// Kinds lists the kinds this server implements.
-	Kinds = []Kind{Relay, Webpush}
-)
+// Default is the triggers of a registration of a kind without triggers
+// (§4.9.2): mentions and replies, and private for a webhook.
+func Default(kind string) Triggers {
+	if kind == Webhook {
+		return Mentions | Replies | Private
+	}
+	return Mentions | Replies
+}
 
-// wakeNames lists the scopes this server implements, in the order
-// server.push.wake advertises them.
-var wakeNames = []struct {
-	name  string
-	scope Wake
-}{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"badge", Badge}}
-
-// Names lists the scopes in a set, in advertised order.
-func (w Wake) Names() []string {
+// Names lists the triggers in a set, in advertised order.
+func (t Triggers) Names() []string {
 	names := []string{}
-	for _, scope := range wakeNames {
-		if w&scope.scope != 0 {
-			names = append(names, scope.name)
+	for _, trigger := range triggerNames {
+		if t&trigger.trigger != 0 {
+			names = append(names, trigger.name)
 		}
 	}
 	return names
 }
 
-// ParseWake reads a wake list, ignoring scopes this server does not
-// implement (§4.9).
-func ParseWake(names []string) Wake {
-	var wake Wake
+// ParseTriggers reads a list of triggers, ignoring those this server does
+// not implement (§4.9.2).
+func ParseTriggers(names []string) Triggers {
+	var triggers Triggers
 	for _, name := range names {
-		for _, scope := range wakeNames {
-			if scope.name == name {
-				wake |= scope.scope
+		for _, trigger := range triggerNames {
+			if trigger.name == name {
+				triggers |= trigger.trigger
 			}
 		}
 	}
-	return wake
+	return triggers
 }
 
-// Registration is one push endpoint of a user (§4.9), identified by the
+// Registration is one push endpoint of a user (§4.9.1), identified by the
 // user and its url.
 type Registration struct {
 	// User is the user_id of the user it pushes to.
 	User string
 	Kind string
 	URL  string
-	// Token is a relay's bearer token.
-	Token  string
+	// PushID is a webpush registration's push_id.
 	PushID string
 	// Device is the key of the /invite-device token the registering
 	// connection signed in with, zero for none, so replacing that token
@@ -127,86 +162,83 @@ type Registration struct {
 	// signed in or resumed with, zero for none, so ending that session
 	// removes the registrations it made.
 	Session [32]byte
-	// Keys, for webpush and optionally relay, encrypt the payload.
-	Keys *webpush.Keys
-	Wake Wake
-	// Renewed is when the client last registered it; it expires Expiry
-	// later.
+	// Service is the key of the service token the registering connection
+	// signed in with, zero for none, so revoking that token removes the
+	// webhook it made, and a rotation hands it to the replacement.
+	Service [32]byte
+	// Keys, for webpush, encrypt the payload.
+	Keys     *webpush.Keys
+	Triggers Triggers
+	// Renewed is when the client last registered it; a webpush
+	// registration expires Expiry later.
 	Renewed time.Time
 
-	// lastUnread is the unread count the endpoint last accepted, -1 when
-	// none was since the server started. sent numbers the pushes handed to
-	// the deliverer and accepted the latest of them the endpoint accepted,
-	// so a push accepted late does not record an older count.
-	// pendingUnread is the count of the latest push sent, while inFlight.
-	lastUnread    int
-	sent          uint64
-	accepted      uint64
-	pendingUnread int
-	inFlight      bool
+	// How its deliveries go (§4.9.1): Failing once the server gave up on
+	// a delivery, or a webhook's verification, until one succeeds; and
+	// Reason, why the latest failed, "verification: " or "delivery: " and
+	// why.
+	Failing bool
+	Reason  string
+
+	// A webhook's settings and state (§4.9.4): its mode, its endpoint ID,
+	// the address of the server it was registered on (§1), whether its url
+	// passed a verification, whether its owner paused its calls, and
+	// whether the server stopped them, as they failed for long enough.
+	Mode       string
+	EndpointID string
+	Server     string
+	Verified   bool
+	Paused     bool
+	Stopped    bool
 }
 
-// New returns a registration as p has it, which no push was sent to yet.
+// New returns a registration as p has it.
 func New(p Registration) *Registration {
-	p.lastUnread, p.sent, p.accepted, p.pendingUnread, p.inFlight = -1, 0, 0, 0, false
 	return &p
 }
 
 // Key identifies a registration: its user and url, which holds no space.
 func Key(userID, url string) string { return userID + " " + url }
 
-// Live reports whether the registration has not expired at now.
+// Live reports whether the registration has not expired at now: a
+// webhook never expires.
 func (p *Registration) Live(now time.Time) bool {
-	return now.Before(p.Renewed.Add(Expiry))
+	return p.Kind == Webhook || now.Before(p.Renewed.Add(Expiry))
 }
 
-// supported is the scopes the registration's kind supports, none for a
-// kind this server does not implement.
-func (p *Registration) supported() Wake {
-	for _, kind := range Kinds {
-		if kind.Name == p.Kind {
-			return kind.Wake
-		}
+// State is the registration's state (§4.9.1, §4.9.4): "paused" while its
+// owner pauses a webhook's calls, or the server stopped them; "failing"
+// once the server gave up on a delivery or a verification, until one
+// succeeds; "verifying" until a webhook's url passes a verification; and
+// "on" otherwise.
+func (p *Registration) State() string {
+	switch {
+	case p.Paused, p.Stopped:
+		return StatePaused
+	case p.Failing:
+		return StateFailing
+	case p.Kind == Webhook && !p.Verified:
+		return StateVerifying
 	}
-	return 0
+	return StateOn
 }
 
-// TakesBadges reports whether the registration gets badge pushes: it has
-// scope badge, and its kind supports it (§4.9).
-func (p *Registration) TakesBadges() bool {
-	return p.Wake&p.supported()&Badge != 0
+// StateReason is the registration's state, and its reason, which comes
+// only while something is wrong (§4.9.1): while it is verifying or
+// failing, or paused because the server stopped its failing calls, and
+// not while it is on, or paused by its owner.
+func (p *Registration) StateReason() (state, reason string) {
+	state = p.State()
+	switch {
+	case state == StateVerifying, state == StateFailing, state == StatePaused && p.Stopped && !p.Paused:
+		return state, p.Reason
+	}
+	return state, ""
 }
 
-// Target is where the deliverer sends the registration's pushes.
+// Target is where the deliverer sends a webpush registration's pushes.
 func (p *Registration) Target() webpush.Target {
-	return webpush.Target{UserID: p.User, Kind: p.Kind, URL: p.URL, Token: p.Token, Keys: p.Keys}
-}
-
-// Sending notes a push carrying the count unread handed to the deliverer,
-// and returns its number, for Delivered.
-func (p *Registration) Sending(unread int) uint64 {
-	p.sent++
-	p.pendingUnread, p.inFlight = unread, true
-	return p.sent
-}
-
-// Delivered notes the outcome of push seq, which carried the count
-// unread: accepted, when the endpoint accepted it, records the count as
-// the endpoint's, unless it accepted a later push already.
-func (p *Registration) Delivered(seq uint64, unread int, accepted bool) {
-	if seq == p.sent {
-		p.inFlight = false
-	}
-	if accepted && seq > p.accepted {
-		p.accepted, p.lastUnread = seq, unread
-	}
-}
-
-// WantsBadge reports whether a badge push of the count unread would tell
-// the endpoint anything: it last accepted another count, and no push of
-// unread is in flight.
-func (p *Registration) WantsBadge(unread int) bool {
-	return unread != p.lastUnread && !(p.inFlight && unread == p.pendingUnread)
+	return webpush.Target{UserID: p.User, URL: p.URL, Keys: p.Keys}
 }
 
 // Day counts the pushes a user's endpoints accepted on one UTC day.
@@ -229,27 +261,28 @@ func (d *Day) Accepted(now time.Time) {
 	d.count++
 }
 
-// Table is the registrations, by user and url.
+// Table is the registrations, by user and url, and the webhooks by
+// endpoint ID.
 type Table struct {
-	byKey  map[string]*Registration
-	byUser map[string]map[string]*Registration
-	// dirty are the keys added or removed since Entries last took them.
-	dirty  map[string]struct{}
-	badges badges
+	byKey      map[string]*Registration
+	byUser     map[string]map[string]*Registration
+	byEndpoint map[string]*Registration
+	// dirty are the keys added, changed, or removed since Entries last
+	// took them.
+	dirty map[string]struct{}
 	// logger logs what cannot be stored.
 	logger *slog.Logger
 }
 
-// NewTable returns an empty table, which calls due, from the timer's
-// goroutine, when a badge push it scheduled (ScheduleBadge) is due.
-func NewTable(logger *slog.Logger, due func(userID string, b *PendingBadge)) *Table {
+// NewTable returns an empty table.
+func NewTable(logger *slog.Logger) *Table {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Table{
 		logger: logger,
-		byKey:  make(map[string]*Registration), byUser: make(map[string]map[string]*Registration), dirty: make(map[string]struct{}),
-		badges: badges{delay: BadgeDelay, pending: make(map[string]*PendingBadge), due: due},
+		byKey:  make(map[string]*Registration), byUser: make(map[string]map[string]*Registration),
+		byEndpoint: make(map[string]*Registration), dirty: make(map[string]struct{}),
 	}
 }
 
@@ -258,6 +291,12 @@ func (t *Table) Len() int { return len(t.byKey) }
 
 // Get returns userID's registration of url, or nil.
 func (t *Table) Get(userID, url string) *Registration { return t.byUser[userID][url] }
+
+// Endpoint returns the webhook with the endpoint ID, or nil.
+func (t *Table) Endpoint(id string) *Registration { return t.byEndpoint[id] }
+
+// Webhooks yields every webhook, in no order.
+func (t *Table) Webhooks() iter.Seq[*Registration] { return maps.Values(t.byEndpoint) }
 
 // Users counts the users with registrations.
 func (t *Table) Users() int { return len(t.byUser) }
@@ -299,19 +338,34 @@ func (t *Table) Expired(now time.Time) []*Registration {
 	return expired
 }
 
-// Add keeps p, replacing its user's registration of the same url.
+// Add keeps p, replacing its user's registration of the same url, of any
+// kind (§4.9.1).
 func (t *Table) Add(p *Registration) {
 	key := Key(p.User, p.URL)
+	if old := t.byKey[key]; old != nil && old.EndpointID != "" && t.byEndpoint[old.EndpointID] == old {
+		delete(t.byEndpoint, old.EndpointID)
+	}
 	t.byKey[key] = p
 	if t.byUser[p.User] == nil {
 		t.byUser[p.User] = make(map[string]*Registration)
 	}
 	t.byUser[p.User][p.URL] = p
+	if p.Kind == Webhook && p.EndpointID != "" {
+		t.byEndpoint[p.EndpointID] = p
+	}
 	t.dirty[key] = struct{}{}
 }
 
+// Changed marks p, which the table keeps, as changed, so that Entries
+// stores it again.
+func (t *Table) Changed(p *Registration) {
+	if key := Key(p.User, p.URL); t.byKey[key] == p {
+		t.dirty[key] = struct{}{}
+	}
+}
+
 // Remove forgets p, if it is still the one kept, and reports whether it
-// was. A user left without registrations has no badge push pending.
+// was.
 func (t *Table) Remove(p *Registration) bool {
 	key := Key(p.User, p.URL)
 	if t.byKey[key] != p {
@@ -321,7 +375,9 @@ func (t *Table) Remove(p *Registration) bool {
 	delete(t.byUser[p.User], p.URL)
 	if len(t.byUser[p.User]) == 0 {
 		delete(t.byUser, p.User)
-		t.cancelBadge(p.User)
+	}
+	if p.EndpointID != "" && t.byEndpoint[p.EndpointID] == p {
+		delete(t.byEndpoint, p.EndpointID)
 	}
 	t.dirty[key] = struct{}{}
 	return true
@@ -332,23 +388,69 @@ type stored struct {
 	User   string `json:"user"`
 	Kind   string `json:"kind"`
 	URL    string `json:"url,omitzero"`
-	Token  string `json:"token,omitzero"`
 	PushID string `json:"push_id,omitzero"`
 	// Device is the hex SHA-256 of the /invite-device token the registering
 	// connection signed in with.
 	Device string `json:"device,omitzero"`
-	// Session is the hex SHA-256 of the session token it signed in with.
+	// Session is the hex SHA-256 of the session token it signed in with,
+	// and Service that of the service token.
 	Session string `json:"session,omitzero"`
+	Service string `json:"service,omitzero"`
 	// P256DH and Auth are the subscription's keys, in base64url.
 	P256DH string `json:"p256dh,omitzero"`
 	Auth   string `json:"auth,omitzero"`
-	// Wake lists the registration's scopes.
+	// Wake lists the registration's triggers, under the name of version
+	// 10's wake scopes, which older servers read.
 	Wake    []string  `json:"wake"`
 	Renewed time.Time `json:"renewed,omitzero"`
+	// A webhook's settings and state. Format is its mode, under its older
+	// name, with thin as its older name, knock, which older servers read.
+	Format     string `json:"format,omitzero"`
+	EndpointID string `json:"endpoint_id,omitzero"`
+	Server     string `json:"server,omitzero"`
+	Verified   bool   `json:"verified,omitzero"`
+	Paused     bool   `json:"paused,omitzero"`
+	// Failing and Error are how its deliveries go, of any kind: Error is
+	// the reason, under its older name.
+	Failing bool   `json:"failing,omitzero"`
+	Error   string `json:"error,omitzero"`
+	Stopped bool   `json:"stopped,omitzero"`
 }
 
-// Entries returns the store entries of the registrations added or removed
-// since it was last called.
+// storedKnock is the stored name of the mode thin.
+const storedKnock = "knock"
+
+// storedMode is a mode as the store keeps it, and mode a stored one.
+func storedMode(mode string) string {
+	if mode == ModeThin {
+		return storedKnock
+	}
+	return mode
+}
+
+func mode(stored string) string {
+	if stored == storedKnock {
+		return ModeThin
+	}
+	return stored
+}
+
+func hexKey(key [32]byte) string {
+	if key == [32]byte{} {
+		return ""
+	}
+	return hex.EncodeToString(key[:])
+}
+
+func parseHexKey(text string) [32]byte {
+	if key, err := hex.DecodeString(text); err == nil && len(key) == 32 {
+		return [32]byte(key)
+	}
+	return [32]byte{}
+}
+
+// Entries returns the store entries of the registrations added, changed,
+// or removed since it was last called.
 func (t *Table) Entries() []store.Entry {
 	if len(t.dirty) == 0 {
 		return nil
@@ -358,14 +460,11 @@ func (t *Table) Entries() []store.Entry {
 		entry := store.Entry{Kind: EntryKind, ID: key}
 		if p := t.byKey[key]; p != nil {
 			s := stored{
-				User: p.User, Kind: p.Kind, URL: p.URL, Token: p.Token, PushID: p.PushID,
-				Wake: p.Wake.Names(), Renewed: p.Renewed,
-			}
-			if p.Device != [32]byte{} {
-				s.Device = hex.EncodeToString(p.Device[:])
-			}
-			if p.Session != [32]byte{} {
-				s.Session = hex.EncodeToString(p.Session[:])
+				User: p.User, Kind: p.Kind, URL: p.URL, PushID: p.PushID,
+				Device: hexKey(p.Device), Session: hexKey(p.Session), Service: hexKey(p.Service),
+				Wake: p.Triggers.Names(), Renewed: p.Renewed, Failing: p.Failing, Error: p.Reason,
+				Format: storedMode(p.Mode), EndpointID: p.EndpointID, Server: p.Server,
+				Verified: p.Verified, Paused: p.Paused, Stopped: p.Stopped,
 			}
 			if p.Keys != nil {
 				s.P256DH, s.Auth = webpush.EncodeBase64URL(p.Keys.P256DH), webpush.EncodeBase64URL(p.Keys.Auth)
@@ -394,8 +493,11 @@ func (t *Table) Snapshot() []store.Entry {
 
 // Restore takes the stored registrations that keep accepts, such as those
 // of a user that returns and has not expired, and deletes the others from
-// the store. A registration stored by its url alone is kept by Key, and
-// the entry of its url stays.
+// the store: those keep refuses, and those this version no longer takes,
+// such as the retired kind relay, and registrations whose triggers this
+// server supports none of for their kind (§4.9.2), such as one that woke
+// only for the retired badge. A registration stored by its url alone is
+// kept by Key, and the entry of its url stays.
 func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registration) bool) error {
 	for id, raw := range entries {
 		var s stored
@@ -403,8 +505,12 @@ func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registrati
 			return fmt.Errorf("stored %s %q: %w", EntryKind, id, err)
 		}
 		p := New(Registration{
-			User: s.User, Kind: s.Kind, URL: s.URL, Token: s.Token, PushID: s.PushID,
-			Wake: ParseWake(s.Wake), Renewed: s.Renewed,
+			User: s.User, Kind: s.Kind, URL: s.URL, PushID: s.PushID,
+			Device: parseHexKey(s.Device), Session: parseHexKey(s.Session), Service: parseHexKey(s.Service),
+			Triggers: ParseTriggers(s.Wake) & Supported(s.Kind), Renewed: s.Renewed,
+			Failing: s.Failing, Reason: s.Error,
+			Mode: mode(s.Format), EndpointID: s.EndpointID, Server: s.Server,
+			Verified: s.Verified, Paused: s.Paused, Stopped: s.Stopped,
 		})
 		if s.P256DH != "" {
 			keys, err := webpush.ParseKeys(s.P256DH, s.Auth)
@@ -413,13 +519,8 @@ func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registrati
 			}
 			p.Keys = &keys
 		}
-		if device, err := hex.DecodeString(s.Device); err == nil && len(device) == 32 {
-			p.Device = [32]byte(device)
-		}
-		if session, err := hex.DecodeString(s.Session); err == nil && len(session) == 32 {
-			p.Session = [32]byte(session)
-		}
-		if keep(p) {
+		usable := p.Triggers != 0 && (p.Kind == WebPush && p.Keys != nil || p.Kind == Webhook && p.EndpointID != "" && t.byEndpoint[p.EndpointID] == nil)
+		if usable && keep(p) {
 			t.Add(p)
 		} else {
 			t.dirty[id] = struct{}{}

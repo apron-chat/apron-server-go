@@ -22,6 +22,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/proposals"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
 	"github.com/apron-chat/apron-server-go/internal/auth/passkey"
@@ -128,6 +129,14 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 		s.unlock()
 		return Denied("A bot's session stays signed in as its bot")
 	}
+	if c.grant != nil || (c.answer && c.answerAuth) {
+		// A call's token signs in as its account, and nothing more; an
+		// answer's frames run with its call's token alone (§4.9.4), which
+		// its first auth presents, whether or not it signed in.
+		s.unlock()
+		return grantRefusal("auth")
+	}
+	c.answerAuth = c.answer
 	name, err := parseString(authParams(reply), "scheme", required)
 	if err != nil {
 		s.unlock()
@@ -139,7 +148,7 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 	switch {
 	case name == "guest" && !s.guestsAllowedLocked():
 		err = &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
-	case name == "token" && len(s.schemes) == 0 && !presentsServiceToken(reply) && !s.presentsSessionLocked(reply):
+	case name == "token" && len(s.schemes) == 0 && !presentsServiceToken(reply) && !presentsWebhookToken(reply) && !s.presentsSessionLocked(reply):
 		err = &Error{Code: CodeUnsupported, Message: "This server has no sign-in sessions; use guest"}
 	case name == "guest", name == "token", scheme != nil:
 	case disabledSchemes[name] != "":
@@ -243,6 +252,14 @@ func resultFields(result any) map[string]jsontext.Value {
 func presentsServiceToken(reply server.Reply[apron.AuthResult]) bool {
 	token, _ := parseString(authParams(reply), "token", optional)
 	return strings.HasPrefix(token, serviceTokenPrefix)
+}
+
+// presentsWebhookToken reports whether a token auth presents a webhook
+// call's token (§4.9.4), which signs in on a server without sign-in
+// schemes too.
+func presentsWebhookToken(reply server.Reply[apron.AuthResult]) bool {
+	token, _ := parseString(authParams(reply), "token", optional)
+	return strings.HasPrefix(token, webhook.TokenPrefix)
 }
 
 // presentsSessionLocked reports whether a token auth presents the token of

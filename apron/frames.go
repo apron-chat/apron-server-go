@@ -13,7 +13,7 @@ import (
 )
 
 // Version is the protocol version this package speaks.
-const Version = 10
+const Version = 11
 
 // ServerInfo is the server frame (PROTOCOL.md §3.1). A server.Server fills
 // in Apron and Ping, and adds the capabilities of the methods it handles.
@@ -30,8 +30,8 @@ type ServerInfo struct {
 	Description  string            `json:"description,omitempty"`
 	Avatar       string            `json:"avatar,omitempty"`
 	Status       []Status          `json:"status,omitempty"`
-	// Push enables push (§4.9): its kinds and wake scopes, each member as
-	// it is encoded.
+	// Push enables push (§4.9): each push kind's configuration, with the
+	// triggers the server supports for it, each member as it is encoded.
 	Push map[string]jsontext.Value `json:"push,omitempty"`
 	Ext  Ext                       `json:"ext,omitempty"`
 	// Unknown holds the members this package has no field for, as they

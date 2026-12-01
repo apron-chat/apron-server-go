@@ -32,14 +32,11 @@ const (
 	maxPushResponseDrain = 64 << 10
 )
 
-// Target is where a delivery goes: a registration of a user (§4.9), of
-// kind relay, with an optional bearer token, or webpush; with Keys, the
-// payload is encrypted for them.
+// Target is where a delivery goes: a webpush registration of a user
+// (§4.9.3), whose Keys the payload is encrypted for.
 type Target struct {
 	UserID string
-	Kind   string
 	URL    string
-	Token  string
 	Keys   *Keys
 }
 
@@ -109,17 +106,6 @@ type Deliverer struct {
 	queued int
 	users  map[string]int
 	hosts  map[string]*pushLane
-	// latest holds each badge delivery that has not started, by
-	// registration, so a newer count replaces its payload and its done.
-	latest map[string]*queuedPush
-}
-
-// queuedPush is a delivery's target, as it was when the delivery was
-// handed over, its payload, and what it reports to.
-type queuedPush struct {
-	registration Target
-	payload      []byte
-	done         func(status int)
 }
 
 // pushLane bounds concurrent deliveries to one push host; queued counts the
@@ -215,10 +201,9 @@ func NewDeliverer(allowInternal bool) *Deliverer {
 				return http.ErrUseLastResponse
 			},
 		},
-		slots:  make(chan struct{}, maxConcurrentPushPOST),
-		users:  make(map[string]int),
-		hosts:  make(map[string]*pushLane),
-		latest: make(map[string]*queuedPush),
+		slots: make(chan struct{}, maxConcurrentPushPOST),
+		users: make(map[string]int),
+		hosts: make(map[string]*pushLane),
 	}
 }
 
@@ -229,13 +214,14 @@ func (p *Deliverer) DialWith(dial func(ctx context.Context, network, address str
 	p.client.Transport.(*http.Transport).DialContext = dial
 }
 
-// Deliver POSTs payload to a target's url. With latest, the key of a
-// badge delivery, a delivery for the same key that has not started takes
-// the registration, as registered now, payload, and done in place of its
-// own, and the replaced done is never called. done receives the endpoint's status code, or 0 for a delivery
-// dropped beyond the user's, the host's, or the server's queue bound, or
-// one that gets no answer.
-func (p *Deliverer) Deliver(registration Target, payload []byte, urgency, latest string, done func(status int)) {
+// Dropped is the status done receives for a delivery dropped beyond the
+// user's, the host's, or the server's queue bound, which never reached the
+// endpoint.
+const Dropped = -1
+
+// Deliver POSTs payload to a target's url. done receives the endpoint's
+// status code, 0 for a delivery that gets no answer, or Dropped.
+func (p *Deliverer) Deliver(registration Target, payload []byte, urgency string, done func(status int)) {
 	parsed, err := url.Parse(registration.URL)
 	if err != nil {
 		p.dropped(done)
@@ -243,11 +229,6 @@ func (p *Deliverer) Deliver(registration Target, payload []byte, urgency, latest
 	}
 	host := strings.ToLower(parsed.Host)
 	p.mu.Lock()
-	if waiting := p.latest[latest]; latest != "" && waiting != nil {
-		waiting.registration, waiting.payload, waiting.done = registration, payload, done
-		p.mu.Unlock()
-		return
-	}
 	lane := p.hosts[host]
 	if p.queued >= maxPushQueued || p.users[registration.UserID] >= maxPushQueuedPerUser || lane != nil && lane.queued >= maxPushQueuedPerHost {
 		p.mu.Unlock()
@@ -261,10 +242,6 @@ func (p *Deliverer) Deliver(registration Target, payload []byte, urgency, latest
 		p.hosts[host] = lane
 	}
 	lane.queued++
-	waiting := &queuedPush{registration: registration, payload: payload, done: done}
-	if latest != "" {
-		p.latest[latest] = waiting
-	}
 	p.mu.Unlock()
 	p.pending.Go(func() {
 		defer p.release(registration.UserID, host, lane)
@@ -274,12 +251,6 @@ func (p *Deliverer) Deliver(registration Target, payload []byte, urgency, latest
 		defer func() { <-lane.slots }()
 		p.slots <- struct{}{}
 		defer func() { <-p.slots }()
-		p.mu.Lock()
-		registration, payload, done := waiting.registration, waiting.payload, waiting.done
-		if latest != "" {
-			delete(p.latest, latest)
-		}
-		p.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
 		defer cancel()
 		request, err := p.request(ctx, registration, payload, urgency)
@@ -303,54 +274,34 @@ func (p *Deliverer) Deliver(registration Target, payload []byte, urgency, latest
 // the caller may hold the lock done takes.
 func (p *Deliverer) dropped(done func(status int)) {
 	p.pending.Go(func() {
-		done(0)
+		done(Dropped)
 	})
 }
 
-// request builds a delivery (§4.9) of the target's kind: relay's
-// (relayRequest), or webpush's (RFC 8030), the payload encrypted for the
-// subscription (RFC 8291), with a VAPID Authorization (RFC 8292).
+// request builds a webpush delivery (RFC 8030, §4.9.3): the payload
+// encrypted for the subscription (RFC 8291), with a VAPID Authorization
+// (RFC 8292), TTL, and Urgency.
 func (p *Deliverer) request(ctx context.Context, registration Target, payload []byte, urgency string) (*http.Request, error) {
-	if registration.Kind != "webpush" {
-		return relayRequest(ctx, registration, payload, urgency)
-	}
 	if p.VAPID == nil || registration.Keys == nil {
 		return nil, errors.New("webpush needs a VAPID key and subscription keys")
 	}
-	request, err := post(ctx, registration.URL, payload, registration.Keys, urgency)
+	body, err := Encrypt(payload, *registration.Keys)
 	if err != nil {
 		return nil, err
 	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, registration.URL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/octet-stream")
+	request.Header.Set("Content-Encoding", "aes128gcm")
+	request.Header.Set("TTL", pushTTL)
+	request.Header.Set("Urgency", urgency)
 	authorization, err := p.VAPID.authorization(registration.URL, p.Subject, time.Now())
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Authorization", authorization)
-	return request, nil
-}
-
-// post is a POST of payload to endpoint, with TTL and Urgency, which
-// every kind sends (§4.9): with keys, the payload encrypted for them, as
-// one aes128gcm record; without, the payload as JSON.
-func post(ctx context.Context, endpoint string, payload []byte, keys *Keys, urgency string) (*http.Request, error) {
-	body, contentType := payload, "application/json"
-	if keys != nil {
-		encrypted, err := Encrypt(payload, *keys)
-		if err != nil {
-			return nil, err
-		}
-		body, contentType = encrypted, "application/octet-stream"
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", contentType)
-	if keys != nil {
-		request.Header.Set("Content-Encoding", "aes128gcm")
-	}
-	request.Header.Set("TTL", pushTTL)
-	request.Header.Set("Urgency", urgency)
 	return request, nil
 }
 

@@ -21,7 +21,8 @@ import (
 
 // testdata/stored-users.jsonl holds user and push entries with every field
 // their shapes have, as the server at 909c09b stored them from users and
-// registrations built by hand, and user entries as servers stored them
+// registrations built by hand, a webhook registration with every field as
+// protocol version 11 added them, and user entries as servers stored them
 // before identities, each with the entry that server stored again for it
 // ("stored"). Each of the others is stored again byte for byte, but for
 // the users stored as shown other than offline (expectUsersStoredAgain).
@@ -94,11 +95,33 @@ func TestStoredPushesAreStoredAgain(t *testing.T) {
 	if len(entries) == 0 {
 		t.Fatal("no registrations")
 	}
-	table := push.NewTable(nil, nil)
+	table := push.NewTable(nil)
 	if err := table.Restore(entries, func(*push.Registration) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	expectStoredAgain(t, entryPush, entries, table.Snapshot())
+	kept := withoutRetiredPushes(entries)
+	if len(kept) == len(entries) {
+		t.Fatal("no registrations that version 11 retires")
+	}
+	expectStoredAgain(t, entryPush, kept, table.Snapshot())
+}
+
+// withoutRetiredPushes are the stored registrations that version 11 keeps
+// (push.Table.Restore): not of the kind relay, and with a scope the server
+// supports for their kind, which badge alone is not.
+func withoutRetiredPushes(entries map[string]jsontext.Value) map[string]jsontext.Value {
+	kept := make(map[string]jsontext.Value)
+	for id, value := range entries {
+		var stored struct {
+			Kind string   `json:"kind"`
+			Wake []string `json:"wake"`
+		}
+		_ = json.Unmarshal(value, &stored)
+		if stored.Kind != "relay" && push.ParseTriggers(stored.Wake)&push.Supported(stored.Kind) != 0 {
+			kept[id] = value
+		}
+	}
+	return kept
 }
 
 // TestStoredUsersAreStoredAgain restores the file's users into a table,

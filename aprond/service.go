@@ -164,6 +164,9 @@ func (s *Server) issueServiceToken(ctx context.Context, userID string, options S
 			if old.ID != replaces || old.User != u {
 				continue
 			}
+			// The webhooks the old token registered are the new one's: a
+			// new token does not drop them.
+			s.webhooksRotatedLocked(u, oldKey, key)
 			if overlap == 0 {
 				s.revokeServiceLocked(oldKey, "This service token was replaced")
 			} else {
@@ -202,6 +205,8 @@ func (s *Server) revokeServiceLocked(key [32]byte, why string) {
 	if t == nil {
 		return
 	}
+	// Its webhooks' calls would hand out tokens past its revocation.
+	s.webhooksRevokedLocked(t.User, key)
 	for c := range t.User.clients {
 		if c.service == key {
 			c.closeWithError(&Error{Code: CodeDenied, Message: why})

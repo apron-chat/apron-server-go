@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 )
 
 // Stats counts what the server serves (Server.Stats), as aprond's
@@ -31,8 +32,9 @@ type Stats struct {
 type PushStats struct {
 	// Sent counts the deliveries the endpoint accepted, with a 2xx, and
 	// Failed the others: those it refused, those it did not answer, and
-	// those dropped before they started, beyond a queue's bound. A badge
-	// push that replaced one still waiting is counted in its place.
+	// those dropped before they started, beyond a queue's bound. A
+	// webhook's call counts once, as its last attempt is answered, after
+	// its retries; its verifications and error calls are not counted.
 	Sent   int64 `json:"sent"`
 	Failed int64 `json:"failed"`
 }
@@ -41,14 +43,14 @@ type PushStats struct {
 // takes the server's lock only to read the counts, for a caller to ask as
 // often as it checks.
 func (s *Server) Stats() Stats {
-	stats := Stats{Pushes: make(map[string]PushStats, len(pushKinds))}
+	stats := Stats{Pushes: make(map[string]PushStats, len(push.Kinds))}
 	s.mu.RLock()
 	stats.Users, stats.SignedIn = s.online, s.signedIn
 	stats.NotSignedIn = len(s.clients) - s.signedIn
 	stats.Sessions = s.sessionCount
 	stats.Rooms = s.rooms.Len()
-	for _, kind := range pushKinds {
-		stats.Pushes[kind.Name] = s.pushStats[kind.Name]
+	for _, kind := range push.Kinds {
+		stats.Pushes[kind] = s.pushStats[kind]
 	}
 	s.mu.RUnlock()
 	stats.Engine = s.srv.Stats()

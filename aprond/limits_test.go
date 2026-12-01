@@ -122,7 +122,7 @@ func TestRequestSizeLimits(t *testing.T) {
 		{"room_set", "long-title", map[string]any{"room_id": "general", "title": strings.Repeat("x", maxTitleBytes+1)}, CodeTooLarge},
 		{"room_set", "new-long-title", map[string]any{"title": strings.Repeat("x", maxTitleBytes+1)}, CodeTooLarge},
 		{"me", "ext", map[string]any{"ext": map[string]any{"x": strings.Repeat("y", maxProfileExtBytes)}}, CodeTooLarge},
-		{"push_register", "url", map[string]any{"kind": "relay", "url": "http://relay.example/" + strings.Repeat("p", maxPushURLBytes)}, CodeTooLarge},
+		{"push_register", "url", webpushParams(t, "http://relay.example/"+strings.Repeat("p", maxPushURLBytes)), CodeTooLarge},
 		{"message", "embeds", map[string]any{"room_id": "general", "body": map[string]any{"embeds": embeds}}, CodeDenied},
 		{"message", "mentions", map[string]any{"room_id": "general", "body": map[string]any{"text": "hi", "mentions": mentions}}, CodeDenied},
 		{"command", "command-mentions", map[string]any{"room_id": "general", "body": map[string]any{"text": "/help", "mentions": mentions}}, CodeDenied},

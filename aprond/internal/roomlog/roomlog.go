@@ -92,6 +92,9 @@ type Log struct {
 	// discarded is the greatest log_id of a record discarded (Forget), 0
 	// for none.
 	discarded int64
+	// OnAppend, if set, is called with each record Append adds, once it is
+	// in the log of each of its rooms.
+	OnAppend func(*Record)
 }
 
 // NewLog returns an empty log.
@@ -133,6 +136,9 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 		}
 	}
 	l.dirty[record] = struct{}{}
+	if l.OnAppend != nil {
+		l.OnAppend(record)
+	}
 }
 
 // Redact rewrites a message snapshot into a tombstone at its log_id

@@ -216,9 +216,9 @@ func TestInviteDeviceReplacesTheNamesToken(t *testing.T) {
 	phone, _ := deviceSignIn(t, httpServer, "", old)
 	other, _ := deviceSignIn(t, httpServer, "", tablet)
 	ada.drain(t)
-	ada.result(t, "push_register", "ada-push", map[string]any{"kind": "relay", "url": "https://push.example/ada"})
-	phone.result(t, "push_register", "phone-push", map[string]any{"kind": "relay", "url": "https://push.example/phone"})
-	other.result(t, "push_register", "tablet-push", map[string]any{"kind": "relay", "url": "https://push.example/tablet"})
+	ada.result(t, "push_register", "ada-push", webpushParams(t, "https://push.example/ada"))
+	phone.result(t, "push_register", "phone-push", webpushParams(t, "https://push.example/phone"))
+	other.result(t, "push_register", "tablet-push", webpushParams(t, "https://push.example/tablet"))
 
 	current := inviteDevice(t, ada, adaID, "phone", true, link)
 	expectClosedWithError(t, phone, CodeDenied, "Device token replaced; sign in with the new one")
@@ -295,14 +295,14 @@ func TestDeviceTokensSurviveRestart(t *testing.T) {
 			inviteDevice(t, ada, adaID, "laptop", false, link)
 			for name, token := range map[string]string{"phone": phone, "tablet": tablet} {
 				device, _ := deviceSignIn(t, httpServer, "", token)
-				device.result(t, "push_register", name, map[string]any{"kind": "relay", "url": "https://push.example/" + name})
+				device.result(t, "push_register", name, webpushParams(t, "https://push.example/"+name))
 			}
 			// A registration stored before /invite-device existed records
 			// no device token.
 			app.mu.Lock()
 			u := app.users.Get(adaID)
 			app.unlock()
-			addPush(app, u, pushRegistration{URL: "https://push.example/untagged"})
+			addPush(app, u, pushRegistration{URL: "https://push.example/untagged", Triggers: defaultTriggers})
 			stop()
 
 			app, httpServer, _ = startWithStore(t, open(t, dbPath), uploadDir)

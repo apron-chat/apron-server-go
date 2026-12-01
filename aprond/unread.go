@@ -5,12 +5,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
 
-// Unread counts (§4.9): one count per user, the same in every push to any of
-// their registrations. A message counts toward a user's unread when it
+// Unread counts (§4.9.3): one count per user, the same in every push to any
+// of their webpush registrations. A message counts toward a user's unread when it
 // arrived in a room after the user's read position there, is by someone
 // else, is not deleted, mentions the user or is not in a room the user
 // muted (their own mute of it or of a room it is a thread of, §4.5), and
@@ -24,7 +23,7 @@ import (
 // join, and their latest message there. A room the
 // user has not joined counts only once a message there mentioned or replied
 // to them (users.User.Pings), from that message. The unscoped mute and a dnd
-// status silence pushes but not the count (§4.9).
+// status silence pushes but not the count (§4.9.3).
 //
 // Counts are kept per user and room for users with push registrations
 // (userState.unread): a new message adds to the rooms whose count is
@@ -139,8 +138,7 @@ func (s *Server) unreadLocked(u *userState, now time.Time) int {
 }
 
 // unreadChangedLocked forgets u's count for a room, or every room when
-// roomID is empty, after something that may change it, and schedules a
-// badge push.
+// roomID is empty, after something that may change it.
 func (s *Server) unreadChangedLocked(u *userState, roomID string) {
 	s.mustHoldLock()
 	if roomID == "" {
@@ -148,7 +146,6 @@ func (s *Server) unreadChangedLocked(u *userState, roomID string) {
 	} else {
 		delete(u.unread, roomID)
 	}
-	s.scheduleBadgeLocked(u)
 }
 
 // messageUnreadLocked keeps the counts of the users a new or saved message
@@ -215,56 +212,8 @@ func (s *Server) messageUnreadLocked(m *messageState, previous *roomlog.Message,
 				s.unreadChangedLocked(u, r.ID())
 			}
 		case !known:
-			if _, counted := s.readPositionLocked(u, r); counted {
-				s.scheduleBadgeLocked(u)
-			}
 		case s.countsLocked(u, r, m, now):
 			u.unread[r.ID()] = count + 1
-			s.scheduleBadgeLocked(u)
 		}
-	}
-}
-
-// scheduleBadgeLocked sends u's badge pushes after push.BadgeDelay, when
-// u has a registration with scope badge (§4.9). Later changes within the
-// delay ride along. Nothing is scheduled once the server is shutting down
-// (push.Table.Stop).
-func (s *Server) scheduleBadgeLocked(u *userState) { s.pushes.ScheduleBadge(u.id) }
-
-// badgeDue sends the badge pushes of the user id once they have waited,
-// unless they were canceled since (push.Table.TakeBadge), or the server
-// is closed.
-func (s *Server) badgeDue(id string, b *push.PendingBadge) {
-	s.mu.Lock()
-	defer s.unlock()
-	if !s.pushes.TakeBadge(id, b) || s.closed {
-		return
-	}
-	if u := s.users.Get(id); u != nil {
-		s.badgeLocked(u, time.Now())
-	}
-}
-
-// badgeLocked sends a badge push (§4.9), {push_id, unread} without a
-// message, to each of the user's registrations that takes them and last
-// accepted another count. It goes to attended and muted users too: what a
-// mute silences still changes the count.
-func (s *Server) badgeLocked(u *userState, now time.Time) {
-	unread := -1
-	for _, p := range s.pushes.Of(u.id) {
-		if !p.TakesBadges() || !p.Live(now) {
-			continue
-		}
-		if unread < 0 {
-			unread = s.unreadLocked(u, now)
-		}
-		if !p.WantsBadge(unread) {
-			continue
-		}
-		payload := map[string]any{"unread": unread}
-		if p.PushID != "" {
-			payload["push_id"] = p.PushID
-		}
-		s.deliverPushLocked(p, unread, encodeJSON(payload), "low", true)
 	}
 }

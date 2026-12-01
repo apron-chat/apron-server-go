@@ -212,7 +212,8 @@ func (s *Server) signOutOthersLocked(u *userState, keep *client) {
 	}
 	for _, registration := range s.pushes.Of(u.id) {
 		kept := (session != [32]byte{} && registration.Session == session) ||
-			(device != [32]byte{} && registration.Device == device && registration.Session == [32]byte{})
+			(device != [32]byte{} && registration.Device == device && registration.Session == [32]byte{}) ||
+			(service != [32]byte{} && registration.Service == service)
 		if !kept {
 			s.removePushLocked(registration)
 		}

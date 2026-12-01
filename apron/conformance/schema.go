@@ -28,6 +28,21 @@ var frameSchema = sync.OnceValue(func() *jsonschema.Schema {
 	return s
 })
 
+// ValidateSchema checks a value decoded from JSON, such as with
+// encoding/json into an any, against a definition of the protocol's schema
+// (schema/apron.schema.json, of the version this package checks), such as
+// "ServerFrame", "ServerNotification", or "PushRegisterResult", and
+// returns each violation, none when it conforms or the schema has no such
+// definition. A server's own tests use it for what the conformance checks
+// do not reach, such as the bodies of its webhook calls (§4.9.4).
+func ValidateSchema(value any, definition string) []string {
+	var violations []string
+	for _, e := range frameSchema().Validate(value, definition) {
+		violations = append(violations, fmt.Sprintf("%s at %s: %s", definition, orRoot(e.Path), e.Message))
+	}
+	return violations
+}
+
 // checkSchema checks a frame against the schema: as a ServerFrame, and a
 // reply's result as its method's result (<Method>Result), when the schema
 // defines one. method is the method of the request a reply answers, or "".

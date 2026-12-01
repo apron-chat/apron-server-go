@@ -4,10 +4,11 @@
 open chat protocol over WebSockets.**
 
 `aprond` is a single Go binary that implements every capability of Apron
-protocol v10: rooms, threads, and private rooms, full history, edits and
+protocol v11: rooms, threads, and private rooms, full history, edits and
 replies, reactions and custom emoji, file uploads, live terminal output and
 text streamed into messages,
-commands, presence status and mutes, Web Push and relay push notifications, roles, and passkey,
+commands, presence status and mutes, Web Push notifications, webhooks that
+call bots which keep no connection open, roles, and passkey,
 email, and external (OAuth) sign-in. It keeps its state in SQLite, can serve a web client from the same
 port, and can fetch its own TLS certificates.
 
