@@ -2796,8 +2796,15 @@ rest of the server does:
   an [invitation](#invitations) made is admitted until the list's
   `Disallow` names it.
 - Events are the log's records in `log_id` order, as clients receive them,
-  every room's. A deletion's tombstone is an event; the records it redacts
-  are not sent again. A room is public to an extension, such as for a web
+  every room's, each with the address of the link whose act wrote it, if
+  any (`Event.Link`). A deletion's tombstone is an event; the records it
+  redacts are not sent again. `Follow` keeps one place in the log across
+  restarts; `FollowBy` keeps one for each partition of the log that a
+  function names, such as each room, so that an event the extension
+  cannot handle yet holds up only its partition: each partition's events
+  are handled in order, on a goroutine of its own, and after a restart
+  the log is read again from below the earliest place, each partition
+  skipping what it handled. A room is public to an extension, such as for a web
   page, when a newcomer sees it: guests may sign in, and the room is not
   private, nor a thread of one, nor outside what the server's policy shows
   a new guest.
@@ -2808,7 +2815,7 @@ An extension acts as users through an `Actor`: its bot (`Registrar.Bot`,
 whose `Bot` is an `Actor` with service tokens besides), and, through its
 links, the remote users a link makes and the people who grant the link.
 A **link** binds the extension to a remote server's address
-(`Registrar.Remote`), such as `ircs://irc.libera.chat:6697` for an IRC
+(`Host.Remote`), such as `ircs://irc.libera.chat:6697` for an IRC
 network or `https://hooks.example` for a network of webhooks: it is the
 trusted federation recipe's link (`recipes/trusted_federation.md`), for a
 network that does not speak Apron, with the draft extension `ext:remote`'s
@@ -2817,17 +2824,58 @@ decide what an Actor is and does, each in one place: who manages the user
 (ownership), who may act as the user (delegation and consent), and the
 one path its requests take.
 
-**Links.** `Registrar.Remote(address)` returns the extension's `*Link` to
-the address, normalized as `ext:remote` normalizes addresses
-(`apron.NormalizeAddress`): the scheme and the host lowercased, the port
-and the path kept as written, a default port too (so write addresses
-without one). It is refused for an address with user information (`@`),
-a query, a fragment, or whitespace, or without a host, and for one whose
-host and port another link holds, this extension's or another's, as their
-remote users' `user_id`s would be one; binding an address again returns
-its link. An extension may hold several. Each link is a principal of its
-own, with its own pool of connections, signed in as the extension's
+**Links.** `Host.Remote(address, LinkOptions{...})` returns the
+extension's `*Link` to the address, normalized as `ext:remote` normalizes
+addresses (`apron.NormalizeAddress`): the scheme and the host lowercased,
+the port and the path kept as written, a default port too (so write
+addresses without one). It is refused for an address with user
+information (`@`), a query, a fragment, or whitespace, or without a host,
+for one whose host and port another link holds, this extension's or
+another's, as their remote users' `user_id`s would be one, and for a room
+that does not exist. An extension binds links during `Init` or later,
+such as when an admin shares a room with a network; binding an address
+again returns its link, with the options given then, which replace the
+earlier ones. An extension may hold several. Each link is a principal of
+its own, with its own pool of connections, signed in as the extension's
 system identity `~ext:<name>`.
+
+Links are not stored: an extension binds its links again at each start,
+those it made at run time too, from what it keeps in its store. What the
+server keeps for a link is kept by its address, and waits for it to be
+bound: its remote users, the people's grants, the message index, and the
+asks to delegate. A link's options are:
+
+- `Rooms`, the rooms it acts in, by `room_id`, threads included, each
+  with its room on the remote network (`Remote`, such as `#ops`) and its
+  `Direction`: `LinkBoth`, the default, `LinkIn`, which brings the remote
+  room in (the link posts, edits, deletes, reacts, types, joins, and
+  leaves there as its users), or `LinkOut`, which sends the room out (the
+  link reads it, as the people who granted it, records what it sent, and
+  is sent its records and typing). No rooms is no room.
+- `MessagesPerMinute`, a bound on the new messages of all of its users
+  together, beyond each user's own; 0 for none.
+- `Capabilities`, what the remote network shows beyond new messages:
+  `CapEdits` (edits and deletions), `CapReactions`, `CapMemberships`, and
+  `CapTyping`. The server sends the link nothing else: `Link.Outbound(e)`
+  is the room an event goes out to the network from, or `""` for one of a
+  room it does not send out, of a kind its network does not show, or that
+  its own act wrote, which came from there; a bridge follows the log with
+  `r.FollowBy(link.Outbound, send)`, so each room goes out in order, and
+  holds up no other. `Link.OnTyping` gets the typing of its rooms that it
+  sends out, but its own, with `CapTyping`; typing that falls behind is
+  dropped.
+
+**Scope.** A link acts only in its rooms. Every request of its Actors is
+checked before it is served, by the room it names and the room of the
+message it names: a write needs `LinkIn`, reading history `LinkOut`, and a
+request of no room, such as `room_list` or an extension's method, is
+refused, but `me` and `status`, which the delegation decides. Anything
+else is `denied`, with the error data of `ext:remote`, `{"ext":
+{"remote": "not_joined"}}`. A person's grant covers the link's rooms of
+the time they granted it, which its consent names, and no room the link
+gets later, which it asks for again. A link opens no connection as a
+person (`Actor.Connect` is refused), as one would be sent what they see
+in every room.
 
 **Ownership.** A user a principal made, an extension's bot or a link's
 remote user, is owned by it: the user names the principal's ID as its
@@ -2848,10 +2896,18 @@ with `@`, and which no other link makes, as no two links share a host and
 port. `id` is what a mention holds (Appendix A.3) but `@`, starting with a
 letter, a digit, or `_`; a bridge maps its network's IDs to that, such as
 an IRC nick's `[` or `|` to `_`. It is lowercased because `user_id`s are
-told apart ignoring case.
+told apart ignoring case; `ext.remote.user_id` keeps `id` as it was given
+when the user was made, such as `Alice`, which the network's IDs are.
 
-A remote user is an ordinary member: it joins rooms (none until it joins
-one), posts, reacts, and is limited as anyone is. It is not a bot (no
+A remote user is an ordinary member: it joins rooms, posts, reacts, and
+is limited as anyone is. Its first write in a room of its link's, a post
+or a reaction, joins it to the room, also after it left, and to the
+private rooms above a thread, as `ext:remote` says, so a bridge need not
+track who joined; one that another user removed from the room is not
+joined again until someone adds it, and its writes there are `denied`,
+with `{"ext": {"remote": "removed"}}`. A person's account is never joined
+on their behalf: a post as them in a room they have not joined is posted
+as theirs would be. It is not a bot (no
 `bot` role; it holds only roles that `--role` grants its `user_id`), and
 not a guest: it is never retired. No credential proves it: no scheme,
 session token, device token, or service token signs in as it, and its
@@ -2871,10 +2927,42 @@ messages, carries `ext.remote`, `{"server": <the link's address>,
 copy of what they wrote on the remote network, and carries the copy's
 form, `{"server", "room_id", "message_id"}`, without `user_id`: its author
 is in `from`. The extension names the remote room and message with
-`WithRemote(apron.Remote{RoomID, MessageID})`, which a remote user's
+`WithRemote(apron.Remote{RoomID, MessageID, At})`, which a remote user's
 message carries beside its `user_id` too; the server sets `server` and
 `user_id` itself, so that no extension claims another server's messages.
-The live text of a link's Actor is marked the same way. `remote` is a key
+`message_id` is opaque, a network's ID, such as Slack's `ts` or an IRCv3
+`msgid`, never read as a time: `at` is the time the network says its
+original was posted, in Unix milliseconds, which a client shows for a
+copy written late. An edit keeps the message's `remote`, the IDs it names
+replacing the stored ones, and never gives one to a message that has
+none: a link's edit of what a person wrote here leaves it theirs, not a
+copy. A tombstone keeps `remote`, alone of `ext`, so a bridge that reads
+a deletion tells where it came from. The live text of a link's Actor is
+marked the same way.
+
+A link's message pings only the members of its room (or of a room it is
+a thread of): mentions of others are dropped from `body.mentions`, as a
+mention reaches anyone who sees the room, and a network's user, or a
+bridge's mistake, would otherwise ping anyone here. Text is never parsed
+for mentions (§3.5.5), so a network's `@everyone` is text.
+
+**The message index.** Each link keeps which message here each message of
+its network is, by the remote room and the remote message together, never
+by the remote message alone, as a network's IDs may be unique only in
+their channel. A link's Actor posting or saving with `WithRemote` that
+names a message ID adds an entry, and so does `Link.Record(ctx, id,
+remote)`, for a message the bridge sent to the network, of a room it
+sends out; a message may have several, such as one sent in parts.
+`Link.Find(room, message)` returns the message here (`Linked{MessageID,
+RoomID, Author, Deleted}`), and `Link.Remotes(id)` its IDs there. The
+entries are kept with their message, in its store entry, so they survive
+restarts and deletions, and history retention lets go of them with it. A
+post whose remote message the index has posts nothing, and answers the
+message posted before (another user's is `denied`), so a network's
+resend, or a bridge's after a crash, is the same message. A bridge edits
+(`Actor.Edit`), deletes (`Actor.Delete`), and reacts (`Actor.React`) by
+the message `Find` finds, as the author's rules allow, and drops one it
+does not find, never posting it as new. `remote` is a key
 only the server writes: it drops `remote` from what every request writes,
 a network client's message, edit, `me`, and `room_set`, and an Actor's that
 is no link's, and it shows no `remote` a client wrote on its profile
@@ -2884,9 +2972,8 @@ as history. Bridges and clients read where a user or a message is from in
 
 The server does not advertise capability `ext:remote`: that promises the
 recipe's links to remote Apron servers (accounts that sign in from the
-network and act with `ext.remote.user_id`, invites, mirror rooms,
-webhooks, and the `not_joined` and `removed` errors), none of which this
-server has. It uses the extension's shapes alone, which a client without
+network and act with `ext.remote.user_id`, invites, mirror rooms, and
+webhooks), none of which this server has. It uses the extension's shapes alone, which a client without
 the capability shows as ordinary users and messages, as the draft says.
 
 **Delegation and consent.** A principal may act as the users it owns: an
@@ -2908,18 +2995,22 @@ admits, is refused from then on. A grant takes two consents:
   list the link's extension. The reply waits until the grant is stored,
   and `/delegate` says what it lets the link do, in the server's words:
 
-  > In every room you can see, it can read what you read, post, edit, and
-  > delete your messages, react, join, leave, and make rooms, and run
-  > commands, all as you. It cannot manage your account, change your
-  > profile, avatar, or status, or register for push.
+  > Only in these rooms, and their threads: General (`general`); Ops
+  > (`ops`), where it only reads. There, it can read what you read, post,
+  > edit, and delete your messages, react, type, join, leave, and make
+  > threads, and run commands, all as you. It cannot manage your account,
+  > change your profile, avatar, or status, or register for push.
 
 The extension can only ask: `Link.RequestDelegation(ctx, userID, roomID,
 reason)` sends the person's open connections a `~private` notice in the
 room, which the server words: it names the extension and the address,
-quotes the reason, gives the command to run, and says what it allows. It
-is refused when the operator does not list the extension, for a user who
-is no person's account, and with `ErrNotConnected` for one with no
-connection open. `Link.Delegated(userID)` reports whether the link may
+quotes the reason, gives the command to run, and says what it allows, and
+where. With no connection open, the ask is stored with the account, and
+sent at their next sign-in, once the link is bound, and then forgotten;
+one ask waits for each link and person, the latest. An ask to a person
+who granted the link in all of its rooms does nothing. It is refused when
+the operator does not list the extension, and for a user who is no
+person's account, or who does not see the room. `Link.Delegated(userID)` reports whether the link may
 act as the person now; `Link.Actor(ctx, userID)` returns the Actor of a
 person who granted it, or of one of its remote users, the same one at
 each call, and refuses anyone else (`ErrDelegationDisabled`,
@@ -2944,25 +3035,24 @@ extension holds the link now), and revokes one with `/undelegate
 `invalid_params` for one they did not grant), which need no
 reauthentication, as they only take access away; the extension drops one
 it no longer needs with `Link.Revoke`. A revocation is stored before its
-answer: the link's sessions as the account close at once, its Actor of the
-account is no longer kept, and its requests fail with `ErrNotDelegated`. A
-grant names the principal that held the link, so it lapses if another
-extension holds the address later. Signing the account out everywhere
-(`Server.SignOut`, `account.sign_out` with `others`, or an allowlist
-taking it off) closes the link's sessions too, as it closes every
-connection of the account, but leaves the grant, as Slack's sign-out
-leaves the apps a person allowed: the Actor goes on, unless the account
-may no longer sign in.
+answer: the link's Actor of the account is no longer kept, and its
+requests fail with `ErrNotDelegated`. A grant names the principal that
+held the link, so it lapses if another extension holds the address later.
+Signing the account out everywhere (`Server.SignOut`, `account.sign_out`
+with `others`, or an allowlist taking it off) leaves the grant, as
+Slack's sign-out leaves the apps a person allowed: the Actor goes on,
+unless the account may no longer sign in.
 
 **The acting path.** Each principal, an extension and each of its links,
 holds a pool of connections in the server's process, and every request of
-its Actors (`Post`, `Join`, `History`, `Call`, `SetProfile`, and the
-streams) takes one of them while it runs, naming the user it acts as. The
+its Actors (`Post`, `Edit`, `Delete`, `React`, `Typing`, `Join`,
+`History`, `Call`, `SetProfile`, and the streams) takes one of them while
+it runs, naming the user it acts as. The
 server serves each as a request of that user's, with the checks, limits,
 scope, authorship, and push of that user, once the delegation allows it.
 Only a caller in the server's process names the user so (package
-`apron/server`'s `Local.CallAs`): no request from the network acts as
-another user. The connections are signed in as the extension's system
+`apron/server`'s `Local.CallAs`, and `Local.NotifyAs` for typing, a
+notification): no request from the network acts as another user. The connections are signed in as the extension's system
 identity, `~ext:<name>`, under the prefix the protocol reserves for
 system identities (Appendix A.3), which is no user: it has no records,
 presence, or user object, is the author of nothing, and a request that
@@ -2982,7 +3072,18 @@ extension's scope, whichever connection carries it. An Actor that is to
 see what its user sees opens a session of its own (`Actor.Connect`,
 `Actor.Conn`), which `Stats` counts among `sessions`, and which the server
 checks as it checks the Actor's requests; a bot holds one from
-`Registrar.Bot` on, which shows it present. This is the one acting seam:
+`Registrar.Bot` on, which shows it present. A link's Actor of a person
+opens none.
+
+What an Actor posts can carry more than text: `WithUpload(title,
+contentType, r)` attaches a file, which the server writes in its process
+as it writes a client's `PUT` to the upload's write URL (§4.8.4), with
+the same checks and limits (`--max-upload-bytes` and the others), and
+`Edit` keeps a message's embeds and may add uploads. `WithoutPush()`
+posts without push notifications, such as what a bridge backfills after
+an outage, which still counts as unread. `React(ctx, id, emoji, on)`
+adds or takes one emoji from the user's set, which the server keeps
+whole, and `Typing(ctx, roomID, d)` shows the user typing. This is the one acting seam:
 a federation link that signs in from the network, acting as its remote
 users with `ext.remote.user_id`, would be resolved where these requests
 are, as another kind of principal, owning its remote users and holding
@@ -2998,17 +3099,21 @@ person's consent, and `ext.remote`); the rest is the bridge's, and
 package [`aprond/bridge`](aprond/bridge) has the parts both examples
 share.
 
-1. **Link to the network.** In `Init`, `Registrar.Remote` the network's
-   address: `ircs://<server>:<port>` for IRC, the network's own URL for
-   webhooks. The address is what `ext.remote.server` holds on everything
-   the bridge posts, and its host and port end the `user_id`s of the
-   network's users here.
+1. **Link to the network.** In `Init`, `Host.Remote` the network's
+   address, with the rooms it bridges and what the network shows:
+   `ircs://<server>:<port>` for IRC, the network's own URL for webhooks.
+   The address is what `ext.remote.server` holds on everything the bridge
+   posts, and its host and port end the `user_id`s of the network's users
+   here. A bridge that links rooms at run time binds them again at each
+   start, from its store.
 2. **Post the network's users as remote users.** For each message from
    the network, `Link.User` the sender's ID (mapped to what a mention
-   holds), join it to the room once, and post as it, with
-   `WithRemote(apron.Remote{RoomID: <channel>, MessageID: <the network's
-   id, if any>})`. Keep the remote user's name in step with
-   `SetProfile`, and `Link.Forget` users gone for good.
+   holds), and post as it, with `WithRemote(apron.Remote{RoomID:
+   <channel>, MessageID: <the network's id, if any>, At: <its time>})`:
+   its first post joins it to the room, and a message the network sends
+   again is posted once. Keep the remote user's name in step with
+   `SetProfile`, and `Link.Forget` users gone for good. Post what the
+   bridge backfills `WithoutPush`.
 3. **Let people claim their IDs, with proof.** A person here proves that
    an ID on the network is theirs before the bridge acts as them: the
    network's own account of the ID (NickServ's, from WHOIS 330, or
@@ -3024,15 +3129,24 @@ share.
    network's id and no `user_id`; otherwise as the ID's remote user
    (`bridge.Claims.Actor` chooses). A person who releases their last ID
    no longer needs the grant: `Link.Revoke` drops it (`Claims.Release`).
-5. **Send the room's messages to the network, but its own.** Follow the
-   log (`Registrar.Follow`), and send each new message of the room,
-   except those whose `ext.remote.server` is the link's address: those
-   came from the network. Only the server writes `ext.remote`, so no one
-   here can make the bridge take their message for the network's and
-   drop it, nor make it send the network's back. Do not test the
-   bridge's own key in `ext`, or the sender's `user_id`: anyone can write
-   the one, and the person's copies have the other.
-6. **Run it.** The operator lets the bridge act as people with
+5. **Edit, delete, and react by the index.** For an edit, a deletion, or
+   a reaction on the network, `Link.Find` its message, and `Edit`,
+   `Delete`, or `React` it as the network's user; drop one `Find` does
+   not know, rather than post it as new. For a message the bridge sends
+   to the network, `Link.Record` the ID the network answers with, before
+   handling anything the network sends about it, so `Link.Remotes` finds
+   it for its edits.
+6. **Send the room's records to the network, but its own.** Follow the
+   log with `r.FollowBy(link.Outbound, send)`, which sends each room in
+   order, holding up no other, and skips what the link's own acts wrote
+   (`Event.Link`): those came from the network, whatever they carry,
+   such as a link's edit of a person's message, which has no
+   `ext.remote`. Only the server sets `Event.Link` and writes
+   `ext.remote`, so no one here can make the bridge take their message
+   for the network's and drop it, nor make it send the network's back.
+   Do not test the bridge's own key in `ext`, or the sender's `user_id`:
+   anyone can write the one, and the person's copies have the other.
+7. **Run it.** The operator lets the bridge act as people with
    `--delegation <extension>`; without it, the network's users still post
    as remote users, and `/delegate` is not offered.
 
