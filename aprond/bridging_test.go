@@ -299,8 +299,17 @@ func TestActorWrites(t *testing.T) {
 	if got := relay.pushes(t, app, guest); len(got) != 1 {
 		t.Fatalf("a post pushed %d", len(got))
 	}
-	if linked, _ := irc.Find("#a", "old"); remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext).At != 1700000000000 {
-		t.Fatal("the original time is not kept")
+	// at is a time in log_id form (§2.1), a string.
+	linked, _ := irc.Find("#a", "old")
+	if m := messageNamed(t, ctx, alice, "general", linked.MessageID); remoteOfExt(m.Ext).At != 1700000000000 || !strings.Contains(string(m.Ext["remote"]), `"at":"1700000000000"`) {
+		t.Fatalf("the original time is not kept: %s", m.Ext["remote"])
+	}
+	// An at that is no log_id is left out, and the rest of remote kept.
+	if _, err := alice.Call(ctx, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "a number"}, "ext": map[string]any{"remote": map[string]any{"room_id": "#a", "message_id": "number", "at": 1700000000000}}}); err != nil {
+		t.Fatal(err)
+	}
+	if linked, ok := irc.Find("#a", "number"); !ok || remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "number"}) {
+		t.Fatalf("a remote with an at that is a number: %+v, %v", linked, ok)
 	}
 
 	// Each record alice's acts wrote names the link, and no other.

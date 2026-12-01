@@ -48,10 +48,11 @@ type Remote struct {
 	// IDs need not be times, such as an IRCv3 msgid. At is the time.
 	MessageID string `json:"message_id,omitempty"`
 	// At is, on a copy, when the remote server says its original was
-	// posted, in Unix milliseconds, if it says: a copy written late, such
-	// as after an outage, has a log_id of when it was written here, and a
-	// client shows At as the message's time instead.
-	At int64 `json:"at,omitzero"`
+	// posted, if it says, a time in log_id form (§2.1): Unix milliseconds
+	// as a decimal string. A copy written late, such as after an outage,
+	// has a log_id of when it was written here, and a client shows At as
+	// the message's time instead.
+	At LogID `json:"at,omitzero"`
 }
 
 // Remote reads the object under RemoteExt, and reports whether there is

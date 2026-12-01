@@ -3,6 +3,7 @@ package aprond
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -1093,11 +1094,20 @@ func namedRemote(c *client, write extObject) (apron.Remote, rooms.RemoteID) {
 	if link == "" {
 		return apron.Remote{}, rooms.RemoteID{}
 	}
-	var named apron.Remote
-	if raw, ok := write[apron.RemoteExt]; !ok || json.Unmarshal(raw, &named) != nil {
+	var fields struct {
+		RoomID    string         `json:"room_id"`
+		MessageID string         `json:"message_id"`
+		At        jsontext.Value `json:"at"`
+	}
+	if raw, ok := write[apron.RemoteExt]; !ok || json.Unmarshal(raw, &fields) != nil {
 		return apron.Remote{}, rooms.RemoteID{}
 	}
-	named = apron.Remote{RoomID: named.RoomID, MessageID: named.MessageID, At: max(named.At, 0)}
+	// An at that is no time in log_id form is left out, and the rest kept.
+	var at apron.LogID
+	if len(fields.At) > 0 && json.Unmarshal(fields.At, &at) != nil {
+		at = 0
+	}
+	named := apron.Remote{RoomID: fields.RoomID, MessageID: fields.MessageID, At: at}
 	if named.MessageID == "" {
 		return named, rooms.RemoteID{}
 	}

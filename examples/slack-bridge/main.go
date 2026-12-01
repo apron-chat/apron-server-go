@@ -475,7 +475,7 @@ func (b *Bridge) post(ctx context.Context, team string, e slackEvent) error {
 	if err != nil {
 		return err
 	}
-	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: e.Channel, MessageID: e.TS, At: tsMillis(e.TS)})}
+	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: e.Channel, MessageID: e.TS, At: apron.LogID(tsMillis(e.TS))})}
 	if e.ThreadTS != "" && e.ThreadTS != e.TS {
 		if parent, ok := b.link.Find(e.Channel, e.ThreadTS); ok && !parent.Deleted {
 			options = append(options, aprond.ReplyTo(parent.MessageID))
