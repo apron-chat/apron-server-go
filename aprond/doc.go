@@ -49,14 +49,17 @@
 //   - bots ([Registrar.Bot]): accounts the extension speaks through, whose
 //     requests get the same checks as a client's, and which can stream live
 //     text ([Actor.StreamAppend]);
-//   - for a bridge to another network, ghosts ([Host.Ghost]), users it
-//     owns that stand for the people there, such as irc-bridge:alice, and
-//     double puppets, the accounts of people here who let the extension
-//     post as them ([CommandCall.AllowDoublePuppet]), which the operator
-//     allows too ([Config].DoublePuppet); a bot, a ghost, and a double
-//     puppet are each an [Actor] ([Host.Actor]), whose requests go
-//     through a few connections of the extension's, and what a ghost or a
-//     double puppet posts is marked as the extension's in its ext;
+//   - for a bridge to another network, links ([Registrar.Remote]) to its
+//     address, such as ircs://irc.libera.chat:6697, which make remote
+//     users ([Link.User]) that stand for the people there, such as
+//     alice@irc.libera.chat:6697, and act as the people here who grant
+//     the link (/delegate), which the operator allows too
+//     ([Config].Delegation): the extension only asks
+//     ([Link.RequestDelegation]); a bot, a remote user, and a person a
+//     link acts as are each an [Actor] ([Link.Actor]), whose requests go
+//     through a few connections of the extension's, and what a link
+//     writes carries ext.remote, which only the server sets (the draft
+//     ext:remote of the trusted federation recipe);
 //   - followers of the log ([Registrar.OnEvent], [Registrar.OnEventFrom],
 //     and [Registrar.Follow], which keeps its place across restarts), with
 //     [DecodeMessage] to read messages;

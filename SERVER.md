@@ -156,9 +156,9 @@ Flags (`aprond --help` lists them all):
 - `--role <role>=<holder>` (repeat for more), with a `user_id`, an email
   address, or `scheme:subject`, grants a role, which
   is lowercased, to an account; see [Identity and profiles](#identity-and-profiles).
-- `--double-puppet <extension>` (repeat for more) lets an extension, such
-  as a bridge, post as the accounts whose owners allow it; none may by
-  default. See [Ghosts and double puppets](#ghosts-and-double-puppets).
+- `--delegation <extension>` (repeat for more) lets an extension's links,
+  such as a bridge's, act as the people who grant them; none may by
+  default. See [Links, remote users, and delegation](#links-remote-users-and-delegation).
 - `--email.enable` turns on [email sign-in](#email-sign-in), which is off
   by default. `--email.sender` chooses how its codes are delivered: `smtp`
   (the default) sends them through `--email.smtp-addr host:port` from `--email.from`, with
@@ -363,13 +363,17 @@ A store says which format its entries are in, with one entry (meta
 `format`, `{"version": 2}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
 format 1. Format 2, today's, has
-[owned users](#ghosts-and-double-puppets): a user an extension manages
-names it in `owner`, and its bot has `bot: true`, where format 1 named a
-bot's extension in `bot`; and it has ghosts, owned users that are no bot,
-which a server of format 1 would take for guests and retire, and whose
-user_ids it would keep as used, so that their extension could not make
-them again. The upgrade from format 1 moves each bot's extension to
-`owner`, and stores those users with the new format at once. A server
+[owned users](#links-remote-users-and-delegation): a user a principal
+manages names the principal's ID in `owner`, such as `~ext:irc-bridge`
+for an extension, and an extension's bot has `bot: true`, where format 1
+named a bot's extension in `bot`; a link's remote user has `remote`
+(`{"server", "user_id"}`), and `forgotten` once its link retired it,
+which a server of format 1 would take for a guest and retire, and whose
+user_id it would keep as used, so that its link could not make it again;
+and an account keeps the links it lets act as it in `delegations`, by the
+remote server's address (`{"principal", "at"}`). The upgrade from format
+1 moves each bot's extension to `owner`, as `~ext:<name>`, and stores
+those users with the new format at once. A server
 from before format versions does not read the version, so open a store
 of format 2 with none of those. aprond opens a store of its format, or of
 an older one,
@@ -418,16 +422,16 @@ its page is frozen or gone.
 once), the connections signed in and not (`signed_in`, `not_signed_in`),
 the sessions the extensions opened as their users among them
 (`sessions`: each bot's, and those an extension opens to see what a
-ghost or a double puppet sees), the ghosts the extensions made,
-connected or not (`ghosts`, which only grows: ghosts are never retired),
-the rooms, and
+user its link acts as sees), the remote users of the extensions' links,
+connected or not, but those a link forgot (`remote_users`), the rooms,
+and
 the push deliveries answered since the server started, by kind, `sent`
 (a 2xx) and `failed` (anything else, no answer, or dropped at a queue's
 bound); a webhook's call counts once, as its last attempt is answered,
 and its verifications and error calls not at all. Under `engine` are package `apron/server`'s counts
 (`server.Stats`): the network connections open, as `--max-connections`
-bounds them, and the Local ones (the extensions' sessions, and each
-extension's connections that its Actors act through), then, since the
+bounds them, and the Local ones (the extensions' sessions, and the connections that
+each extension's and each link's Actors act through), then, since the
 server started, the connections `opened`, `refused` at capacity, and
 closed because they `fell_behind`, their queue full, and the
 `requests` handlers served and `duplicates` answered from deduplication
@@ -680,8 +684,8 @@ unless its requested ID is honored, so the latest guest number is roughly
 how many guests the server has admitted (the counter is kept in the store). No `user_id` is ever reissued.
 
 Accounts are users who signed in with a passkey, an email address, or an
-extension's external sign-in, and extensions' bots and
-[ghosts](#ghosts-and-double-puppets) ([Extensions](#extensions)); they
+extension's external sign-in, and extensions' bots and links'
+[remote users](#links-remote-users-and-delegation) ([Extensions](#extensions)); they
 keep their profile, rooms, and push registrations across connections and
 restarts. An account has at most one identity of each scheme (an email
 address, its passkeys, an external sign-in), and an identity belongs to one
@@ -1185,7 +1189,11 @@ values byte for byte. The merged `ext` is at most 16 KiB of JSON on a
 profile or a room, and 64 KiB on a message; past that the write is
 `too_large` and changes nothing. A save with `deleted: true` drops a
 message's `ext`, so a tombstone carries none, and a save onto a tombstone
-merges into an empty one. A `command`'s `ext` is an argument, like the rest
+merges into an empty one. One key is the server's: `remote` (the draft
+`ext:remote`), which it drops from every write and sets itself, on the
+remote users of extensions' links and on what a link writes (see
+[Links, remote users, and delegation](#links-remote-users-and-delegation)).
+A `command`'s `ext` is an argument, like the rest
 of its params: it must be an object, and is not kept. The `server` frame's
 `ext` carries the server's own extension data: `emoji` (see
 [Custom emoji](#custom-emoji)) and, with `--max-private-rooms`, `settings`;
@@ -2760,12 +2768,15 @@ rest of the server does:
   person's or another extension's. A bot's live text needs `--public-url`
   for its address, except in development on a loopback host. Bot
   connections do not count toward `--max-connections`.
-- A bridge to another network acts as more users than its bot: the
-  [ghosts](#ghosts-and-double-puppets) it makes for the people there, and,
-  with their consent and the operator's, the accounts of people here, as
-  double puppets. Each is an `Actor`, as a bot is, whose requests go
-  through a few connections of the extension's in the server's process,
-  with the checks and limits of that user.
+- A bridge to another network links to that network's address, and acts
+  as more users than its bot: the
+  [remote users](#links-remote-users-and-delegation) the link makes for
+  the people there, and, with their consent and the operator's, the
+  accounts of people here. Each is an `Actor`, as a bot is, whose
+  requests go through a few connections of the extension's in the
+  server's process, with the checks and limits of that user. What the
+  link writes carries `ext.remote`, which only the server writes
+  ([Bridging a network](#bridging-a-network)).
 - An extension may offer [external sign-in](#external-sign-in): the
   server's sign-in page hands the person to it, and it completes the
   sign-in with the identity it proved, such as with an OpenID Connect
@@ -2791,147 +2802,245 @@ rest of the server does:
   private, nor a thread of one, nor outside what the server's policy shows
   a new guest.
 
-### Ghosts and double puppets
+### Links, remote users, and delegation
 
 An extension acts as users through an `Actor`: its bot (`Registrar.Bot`,
-whose `Bot` is an `Actor` with service tokens besides), the ghosts it
-makes (`Host.Ghost`), and the accounts of people who let it, its double
-puppets. `Host.Actor(ctx, userID)` returns the Actor of any of them, the
-same one at each call, and refuses anyone else. Three things decide what
-an Actor is and does, each in one place: who manages the user
+whose `Bot` is an `Actor` with service tokens besides), and, through its
+links, the remote users a link makes and the people who grant the link.
+A **link** binds the extension to a remote server's address
+(`Registrar.Remote`), such as `ircs://irc.libera.chat:6697` for an IRC
+network or `https://hooks.example` for a network of webhooks: it is the
+trusted federation recipe's link (`recipes/trusted_federation.md`), for a
+network that does not speak Apron, with the draft extension `ext:remote`'s
+shapes, and the extension in the place of a link's account. Three things
+decide what an Actor is and does, each in one place: who manages the user
 (ownership), who may act as the user (delegation and consent), and the
-one path its requests take. The names follow mautrix's bridges (ghosts,
-double puppeting), as do Matrix appservices' namespaces, Zulip's mirror
-dummies, and Slack's per-user consent.
+one path its requests take.
 
-**Ownership.** A user an extension made, its bot or a ghost, is owned by
-it: the user names the extension as its owner (`User.Owner`), and `Bot`
-tells its bot from its ghosts. People and guests have no owner. An owned
-user is an account, never retired; a server whose sign-in an extension
-restricts admits it, as the operator let the extension in; and no other
-extension acts as it.
+**Links.** `Registrar.Remote(address)` returns the extension's `*Link` to
+the address, normalized as `ext:remote` normalizes addresses
+(`apron.NormalizeAddress`): the scheme and the host lowercased, the port
+and the path kept as written, a default port too (so write addresses
+without one). It is refused for an address with user information (`@`),
+a query, a fragment, or whitespace, or without a host, and for one whose
+host and port another link holds, this extension's or another's, as their
+remote users' `user_id`s would be one; binding an address again returns
+its link. An extension may hold several. Each link is a principal of its
+own, with its own pool of connections, signed in as the extension's
+system identity `~ext:<name>`.
 
-A **ghost** stands for someone on the network an extension bridges, such
-as an IRC nick: `Host.Ghost(ctx, id, GhostOptions{Name, Avatar})` makes it
-the first time, and returns the same user, and the same Actor, at every
-later call, across restarts too. Its `user_id` is the extension's name, a
-colon, and `id` lowercased, such as `irc-bridge:alice`: `id` is 1 to 64
-letters, digits, `_`, `.`, and `-`, starting and ending with a letter, a
-digit, or `_` (a digit may start it, as many networks' IDs do), and is
-lowercased because `user_id`s are told apart ignoring case. The form keeps
-ghosts apart from everyone else's: the suggested convention keeps `@` and
-`:` out of the IDs users choose (Appendix A.3, §5.3), and this server
-honors no requested `user_id` with them, so no person or bot can pose as a
-ghost; `@` is a federated user's (`carol@b.example`, the trusted
-federation recipe), which a ghost does not use; and the extension's name
-before the colon namespaces its ghosts, as a Matrix appservice's namespace
-does, so one extension never gets another's.
+**Ownership.** A user a principal made, an extension's bot or a link's
+remote user, is owned by it: the user names the principal's ID as its
+owner (`User.Owner`, such as `~ext:irc-bridge`), `Bot` tells a bot, and
+`Remote` (an `apron.Remote`) a remote user. People and guests have no
+owner. An owned user is an account, never retired; a server whose sign-in
+an extension restricts admits it, as the operator let the extension in;
+and no other principal acts as it.
 
-A ghost is an ordinary member: it joins rooms (none until it joins one),
-posts, reacts, and is limited as anyone is. It is not a bot (no `bot`
-role; it holds only roles that `--role` grants its `user_id`), and not a
-guest: it is never retired, and stays until the store is deleted, so
-ghosts only grow (`Stats.Ghosts` counts them). No credential proves it:
-no scheme, session token, device token, or service token signs in as it,
-and its extension may not manage it (`account.*`, `/invite-device`, and
-`push_register` are `denied`). It shows offline, as its extension acts as
-it and is not it. Its current user objects carry `{"ghost": true}` under
-the extension's name in `ext`, which its `me` keeps, beside what else the
-extension writes there.
+A **remote user** stands for a user of the link's remote network, such as
+an IRC nick: `Link.User(ctx, id, RemoteUserOptions{Name, Avatar})` makes
+it the first time, and returns the same user, and the same Actor, at
+every later call, across restarts too. Its `user_id` is `id` lowercased,
+`@`, and the host of the link's address with its port, if any, such as
+`alice@irc.libera.chat:6697` (`apron.RemoteUserID`): the recipe's form,
+which no one else can take, as this server honors no requested `user_id`
+with `@`, and which no other link makes, as no two links share a host and
+port. `id` is what a mention holds (Appendix A.3) but `@`, starting with a
+letter, a digit, or `_`; a bridge maps its network's IDs to that, such as
+an IRC nick's `[` or `|` to `_`. It is lowercased because `user_id`s are
+told apart ignoring case.
 
-**Delegation and consent.** An extension may act as the users it owns,
-and as anyone else only by a grant of theirs. One function on the server
+A remote user is an ordinary member: it joins rooms (none until it joins
+one), posts, reacts, and is limited as anyone is. It is not a bot (no
+`bot` role; it holds only roles that `--role` grants its `user_id`), and
+not a guest: it is never retired. No credential proves it: no scheme,
+session token, device token, or service token signs in as it, and its
+link may not manage it (`account.*`, `/invite-device`, `/delegate`, and
+`push_register` are `denied`). It shows offline, as its link acts as it
+and is not it. `Link.Forget(ctx, id)` retires one, such as one gone from
+the network: it leaves its rooms, logging each leave, its profile and
+sessions go, `Stats.RemoteUsers` stops counting it, and its Actor is
+refused and no longer kept; its `user_id` stays its own, never anyone
+else's, as `ext:remote` says, and `Link.User` makes it again.
+
+**ext:remote.** Every user object of a remote user, current and recorded
+(a message's `from`, a membership's `user`, a `user` notification's
+`new`, also when only its name changed, a member list's), and each of its
+messages, carries `ext.remote`, `{"server": <the link's address>,
+"user_id": <id>}`. What a link writes as a person who granted it is a
+copy of what they wrote on the remote network, and carries the copy's
+form, `{"server", "room_id", "message_id"}`, without `user_id`: its author
+is in `from`. The extension names the remote room and message with
+`WithRemote(apron.Remote{RoomID, MessageID})`, which a remote user's
+message carries beside its `user_id` too; the server sets `server` and
+`user_id` itself, so that no extension claims another server's messages.
+The live text of a link's Actor is marked the same way. `remote` is a key
+only the server writes: it drops `remote` from what every request writes,
+a network client's message, edit, `me`, and `room_set`, and an Actor's that
+is no link's, and it shows no `remote` a client wrote on its profile
+before this. Messages a client saved with a `remote` before this keep it,
+as history. Bridges and clients read where a user or a message is from in
+`ext.remote`, never in the form of a `user_id`.
+
+The server does not advertise capability `ext:remote`: that promises the
+recipe's links to remote Apron servers (accounts that sign in from the
+network and act with `ext.remote.user_id`, invites, mirror rooms,
+webhooks, and the `not_joined` and `removed` errors), none of which this
+server has. It uses the extension's shapes alone, which a client without
+the capability shows as ordinary users and messages, as the draft says.
+
+**Delegation and consent.** A principal may act as the users it owns: an
+extension as its bots, and a link as its remote users. A link may act as
+a person's account only by a grant of theirs. One function on the server
 decides, for every request an Actor sends and every session it opens, so
 that a grant revoked, or an account a restricted sign-in no longer
-admits, is refused from then on. The one grant today is double
-puppeting: an extension acting as a person's account, such as a bridge
-posting what someone says on IRC as their account here, which takes two
-consents:
+admits, is refused from then on. A grant takes two consents:
 
-- the operator's: `--double-puppet <extension>` (TOML `double-puppet =
-  ["irc-bridge"]`, `Config.DoublePuppet`) lists the extensions that may
-  double puppet, none by default; one that names no extension of the
+- the operator's: `--delegation <extension>` (TOML `delegation =
+  ["irc-bridge"]`, `Config.Delegation`) lists the extensions whose links
+  may act as people, none by default; one that names no extension of the
   server's stops it from starting;
-- the person's: a grant to the extension, stored with their account, made
-  only in a request of their own that the extension handles, a command
-  (`CommandCall.AllowDoublePuppet`) or a method
-  (`MethodCall.AllowDoublePuppet`), while it runs. It is refused to a
-  guest, a bot, a ghost, a restricted service token, and an extension's
-  own requests, and when the operator does not list the extension. The
-  reply to the request waits until the grant is stored.
+- the person's: a grant to the link, stored with their account, which only
+  the person makes, in a request of their own that the server handles:
+  `/delegate <address>`, or `account.delegate` (`{"link": <address>}`).
+  It is refused to a guest, a bot, a remote user, a restricted service
+  token, and any link's act as the person, and when the operator does not
+  list the link's extension. The reply waits until the grant is stored,
+  and `/delegate` says what it lets the link do, in the server's words:
 
-`Host.Actor` refuses a person's account without both
-(`ErrDoublePuppetDisabled`, `ErrDoublePuppetNotAllowed`), and refuses
-anyone the extension neither owns nor was granted, such as a guest or
-another extension's bot or ghost; each of those errors is
-`ErrMayNotAct`, which `errors.Is` tells.
+  > In every room you can see, it can read what you read, post, edit, and
+  > delete your messages, react, join, leave, and make rooms, and run
+  > commands, all as you. It cannot manage your account, change your
+  > profile, avatar, or status, or register for push.
+
+The extension can only ask: `Link.RequestDelegation(ctx, userID, roomID,
+reason)` sends the person's open connections a `~private` notice in the
+room, which the server words: it names the extension and the address,
+quotes the reason, gives the command to run, and says what it allows. It
+is refused when the operator does not list the extension, for a user who
+is no person's account, and with `ErrNotConnected` for one with no
+connection open. `Link.Delegated(userID)` reports whether the link may
+act as the person now; `Link.Actor(ctx, userID)` returns the Actor of a
+person who granted it, or of one of its remote users, the same one at
+each call, and refuses anyone else (`ErrDelegationDisabled`,
+`ErrNotDelegated`, or else `ErrMayNotAct`, which each of them is).
 
 What an act may do follows from how it is delegated, never from what
 kind of user it acts as. Acting as anyone but itself (its bot is itself),
-an extension marks what it writes as its own (below), may not manage the
-account (`account.*`, `/invite-device`, `push_register`), keeps a
-deduplication scope of its own (§1.2), so that no request of the user's
-own is a duplicate of its, and does not count toward the user's presence
-(§4.5). By a person's grant, it may not change their profile or status
-(`me`, `status`) either: they are the person's. An owner may: a bridge
-keeps a ghost's name and avatar in step with the other network's with
-`SetProfile`.
+a principal may not manage the account (`account.*`, `/invite-device`,
+`/delegate`, `/undelegate`, `push_register`), keeps a deduplication scope
+of its own (§1.2), so that no request of the user's own is a duplicate of
+its, and does not count toward the user's presence (§4.5). By a person's
+grant, it may not change their profile, avatar, or status (`me`,
+`/avatar`, `status`) either: they are the person's. An owner may: a
+bridge keeps a remote user's name and avatar in step with the network's
+with `SetProfile`.
 
-The person lists their grants with `account.double_puppets`
-(`{"double_puppets": [{"extension", "allowed"}]}`, `allowed` in Unix
-milliseconds), and revokes one with `account.double_puppet_revoke`
-(`{"extension": "irc-bridge"}`, `invalid_params` for one they did not
-grant), which needs no reauthentication, as it only takes access away;
-the extension, or the program, revokes one with `Host.RevokeDoublePuppet`.
-A revocation is stored before its answer: the Actor's requests then fail
-with `ErrDoublePuppetNotAllowed`, and the sessions the extension opened
-as the account close at once. Signing the account out everywhere
+The person lists their grants with `/delegate` alone, or
+`account.delegations` (`{"delegations": [{"link", "extension",
+"allowed"}]}`, `allowed` in Unix milliseconds, `extension` absent when no
+extension holds the link now), and revokes one with `/undelegate
+<address>` or `account.delegation_revoke` (`{"link": <address>}`,
+`invalid_params` for one they did not grant), which need no
+reauthentication, as they only take access away; the extension drops one
+it no longer needs with `Link.Revoke`. A revocation is stored before its
+answer: the link's sessions as the account close at once, its Actor of the
+account is no longer kept, and its requests fail with `ErrNotDelegated`. A
+grant names the principal that held the link, so it lapses if another
+extension holds the address later. Signing the account out everywhere
 (`Server.SignOut`, `account.sign_out` with `others`, or an allowlist
-taking it off) closes those sessions too, as it closes every connection
-of the account, but leaves the grant, as Slack's sign-out leaves the apps
-a person allowed: the Actor goes on, unless the account may no longer
-sign in. Accounts are never deleted, so no grant outlives its account.
+taking it off) closes the link's sessions too, as it closes every
+connection of the account, but leaves the grant, as Slack's sign-out
+leaves the apps a person allowed: the Actor goes on, unless the account
+may no longer sign in.
 
-**Marking.** Every message an extension saves of its own by delegation,
-as a ghost or a double puppet, new or an edit, a move included, and the
-message of its live text, carries `{"via": "<extension>"}` under the
-extension's name in `ext` (§4.13), unless the extension writes that key
-itself, as a bridge does with its own IDs (`WithExt`); a later save keeps
-it, as `ext` merges. So clients, and the bridge itself, tell what was
-posted through it from what the person wrote here; recorded `from`
-objects carry no `ext`. A save of another's shared text (ext:editors) is
-not marked, and is told by its `edited_by`. A bot's posts are not marked.
-
-**The acting path.** Each extension holds a pool of connections in the
-server's process, and every request of its Actors (`Post`, `Join`,
-`History`, `Call`, `SetProfile`, and the streams) takes one of them
-while it runs, naming the user it acts as. The server serves each as a
-request of that user's, with the checks, limits, scope, authorship, and
-push of that user, once the delegation allows it. Only a caller in the
-server's process names the user so (package `apron/server`'s
-`Local.CallAs`): no request from the network acts as another user. The
-connections are signed in as the extension's system identity,
-`~ext:<name>`, under the prefix the protocol reserves for system
-identities (Appendix A.3), which is no user: it has no records,
+**The acting path.** Each principal, an extension and each of its links,
+holds a pool of connections in the server's process, and every request of
+its Actors (`Post`, `Join`, `History`, `Call`, `SetProfile`, and the
+streams) takes one of them while it runs, naming the user it acts as. The
+server serves each as a request of that user's, with the checks, limits,
+scope, authorship, and push of that user, once the delegation allows it.
+Only a caller in the server's process names the user so (package
+`apron/server`'s `Local.CallAs`): no request from the network acts as
+another user. The connections are signed in as the extension's system
+identity, `~ext:<name>`, under the prefix the protocol reserves for
+system identities (Appendix A.3), which is no user: it has no records,
 presence, or user object, is the author of nothing, and a request that
 names no user is refused. They join no room and are sent none of the
-frames of the users they act as, so a bridge with hundreds of ghosts in
-a busy room holds a few connections, which are delivered nothing, where
-a connection for each would be delivered every message. A request finds
-an idle connection, or opens one, up to 16 for an extension, and gives
-it back once answered, idle for the next, so the pool holds as many as
-its requests at once have needed. So the Actors' requests run in
+frames of the users they act as, so a bridge with hundreds of remote
+users in a busy room holds a few connections, which are delivered nothing,
+where a connection for each would be delivered every message. A request
+finds an idle connection, or opens one, up to 16 for a principal, and
+gives it back once answered, idle for the next, so the pool holds as many
+as its requests at once have needed. So the Actors' requests run in
 parallel: one held up, such as by a slow filter, holds up no other, and
-one an extension sends while another of its own is handled, such as
-from its filter of its ghost's post, takes another connection. At 16 at
+one an extension sends while another of its own is handled, such as from
+its filter of its remote user's post, takes another connection. At 16 at
 once, a request waits for one with its context, as does one nested more
-than 16 deep. A request's deduplication (§1.2) is the acting user's in
-the extension's scope, whichever connection carries it. An Actor that is to see what its
-user sees opens a session of its own (`Actor.Connect`, `Actor.Conn`),
-which `Stats` counts among `sessions`, and which the server checks as it
-checks the Actor's requests; a bot holds one from `Registrar.Bot` on,
-which shows it present. A federation link acting as its remote users
-would take the same path, from the network.
+than 16 deep. A request's deduplication (§1.2) is the acting user's in the
+extension's scope, whichever connection carries it. An Actor that is to
+see what its user sees opens a session of its own (`Actor.Connect`,
+`Actor.Conn`), which `Stats` counts among `sessions`, and which the server
+checks as it checks the Actor's requests; a bot holds one from
+`Registrar.Bot` on, which shows it present. This is the one acting seam:
+a federation link that signs in from the network, acting as its remote
+users with `ext.remote.user_id`, would be resolved where these requests
+are, as another kind of principal, owning its remote users and holding
+its grants the same way.
+
+### Bridging a network
+
+A recipe for a bridge between a room and a network that does not speak
+Apron, which [`examples/irc-bridge`](examples/irc-bridge) and
+[`examples/webhook-bridge`](examples/webhook-bridge) follow. The server
+enforces what must hold whatever a bridge does (who a link acts as, the
+person's consent, and `ext.remote`); the rest is the bridge's, and
+package [`aprond/bridge`](aprond/bridge) has the parts both examples
+share.
+
+1. **Link to the network.** In `Init`, `Registrar.Remote` the network's
+   address: `ircs://<server>:<port>` for IRC, the network's own URL for
+   webhooks. The address is what `ext.remote.server` holds on everything
+   the bridge posts, and its host and port end the `user_id`s of the
+   network's users here.
+2. **Post the network's users as remote users.** For each message from
+   the network, `Link.User` the sender's ID (mapped to what a mention
+   holds), join it to the room once, and post as it, with
+   `WithRemote(apron.Remote{RoomID: <channel>, MessageID: <the network's
+   id, if any>})`. Keep the remote user's name in step with
+   `SetProfile`, and `Link.Forget` users gone for good.
+3. **Let people claim their IDs, with proof.** A person here proves that
+   an ID on the network is theirs before the bridge acts as them: the
+   network's own account of the ID (NickServ's, from WHOIS 330, or
+   IRCv3's `account-tag`), or a code the bridge gives them to say there
+   as the ID (`bridge.Claims.Start` and `Prove`, or `Confirm` for a proof
+   of the bridge's own). Only after the proof does the bridge ask
+   (`Link.RequestDelegation`, which `Claims` calls), so that no grant
+   waits on a proof that never comes.
+4. **Post as the person, once they grant it.** The person runs
+   `/delegate <address>`, which the server's notice gives them. While
+   `Link.Delegated` holds, the bridge posts what their ID says as them
+   (`Link.Actor`), a copy whose `ext.remote` has the channel and the
+   network's id and no `user_id`; otherwise as the ID's remote user
+   (`bridge.Claims.Actor` chooses). A person who releases their last ID
+   no longer needs the grant: `Link.Revoke` drops it (`Claims.Release`).
+5. **Send the room's messages to the network, but its own.** Follow the
+   log (`Registrar.Follow`), and send each new message of the room,
+   except those whose `ext.remote.server` is the link's address: those
+   came from the network. Only the server writes `ext.remote`, so no one
+   here can make the bridge take their message for the network's and
+   drop it, nor make it send the network's back. Do not test the
+   bridge's own key in `ext`, or the sender's `user_id`: anyone can write
+   the one, and the person's copies have the other.
+6. **Run it.** The operator lets the bridge act as people with
+   `--delegation <extension>`; without it, the network's users still post
+   as remote users, and `/delegate` is not offered.
+
+`ext:remote` is a draft for links between Apron servers, and a bridge
+stretches it: `server` is the address of a network that does not speak
+Apron (`ircs://`, `https://`), not an Apron server's `wss://`, and a
+remote user's message is also a copy, with `room_id` and `message_id`
+beside its `user_id`.
 
 ### Room scopes
 
@@ -2998,10 +3107,11 @@ embedding program's or extension's own policy must fit in:
 | Upload and live text writes (HTTP `PUT`, `LiveWriter`) | the write's author, while they may sign in and see the room | when the write starts, when an upload finishes, and at once when the author is signed out, leaves a private room, or is scoped out |
 | A live text's end by its duration limit | the server | whatever the author's access, the text written so far is kept |
 | File, live text, and emoji URLs (`GET`) | whoever holds the URL | never: they are bearer capabilities (see [Embeds](#embeds-uploads-and-live-text)) |
-| `account.*`, `/invite-device` | the account itself, not a restricted service token, nor an extension acting as it by delegation, as a ghost or a double puppet; removal and signing out others after a reauthentication | per request |
+| `account.*`, `/invite-device`, `/delegate`, `/undelegate` | the account itself, not a restricted service token, nor a link acting as it by delegation, as a remote user or a person who granted it; removal and signing out others after a reauthentication | per request |
 | Extension commands, methods, filters | signed-in users; what else is the extension's (`Command.Available`, its own checks) | per request |
-| Acting as a ghost | its extension alone, which owns it; no sign-in, scheme, or token | per request, and at each session |
-| Acting as a person's account (double puppet) | an extension `--double-puppet` lists, of an account that allowed it in a request of its own; not `account.*`, `/invite-device`, `push_register`, `me`, or `status` | per request, and at each session; a revocation closes its sessions at once |
+| Acting as a remote user | its link alone, which owns it; no sign-in, scheme, or token | per request, and at each session |
+| Acting as a person's account | a link of an extension `--delegation` lists, which the person granted with `/delegate` or `account.delegate`, never the extension; not `account.*`, `/invite-device`, `/delegate`, `push_register`, `me`, `/avatar`, or `status` | per request, and at each session; a revocation closes its sessions at once |
+| `ext.remote` on users and messages | the server alone: dropped from every request's write, set on remote users' objects and messages and on what a link writes | per write, and per user object |
 | `Host`, `Actor`, `Bot`, and `Server` methods | the extension or program, which decides; an `Actor` gets a client's checks | — |
 
 An extension that shows messages anywhere checks `Host.Visible`, which
