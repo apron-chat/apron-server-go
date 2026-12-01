@@ -63,11 +63,11 @@ func TestRemoteUserID(t *testing.T) {
 // Ext.Remote reads the object only a server writes, and nothing that is
 // no Remote.
 func TestExtRemote(t *testing.T) {
-	ext := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1"})
-	if got, ok := ext.Remote(); !ok || got != (apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1"}) {
+	ext := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000})
+	if got, ok := ext.Remote(); !ok || got != (apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000}) {
 		t.Fatalf("Remote() = %+v, %v", got, ok)
 	}
-	if string(ext[apron.RemoteExt]) != `{"server":"ircs://irc.example","room_id":"#ops","message_id":"x1"}` {
+	if string(ext[apron.RemoteExt]) != `{"server":"ircs://irc.example","room_id":"#ops","message_id":"x1","at":1700000000000}` {
 		t.Fatalf("encoded %s", ext[apron.RemoteExt])
 	}
 	for _, ext := range []apron.Ext{nil, apron.Ext{}.With("remote", "x"), apron.Ext{}.With("remote", map[string]string{"user_id": "a"})} {

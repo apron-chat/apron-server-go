@@ -43,8 +43,15 @@ type Remote struct {
 	// server.
 	RoomID string `json:"room_id,omitempty"`
 	// MessageID is, on a copy, its ID on the remote server. It is a
-	// string, as the remote server's IDs need not be Apron's.
+	// string, as the remote server's IDs need not be Apron's, and opaque:
+	// a client never reads a time, or an order, from it, as a network's
+	// IDs need not be times, such as an IRCv3 msgid. At is the time.
 	MessageID string `json:"message_id,omitempty"`
+	// At is, on a copy, when the remote server says its original was
+	// posted, in Unix milliseconds, if it says: a copy written late, such
+	// as after an outage, has a log_id of when it was written here, and a
+	// client shows At as the message's time instead.
+	At int64 `json:"at,omitzero"`
 }
 
 // Remote reads the object under RemoteExt, and reports whether there is
