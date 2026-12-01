@@ -59,11 +59,13 @@ import (
 // ext.remote.server, which no one else can write, and so relays nothing
 // back.
 //
-// The server does not advertise capability ext:remote: it makes no links
-// that remote Apron servers sign in as, and none of the recipe's
-// mirroring (invites, webhooks, remote users acting from the network). It
-// uses the extension's shapes alone, which clients without the
-// capability show as ordinary users and messages.
+// The server advertises capability ext:remote once it has a link, as the
+// capability covers the shapes clients see, remote users and copies,
+// which a server that only bridges has too: a client with it shows where
+// a user or a message is from, and one without shows them as ordinary
+// users and messages. It has none of the recipe's link protocol: no link
+// accounts that remote Apron servers sign in as, invites, mirror rooms,
+// or webhooks for links.
 
 // Link is an extension's binding to a remote server (Host.Remote), the
 // principal that writes for it: it makes and acts as the server's users
@@ -222,6 +224,10 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			s.links, s.linkHosts = make(map[string]*Link), make(map[string]*Link)
 		}
 		s.links[normalized], s.linkHosts[suffix] = l, l
+		if len(s.links) == 1 {
+			// The server has a link now: its frame lists ext:remote.
+			s.announceFramesLocked(everyView)
+		}
 	}
 	l.options = options
 	l.posts = nil

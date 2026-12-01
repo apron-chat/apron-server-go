@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1081,5 +1082,44 @@ func TestActorPool(t *testing.T) {
 	}
 	if got := app.Stats().Engine.Local; got != principalPoolSize {
 		t.Fatalf("%d connections once done, for %d remote users", got, len(remotes))
+	}
+}
+
+// The server frame lists ext:remote once the server has a link, also one
+// bound at run time, and ext:account, for the grants to links, with
+// --delegation, also without passkeys.
+func TestServerFrameLinks(t *testing.T) {
+	capabilities := func(frame map[string]any) []string {
+		var names []string
+		for _, name := range frame["params"].(map[string]any)["capabilities"].([]any) {
+			names = append(names, name.(string))
+		}
+		return names
+	}
+	_, plain := newTestServer(t, DefaultConfig())
+	_, frame := dialRaw(t, plain)
+	if got := capabilities(frame); slices.Contains(got, "ext:remote") || slices.Contains(got, "ext:account") {
+		t.Fatalf("a server without links, passkeys, or delegation lists %v", got)
+	}
+
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Delegation = []string{"irc"}
+	_, linked := newTestServer(t, config)
+	_, frame = dialRaw(t, linked)
+	if got := capabilities(frame); !slices.Contains(got, "ext:remote") || !slices.Contains(got, "ext:account") {
+		t.Fatalf("a server with a link and delegation lists %v", got)
+	}
+
+	// A link bound at run time announces it to the connections open.
+	hosts = map[string]*Host{}
+	_, later := newTestServer(t, hostsConfig(hosts, "irc"))
+	c := dialTestClient(t, later)
+	if _, err := hosts["irc"].Remote(ircAddress, generalLink); err != nil {
+		t.Fatal(err)
+	}
+	frame = c.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "server" })
+	if got := capabilities(frame); !slices.Contains(got, "ext:remote") || slices.Contains(got, "ext:account") {
+		t.Fatalf("after a link is bound: %v", got)
 	}
 }
