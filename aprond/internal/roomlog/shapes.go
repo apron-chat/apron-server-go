@@ -17,8 +17,11 @@ import (
 
 // Author is a recorded user object (§3.3.1), carried in logged records: a
 // message's or reaction's from, a membership's user, a read cursor's from.
-// Avatars and ext travel only in current objects (§3.3, §4.8.6).
+// Avatars travel only in current objects (§3.3, §4.8.6), and so does ext,
+// but a remote user's remote, which ext:remote sets on every user object
+// of a remote user, recorded ones too.
 type Author struct {
+	Ext     apron.Ext      `json:"ext,omitzero"`
 	Name    string         `json:"name,omitzero"`
 	UserID  string         `json:"user_id"`
 	Unknown jsontext.Value `json:",embed"`
@@ -28,7 +31,7 @@ type Author struct {
 // activity notification's from (§4.6), with the members it has no field
 // for.
 func (a Author) User() apron.User {
-	return apron.User{UserID: a.UserID, Name: a.Name, Unknown: a.Unknown}
+	return apron.User{UserID: a.UserID, Name: a.Name, Ext: a.Ext, Unknown: a.Unknown}
 }
 
 // Membership is a membership record (§4.2.2).

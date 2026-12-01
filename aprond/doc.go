@@ -48,10 +48,26 @@
 //     ([Registrar.FilterMessage]);
 //   - bots ([Registrar.Bot]): accounts the extension speaks through, whose
 //     requests get the same checks as a client's, and which can stream live
-//     text ([Bot.StreamAppend]);
+//     text ([Actor.StreamAppend]);
+//   - for a bridge to another network, links ([Host.Remote]) to its
+//     address, such as ircs://irc.libera.chat:6697, in the rooms it
+//     bridges ([LinkOptions]), during Init or later, which make remote
+//     users ([Link.User]) that stand for the people there, such as
+//     alice@irc.libera.chat:6697, and act as the people here who grant
+//     the link (/delegate), which the operator allows too
+//     ([Config].Delegation): the extension only asks
+//     ([Link.RequestDelegation]); a bot, a remote user, and a person a
+//     link acts as are each an [Actor] ([Link.Actor]), whose requests go
+//     through a few connections of the extension's, and what a link
+//     writes carries ext.remote, which only the server sets (the draft
+//     ext:remote of the trusted federation recipe), and is indexed by
+//     its remote IDs ([Link.Find]), so that the network's resends,
+//     edits, and deletions find it;
 //   - followers of the log ([Registrar.OnEvent], [Registrar.OnEventFrom],
-//     and [Registrar.Follow], which keeps its place across restarts), with
-//     [DecodeMessage] to read messages;
+//     [Registrar.Follow], which keeps its place across restarts, and
+//     [Registrar.FollowBy], which keeps one for each partition, such as
+//     each room a link sends out, [Link.Outbound]), with [DecodeMessage]
+//     to read messages;
 //   - external sign-in, such as OAuth or OpenID Connect, on the server's own
 //     OAuth authorization page ([Registrar.ExternalSignIn]);
 //   - an allowlist of who may sign in, with no guests, which signs out
@@ -73,7 +89,7 @@
 // ([Host.Go]), and copies of users and rooms ([User], [Room]).
 //
 // Extension code never runs while the server holds its lock, so it may call
-// any Host, Bot, or Session method. Values it hands the server, such as
+// any Host, Actor, Bot, or Session method. Values it hands the server, such as
 // results, advertised data, and ext, are encoded when they are handed over,
 // so one that is not JSON is the extension's error and never reaches a
 // client. [Host.Visible] says whether a user may see a room, and

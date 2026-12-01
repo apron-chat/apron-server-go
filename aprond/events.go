@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,12 +58,19 @@ type Event struct {
 	// path, as the log's own are every room's history and every frame
 	// sent of the record (PROFILING.md, "Sharing or copying").
 	Record jsontext.Value
+	// Link is the address of the link whose act wrote the record, as one
+	// of its remote users or a person who granted it (Host.Remote), and ""
+	// for any other: a person's own, a bot's, or the server's. A bridge
+	// sends its network nothing its own link wrote, which came from
+	// there, whatever the record says, such as a link's edit of what a
+	// person wrote here, which carries no ext.remote.
+	Link string
 }
 
 // eventOf is a follower's event of a record: its own copy of the record's
 // rooms and bytes.
 func eventOf(r *roomlog.Record) Event {
-	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw)}
+	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw), Link: r.Link}
 }
 
 // LastLogID is the log_id of the latest record, 0 for none.
@@ -125,8 +133,290 @@ func (r *Registrar) Follow(fn func(ctx context.Context, e Event) error) {
 	r.follow("Follow", cursor, fn, func(e Event) error { return kv.put(followCursorKey, int64(e.LogID)) })
 }
 
-// followCursorKey keeps Follow's cursor in the extension's KV.
-const followCursorKey = reservedKeyPrefix + "follow"
+// followCursorKey keeps Follow's cursor in the extension's KV, and
+// FollowBy's floor; followPartitionPrefix starts the keys of FollowBy's
+// partitions' cursors.
+const (
+	followCursorKey       = reservedKeyPrefix + "follow"
+	followPartitionPrefix = followCursorKey + "/"
+)
+
+// FollowBy is Follow with a place for each partition of the log, which
+// partition names for each event, such as its room (Link.Outbound): fn
+// is called with the events of each partition in order, on a goroutine
+// of the partition's own, so that an event fn cannot handle yet, such as
+// one for a remote channel that is down, holds up only its partition's
+// later events, while the others go on. An event partition names ""
+// for is skipped. partition must be quick and safe for concurrent use:
+// it may read the server (Host, Link), but not wait. It is called in log
+// order as the log is read, and again for a partition that fell behind,
+// as it reads the log again (below), so it names the same partition for
+// an event each time, but as the extension's own changes say, such as a
+// link's rooms.
+//
+// Each partition's place is kept in the store, and so is a floor below
+// which every event is handled, so that each event is handled at least
+// once across restarts, as with Follow: after a restart, the log is
+// read again from the floor, and each partition skips what it handled.
+// A partition that is behind keeps the events it has yet to handle in
+// memory meanwhile, its own alone, up to a bound (1024 events): past it,
+// it lets go of the rest, and reads them from the log again once it has
+// handled those it kept, so that one channel down for a day holds no
+// day of the log in memory, and loses none of it. It starts from the
+// latest record the first time the extension follows the log, and from
+// Follow's place for an extension that followed it with Follow before.
+// An extension follows the log at most once, with Follow or FollowBy.
+func (r *Registrar) FollowBy(partition func(Event) string, fn func(ctx context.Context, e Event) error) {
+	if r.following {
+		r.errs = append(r.errs, errors.New("an extension follows the log once"))
+		return
+	}
+	if partition == nil || fn == nil {
+		r.errs = append(r.errs, errors.New("FollowBy needs a partition and a function"))
+		return
+	}
+	if r.done.Load() {
+		panic(fmt.Sprintf("apron: extension %s called FollowBy after Init", r.name))
+	}
+	r.following = true
+	kv := r.Store()
+	var floor int64
+	if found, err := kv.Get(followCursorKey, &floor); err != nil || !found {
+		floor = int64(r.LastLogID())
+		if err := kv.put(followCursorKey, floor); err != nil {
+			r.errs = append(r.errs, err)
+			return
+		}
+	}
+	f := &partitioned{h: r.Host, kv: kv, partition: partition, fn: fn, floor: floor, read: floor, places: make(map[string]*place)}
+	s := r.s
+	s.mu.RLock()
+	for _, key := range s.extData.Keys(kv.kind(), followPartitionPrefix) {
+		var at int64
+		if raw, ok := s.extData.Get(kv.kind(), key); ok && json.Unmarshal(raw, &at) == nil {
+			f.places[strings.TrimPrefix(key, followPartitionPrefix)] = &place{at: at, scanned: at}
+		}
+	}
+	s.mu.RUnlock()
+	f.position = s.followers.add(fmt.Sprintf("extension %s's FollowBy", r.name), floor)
+	r.partitioned = f
+	r.Go(f.run)
+}
+
+// followBacklog bounds the events a partition keeps in memory that it
+// has yet to handle (FollowBy).
+var followBacklog = 1024
+
+// partitioned is a follower of the log with a place for each partition
+// (FollowBy). Its read goroutine reads the log in order, and hands each
+// event to its partition's queue, whose goroutine calls fn; mu guards
+// the places and read, the log_id of the last event read.
+type partitioned struct {
+	h         *Host
+	kv        KV
+	partition func(Event) string
+	fn        func(ctx context.Context, e Event) error
+	position  *follower
+
+	mu     sync.Mutex
+	places map[string]*place
+	read   int64
+	// floor is the floor last stored: every event up to it is handled.
+	floor int64
+}
+
+// place is a partition's: at is the log_id of the last event it handled,
+// queue the events read for it that it has yet to handle, at most
+// followBacklog, and running set while its goroutine runs. scanned is
+// the log_id up to which each of its events is handled or queued: the
+// read goroutine queues the partition's events while it is not behind,
+// and once its queue is full, it lets go of them (behind), and the
+// partition's goroutine reads them from the log again, after scanned.
+type place struct {
+	at, scanned int64
+	queue       []Event
+	running     bool
+	behind      bool
+}
+
+// run reads the log from the floor, and hands each event to its
+// partition, until ctx is done.
+func (f *partitioned) run(ctx context.Context) {
+	s := f.h.s
+	cursor := f.floor
+	for {
+		s.mu.RLock()
+		records, changed := s.log.After(cursor, eventBatch)
+		batch := make([]Event, 0, len(records))
+		for _, r := range records {
+			batch = append(batch, eventOf(r))
+		}
+		s.mu.RUnlock()
+		if len(batch) == 0 {
+			select {
+			case <-changed:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		for _, e := range batch {
+			name := f.partition(e)
+			f.mu.Lock()
+			f.read = int64(e.LogID)
+			if p := f.places[name]; name != "" && (p == nil || p.at < int64(e.LogID)) {
+				if p == nil {
+					p = &place{}
+					f.places[name] = p
+				}
+				if !p.behind && len(p.queue) >= followBacklog {
+					p.behind = true
+				}
+				if !p.behind {
+					p.queue = append(p.queue, e)
+					p.scanned = int64(e.LogID)
+				}
+				if !p.running {
+					p.running = true
+					f.h.Go(func(ctx context.Context) { f.handle(ctx, name, p) })
+				}
+			}
+			f.mu.Unlock()
+			cursor = int64(e.LogID)
+		}
+		if f.advance() != nil {
+			return
+		}
+	}
+}
+
+// handle calls fn with each event of the partition's queue, in order,
+// until it is empty, and keeps its place in the store; when the
+// partition is behind, it reads its events from the log again.
+func (f *partitioned) handle(ctx context.Context, name string, p *place) {
+	fault := FaultCode("follower:" + f.h.name + ".FollowBy")
+	for {
+		f.mu.Lock()
+		if len(p.queue) == 0 && p.behind {
+			f.mu.Unlock()
+			if !f.catchUp(ctx, name, p) {
+				return
+			}
+			continue
+		}
+		if len(p.queue) == 0 {
+			p.running = false
+			f.mu.Unlock()
+			return
+		}
+		e := p.queue[0]
+		f.mu.Unlock()
+		if !f.h.deliver(ctx, "FollowBy", fault, f.fn, e) {
+			return
+		}
+		if f.kv.put(followPartitionPrefix+name, int64(e.LogID)) != nil {
+			return // the store is closed
+		}
+		f.mu.Lock()
+		p.queue[0] = Event{}
+		p.queue = p.queue[1:]
+		p.at = int64(e.LogID)
+		f.mu.Unlock()
+		if f.advance() != nil {
+			return
+		}
+	}
+}
+
+// catchUp queues the events of the partition p, which is behind, read
+// from the log again after its place, up to followBacklog of them, up to
+// what the read goroutine has read: once it has them all, the partition
+// is no longer behind, and the read goroutine queues its next events. It
+// reports false once ctx is done.
+func (f *partitioned) catchUp(ctx context.Context, name string, p *place) bool {
+	s := f.h.s
+	f.mu.Lock()
+	cursor, upto := p.scanned, f.read
+	f.mu.Unlock()
+	var queue []Event
+	for cursor < upto && len(queue) < followBacklog {
+		if ctx.Err() != nil {
+			return false
+		}
+		s.mu.RLock()
+		records, _ := s.log.After(cursor, eventBatch)
+		batch := make([]Event, 0, len(records))
+		for _, r := range records {
+			if r.ID > upto {
+				break
+			}
+			batch = append(batch, eventOf(r))
+		}
+		s.mu.RUnlock()
+		if len(batch) == 0 {
+			// History retention discarded the rest.
+			cursor = upto
+			break
+		}
+		for _, e := range batch {
+			if len(queue) == followBacklog {
+				break
+			}
+			if f.partition(e) == name {
+				queue = append(queue, e)
+			}
+			cursor = int64(e.LogID)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p.queue = append(p.queue, queue...)
+	p.scanned = cursor
+	if cursor >= f.read {
+		p.behind = false
+	}
+	return true
+}
+
+// advance stores the floor, once it moved: the event before the first
+// one a partition has yet to handle, or else the last one read. It
+// forgets the places at or below it, which a read from the floor does
+// not need.
+func (f *partitioned) advance() error {
+	f.mu.Lock()
+	floor := f.read
+	for _, p := range f.places {
+		switch {
+		case len(p.queue) > 0:
+			floor = min(floor, int64(p.queue[0].LogID)-1)
+		case p.behind:
+			floor = min(floor, p.at)
+		}
+	}
+	if floor <= f.floor {
+		f.mu.Unlock()
+		return nil
+	}
+	f.floor = floor
+	var stale []string
+	for name, p := range f.places {
+		if p.at <= floor && len(p.queue) == 0 && !p.running {
+			stale = append(stale, name)
+			delete(f.places, name)
+		}
+	}
+	f.mu.Unlock()
+	if err := f.kv.put(followCursorKey, floor); err != nil {
+		return err
+	}
+	for _, name := range stale {
+		if err := f.kv.deleteKey(followPartitionPrefix + name); err != nil {
+			return err
+		}
+	}
+	f.h.s.followers.advance(f.position, floor)
+	return nil
+}
 
 // SkipEvent wraps an error that handling an event can never get past, such
 // as a record the extension cannot use: OnEventFrom and Follow log it and
@@ -180,25 +470,8 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 				}
 			}
 			for _, e := range batch {
-				for delay := time.Second; ; delay = min(2*delay, time.Minute) {
-					err := deliver(ctx, e)
-					if err == nil {
-						if delay > time.Second {
-							s.faults.clear(fault)
-						}
-						break
-					}
-					if _, skip := errors.AsType[skipEvent](err); skip {
-						h.logger.Warn("skipping an event", "log_id", int64(e.LogID), "error", err)
-						break
-					}
-					h.logger.Error("handling an event failed; retrying", "log_id", int64(e.LogID), "error", err, "retry_in", delay)
-					s.faults.set(fault, fmt.Sprintf("%s retries the event at log_id %d: %v", what, e.LogID, err), followerGrace)
-					select {
-					case <-time.After(delay):
-					case <-ctx.Done():
-						return
-					}
+				if !h.deliver(ctx, what, fault, deliver, e) {
+					return
 				}
 				cursor = int64(e.LogID)
 				if handled != nil {
@@ -210,6 +483,34 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 			}
 		}
 	})
+}
+
+// deliver calls fn with e until it succeeds, returns an error from
+// SkipEvent, or ctx is done, which it reports false for: a failure is
+// logged, and retried a second later, then after each delay doubled, up
+// to a minute, with the fault reported meanwhile (health.go).
+func (h *Host) deliver(ctx context.Context, what string, fault FaultCode, fn func(ctx context.Context, e Event) error, e Event) bool {
+	s := h.s
+	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+		err := fn(ctx, e)
+		if err == nil {
+			if delay > time.Second {
+				s.faults.clear(fault)
+			}
+			return true
+		}
+		if _, skip := errors.AsType[skipEvent](err); skip {
+			h.logger.Warn("skipping an event", "log_id", int64(e.LogID), "error", err)
+			return true
+		}
+		h.logger.Error("handling an event failed; retrying", "log_id", int64(e.LogID), "error", err, "retry_in", delay)
+		s.faults.set(fault, fmt.Sprintf("%s retries the event at log_id %d: %v", what, e.LogID, err), followerGrace)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // followers tracks how far each follower of the log (follow) has handled

@@ -37,6 +37,11 @@ type signInWith struct {
 // follows (switchUserLocked), and does what follows every sign-in
 // (signedInLocked). joinDefault joins a new identity to the default room.
 func (s *Server) signInAsLocked(c *client, reply server.Reply[apron.AuthResult], user *userState, with signInWith, joinDefault bool) *Error {
+	if user.IsRemote() {
+		// No scheme or token names a remote user, which nothing proves;
+		// this holds should one ever do.
+		return Denied("Nobody signs in as a remote user")
+	}
 	if err := s.admitLocked(user); err != nil {
 		return err
 	}

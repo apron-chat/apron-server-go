@@ -1391,7 +1391,7 @@ func TestWebhookKeysAndRestart(t *testing.T) {
 	keys := frame["params"].(map[string]any)["push"].(map[string]any)["webhook"].(map[string]any)["signature_keys"]
 	app.mu.Lock()
 	u := newUserState("robo", "Robo")
-	u.Bot = "bots"
+	u.Owner, u.Bot = "~ext:bots", true
 	app.users.Add(u)
 	app.pushes.Add(&pushRegistration{User: "robo", Kind: "webhook", URL: "https://bot.example/apron", EndpointID: "wh_KEPT", Mode: "thin", Triggers: triggerRecords, Verified: true, Failing: true, Stopped: true, Reason: "delivery: HTTP 503 from the URL"})
 	app.unlock()

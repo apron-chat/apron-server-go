@@ -113,6 +113,36 @@ func TestReactions(t *testing.T) {
 	}
 }
 
+// A message's IDs on remote networks are stored with it, in order, and
+// restored.
+func TestRemoteIDs(t *testing.T) {
+	table := newTable()
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	ada := &user{id: "ada"}
+	m := table.NewMessage("1", ada.from(), "ada")
+	snapshot(table, m, general.ID(), "hi")
+	table.Entries()
+	ids := []RemoteID{{"irc://x", "#a", ""}, {"https://y", "C1", "17.2"}, {"https://y", "C1", "17.3"}}
+	for _, id := range ids {
+		table.AddRemote(m, id)
+	}
+	entries := slices.DeleteFunc(table.Entries(), func(e store.Entry) bool { return e.Kind != MessageEntryKind })
+	if len(entries) != 1 || !strings.Contains(string(entries[0].Value), `"remotes":[["irc://x","#a",""],["https://y","C1","17.2"],["https://y","C1","17.3"]]`) {
+		t.Fatalf("stored %v", entries)
+	}
+	records := map[int64]*roomlog.Record{}
+	for _, record := range m.Records() {
+		records[record.ID] = record
+	}
+	again := newTable()
+	if err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entries[0].Value}, records); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Message(m.ID()).Remotes(); !slices.Equal(got, ids) {
+		t.Fatalf("restored %v", got)
+	}
+}
+
 // A message with many reaction sets stores its entry for reactions at most
 // once every EntryDelay; restored from an entry that lags behind, it has
 // the reactions its records logged since.

@@ -54,6 +54,9 @@ type Record struct {
 	Rooms []string
 	// Message is the message_id of a message snapshot.
 	Message string
+	// Link is the address of the link whose act wrote the record, "" for
+	// any other (Log.Writer).
+	Link string
 }
 
 // New encodes value as a record. Values hold only JSON-decoded data and
@@ -95,6 +98,10 @@ type Log struct {
 	// OnAppend, if set, is called with each record Append adds, once it is
 	// in the log of each of its rooms.
 	OnAppend func(*Record)
+	// Writer is the address of the link whose act writes the records
+	// appended meanwhile, which Append sets as their Link: the server sets
+	// it while it serves such an act, and clears it after.
+	Writer string
 }
 
 // NewLog returns an empty log.
@@ -117,6 +124,9 @@ func (l *Log) RestoreSequence(last int64) { l.clock.Restore(apron.LogID(last)) }
 // it belongs to, whose latest_log_id it becomes.
 func (l *Log) Append(record *Record, rooms ...*Timeline) {
 	// log_ids rise, so a record almost always goes last.
+	if record.Link == "" {
+		record.Link = l.Writer
+	}
 	i := len(l.records)
 	if i > 0 && l.records[i-1].ID > record.ID {
 		i, _ = slices.BinarySearchFunc(l.records, record.ID, compareID)
@@ -142,7 +152,10 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 }
 
 // Redact rewrites a message snapshot into a tombstone at its log_id
-// (§4.4): without body and ext, and deleted.
+// (§4.4): without body, and deleted, and with no ext (§4.13), remote
+// (ext:remote) included: where the message came from, or the copies it
+// has on remote networks, is the server's to keep, in its message index,
+// not the tombstone's to tell.
 func (l *Log) Redact(record *Record) {
 	var fields map[string]jsontext.Value
 	if json.Unmarshal(record.Raw, &fields) != nil {
@@ -404,11 +417,12 @@ type stored struct {
 	Kind  Kind           `json:"kind"`
 	Raw   jsontext.Value `json:"raw"`
 	Rooms []string       `json:"rooms"`
+	Link  string         `json:"link,omitzero"`
 }
 
 // Entry is the store entry that keeps a record.
 func Entry(r *Record) store.Entry {
-	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms})}
+	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Link: r.Link})}
 }
 
 // Entries returns the entries of the records added or rewritten since it
@@ -441,7 +455,7 @@ func (l *Log) Restore(entries map[string]jsontext.Value, room func(id string) *T
 			return nil, fmt.Errorf("stored %s %q: %w", EntryKind, id, err)
 		}
 		logID, _ := strconv.ParseInt(id, 10, 64)
-		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms}
+		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms, Link: s.Link}
 	}
 	for _, logID := range slices.Sorted(maps.Keys(records)) {
 		record := records[logID]

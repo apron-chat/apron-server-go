@@ -2,13 +2,14 @@
 // connections and restarts (PROTOCOL.md §3.3): the profile, the identities
 // that prove an account and what each sign-in scheme keeps with them, the
 // roles they grant, the status (§4.5) and mutes, the rooms left and the
-// rooms that count toward unread (§4.9), and what made the account: an
-// extension's bot, an invitation, the rooms a scope limits it to, and the
-// apps it allowed. A Table finds users by user_id and accounts by the
-// identities that prove them, tracks the users changed, and keeps them in
-// the store, guests too, which the server retires at its next start. It
-// also ends its users' timed mutes, and publishes their coalesced
-// statuses, on timers that call the server back (Timers).
+// rooms that count toward unread (§4.9), and what made the account: the
+// principal that owns it, as its bot or as a remote user, an invitation,
+// the rooms a scope limits it to, and the apps and links it allowed. A
+// Table finds users by user_id and accounts by the identities that prove
+// them, tracks the users changed, and keeps them in the store, guests
+// too, which the server retires at its next start. It also ends its
+// users' timed mutes, and publishes their coalesced statuses, on timers
+// that call the server back (Timers).
 //
 // A Table knows its users only as values of the type U, such as the
 // server's user state, which holds a User with the user's live links:
@@ -59,9 +60,20 @@ type User struct {
 	// Created is when the user was made; zero for users stored before it
 	// was kept.
 	Created time.Time
-	// Bot names the extension whose bot the account is, which holds the
-	// "bot" role (§3.3.4).
-	Bot string
+	// Owner is the principal that manages the user, by its ID, such as
+	// ~ext:irc-bridge for an extension, "" for a person or a guest, who
+	// manages themself: the principal made the user, which no person
+	// signs up for. Bot marks an owned user that is an extension's bot,
+	// which holds the "bot" role (§3.3.4). Remote is set on a remote user
+	// (ext:remote), which stands for a user of the remote server that the
+	// owner's link writes for, and which no credential proves and nobody
+	// signs in as; Forgotten on one whose owner retired it, whose user_id
+	// stays its own, unassigned to anyone else, and which its owner may
+	// make again.
+	Owner     string
+	Bot       bool
+	Remote    Remote
+	Forgotten bool
 	// Enrolled is what the invitation that made the account left with it,
 	// nil if none did.
 	Enrolled *invitations.Enrollment
@@ -74,6 +86,12 @@ type User struct {
 	// Consents are the https redirect URIs of apps the account allowed on
 	// the external sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64
+	// Delegations are the links the account allowed to act as it, by the
+	// address of the remote server each writes for; Asks are the links'
+	// asks to, by the same address, that wait for the account's next
+	// connection.
+	Delegations map[string]Delegation
+	Asks        map[string]Ask
 	// LeftAt maps each room the user left, and has not rejoined, to the
 	// log_id of the leave, for room_list's `left` (§4.2.1); Pings maps the
 	// rooms they have not joined where a message mentioned or replied to
@@ -81,6 +99,10 @@ type User struct {
 	// (§4.9).
 	LeftAt map[string]int64
 	Pings  map[string]int64
+	// Removed maps each room another user removed this remote user from,
+	// and no one added it to again, to the log_id of the removal: its
+	// next write there does not join it again (ext:remote).
+	Removed map[string]int64
 	// Presence is the status: the chosen status (§4.5.1), and the shown
 	// status as published, with its seen (§4.5.2).
 	Presence presence.State
@@ -102,12 +124,55 @@ func New(name string, now time.Time) User {
 	}
 }
 
-// Account reports whether the user signed in with a credential (a passkey,
-// an email address, or an external identity) or is an extension's bot, so
-// it persists across connections and restarts, rather than being a guest.
-func (u *User) Account() bool {
-	return len(u.Identities) > 0 || u.Bot != ""
+// Remote is a remote user's origin (ext:remote): the address of its
+// server, normalized, and its ID there; and Bot, set when the network
+// marks it as a bot, which gives it the role bot.
+type Remote struct {
+	Server string `json:"server"`
+	UserID string `json:"user_id"`
+	Bot    bool   `json:"bot,omitzero"`
 }
+
+// Delegation is an account's grant to a link to act as it: the principal
+// that holds the link, by its ID, when, in Unix milliseconds, and the
+// rooms the link acts as it in, by room_id, which the person consented
+// to. A grant names the principal, so that it lapses when another
+// principal holds the link's address later.
+type Delegation struct {
+	Principal string   `json:"principal"`
+	At        int64    `json:"at"`
+	Rooms     []string `json:"rooms,omitzero"`
+}
+
+// Ask is a link's ask to an account to grant it, which waits for the
+// account's next connection: the principal that asked, by its ID, the
+// room to ask in, the link's reason, and when, in Unix milliseconds.
+type Ask struct {
+	Principal string `json:"principal"`
+	Room      string `json:"room"`
+	Reason    string `json:"reason"`
+	At        int64  `json:"at"`
+}
+
+// Account reports whether the user signed in with a credential (a passkey,
+// an email address, or an external identity) or is owned by a principal,
+// so it persists across connections and restarts, rather than being a
+// guest.
+func (u *User) Account() bool {
+	return len(u.Identities) > 0 || u.Owned()
+}
+
+// Owned reports whether a principal manages the user (Owner): an
+// extension's bot or a link's remote user, which the operator let in by
+// adding the extension.
+func (u *User) Owned() bool { return u.Owner != "" }
+
+// OwnedBy reports whether the principal with the ID owner manages the
+// user.
+func (u *User) OwnedBy(owner string) bool { return owner != "" && u.Owner == owner }
+
+// IsRemote reports whether the user is a remote user (Remote).
+func (u *User) IsRemote() bool { return u.Remote.Server != "" }
 
 // Mute is a mute (§4.5): until a time, forever, or, when zero, none.
 type Mute struct {
@@ -269,10 +334,16 @@ type Stored struct {
 	RoomMutes map[string]storedMute `json:"room_mutes,omitzero"`
 	Pings     map[string]int64      `json:"pings,omitzero"`
 	// Created is when the user was made, in Unix milliseconds; absent for
-	// users stored before it was kept. Bot names the extension whose bot
-	// the account is.
-	Created int64  `json:"created,omitzero"`
-	Bot     string `json:"bot,omitzero"`
+	// users stored before it was kept. Owner is the ID of the principal
+	// that manages the user, Bot marks an extension's bot, Remote a remote
+	// user's origin, and Forgotten a remote user retired; format 1 kept a
+	// bot's extension's name in bot instead, which the upgrade to format 2
+	// moves to owner as its principal ID (aprond's storeUpgrades).
+	Created   int64  `json:"created,omitzero"`
+	Owner     string `json:"owner,omitzero"`
+	Bot       bool   `json:"bot,omitzero"`
+	Remote    Remote `json:"remote,omitzero"`
+	Forgotten bool   `json:"forgotten,omitzero"`
 	// Enrolled is what the invitation that made the account left with it.
 	Enrolled *invitations.Enrollment `json:"enrolled,omitzero"`
 	// Scope is the rooms the account is limited to, and ViewChanged the
@@ -282,8 +353,13 @@ type Stored struct {
 	// Consents are the hosts of apps the account allowed on the external
 	// sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64 `json:"consents,omitzero"`
-	External string           `json:"external,omitzero"`
-	Granted  []string         `json:"granted,omitzero"`
+	// Delegations are the links the account allowed to act as it, by the
+	// address of the remote server each writes for.
+	Delegations map[string]Delegation `json:"delegations,omitzero"`
+	Asks        map[string]Ask        `json:"asks,omitzero"`
+	Removed     map[string]int64      `json:"removed,omitzero"`
+	External    string                `json:"external,omitzero"`
+	Granted     []string              `json:"granted,omitzero"`
 }
 
 type storedMute struct {
@@ -302,10 +378,10 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 	s := Stored{
 		Name: u.Name, Avatar: u.Avatar, Ext: u.Ext, AvatarEmbed: avatarEmbed, LeftAt: u.LeftAt, Pings: u.Pings,
 		Seen: u.Presence.Seen, Shown: u.Presence.Status != presence.Offline,
-		Bot: u.Bot, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
+		Owner: u.Owner, Bot: u.Bot, Remote: u.Remote, Forgotten: u.Forgotten, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
-		Enrolled: u.Enrolled, Consents: u.Consents, ViewChanged: u.ViewChanged,
+		Enrolled: u.Enrolled, Consents: u.Consents, Delegations: u.Delegations, Asks: u.Asks, Removed: u.Removed, ViewChanged: u.ViewChanged,
 	}
 	if u.Scope != nil {
 		s.Scope = &storedScope{Rooms: u.Scope.Rooms(), Threads: u.Scope.Threads()}
@@ -381,7 +457,8 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 			return nil, fmt.Errorf("stored %s %q: %w", EntryKind, id, err)
 		}
 		restored := New(s.Name, time.Time{})
-		restored.Avatar, restored.Ext, restored.Bot = s.Avatar, s.Ext, s.Bot
+		restored.Avatar, restored.Ext, restored.Owner, restored.Bot = s.Avatar, s.Ext, s.Owner, s.Bot
+		restored.Remote, restored.Forgotten = s.Remote, s.Forgotten
 		if s.Created != 0 {
 			restored.Created = time.UnixMilli(s.Created)
 		}
@@ -393,7 +470,8 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 			restored.Scope = rooms.NewScope(s.Scope.Rooms, s.Scope.Threads)
 		}
 		restored.ViewChanged = s.ViewChanged
-		restored.Enrolled, restored.Consents = s.Enrolled, s.Consents
+		restored.Enrolled, restored.Consents, restored.Delegations, restored.Asks = s.Enrolled, s.Consents, s.Delegations, s.Asks
+		restored.Removed = s.Removed
 		if s.LeftAt != nil {
 			restored.LeftAt = s.LeftAt
 		}

@@ -1,0 +1,78 @@
+package apron_test
+
+import (
+	"testing"
+
+	"github.com/apron-chat/apron-server-go/apron"
+)
+
+// Addresses are normalized as ext:remote says: scheme and host
+// lowercased, port and path kept as written, a default port included.
+func TestNormalizeAddress(t *testing.T) {
+	for address, want := range map[string]string{
+		"wss://B.Example/ws":            "wss://b.example/ws",
+		"WSS://b.example:443/WS":        "wss://b.example:443/WS",
+		"ircs://IRC.Libera.Chat:6697":   "ircs://irc.libera.chat:6697",
+		"https://Hooks.Example/In/Here": "https://hooks.example/In/Here",
+		"https://hooks.example/":        "https://hooks.example/",
+		"ws://[::1]:8080/ws":            "ws://[::1]:8080/ws",
+	} {
+		if got, err := apron.NormalizeAddress(address); err != nil || got != want {
+			t.Errorf("NormalizeAddress(%q) = %q, %v; want %q", address, got, err, want)
+		}
+	}
+	for _, address := range []string{
+		"", "b.example", "wss:b.example", "wss://", "wss:///ws", "wss://bob@b.example/ws",
+		"wss://b.example/ws?x=1", "wss://b.example/ws#top", "wss://b.example/a b", "/ws",
+	} {
+		if got, err := apron.NormalizeAddress(address); err == nil {
+			t.Errorf("NormalizeAddress(%q) = %q", address, got)
+		}
+	}
+}
+
+// A remote user's user_id is its ID, @, and the host of its server with
+// the port, if any; an ID with @, or a host a mention cannot end with, is
+// refused.
+func TestRemoteUserID(t *testing.T) {
+	for _, step := range []struct{ id, address, want string }{
+		{"carol", "wss://A.Example/ws", "carol@a.example"},
+		{"alice", "ircs://irc.libera.chat:6697", "alice@irc.libera.chat:6697"},
+		{"42", "https://hooks.example/in", "42@hooks.example"},
+		{"a.b-c+d", "https://hooks.example", "a.b-c+d@hooks.example"},
+	} {
+		if got, err := apron.RemoteUserID(step.id, step.address); err != nil || got != step.want {
+			t.Errorf("RemoteUserID(%q, %q) = %q, %v; want %q", step.id, step.address, got, err, step.want)
+		}
+	}
+	for _, step := range []struct{ id, address string }{
+		{"carol@b.example", "wss://a.example/ws"},
+		{"", "wss://a.example/ws"},
+		{"a b", "wss://a.example/ws"},
+		{"-x", "wss://a.example/ws"},
+		{"[ada]", "ircs://irc.example"},
+		{"carol", "ws://[::1]:8080/ws"},
+		{"carol", "not an address"},
+	} {
+		if got, err := apron.RemoteUserID(step.id, step.address); err == nil {
+			t.Errorf("RemoteUserID(%q, %q) = %q", step.id, step.address, got)
+		}
+	}
+}
+
+// Ext.Remote reads the object only a server writes, and nothing that is
+// no Remote.
+func TestExtRemote(t *testing.T) {
+	ext := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000})
+	if got, ok := ext.Remote(); !ok || got != (apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000}) {
+		t.Fatalf("Remote() = %+v, %v", got, ok)
+	}
+	if string(ext[apron.RemoteExt]) != `{"server":"ircs://irc.example","room_id":"#ops","message_id":"x1","at":"1700000000000"}` {
+		t.Fatalf("encoded %s", ext[apron.RemoteExt])
+	}
+	for _, ext := range []apron.Ext{nil, apron.Ext{}.With("remote", "x"), apron.Ext{}.With("remote", map[string]string{"user_id": "a"})} {
+		if got, ok := ext.Remote(); ok {
+			t.Errorf("%v: Remote() = %+v", ext, got)
+		}
+	}
+}

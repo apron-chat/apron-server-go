@@ -108,6 +108,15 @@ type client struct {
 	// Session it is, if any.
 	conn    *server.Conn
 	session *Session
+	// delegation is how the connection acts as its user: as itself, or,
+	// for an Actor's Session, or a request an Actor sends
+	// (actingClient), by its principal's delegation (mayActAsLocked),
+	// which decides what it may do. principal is set on a principal
+	// connection, which acts as no user of its own, each of its requests
+	// as the user it names (principal.go); its delegation names its
+	// principal.
+	delegation delegation
+	principal  bool
 	// request is the context of the request being processed, which the
 	// extension code it runs gets: canceled when the connection closes. It
 	// is set by whoever processes the connection's frames, one at a time.
@@ -242,10 +251,12 @@ type Server struct {
 	// discarded, 0 before.
 	flushAll bool
 	logFloor int64
-	// formatDue is set until the store's format is stored (format.go);
-	// retention is what history retention did, and sweeping its sweep,
-	// which Shutdown waits for (retention.go).
+	// formatDue is set until the store's format is stored, and upgraded
+	// are the entries an upgrade of the store's format changed, stored
+	// with it (format.go); retention is what history retention did, and
+	// sweeping its sweep, which Shutdown waits for (retention.go).
 	formatDue bool
+	upgraded  []store.Entry
 	retention RetentionStatus
 	sweeping  sync.WaitGroup
 	// pushes are the users' push registrations (push.go).
@@ -325,8 +336,21 @@ type Server struct {
 	allowlist *allowlist
 	logger    *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
-	// MaxConnections does not bound.
+	// MaxConnections does not bound; remoteUsers counts the links' remote
+	// users that are not forgotten (Link.User, Link.Forget).
 	sessionCount int
+	remoteUsers  int
+	// links are the extensions' links to remote servers (Host.Remote),
+	// by their addresses, and by the host and port their remote users'
+	// user_ids end with, which no two links share. They are made by
+	// extensions, during Init or later, and kept under s.mu.
+	links, linkHosts map[string]*Link
+	// sealers seal and open extensions' secrets (Config.SecretKeys,
+	// secrets.go), the first sealing; set at Open.
+	sealers []sealer
+	// remoteIndex is the links' message index, from a remote message to
+	// the message here (index.go); the messages keep the other direction.
+	remoteIndex map[rooms.RemoteID]*messageState
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).
@@ -436,6 +460,11 @@ func Open(config Config) (*Server, error) {
 			s.roleHolders[role] = append(s.roleHolders[role], principals...)
 		}
 	}
+	sealers, err := newSealers(config.SecretKeys)
+	if err != nil {
+		return fail(err)
+	}
+	s.sealers = sealers
 	s.ops = s.operations()
 	s.newSrv()
 	s.push = webpush.NewDeliverer(config.AllowInsecurePush)

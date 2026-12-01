@@ -259,6 +259,22 @@ type Config struct {
 	// emoji (ext:emoji) and set the server's title, description, and avatar
 	// with /server.
 	Roles map[string][]string
+	// Delegation names the extensions the operator lets act as people:
+	// whose links (Host.Remote) may act as the accounts of the
+	// people who grant them, each with /delegate or account.delegate,
+	// such as a bridge posting what someone says on another network as
+	// their account here (Link.Actor). Open refuses a name that is no
+	// extension of the server's. None by default.
+	Delegation []string
+	// SecretKeys are the keys that seal what extensions keep in
+	// Host.Secrets, such as a bridge's tokens of the people who signed in
+	// to its network, so that the store, and its backups, hold them
+	// sealed: each 32 random bytes in base64, such as openssl rand
+	// -base64 32 prints. The first seals, and each opens: to rotate, put a
+	// new key first, and remove the old one once each extension that
+	// keeps secrets has started with it, which reseals them. None leaves
+	// Secrets refusing, with ErrNoSecretKey.
+	SecretKeys []string
 	// EmailSender enables email sign-in (§4.11) and delivers its codes; nil
 	// disables it. LogEmailSender logs codes, for development.
 	EmailSender EmailSender

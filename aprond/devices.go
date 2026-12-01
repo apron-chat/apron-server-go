@@ -43,6 +43,9 @@ func (s *Server) inviteDeviceCommand(c *client, r *roomState, _ *apron.Body, arg
 	if c.restrictedService() {
 		return apron.CommandResult{}, serviceRefusal()
 	}
+	if !c.delegation.manages() {
+		return apron.CommandResult{}, delegateRefusal()
+	}
 	words := strings.Fields(args)
 	if len(words) != 1 {
 		return apron.CommandResult{}, invalidParams("Usage: /invite-device <name>")

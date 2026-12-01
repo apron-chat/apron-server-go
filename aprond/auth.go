@@ -521,22 +521,24 @@ type newAccount struct {
 	record jsontext.Value
 	roles  []string
 	// guest is the guest whose sign-up makes it (addProvenLocked); inv the
-	// invitation that makes it at now (enrollAccountLocked); and bot the
-	// extension whose bot it is (Registrar.Bot). Each is zero otherwise, as
-	// for an account someone signs up for with an identity alone
-	// (provenAccountLocked).
+	// invitation that makes it at now (enrollAccountLocked); and owner the
+	// ID of the principal that owns it, as an extension's bot
+	// (Registrar.Bot) when bot is set, else as a link's remote user
+	// (Link.User). Each is zero otherwise, as for an account someone signs
+	// up for with an identity alone (provenAccountLocked).
 	guest *userState
 	inv   *invitation
 	now   time.Time
-	bot   string
+	owner string
+	bot   bool
 }
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
 // an identity someone signs up with, an invitation, a guest's sign-up, or
-// an extension's bot. It decides the account's user_id (§3.3): the one
-// asked for if this server would assign it, else user_<n>
-// (assignAccountIDLocked); a bot's own, which Registrar.Bot claimed; and a
-// guest's own: the guest becomes the account in place (attachLocked),
+// an extension's bot or a link's remote user. It decides the account's
+// user_id (§3.3): the one asked for if this server would assign it, else
+// user_<n> (assignAccountIDLocked); a bot's or a remote user's own, which
+// Registrar.Bot or Link.User claimed; and a guest's own: the guest becomes the account in place (attachLocked),
 // keeping its user_id, so the one its sign-up asked for goes unused, and
 // its name unless the proof asks for another. An invitation admits the
 // account (invitations.Enrollment), and the account holds the roles that
@@ -547,11 +549,11 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 	u := a.guest
 	if u == nil {
 		userID := a.userID
-		if a.bot == "" {
+		if a.owner == "" {
 			userID = s.assignAccountIDLocked(a.userID)
 		}
 		u = newUserState(userID, name)
-		u.Bot = a.bot
+		u.Owner, u.Bot = a.owner, a.bot
 		if a.inv != nil {
 			u.Enrolled = a.inv.Enroll(a.now)
 		}

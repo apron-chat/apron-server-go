@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,7 +34,7 @@ import (
 // server for as long as it runs: keep it, not the Registrar.
 //
 // Extension code never runs while the server holds its lock, so a callback
-// may call any Host, Bot, or Session method. A callback that runs for a
+// may call any Host, Actor, Bot, or Session method. A callback that runs for a
 // request, such as a command, method, or filter, delays that request's
 // connection until it returns, and gets a context that is canceled when the
 // connection closes; long work belongs in Host.Go.
@@ -108,6 +109,16 @@ type Host struct {
 	s      *Server
 	name   string
 	logger *slog.Logger
+
+	// acting is what the extension keeps for acting as its bots, the
+	// Actors and the principal connections of the extension itself; each
+	// of its links keeps its own (principal.go).
+	acting *actingPool
+	// partitioned is the extension's FollowBy, nil for none.
+	partitioned *partitioned
+	// resealed is done once the extension's secrets are sealed with the
+	// first key (Secrets.reseal).
+	resealed sync.Once
 }
 
 // Registrar registers an extension's features during its Init. Its methods
@@ -122,6 +133,11 @@ type Registrar struct {
 
 // initExtensions runs each extension's Init, in order.
 func (s *Server) initExtensions(extensions []Extension) error {
+	for _, name := range s.config.Delegation {
+		if !slices.ContainsFunc(extensions, func(e Extension) bool { return e.Name() == name }) {
+			return fmt.Errorf("Config.Delegation names %q, which is no extension of the server's (aprond --delegation)", name)
+		}
+	}
 	names := make(map[string]bool)
 	for _, extension := range extensions {
 		name := extension.Name()
@@ -134,7 +150,9 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("extension %q is added twice", name)
 		}
 		names[name] = true
-		r := &Registrar{Host: &Host{s: s, name: name, logger: s.logger.With("extension", name)}}
+		h := &Host{s: s, name: name, logger: s.logger.With("extension", name)}
+		h.acting = newActingPool(h, extensionPrincipal(name))
+		r := &Registrar{Host: h}
 		err := extension.Init(r)
 		r.done.Store(true)
 		if err = errors.Join(append(r.errs, err)...); err != nil {
@@ -456,9 +474,9 @@ func (c Command) forms() ([]Form, error) {
 // for "", in some room it can see: fn runs outside s.mu, with copies of the
 // user and the rooms made under it.
 func available(fn func(u User, r Room) bool) func(ctx context.Context, c *server.Conn, roomID string) bool {
-	return func(_ context.Context, wc *server.Conn, roomID string) bool {
-		c, ok := wc.Data().(*client)
-		if !ok {
+	return func(ctx context.Context, wc *server.Conn, roomID string) bool {
+		c, err := clientOf(ctx, wc)
+		if err != nil {
 			return false
 		}
 		s := c.server
@@ -490,7 +508,7 @@ func available(fn func(u User, r Room) bool) func(ctx context.Context, c *server
 // CommandResult, whose Unknown keeps any field of the extension's own, and
 // its error as the extension's.
 func (h *Host) runCommand(ctx context.Context, call *commands.Call, run func(context.Context, *CommandCall) (map[string]any, error)) error {
-	c, err := clientOf(call.Conn)
+	c, err := clientOf(ctx, call.Conn)
 	if err != nil {
 		return err
 	}
@@ -837,17 +855,27 @@ func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Err
 
 // User is a user as extensions see it: a copy, which does not change.
 type User struct {
-	// ID is the user_id, and Name the display name.
-	ID   string
-	Name string
+	// ID is the user_id, and Name the display name. Avatar is its avatar,
+	// an https: URL or a data:image URL (§4.8.6), "" for none, which a
+	// message's recorded user object (from) does not carry: a bridge that
+	// shows the author's avatar on its network reads it here.
+	ID     string
+	Name   string
+	Avatar string
 	// Roles are the server roles the user holds (§3.3.4), sorted: those
 	// that grant it what they permit, which its user objects show, but not
 	// a role the server only shows of it.
 	Roles []string
 	// Account is false for a guest.
 	Account bool
-	// Bot marks an extension's bot (Registrar.Bot).
-	Bot bool
+	// Owner is the ID of the principal that manages the user, "" for a
+	// person or a guest: ~ext:<name> for an extension's bot
+	// (Registrar.Bot), when Bot is set, and for the remote users of the
+	// extension's links (Link.User), whose Remote says where they are
+	// from (ext:remote). Neither is a guest: Account is true.
+	Owner  string
+	Bot    bool
+	Remote apron.Remote
 	// Email is the account's sign-in address, if any.
 	Email string
 	// Created is when the user was made, zero if not known, as for
@@ -863,8 +891,8 @@ func userViewOf(u *userState) User {
 		return User{}
 	}
 	return User{
-		ID: u.id, Name: u.Name, Roles: slices.Clone(u.roles), Account: u.Account(), Bot: u.Bot != "",
-		Email: u.Identities[email.Name], Created: u.Created,
+		ID: u.id, Name: u.Name, Avatar: u.Avatar, Roles: slices.Clone(u.roles), Account: u.Account(), Owner: u.Owner, Bot: u.Bot,
+		Remote: u.remote(), Email: u.Identities[email.Name], Created: u.Created,
 	}
 }
 
@@ -995,6 +1023,32 @@ func (h *Host) RoomNotice(roomID, text string) error {
 	return nil
 }
 
+// Notice sends a ~private notice (Appendix A.1), Markdown, in the room
+// roomID, to each connection the user userID has open as themself, as a
+// command's Notice does, such as to tell a person of something the
+// extension did for them outside a command: a bridge that stopped posting
+// as them on its network. It is neither logged nor kept for a later
+// sign-in, and Notice reports whether any connection was sent it: none is
+// when the user has none open, or does not see the room.
+func (h *Host) Notice(userID, roomID, text string) bool {
+	s := h.s
+	s.mu.Lock()
+	defer s.unlock()
+	u := s.users.Get(userID)
+	if u == nil || s.visibleRoomLocked(u, roomID) == nil {
+		return false
+	}
+	sent := false
+	for c := range u.clients {
+		if c.delegation.delegated() || c.session != nil {
+			continue
+		}
+		c.enqueue(privateNotice(roomID, text))
+		sent = true
+	}
+	return sent
+}
+
 // ErrServerClosed is returned by what an extension asks of a server that
 // shut down.
 var ErrServerClosed = errors.New("apron: the server is shut down")
@@ -1074,6 +1128,18 @@ func (kv KV) Delete(key string) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
+	s := kv.h.s
+	s.mu.Lock()
+	defer s.unlock()
+	if s.store.Stopped() {
+		return ErrServerClosed
+	}
+	s.extData.Delete(kv.kind(), key)
+	return nil
+}
+
+// deleteKey forgets the value under key, the server's too.
+func (kv KV) deleteKey(key string) error {
 	s := kv.h.s
 	s.mu.Lock()
 	defer s.unlock()

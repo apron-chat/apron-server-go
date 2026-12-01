@@ -363,3 +363,159 @@ func TestLocalNotify(t *testing.T) {
 		}
 	}
 }
+
+// CallAs sends a request that acts as another user, which its handler
+// reads with Request.As; a Call's, and every network request's, acts as
+// no other, whatever its frame says. auth acts as no other user, and a me
+// result as another leaves the connection's identity as it was.
+func TestLocalCallAs(t *testing.T) {
+	s := wired(&backend{}, server.Config{Profiles: actingAs{}})
+	s.Handle("whoami", server.Handler{Serve: func(_ context.Context, c *server.Conn, r *server.Request, reply server.Reply[any]) error {
+		return reply.Send(map[string]any{"conn": c.UserID(), "as": r.As()})
+	}})
+	l, err := s.Local(server.LocalOptions{User: apron.User{UserID: "~ext", Name: "Extension"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx := t.Context()
+	for _, step := range []struct {
+		as, want string
+	}{{"alice", `{"as":"alice","conn":"~ext"}`}, {"", `{"as":"","conn":"~ext"}`}} {
+		var result []byte
+		if step.as == "" {
+			result, err = l.Call(ctx, "whoami", nil)
+		} else {
+			result, err = l.CallAs(ctx, step.as, "whoami", nil)
+		}
+		if err != nil || string(result) != step.want {
+			t.Fatalf("as %q: %s %v, want %s", step.as, result, err, step.want)
+		}
+	}
+	if _, err := l.CallAs(ctx, "", "whoami", nil); err == nil {
+		t.Fatal("CallAs without a user")
+	}
+	if _, err := l.CallAs(ctx, "alice", "auth", map[string]any{"scheme": "guest"}); !hasCode(err, apron.CodeDenied) {
+		t.Fatalf("auth as another user: %v", err)
+	}
+
+	// A me result as another user is not the connection's identity, even
+	// one that names the connection's own user; its own is.
+	if _, err := l.CallAs(ctx, "alice", "me", map[string]any{"name": "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Identity(); got.UserID != "~ext" || got.Name != "Extension" {
+		t.Fatalf("acting as alice made the connection %+v", got)
+	}
+	if _, err := l.Call(ctx, "me", map[string]any{"name": "Ext"}); err != nil || l.Identity().Name != "Ext" {
+		t.Fatalf("a rename left the connection %+v: %v", l.Identity(), err)
+	}
+
+	// No frame from the network acts as another user, whatever it says.
+	c := aprontest.Connect(t, s)
+	if _, err := c.Auth(wait(t), map[string]any{"scheme": "guest", "name": "eve"}); err != nil {
+		t.Fatal(err)
+	}
+	send(t, c, `{"method":"whoami","id":"1","as":"alice","params":{"as":"alice"}}`)
+	f := next(t, c)
+	for f.Method != "" {
+		f = next(t, c) // The welcome notice.
+	}
+	if fields(f)["as"] != "" || fields(f)["conn"] != "guest_1" {
+		t.Fatalf("a network request acted as another user: %s", f.Raw)
+	}
+}
+
+// NotifyAs sends a notification that acts as another user, which its
+// handler reads with As from its context, or with Request.As; Notify's,
+// and every network notification's, acts as no other, whatever its frame
+// says.
+func TestLocalNotifyAs(t *testing.T) {
+	s := wired(&backend{}, server.Config{})
+	seen := make(chan string, 4)
+	s.HandleNotification("typed", server.NotificationHandler{Serve: func(ctx context.Context, c *server.Conn, r *server.Request) {
+		if server.As(ctx) != r.As() {
+			t.Errorf("As %q, Request.As %q", server.As(ctx), r.As())
+		}
+		seen <- c.UserID() + " as " + server.As(ctx)
+	}})
+	l, err := s.Local(server.LocalOptions{User: apron.User{UserID: "~ext"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx := t.Context()
+	if err := l.NotifyAs(ctx, "alice", "typed", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Notify(ctx, "typed", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.NotifyAs(ctx, "", "typed", nil); err == nil {
+		t.Fatal("NotifyAs without a user")
+	}
+	for _, want := range []string{"~ext as alice", "~ext as "} {
+		if got := <-seen; got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	c := aprontest.Connect(t, s)
+	if _, err := c.Auth(wait(t), map[string]any{"scheme": "guest", "name": "eve"}); err != nil {
+		t.Fatal(err)
+	}
+	send(t, c, `{"method":"typed","as":"alice","params":{"as":"alice"}}`)
+	if got := <-seen; got != "guest_1 as " {
+		t.Fatalf("a network notification acted as another user: %q", got)
+	}
+}
+
+// A request that acts as another user is that user's for deduplication
+// (§1.2), in a scope of its connection's user's: a resend as the same
+// user gets the original's outcome, on any connection of that user, and
+// the same id as another user, or as none, is another request.
+func TestLocalCallAsDedup(t *testing.T) {
+	s := wired(&backend{}, server.Config{})
+	calls := padded(s, 0)
+	l, err := s.Local(server.LocalOptions{User: apron.User{UserID: "~ext"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx := t.Context()
+	for _, step := range []struct {
+		as   string
+		want int
+	}{{"alice", 1}, {"alice", 1}, {"bob", 2}, {"", 3}, {"~ext", 4}, {"bob", 2}} {
+		result, err := l.Resend(ctx, 1, step.as, "big", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf(`"call":%d`, step.want); !strings.Contains(string(result), want) {
+			t.Fatalf("as %q: %s, want %s", step.as, result, want)
+		}
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("%d calls", calls.Load())
+	}
+
+	// Another connection of the same user, as a pool of them has, resends
+	// it as the same user: a duplicate, whichever connection carries it.
+	other, err := s.Local(server.LocalOptions{User: apron.User{UserID: "~ext"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	other.SharePrefix(l)
+	if result, err := other.Resend(ctx, 1, "bob", "big", nil); err != nil || !strings.Contains(string(result), `"call":2`) {
+		t.Fatalf("a resend on another connection: %s %v", result, err)
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("%d calls", calls.Load())
+	}
+}
+
+// hasCode reports whether err is an *apron.Error with code.
+func hasCode(err error, code int) bool {
+	e, ok := errors.AsType[*apron.Error](err)
+	return ok && e.Code == code
+}

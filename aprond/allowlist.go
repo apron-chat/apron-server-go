@@ -211,11 +211,14 @@ func (s *Server) guestsAllowedLocked() bool {
 }
 
 // admittedLocked reports whether the account may sign in: always, unless
-// sign-in is restricted, and then when the list names it. An extension's
-// bot always may; a guest never may on a restricted server.
+// sign-in is restricted, and then when the list names it. A user an
+// principal owns, an extension's bot or a link's remote user, always may,
+// as the operator added the extension, and a remote user is acted as only
+// by its link; a guest
+// never may on a restricted server.
 func (s *Server) admittedLocked(u *userState) bool {
 	switch {
-	case s.allowlist == nil, u.Bot != "":
+	case s.allowlist == nil, u.Owned():
 		return true
 	case !u.Account():
 		return false
@@ -230,7 +233,7 @@ func (s *Server) admittedLocked(u *userState) bool {
 // identity.
 func (s *Server) admittedWithLocked(u *userState, id authn.Identity) bool {
 	switch {
-	case s.allowlist == nil, u.Bot != "", u.Enrolled != nil && u.Enrolled.Admitted:
+	case s.allowlist == nil, u.Owned(), u.Enrolled != nil && u.Enrolled.Admitted:
 		return true
 	}
 	return s.allowlist.principals[principalOf(id)] || s.listedLocked(u)

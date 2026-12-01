@@ -1,0 +1,151 @@
+package apron
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// RemoteExt is the ext key (§4.13) of the draft extension ext:remote,
+// which the trusted federation recipe defines (recipes/trusted_federation.md,
+// "Draft extension: ext:remote"): the origin, on another server, of a
+// remote user, of a copy of a message, or of a mirror room. Only a server
+// writes it: one with ext:remote ignores it in requests, except from a
+// link, and one without drops it.
+const RemoteExt = "remote"
+
+// Remote is the object under RemoteExt in a user's, a message's, or a
+// room's ext (the recipe's Remote class). Server is always set; the other
+// fields say what the object is:
+//
+//   - a remote user's user objects and messages carry Server and UserID,
+//     the user's ID on the remote server;
+//   - a copy of a message on the remote server carries Server, RoomID,
+//     and MessageID, and no UserID: the origin of its author is in its
+//     from;
+//   - a link's user object carries Server alone, and a mirror room Server
+//     and RoomID.
+//
+// The IDs are the remote server's, and refer to nothing on this one.
+// Clients read a user's or a message's origin from it, never from the
+// form of a user_id.
+type Remote struct {
+	// Server is the remote server's address (§1), normalized
+	// (NormalizeAddress).
+	Server string `json:"server"`
+	// UserID is the user's ID on the remote server; absent on a link and
+	// on a copy.
+	UserID string `json:"user_id,omitempty"`
+	// RoomID is, on a copy or a mirror room, its room on the remote
+	// server.
+	RoomID string `json:"room_id,omitempty"`
+	// MessageID is, on a copy, its ID on the remote server. It is a
+	// string, as the remote server's IDs need not be Apron's, and opaque:
+	// a client never reads a time, or an order, from it, as a network's
+	// IDs need not be times, such as an IRCv3 msgid. At is the time.
+	MessageID string `json:"message_id,omitempty"`
+	// At is, on a copy, when the remote server says its original was
+	// posted, if it says, a time in log_id form (§2.1): Unix milliseconds
+	// as a decimal string. A copy written late, such as after an outage,
+	// has a log_id of when it was written here, and a client shows At as
+	// the message's time instead.
+	At LogID `json:"at,omitzero"`
+}
+
+// Remote reads the object under RemoteExt, and reports whether there is
+// one with a server: false for none, or one that is no Remote, such as
+// one a server without ext:remote kept from a client.
+func (e Ext) Remote() (Remote, bool) {
+	raw, ok := e[RemoteExt]
+	if !ok {
+		return Remote{}, false
+	}
+	var r Remote
+	if err := json.Unmarshal(raw, &r); err != nil || r.Server == "" {
+		return Remote{}, false
+	}
+	return r, true
+}
+
+// NormalizeAddress normalizes a remote server's address as ext:remote
+// does: it lowercases the scheme and the host, and keeps the port and the
+// path as written, so that every server compares addresses, and derives
+// remote users' IDs (RemoteUserID), alike. It drops no default port, as
+// §1's normalization does: an address with one, such as :443 for wss, is
+// another address, so operators write addresses without one. An address
+// is absolute, with a host, and without user information, a query, a
+// fragment, or whitespace.
+func NormalizeAddress(address string) (string, error) {
+	if address == "" || strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return "", fmt.Errorf("apron: %q is no address: it is empty, or has whitespace or control characters", address)
+	}
+	u, err := url.Parse(address)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("apron: %q is no address: %w", address, err)
+	case u.Scheme == "" || u.Host == "" || u.Opaque != "":
+		return "", fmt.Errorf("apron: %q is no address: it needs a scheme and a host, such as wss://chat.example/ws", address)
+	case u.User != nil || strings.Contains(u.Host, "@"):
+		return "", fmt.Errorf("apron: %q is no address: it has user information (@)", address)
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(address, "?#"):
+		return "", fmt.Errorf("apron: %q is no address: it has a query or a fragment", address)
+	}
+	scheme, rest, ok := strings.Cut(address, "://")
+	host, path, hasPath := strings.Cut(rest, "/")
+	if !ok || host != u.Host {
+		// url.Parse took what is no scheme://host[/path], such as a
+		// scheme without //.
+		return "", fmt.Errorf("apron: %q is no address: it needs scheme://host", address)
+	}
+	normalized := strings.ToLower(scheme) + "://" + lowerHost(host)
+	if hasPath {
+		normalized += "/" + path
+	}
+	return normalized, nil
+}
+
+// lowerHost lowercases a host, and keeps its port as written.
+func lowerHost(hostport string) string {
+	i := strings.LastIndexByte(hostport, ':')
+	if i < 0 || strings.HasSuffix(hostport, "]") {
+		return strings.ToLower(hostport)
+	}
+	return strings.ToLower(hostport[:i]) + hostport[i:]
+}
+
+// remoteIDSuffix is the shape of what follows the @ of a remote user's
+// user_id, the host of its server and the port, if any: what Appendix
+// A.3 lets a mention hold, ending with a letter or a digit, so that a
+// mention of the user ends where its user_id does.
+var remoteIDSuffix = regexp.MustCompile(`^[a-z0-9_.+:-]*[a-z0-9]$`)
+
+// remoteIDLocal is the shape of a remote user's ID on its server, as its
+// user_id here takes it: what a mention holds (Appendix A.3), but `@`,
+// starting with a letter, a digit, or _.
+var remoteIDLocal = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+:-]*$`)
+
+// RemoteUserID is the user_id of the remote user userID of the server at
+// address (ext:remote): userID, @, and the host of the normalized address
+// with its port, if any, such as carol@a.example, or alice@irc.example:6697
+// for ircs://irc.example:6697. It is refused for a userID with an @, which
+// the recipe never makes a remote user for, or with a character a mention
+// does not hold (Appendix A.3), and for a host a mention does not hold,
+// such as an IPv6 literal.
+func RemoteUserID(userID, address string) (string, error) {
+	normalized, err := NormalizeAddress(address)
+	if err != nil {
+		return "", err
+	}
+	if !remoteIDLocal.MatchString(userID) {
+		return "", fmt.Errorf("apron: %q is no remote user's ID: letters, digits, _, ., +, :, and -, without @, starting with a letter, a digit, or _", userID)
+	}
+	u, _ := url.Parse(normalized)
+	host := strings.ToLower(u.Host)
+	if !remoteIDSuffix.MatchString(host) {
+		return "", errors.New("apron: the host of " + normalized + " cannot end a user_id that a mention holds")
+	}
+	return userID + "@" + host, nil
+}

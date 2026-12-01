@@ -6,14 +6,18 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
 
 // Errors of Sessions, which Session.Err reports and their requests return.
@@ -29,23 +33,45 @@ var (
 	// while the request it is sending waits on the caller, such as from a
 	// filter or command that the session's own message runs: the session
 	// sends one request at a time. Send it with another Session
-	// (Bot.Connect).
+	// (Actor.Connect), or as the Actor, whose requests each take a
+	// connection of their own.
 	ErrReentrant = server.ErrReentrant
 )
 
-// Bot is an account an extension owns and speaks through: it holds the
-// "bot" role (§3.3.4), and is never a person's or another extension's. Its
-// requests (Post, Join, History, Call, StreamAppend, and StreamTerminal)
-// go through a connection of its own, made again if the server closed it,
-// so they get the same checks, limits, delivery, and push as a client's.
-// A Bot is safe for concurrent use.
-type Bot struct {
-	s      *Server
-	host   *Host
+// Actor is a user an extension acts as: its own bot (Registrar.Bot), a
+// remote user of one of its links (Link.User), or a person's account
+// that granted the link to act as it (Link.Actor). Its requests (Post,
+// Edit, Delete, React, Typing, Join, History, Call, SetProfile,
+// StreamAppend, and StreamTerminal) are its user's, with the same
+// checks, limits, delivery, and push as a client's of that user, and go
+// through its principal's pool of connections, the extension's for a
+// bot and the link's otherwise, each request on one of its own while it
+// runs, which are sent none of the user's frames (principal.go): an
+// Actor holds no connection of its own until it opens one, a Session
+// (Connect, Conn), which gets them. Its requests run in parallel, up to
+// 16 of the pool's at once, beyond which they wait with their contexts,
+// as does a request nested in the handling of others more than 16 deep.
+// What a link's Actor writes is marked with the remote server's address
+// (ext:remote), as Link says, and is in the link's rooms alone. An Actor
+// is safe for concurrent use.
+type Actor struct {
+	s *Server
+	// pool is the principal's that acts as the user: the extension's, or
+	// one of its links'.
+	pool   *actingPool
 	userID string
 
 	mu      sync.Mutex
 	session *Session
+}
+
+// Bot is an account an extension owns and speaks through: it holds the
+// "bot" role (§3.3.4), and is never a person's or another extension's. It
+// is an Actor, whose requests are the bot's, with what only the
+// extension's own account has besides: its service tokens (IssueToken).
+// A Bot is safe for concurrent use.
+type Bot struct {
+	*Actor
 }
 
 // BotOptions configure a Bot.
@@ -60,7 +86,8 @@ type BotOptions struct {
 }
 
 // Bot makes the extension's bot with this user_id, or signs in the one it
-// made at an earlier start, and connects it. A new bot joins the default
+// made at an earlier start, and connects it, with a Session of its own
+// (Conn), which shows it present. A new bot joins the default
 // room. The user_id follows the rules for requested ones (§3.3), and is
 // refused if a person, or another extension's bot, ever had it; a user_id
 // that Config.Roles grants roles to is the bot's to take, with those roles.
@@ -75,10 +102,10 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 	s.mu.Lock()
 	u := s.users.Get(userID)
 	switch {
-	case u != nil && u.Bot == r.name:
-	case u != nil && u.Bot != "":
+	case u != nil && u.OwnedBy(r.acting.principal.id()) && u.Bot:
+	case u != nil && u.Owned():
 		s.unlock()
-		return nil, fmt.Errorf("apron: user_id %q is extension %s's bot", userID, u.Bot)
+		return nil, fmt.Errorf("apron: user_id %q is %s's", userID, u.Owner)
 	case u != nil:
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q belongs to someone who is not a bot", userID)
@@ -87,7 +114,7 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 			s.unlock()
 			return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 		}
-		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, bot: r.name})
+		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: r.acting.principal.id(), bot: true})
 		// Its scope goes first, so that one without the default room does
 		// not join it.
 		s.setScopeLocked(u, newRoomScope(options.Scope))
@@ -97,116 +124,281 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 		s.setScopeLocked(u, newRoomScope(options.Scope))
 	}
 	s.unlock()
-	b := &Bot{s: s, host: r.Host, userID: userID}
+	b := &Bot{Actor: r.acting.actor(userID)}
 	if _, err := b.conn(); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-// UserID is the bot's user_id.
-func (b *Bot) UserID() string { return b.userID }
+// UserID is the user_id of the user the Actor acts as.
+func (a *Actor) UserID() string { return a.userID }
 
-// conn returns the bot's own connection, made again if it was closed.
-func (b *Bot) conn() (*Session, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.session != nil {
+// send sends a request as the Actor's user (withUser).
+func (a *Actor) send(ctx context.Context, method string, params any) (jsontext.Value, error) {
+	var result jsontext.Value
+	err := a.withUser(ctx, func(send sender, _ *principalConn) error {
+		var err error
+		result, err = send(ctx, method, params)
+		return err
+	})
+	return result, err
+}
+
+// withUser runs fn, which sends requests as the Actor's user with send,
+// on a principal connection of its pool's (actingPool.with), p, once the
+// principal may still act as the user, which the server checks again as
+// it serves each request (actingClient): the error of one it may not is
+// ErrMayNotAct's, such as ErrNotDelegated once the grant is revoked.
+func (a *Actor) withUser(ctx context.Context, fn func(send sender, p *principalConn) error) error {
+	s := a.s
+	s.mu.RLock()
+	_, err := s.mayActAsLocked(a.pool.principal, s.users.Get(a.userID))
+	s.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	return a.pool.with(ctx, func(p *principalConn) error {
+		return fn(func(ctx context.Context, method string, params any) (jsontext.Value, error) {
+			return p.callAs(ctx, a.userID, method, params)
+		}, p)
+	})
+}
+
+// conn returns the Actor's own Session, made again if it was closed.
+func (a *Actor) conn() (*Session, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.session != nil {
 		select {
-		case <-b.session.Done():
+		case <-a.session.Done():
 		default:
-			return b.session, nil
+			return a.session, nil
 		}
 	}
-	session, err := b.Connect(SessionOptions{})
+	session, err := a.Connect(SessionOptions{})
 	if err != nil {
 		return nil, err
 	}
-	b.session = session
+	a.session = session
 	return session, nil
 }
 
-// Conn is the bot's own connection in package apron/server's terms
-// (Session.Conn), made again if the server closed it. An extension needs
-// it only for what the Bot's own methods do not cover, with package
-// apron's params and results: such as a message request with an
-// apron.MessageParams, or history, whose page has every kind of record,
-// not only messages. It is a bot.Conn, for a bot of package apron/bot.
-func (b *Bot) Conn() (*server.Local, error) {
-	session, err := b.conn()
+// Conn is a connection of the Actor's own in package apron/server's
+// terms (Session.Conn), opened at the first call, as Connect opens one,
+// and again if the server closed it. An extension needs it only for what
+// the Actor's own methods do not cover, with package apron's params and
+// results, and the frames its user gets: such as a message request with
+// an apron.MessageParams, or a bot of package apron/bot, for which it is
+// a bot.Conn. A bot's is open from Registrar.Bot on.
+func (a *Actor) Conn() (*server.Local, error) {
+	session, err := a.conn()
 	if err != nil {
 		return nil, err
 	}
 	return session.conn, nil
 }
 
-// Call sends a request on the bot's connection (Session.Call).
-func (b *Bot) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
-	session, err := b.conn()
-	if err != nil {
-		return nil, err
-	}
-	return session.Call(ctx, method, params)
+// Call sends a request (PROTOCOL.md §1) as the Actor's user, and returns
+// its result, or its error as an *Error.
+func (a *Actor) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
+	return a.send(ctx, method, params)
 }
 
-// Post posts a message on the bot's connection (Session.Post).
-func (b *Bot) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	session, err := b.conn()
-	if err != nil {
-		return 0, err
-	}
-	return session.Post(ctx, roomID, text, options...)
+// Post posts a message as the Actor's user (Session.Post). A post of a
+// link's Actor that names a remote message with an ID (WithRemote) that
+// the link's index has already (Link.Find) posts nothing: it returns the
+// message posted before, as the remote network's resends of a message,
+// and a bridge's after a crash, are the same message. One that another
+// user posted is refused.
+func (a *Actor) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
+	return post(ctx, a.send, a.s, a.pool.host.name, roomID, text, options)
 }
 
-// Join joins a room on the bot's connection (Session.Join).
-func (b *Bot) Join(ctx context.Context, roomID string) error {
-	session, err := b.conn()
+// Edit saves the message id as the Actor's user with the new text
+// (§4.4): its room, the message it replies to, its format, mentions,
+// embeds, and ext stay as they are, but for what options set, which
+// may add uploads (WithUpload), and name the remote message's new room
+// or ID (WithRemote). The rules are the user's: only its author saves
+// it. A bridge edits the message of a remote one that Link.Find finds,
+// and drops an edit of one it does not, which is never posted as new.
+// The edit of a message that has ext.remote keeps it, and one of a
+// message that has none, such as what a person wrote here, stays the
+// person's own, never a copy.
+func (a *Actor) Edit(ctx context.Context, id apron.LogID, text string, options ...PostOption) error {
+	current, err := a.current(id)
 	if err != nil {
 		return err
 	}
-	return session.Join(ctx, roomID)
-}
-
-// History reads a room's messages on the bot's connection (Session.History).
-func (b *Bot) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
-	session, err := b.conn()
-	if err != nil {
-		return nil, err
+	p := newPost(current.RoomID, text, a.pool.host.name)
+	p.edit = id
+	if current.Body != nil {
+		p.params.Body = current.Body.Body
+		p.params.Body.Text = text
 	}
-	return session.History(ctx, roomID, options)
+	mentions := p.params.Body.Mentions
+	p.params.Body.Mentions = nil
+	if current.ReplyTo != nil {
+		p.params.ReplyTo = apron.MessageRef{MessageID: logIDOf(current.ReplyTo.MessageID)}
+	}
+	for _, option := range options {
+		option.applyPost(p)
+	}
+	if p.params.Body.Mentions == nil {
+		p.params.Body.Mentions = mentions
+	}
+	if err := p.check(); err != nil {
+		return err
+	}
+	_, err = p.send(ctx, a.send, a.s)
+	return err
 }
 
-// StreamAppend streams text into a message on the bot's connection
+// current is the message id's current snapshot, as the Actor's user sees
+// it.
+func (a *Actor) current(id apron.LogID) (*roomlog.Message, error) {
+	s := a.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m := s.visibleMessageLocked(s.users.Get(a.userID), id.String())
+	if m == nil {
+		return nil, invalidParams("Unknown message %q", id.String())
+	}
+	return m.Current(), nil
+}
+
+// Delete deletes the message id as the Actor's user (§4.4), which only
+// its author may: its tombstone has no ext, ext.remote neither, but the
+// link's message index keeps it, so Link.Find still finds it. A bridge
+// deletes the message of a remote one that Link.Find finds, and drops a
+// deletion of one it does not.
+func (a *Actor) Delete(ctx context.Context, id apron.LogID) error {
+	current, err := a.current(id)
+	if err != nil {
+		return err
+	}
+	_, err = a.send(ctx, "message", editRequest{MessageID: id, RoomID: current.RoomID, Deleted: true})
+	return err
+}
+
+// React adds emoji to the Actor's user's reactions to the message id
+// (§4.7), or with on false, takes it away, and leaves its other
+// reactions as they are. A reactions request replaces the user's whole
+// set, so React sends the server the change alone, in-process, which it
+// applies to the set it stores, under its lock: no reaction the user
+// makes meanwhile is lost, by another of the extension's calls, another
+// link's, or a connection of the person's own. A change that leaves the
+// set as it is logs nothing.
+func (a *Actor) React(ctx context.Context, id apron.LogID, emoji string, on bool) error {
+	ctx = context.WithValue(ctx, reactDeltaKey{}, on)
+	_, err := a.send(ctx, "reactions", map[string]any{"message_id": id, "emojis": []string{emoji}})
+	return err
+}
+
+// reactDeltaKey is the context key of a reactions request that changes
+// one emoji of the user's set, rather than replacing it (Actor.React):
+// its value is true to add the request's one emoji, false to take it
+// away. Only an in-process caller sets it.
+type reactDeltaKey struct{}
+
+// reactDelta reports whether the request whose context ctx is changes
+// one emoji of the set, and whether it adds it.
+func reactDelta(ctx context.Context) (on, ok bool) {
+	if ctx == nil {
+		return false, false
+	}
+	on, ok = ctx.Value(reactDeltaKey{}).(bool)
+	return on, ok
+}
+
+// Typing shows the Actor's user typing in the room for d, rounded up to
+// whole seconds, or with d 0, stops (§4.6), as an activity notification
+// of the user's: it gets no reply, so a room the user may not type in
+// shows nothing, but a link's act outside its rooms is refused.
+func (a *Actor) Typing(ctx context.Context, roomID string, d time.Duration) error {
+	if roomID == "" {
+		roomID = defaultRoomID
+	}
+	s := a.s
+	s.mu.RLock()
+	u := s.users.Get(a.userID)
+	act, err := s.mayActAsLocked(a.pool.principal, u)
+	if err == nil && act.link() != "" {
+		if refused := s.inScopeLocked(act, u, roomID, LinkIn); refused != nil {
+			err = refused
+		}
+	}
+	s.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	typing := apron.TypingFor(d)
+	return a.pool.with(ctx, func(p *principalConn) error {
+		err := p.conn.NotifyAs(ctx, a.userID, "activity", map[string]any{"room_id": roomID, "typing": typing.Seconds})
+		if errors.Is(err, apron.ErrClosed) {
+			err = ErrServerClosed
+		}
+		return err
+	})
+}
+
+// Join joins a room as the Actor's user (Session.Join).
+func (a *Actor) Join(ctx context.Context, roomID string) error {
+	return join(ctx, a.send, roomID)
+}
+
+// History reads a room's messages as the Actor's user may
+// (Session.History).
+func (a *Actor) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
+	return history(ctx, a.send, roomID, options)
+}
+
+// SetProfile changes the Actor's user's profile with a `me` request
+// (§3.3): a field the params set replaces the current value, one they
+// leave out stays, and an empty value clears it. A bridge keeps a remote
+// user's name and avatar in step with the remote network's with it. The
+// Actor of a person's account is denied: the person's profile is theirs
+// to change.
+func (a *Actor) SetProfile(ctx context.Context, params apron.MeParams) error {
+	_, err := a.send(ctx, "me", params)
+	return err
+}
+
+// StreamAppend streams text into a message as the Actor's user
 // (Session.StreamAppend).
-func (b *Bot) StreamAppend(ctx context.Context, roomID, opening string, options ...StreamOption) (*LiveWriter, error) {
-	session, err := b.conn()
-	if err != nil {
-		return nil, err
-	}
-	return session.StreamAppend(ctx, roomID, opening, options...)
+func (a *Actor) StreamAppend(ctx context.Context, roomID, opening string, options ...StreamOption) (*LiveWriter, error) {
+	return a.stream(ctx, roomID, "/embed-append", opening, options)
 }
 
-// StreamTerminal streams a terminal on the bot's connection
+// StreamTerminal streams a terminal as the Actor's user
 // (Session.StreamTerminal).
-func (b *Bot) StreamTerminal(ctx context.Context, roomID, title string, options ...StreamOption) (*LiveWriter, error) {
-	session, err := b.conn()
-	if err != nil {
-		return nil, err
-	}
-	return session.StreamTerminal(ctx, roomID, title, options...)
+func (a *Actor) StreamTerminal(ctx context.Context, roomID, title string, options ...StreamOption) (*LiveWriter, error) {
+	return a.stream(ctx, roomID, "/embed-terminal", title, options)
 }
 
-// Session is one in-process connection of a Bot. It speaks the protocol
+func (a *Actor) stream(ctx context.Context, roomID, command, args string, options []StreamOption) (*LiveWriter, error) {
+	var w *LiveWriter
+	err := a.withUser(ctx, func(send sender, p *principalConn) error {
+		var err error
+		w, err = stream(ctx, send, p.c, a.pool.host.name, roomID, command, args, options)
+		return err
+	})
+	return w, err
+}
+
+// Session is an in-process connection of an Actor's own (Actor.Connect),
+// signed in as its user, which the server checks the principal may act
+// as, as it does each request of the Actor's. It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
 // would. Its methods, Post, Join, History, Call, and the streams, take
 // aprond's options and give package apron's message_ids (apron.LogID) and
 // messages (apron.Message). It sends one request at a time, in order; its
 // methods are safe to call from any goroutine.
 type Session struct {
-	s    *Server
-	bot  *Bot
-	c    *client
-	conn *server.Local
+	s     *Server
+	actor *Actor
+	c     *client
+	conn  *server.Local
 	// done is closed once the server has forgotten the connection, with
 	// err set.
 	done  chan struct{}
@@ -218,7 +410,7 @@ type Session struct {
 type SessionOptions struct {
 	// OnFrame receives the session's notifications, in order, on a
 	// goroutine of the session's own: the frames that a client receives,
-	// such as messages in the rooms the bot joined and room_update. nil
+	// such as messages in the rooms its user joined and room_update. nil
 	// drops them. A handler that falls far behind closes the session with
 	// ErrFellBehind, as a client that does not read is disconnected.
 	OnFrame func(frame jsontext.Value)
@@ -227,16 +419,18 @@ type SessionOptions struct {
 // sessionFrameQueue bounds the notifications waiting for OnFrame.
 const sessionFrameQueue = 1024
 
-// Connect opens another connection for the bot, such as one that reads its
-// frames with OnFrame, which Close ends. The bot's own requests use a
-// connection of their own.
-func (b *Bot) Connect(options SessionOptions) (*Session, error) {
-	s := b.s
+// Connect opens a connection of the Actor's own, signed in as its user,
+// such as one that reads the user's frames with OnFrame, which Close
+// ends: the way to see what the user would see. The Actor's own requests
+// do not need one (Actor). A link's does not show its user present
+// (§4.5).
+func (a *Actor) Connect(options SessionOptions) (*Session, error) {
+	s := a.s
 	c := &client{server: s}
-	session := &Session{s: s, bot: b, c: c, done: make(chan struct{})}
+	session := &Session{s: s, actor: a, c: c, done: make(chan struct{})}
 	c.session = session
 	local := server.LocalOptions{
-		User:  apron.User{UserID: b.userID},
+		User:  apron.User{UserID: a.userID},
 		Data:  c,
 		Queue: max(s.config.OutgoingQueue, sessionFrameQueue),
 	}
@@ -257,21 +451,32 @@ func (b *Bot) Connect(options SessionOptions) (*Session, error) {
 	return session, nil
 }
 
-// connectSession signs a Session's connection in as its bot, as a network
-// connection is signed in by auth, while srv opens it: frames sent to it
-// meanwhile, such as those after a sign-in, go after its server frame.
+// connectSession signs a Session's connection in as its Actor's user, as
+// a network connection is signed in by auth, while srv opens it, if the
+// Actor's principal may act as that user (mayActAsLocked), with the
+// delegation that decides what it may do: frames sent to it meanwhile,
+// such as those after a sign-in, go after its server frame.
 func (s *Server) connectSession(c *client, wc *server.Conn) error {
-	b := c.session.bot
+	a := c.session.actor
 	s.mu.Lock()
 	defer s.unlock()
-	u := s.users.Get(b.userID)
-	switch {
-	case s.closed:
+	if s.closed {
 		return ErrServerClosed
-	case u == nil || u.Bot != b.host.name:
-		return fmt.Errorf("apron: %s is not extension %s's bot", b.userID, b.host.name)
 	}
-	c.conn = wc
+	u := s.users.Get(a.userID)
+	d, err := s.mayActAsLocked(a.pool.principal, u)
+	if err != nil {
+		return err
+	}
+	if d.grant == grantDelegated {
+		// A connection signed in as the person is sent what they see in
+		// every room, beyond the link's rooms (LinkOptions.Rooms).
+		return errors.New("apron: a link acts as a person only through its Actor's requests, in its rooms, and opens no connection as them")
+	}
+	c.conn, c.delegation = wc, d
+	if scope := d.dedupScope(); scope != "" {
+		wc.SetDedupScope(scope)
+	}
 	c.baseURL = s.sessionBaseURLLocked()
 	c.request = s.extContext
 	s.clients[c] = struct{}{}
@@ -327,18 +532,18 @@ func (s *Server) streamBaseURLLocked() (string, error) {
 			return s.seenBaseURL, nil
 		}
 	}
-	return "", errors.New("apron: a bot's live text needs Config.PublicURL (aprond --public-url), the address people open it at")
+	return "", errors.New("apron: an Actor's live text needs Config.PublicURL (aprond --public-url), the address people open it at")
 }
 
-// UserID is the bot's user_id.
-func (b *Session) UserID() string { return b.bot.userID }
+// UserID is the user_id of the user the session is signed in as.
+func (b *Session) UserID() string { return b.actor.userID }
 
 // Conn is the session's connection in package apron/server's terms, as
-// Bot.Conn is the bot's: for what the session's own methods do not cover,
+// Actor.Conn is the Actor's: for what the session's own methods do not cover,
 // with package apron's params and results. Its errors are apron/server's:
 // a refusal as a *apron.Error, which is an *Error, and apron.ErrClosed
 // once the session is closed, where the session's own methods return
-// Err's. auth is refused: a session stays signed in as its bot.
+// Err's. auth is refused: a session stays signed in as its user.
 func (b *Session) Conn() *server.Local { return b.conn }
 
 // Done is closed once the session is closed, by Close or by the server.
@@ -370,8 +575,8 @@ func (b *Session) closing() {
 	b.setErr(ErrSessionClosed)
 }
 
-// Close ends the session and waits until the server forgot it. The bot's
-// account stays.
+// Close ends the session and waits until the server forgot it. The
+// Actor's user stays.
 func (b *Session) Close() error {
 	b.closing()
 	_ = b.conn.Close()
@@ -391,14 +596,23 @@ func (b *Session) closedErr() error {
 
 // Call sends a request (PROTOCOL.md §1) and returns its result, or its
 // error as an *Error. params is any value that encodes as a JSON object,
-// or nil. auth is refused: a session stays signed in as its bot.
+// or nil. auth is refused: a session stays signed in as its user.
 func (b *Session) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
 	if method == "auth" {
-		return nil, errors.New("apron: a session is signed in as its bot")
+		return nil, errors.New("apron: a session is signed in as its user")
 	}
+	return b.send(ctx, method, params)
+}
+
+// send sends a request on the session's connection.
+func (b *Session) send(ctx context.Context, method string, params any) (jsontext.Value, error) {
 	result, err := b.conn.Call(ctx, method, params)
 	return result, b.requestErr(err)
 }
+
+// sender sends a request as an Actor's user, and returns its result, or
+// its error as the Actor's or the Session's: Actor.send, Session.send.
+type sender func(ctx context.Context, method string, params any) (jsontext.Value, error)
 
 // requestErr is the error of a request: why the session closed, once it
 // has.
@@ -417,6 +631,61 @@ type postRequest struct {
 	// extErr is the error of an ext value that is not JSON, and replyErr
 	// of a reply_to that is no message_id.
 	extErr, replyErr error
+	// edit is the message an edit saves (Actor.Edit), 0 for a new one;
+	// uploads are the files to write into the message's new upload
+	// embeds, in order (WithUpload); noPush posts without a push
+	// (WithoutPush).
+	edit    apron.LogID
+	uploads []upload
+	noPush  bool
+}
+
+// upload is a file to write into a message's upload embed (WithUpload).
+type upload struct {
+	contentType string
+	r           io.Reader
+}
+
+// editRequest is a save of an existing message (§4.4), as a request
+// sends it.
+type editRequest struct {
+	MessageID apron.LogID      `json:"message_id"`
+	RoomID    string           `json:"room_id"`
+	Deleted   bool             `json:"deleted,omitzero"`
+	Body      apron.Body       `json:"body,omitzero"`
+	ReplyTo   apron.MessageRef `json:"reply_to,omitzero"`
+	Ext       apron.Ext        `json:"ext,omitempty"`
+}
+
+// send sends the post, or the edit, with send, and then writes its
+// uploads in-process, as a client PUTs each to its write URL (§4.8.4),
+// to the server s.
+func (p *postRequest) send(ctx context.Context, send sender, s *Server) (apron.LogID, error) {
+	if p.noPush {
+		ctx = context.WithValue(ctx, noPushKey{}, true)
+	}
+	var params any = p.params
+	if p.edit != 0 {
+		params = editRequest{MessageID: p.edit, RoomID: p.params.RoomID, Body: p.params.Body, ReplyTo: p.params.ReplyTo, Ext: p.params.Ext}
+	}
+	result, err := callResult[apron.MessageResult](ctx, send, "message", params)
+	if err != nil {
+		return 0, err
+	}
+	writes := slices.DeleteFunc(result.Embeds, func(w apron.EmbedWrite) bool { return w.Kind != "upload" })
+	if len(writes) != len(p.uploads) {
+		return result.MessageID, errors.New("apron: the server reserved no write for each upload")
+	}
+	for i, w := range writes {
+		_, token, ok := strings.Cut(w.WriteURL, writePath)
+		if !ok {
+			return result.MessageID, errors.New("apron: the server returned no write URL")
+		}
+		if err := s.writeInProcess(ctx, token, p.uploads[i].contentType, p.uploads[i].r); err != nil {
+			return result.MessageID, err
+		}
+	}
+	return result.MessageID, nil
 }
 
 // check returns the error of a request that is not sent: one whose ext
@@ -482,7 +751,7 @@ func Mention(userIDs ...string) PostOption {
 }
 
 // WithExt writes value under the extension's name in the message's ext
-// (§4.12), such as a bridge's ID for the message it relays.
+// (§4.13), such as a bridge's own data about the message it relays.
 func WithExt(value any) PostOption {
 	return postFunc(func(p *postRequest) {
 		encoded, err := apron.Marshal(value)
@@ -497,25 +766,75 @@ func WithExt(value any) PostOption {
 	})
 }
 
+// WithRemote names the message's original on the remote server, which a
+// link's Actor posts a copy of (ext:remote): its room there, such as an
+// IRC channel, and its ID there, if it has one. The server stamps them in
+// the message's ext.remote, with the link's server, which it sets itself,
+// so that no extension claims another server's messages: on a copy that
+// a person's account posts, beside no user_id, and on a remote user's
+// message, beside its user_id. Only a link's Actor writes them: the
+// server drops remote from everyone else's writes, and ignores
+// remote.Server and remote.UserID here.
+func WithRemote(remote apron.Remote) ReplyOption { return withRemote(remote) }
+
+type withRemote apron.Remote
+
+func (r withRemote) applyPost(p *postRequest) {
+	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID, At: r.At}
+	if remote == (apron.Remote{}) {
+		return
+	}
+	p.params.Ext = p.params.Ext.With(apron.RemoteExt, remote)
+}
+
+func (r withRemote) applyStream(p *postRequest) { r.applyPost(p) }
+
 // Post posts a message with text to the room and returns its message_id.
 func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	p := b.post(roomID, text)
+	return post(ctx, b.send, b.s, b.actor.pool.host.name, roomID, text, options)
+}
+
+// post posts a message with text to the room with send, on the server s,
+// whose WithExt writes under extension's name.
+func post(ctx context.Context, send sender, s *Server, extension, roomID, text string, options []PostOption) (apron.LogID, error) {
+	p := newPost(roomID, text, extension)
 	for _, option := range options {
 		option.applyPost(p)
 	}
 	if err := p.check(); err != nil {
 		return 0, err
 	}
-	result, err := callAs[apron.MessageResult](ctx, b.conn, "message", p.params)
-	if err != nil {
-		return 0, b.requestErr(err)
-	}
-	return result.MessageID, nil
+	return p.send(ctx, send, s)
 }
 
-// post starts a message with text to the room.
-func (b *Session) post(roomID, text string) *postRequest {
-	return newPost(roomID, text, b.bot.host.name)
+// WithUpload attaches a file to the message, an upload embed (§4.8.4)
+// with title, if not "", whose content is what r reads, of contentType,
+// or sniffed from it for "": the post's in-process equivalent of a
+// client's PUT to the embed's write URL, which the server checks as it
+// checks that, against the same limits (Config.MaxUploadBytes,
+// MaxMessageUploadBytes, MaxUploadStorageBytes). The post returns once
+// each file is written, or with the error of one that was not, too large
+// or otherwise, which leaves the message with a failed upload. A bridge
+// re-hosts a file posted on its network with it. A message with an
+// upload needs no text. Edit may add uploads too.
+func WithUpload(title, contentType string, r io.Reader) PostOption {
+	return postFunc(func(p *postRequest) {
+		embed := map[string]any{"kind": "upload"}
+		if title != "" {
+			embed["title"] = title
+		}
+		raw, _ := apron.Marshal(embed)
+		p.params.Body.Embeds = append(p.params.Body.Embeds, raw)
+		p.uploads = append(p.uploads, upload{contentType: contentType, r: r})
+	})
+}
+
+// WithoutPush posts the message without push notifications (§4.9), such
+// as one an extension backfills, which a network kept while the bridge
+// was down: it is a new message in every other way, which counts as
+// unread. Only an in-process caller asks so.
+func WithoutPush() PostOption {
+	return postFunc(func(p *postRequest) { p.noPush = true })
 }
 
 // newPost starts a message with text to the room, whose WithExt writes
@@ -526,8 +845,12 @@ func newPost(roomID, text, extension string) *postRequest {
 
 // Join joins the room (§4.2.2).
 func (b *Session) Join(ctx context.Context, roomID string) error {
-	_, err := b.conn.Call(ctx, "room_join", apron.RoomJoinParams{RoomID: roomID})
-	return b.requestErr(err)
+	return join(ctx, b.send, roomID)
+}
+
+func join(ctx context.Context, send sender, roomID string) error {
+	_, err := send(ctx, "room_join", apron.RoomJoinParams{RoomID: roomID})
+	return err
 }
 
 // HistoryOptions bound a History page (§4.3): records after After, before
@@ -538,10 +861,14 @@ type HistoryOptions struct {
 }
 
 // History returns the room's message records in a page of its log, oldest
-// first, as the bot may read them (§4.3). A message edited within the page
+// first, as the session's user may read them (§4.3). A message edited within the page
 // has a record for each snapshot. A history request on Conn reads the
 // page in package apron's terms, with its other records and bounds.
 func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
+	return history(ctx, b.send, roomID, options)
+}
+
+func history(ctx context.Context, send sender, roomID string, options HistoryOptions) ([]apron.Message, error) {
 	params := apron.HistoryParams{RoomID: roomID, Limit: max(options.Limit, 0)}
 	if options.After > 0 {
 		params.After = apron.At(options.After)
@@ -549,9 +876,9 @@ func (b *Session) History(ctx context.Context, roomID string, options HistoryOpt
 	if options.Before > 0 {
 		params.Before = apron.At(options.Before)
 	}
-	page, err := callAs[apron.HistoryResult](ctx, b.conn, "history", params)
+	page, err := callResult[apron.HistoryResult](ctx, send, "history", params)
 	if err != nil {
-		return nil, b.requestErr(err)
+		return nil, err
 	}
 	return page.Messages, nil
 }
@@ -564,7 +891,7 @@ func (b *Session) History(ctx context.Context, roomID string, options HistoryOpt
 // returns ErrLiveTextEnded. Live text needs Config.PublicURL, the address
 // people open it at, except on a loopback host in development.
 func (b *Session) StreamAppend(ctx context.Context, roomID, opening string, options ...StreamOption) (*LiveWriter, error) {
-	return b.stream(ctx, roomID, "/embed-append", opening, options)
+	return stream(ctx, b.send, b.c, b.actor.pool.host.name, roomID, "/embed-append", opening, options)
 }
 
 // StreamTerminal posts a terminal with this title to the room, an 80×40
@@ -572,19 +899,22 @@ func (b *Session) StreamAppend(ctx context.Context, roomID, opening string, opti
 // /embed-terminal does. Write a program's output to it, and Close it when
 // the program ends. It needs Config.PublicURL as StreamAppend does.
 func (b *Session) StreamTerminal(ctx context.Context, roomID, title string, options ...StreamOption) (*LiveWriter, error) {
-	return b.stream(ctx, roomID, "/embed-terminal", title, options)
+	return stream(ctx, b.send, b.c, b.actor.pool.host.name, roomID, "/embed-terminal", title, options)
 }
 
-func (b *Session) stream(ctx context.Context, roomID, command, args string, options []StreamOption) (*LiveWriter, error) {
-	p := b.post(roomID, strings.TrimSpace(command+" "+args))
+// stream runs command, with args, in the room with send, on the
+// connection of c, whose base URL the live text's URLs take, and whose
+// WithExt writes under extension's name.
+func stream(ctx context.Context, send sender, c *client, extension, roomID, command, args string, options []StreamOption) (*LiveWriter, error) {
+	p := newPost(roomID, strings.TrimSpace(command+" "+args), extension)
 	for _, option := range options {
 		option.applyStream(p)
 	}
-	s := b.s
+	s := c.server
 	s.mu.Lock()
 	base, err := s.streamBaseURLLocked()
 	if err == nil {
-		b.c.baseURL = base
+		c.baseURL = base
 	}
 	s.unlock()
 	if err != nil {
@@ -593,9 +923,9 @@ func (b *Session) stream(ctx context.Context, roomID, command, args string, opti
 	if err := p.check(); err != nil {
 		return nil, err
 	}
-	result, err := callAs[apron.CommandResult](ctx, b.conn, "command", apron.CommandParams(p.params))
+	result, err := callResult[apron.CommandResult](ctx, send, "command", apron.CommandParams(p.params))
 	if err != nil {
-		return nil, b.requestErr(err)
+		return nil, err
 	}
 	if len(result.Embeds) != 1 {
 		return nil, errors.New("apron: the server returned no write URL")
@@ -609,7 +939,7 @@ func (b *Session) stream(ctx context.Context, roomID, command, args string, opti
 
 // ErrLiveTextEnded is returned by Write to live text that ended: it reached
 // a limit (Config.LiveTextMaxBytes, LiveTextMaxDuration), its message was
-// saved without it, or its bot lost access to the room or was signed out,
+// saved without it, or its user lost access to the room or was signed out,
 // which keeps what it wrote. Close it still.
 var ErrLiveTextEnded = errors.New("apron: the live text ended")
 
@@ -702,10 +1032,10 @@ func (w *LiveWriter) Close() error {
 	return nil
 }
 
-// callAs sends a request on conn, and decodes its result.
-func callAs[T any](ctx context.Context, conn *server.Local, method string, params any) (T, error) {
+// callResult sends a request with send, and decodes its result.
+func callResult[T any](ctx context.Context, send sender, method string, params any) (T, error) {
 	var result T
-	raw, err := conn.Call(ctx, method, params)
+	raw, err := send(ctx, method, params)
 	if err != nil {
 		return result, err
 	}

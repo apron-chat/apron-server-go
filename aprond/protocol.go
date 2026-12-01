@@ -171,9 +171,12 @@ type extObject = apron.Ext
 func mergeExt(kept, write extObject) extObject { return apron.MergeExt(kept, write) }
 
 // serverExtKeys are the ext keys (§4.13) that only the server writes, on
-// the users, messages, and rooms it sets them on: none yet. clientExt drops
-// them from every request's write.
-var serverExtKeys []string
+// the users, messages, and rooms it sets them on: remote (ext:remote),
+// which says where a remote user, or a link's copy, is from (link.go).
+// clientExt drops them from every request's write, an Actor's included:
+// the server stamps a link's remote itself, from what the request named
+// (remoteOf).
+var serverExtKeys = []string{apron.RemoteExt}
 
 // clientExt is the ext that a request writes (§4.13), without the keys that
 // only the server writes (serverExtKeys). They are dropped, not refused: a
@@ -182,7 +185,7 @@ var serverExtKeys []string
 // client that saves back the ext it was sent, which clients need not parse
 // (§4.13), still saves. A write that carries none of them is returned as
 // is, and one that does is copied: the request's own is still read as it
-// arrived (actorLocked). What an extension writes in the server, as with
+// arrived (remoteOf). What an extension writes in the server, as with
 // Draft.SetExt, is no request's, and is not filtered.
 func clientExt(write extObject) extObject {
 	for _, key := range serverExtKeys {

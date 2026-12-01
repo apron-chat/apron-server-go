@@ -392,9 +392,9 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	extWrite := clientExt(p.Ext)
 	private := p.Private == apron.Private
 
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	var parent *roomState
 	var keptExt extObject
 	if updating {
@@ -629,9 +629,9 @@ func profilesEncoded(users map[string]*userState) []server.EncodedUser {
 func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[apron.OK]) *Error {
 	roomID, targetID := p.RoomID, p.UserID
 	hasTarget := targetID != ""
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -656,10 +656,19 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is in as many private rooms as anyone may be, so cannot be added to another", targetID)}
 		}
 	}
+	if _, removed := target.Removed[r.ID()]; removed && target == u {
+		// A remote user another removed joins again only when someone
+		// adds it (ext:remote).
+		return removedError(r.ID())
+	}
 	if r.Member(target.id) == nil {
 		if err := admitActionLocked(u); err != nil {
 			return err
 		}
+	}
+	if _, removed := target.Removed[r.ID()]; removed {
+		delete(target.Removed, r.ID())
+		s.users.Touch(target.id)
 	}
 	if !s.joinLocked(target, r) && target == u {
 		c.enqueue(s.joinedUpdateLocked(r))
@@ -678,9 +687,9 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 func (s *Server) leaveRoom(c *client, p apron.RoomLeaveParams, reply server.Reply[apron.OK]) *Error {
 	roomID, targetID := p.RoomID, p.UserID
 	hasTarget := targetID != ""
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -699,7 +708,15 @@ func (s *Server) leaveRoom(c *client, p apron.RoomLeaveParams, reply server.Repl
 			return err
 		}
 	}
-	s.leaveLocked(target, r)
+	if s.leaveLocked(target, r) && target != u && target.IsRemote() {
+		// A remote user removed is not joined again by its next write
+		// there (ext:remote).
+		if target.Removed == nil {
+			target.Removed = make(map[string]int64)
+		}
+		target.Removed[r.ID()] = target.LeftAt[r.ID()]
+		s.users.Touch(target.id)
+	}
 	_ = reply.Send(apron.OK{})
 	return nil
 }
@@ -824,9 +841,14 @@ func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 	if hasRead {
 		readID = p.ReadMessageID.String()
 	}
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
 	inRoom := typing.Set || hasRead
+	if inRoom && c.delegation.link() != "" {
+		if err := s.inScopeLocked(c.delegation, c.user, roomID, LinkIn); err != nil {
+			return err
+		}
+	}
 	r := s.visibleRoomLocked(c.user, roomID)
 	if inRoom && r == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -868,6 +890,9 @@ func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 	read := relay.ReadMessageID != 0
 	if typing.Set || read {
 		s.deliverLocked(encodeNotification(relay), r)
+	}
+	if typing.Set {
+		s.relayTypingLocked(c.delegation, u, r, typing)
 	}
 	if read {
 		// Reading lowers the unread count the user's other devices show.

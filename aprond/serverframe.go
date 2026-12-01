@@ -130,13 +130,22 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// client needs it to sign in, so it is listed before.
 		info.Capabilities = append(info.Capabilities, "ext:oauth")
 	}
-	if revealed && slices.ContainsFunc(s.schemes, func(scheme authn.Scheme) bool {
+	if revealed && (len(s.config.Delegation) > 0 || slices.ContainsFunc(s.schemes, func(scheme authn.Scheme) bool {
 		_, ok := scheme.(authn.Credentials)
 		return ok
-	}) {
+	})) {
 		// ext:account (account.go): credentials, such as passkeys, and
-		// other sessions.
+		// other sessions, and, with Config.Delegation, the grants to
+		// links (account.delegate, account.delegations, and
+		// account.delegation_revoke), which a server without passkeys
+		// has too.
 		info.Capabilities = append(info.Capabilities, "ext:"+accountExt)
+	}
+	if revealed && len(s.links) > 0 {
+		// ext:remote (link.go): the server has links, whose remote users
+		// and copies carry ext.remote, which a client with the capability
+		// shows as theirs.
+		info.Capabilities = append(info.Capabilities, "ext:"+apron.RemoteExt)
 	}
 	var ext apron.Ext
 	if emoji := s.emojiExt(baseURL); emoji != nil && revealed {

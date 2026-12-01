@@ -1,0 +1,1264 @@
+package aprond
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/store"
+)
+
+// remoteErrorData is the ext.remote of an error's data, such as
+// not_joined, or "".
+func remoteErrorData(err error) string {
+	var e *Error
+	if !errors.As(err, &e) {
+		return ""
+	}
+	var data struct {
+		Ext struct {
+			Remote string `json:"remote"`
+		} `json:"ext"`
+	}
+	if e.DecodeData(&data) != nil {
+		return ""
+	}
+	return data.Ext.Remote
+}
+
+// messageNamed is the record of the message id in the room's history, as
+// a reads it.
+func messageNamed(t *testing.T, ctx context.Context, a *Actor, roomID string, id apron.LogID) apron.Message {
+	t.Helper()
+	history, err := a.History(ctx, roomID, HistoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].MessageID == id {
+			return history[i]
+		}
+	}
+	t.Fatalf("no message %s in %s", id, roomID)
+	return apron.Message{}
+}
+
+// A link's index maps each remote message, by its room and its ID
+// together, to the message here, both ways, with several remote IDs to a
+// message; a post it has already is a resend, which posts nothing; and
+// the entries survive the message's deletion and a restart.
+func TestMessageIndex(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	irc, hooks := links[ircAddress], links[hooksAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := irc.User(ctx, "bob", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := hooks.User(ctx, "carol", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linked, ok := irc.Find("#a", "1"); !ok || linked != (Linked{MessageID: id, RoomID: "general", Author: alice.UserID()}) {
+		t.Fatalf("Find: %+v, %v", linked, ok)
+	}
+	// The key is the room and the message, and the link's own.
+	if _, ok := irc.Find("#b", "1"); ok {
+		t.Fatal("found the message of another room")
+	}
+	if _, ok := hooks.Find("#a", "1"); ok {
+		t.Fatal("another link found the message")
+	}
+	// A resend posts nothing, and answers the message posted before; one
+	// as another user is refused.
+	last := hosts["irc"].LastLogID()
+	if again, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
+		t.Fatalf("the resend: %v, %v", again, err)
+	}
+	if hosts["irc"].LastLogID() != last {
+		t.Fatal("the resend logged a record")
+	}
+	if _, err := bob.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); !errors.Is(err, ErrDenied) {
+		t.Fatalf("another's resend: %v", err)
+	}
+	other, err := alice.Post(ctx, "general", "two", WithRemote(apron.Remote{RoomID: "#b", MessageID: "1"}))
+	if err != nil || other == id {
+		t.Fatalf("the same ID in another room: %v, %v", other, err)
+	}
+
+	// A message sent to the network, in parts, is recorded with each.
+	sent, err := carol.Post(ctx, "general", "a long one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"p1", "p2", "p2"} {
+		if err := irc.Record(ctx, sent, apron.Remote{RoomID: "#a", MessageID: part}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := irc.Remotes(sent); !slices.Equal(got, []apron.Remote{{Server: ircAddress, RoomID: "#a", MessageID: "p1"}, {Server: ircAddress, RoomID: "#a", MessageID: "p2"}}) {
+		t.Fatalf("Remotes: %+v", got)
+	}
+	if linked, ok := irc.Find("#a", "p2"); !ok || linked.MessageID != sent || linked.Author != carol.UserID() {
+		t.Fatalf("Find a part: %+v", linked)
+	}
+	if got := hooks.Remotes(sent); got != nil {
+		t.Fatalf("another link's Remotes: %+v", got)
+	}
+	for _, record := range []struct {
+		id     apron.LogID
+		remote apron.Remote
+	}{
+		{sent, apron.Remote{RoomID: "#a", MessageID: "1"}}, // another message's
+		{sent, apron.Remote{RoomID: "#a"}},                 // no ID
+		{12345, apron.Remote{RoomID: "#a", MessageID: "x"}},
+	} {
+		if err := irc.Record(ctx, record.id, record.remote); err == nil {
+			t.Errorf("Record %v %+v", record.id, record.remote)
+		}
+	}
+
+	// Edits and deletions follow the author's rules: only alice saves
+	// hers, and an edit may not name another message's remote ID.
+	if err := bob.Edit(ctx, id, "hijacked"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("another's edit: %v", err)
+	}
+	if err := bob.Delete(ctx, id); !errors.Is(err, ErrDenied) {
+		t.Fatalf("another's deletion: %v", err)
+	}
+	if err := alice.Edit(ctx, id, "one, again", WithRemote(apron.Remote{RoomID: "#b", MessageID: "1"})); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("an edit naming another message's ID: %v", err)
+	}
+	if err := alice.Edit(ctx, id, "one, edited", WithRemote(apron.Remote{MessageID: "1b"})); err != nil {
+		t.Fatal(err)
+	}
+	if m := messageNamed(t, ctx, alice, "general", id); m.Body.Text != "one, edited" || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) {
+		t.Fatalf("the edit: %+v %s", m, m.Ext["remote"])
+	}
+	if linked, ok := irc.Find("#a", "1b"); !ok || linked.MessageID != id {
+		t.Fatal("the edit's new ID is not indexed")
+	}
+	if err := alice.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if linked, ok := irc.Find("#a", "1"); !ok || !linked.Deleted || linked.MessageID != id {
+		t.Fatalf("Find a deleted message: %+v, %v", linked, ok)
+	}
+	// The tombstone has no ext, remote neither (§4.13), while the index
+	// keeps the message's IDs on the network: Find finds it by each.
+	if m := messageNamed(t, ctx, alice, "general", id); !m.Deleted || len(m.Ext) != 0 {
+		t.Fatalf("the tombstone: %+v %s", m, m.Ext)
+	}
+	if linked, ok := irc.Find("#a", "1b"); !ok || !linked.Deleted || linked.MessageID != id {
+		t.Fatalf("Find a deleted message by its later ID: %+v, %v", linked, ok)
+	}
+	if got := irc.Remotes(id); len(got) != 2 || got[0].MessageID != "1" || got[1].MessageID != "1b" {
+		t.Fatalf("Remotes of a deleted message: %+v", got)
+	}
+	if again, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
+		t.Fatalf("a resend of a deleted message: %v, %v", again, err)
+	}
+
+	// The index survives a restart, and waits for the link to be bound.
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedEntry(t, memory, "message", sent.String()); !strings.Contains(got, `"remotes":[["`+ircAddress+`","#a","p1"],["`+ircAddress+`","#a","p2"]]`) {
+		t.Fatalf("stored %s", got)
+	}
+	// The record keeps the link that wrote it, for Event.Link.
+	if got := storedEntry(t, memory, "record", other.String()); !strings.Contains(got, `"link":"`+ircAddress+`"`) {
+		t.Fatalf("stored record %s", got)
+	}
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	openServer(t, config, 10*time.Second)
+	irc = links[ircAddress]
+	if linked, ok := irc.Find("#a", "1"); !ok || !linked.Deleted || linked.MessageID != id {
+		t.Fatalf("Find after a restart: %+v, %v", linked, ok)
+	}
+	if linked, ok := irc.Find("#a", "p1"); !ok || linked.MessageID != sent {
+		t.Fatalf("Find a part after a restart: %+v, %v", linked, ok)
+	}
+}
+
+// A link's Actors edit, delete, react, type, and upload as their users,
+// with their rules; a backfilled post pushes nothing; and each record a
+// link's act writes names the link.
+func TestActorWrites(t *testing.T) {
+	ctx := testContext(t)
+	relay := newTestRelay(t)
+	var events []Event
+	var eventsMu sync.Mutex
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.AllowInsecurePush = true
+	config.MaxUploadBytes = 64
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	guest := dialTestClient(t, httpServer)
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada := addAccount(t, app, "ada")
+	addPush(app, ada, pushRegistration{URL: relay.URL + "/ada", Triggers: defaultTriggers})
+
+	// Reactions add to and take from alice's set.
+	theirs := guest.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "hi"}})["result"].(map[string]any)["message_id"].(string)
+	target := logIDOf(theirs)
+	for _, step := range []struct {
+		emoji string
+		on    bool
+	}{{"👍", true}, {"❤️", true}, {"👍", true}, {"👍", false}, {"🎉", false}} {
+		if err := alice.React(ctx, target, step.emoji, step.on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.mu.RLock()
+	set := slices.Clone(app.rooms.Message(theirs).Emojis(alice.UserID()))
+	app.mu.RUnlock()
+	if !slices.Equal(set, []string{"❤️"}) {
+		t.Fatalf("alice's reactions: %v", set)
+	}
+	if err := alice.React(ctx, 999, "👍", true); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("a reaction to no message: %v", err)
+	}
+
+	// Typing is relayed to the room as alice's.
+	guest.drain(t)
+	if err := alice.Typing(ctx, "general", 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	typing := guest.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "activity" })["params"].(map[string]any)
+	if typing["from"].(map[string]any)["user_id"] != alice.UserID() || typing["typing"] != float64(3) {
+		t.Fatalf("typing: %#v", typing)
+	}
+
+	// An upload is written in-process, with the server's limits.
+	uploaded, err := alice.Post(ctx, "general", "", WithUpload("note.txt", "text/plain", strings.NewReader("hello")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := messageNamed(t, ctx, alice, "general", uploaded)
+	if len(m.Body.Embeds) != 1 || !strings.Contains(string(m.Body.Embeds[0]), `"url":`) || !strings.Contains(string(m.Body.Embeds[0]), `"title":"note.txt"`) {
+		t.Fatalf("the upload: %s", m.Body.Embeds)
+	}
+	if _, err := alice.Post(ctx, "general", "big", WithUpload("", "", strings.NewReader(strings.Repeat("x", 100)))); err == nil || !strings.Contains(err.Error(), "limited to") {
+		t.Fatalf("an upload over the limit: %v", err)
+	}
+	// An edit keeps the embeds, and may add one.
+	if err := alice.Edit(ctx, uploaded, "with a note", WithUpload("", "text/plain", strings.NewReader("more"))); err != nil {
+		t.Fatal(err)
+	}
+	if m := messageNamed(t, ctx, alice, "general", uploaded); m.Body.Text != "with a note" || len(m.Body.Embeds) != 2 {
+		t.Fatalf("the edit: %+v", m.Body)
+	}
+
+	// A backfilled post pushes nothing; another pushes.
+	if _, err := alice.Post(ctx, "general", "@ada old news", Mention("ada"), WithoutPush(), WithRemote(apron.Remote{RoomID: "#a", MessageID: "old", At: 1700000000000})); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.pushes(t, app, guest); len(got) != 0 {
+		t.Fatalf("a backfilled post pushed %d", len(got))
+	}
+	if _, err := alice.Post(ctx, "general", "@ada news", Mention("ada")); err != nil {
+		t.Fatal(err)
+	}
+	if got := relay.pushes(t, app, guest); len(got) != 1 {
+		t.Fatalf("a post pushed %d", len(got))
+	}
+	// at is a time in log_id form (§2.1), a string.
+	linked, _ := irc.Find("#a", "old")
+	if m := messageNamed(t, ctx, alice, "general", linked.MessageID); remoteOfExt(m.Ext).At != 1700000000000 || !strings.Contains(string(m.Ext["remote"]), `"at":"1700000000000"`) {
+		t.Fatalf("the original time is not kept: %s", m.Ext["remote"])
+	}
+	// An at that is no log_id is left out, and the rest of remote kept.
+	if _, err := alice.Call(ctx, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "a number"}, "ext": map[string]any{"remote": map[string]any{"room_id": "#a", "message_id": "number", "at": 1700000000000}}}); err != nil {
+		t.Fatal(err)
+	}
+	if linked, ok := irc.Find("#a", "number"); !ok || remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "number"}) {
+		t.Fatalf("a remote with an at that is a number: %+v, %v", linked, ok)
+	}
+
+	// Each record alice's acts wrote names the link, and no other.
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	kinds := map[EventKind]int{}
+	for _, e := range events {
+		mine := strings.Contains(string(e.Record), alice.UserID())
+		switch {
+		case mine && e.Link != ircAddress:
+			t.Errorf("alice's %s record names link %q", e.Kind, e.Link)
+		case !mine && e.Link != "":
+			t.Errorf("a record of no link's names %q: %s", e.Link, e.Record)
+		case mine && e.Link == ircAddress:
+			kinds[e.Kind]++
+		}
+	}
+	if kinds[EventMessage] == 0 || kinds[EventReactions] == 0 || kinds[EventMembership] == 0 {
+		t.Fatalf("the link's records: %v", kinds)
+	}
+}
+
+// A link acts only in its rooms, each the way its direction says, and by
+// a person's grant only in those they granted. Another room it sees is
+// denied with ext:remote's not_joined; one it does not see, or that does
+// not exist, is invalid_params without it, as an unknown room is (§1.1);
+// the wrong direction, or a room the person did not grant, is denied
+// without it. Its options change at run time.
+func TestLinkScope(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	_, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, adaID := passkeyAccount(t, httpServer)
+	in, out, elsewhere := newRoomAs(t, ada, "In"), newRoomAs(t, ada, "Out"), newRoomAs(t, ada, "Elsewhere")
+	options := generalLink
+	options.Rooms = map[string]LinkRoom{"general": {}, in: {Remote: "#in", Direction: LinkIn}, out: {Remote: "#out", Direction: LinkOut}}
+	if again, err := hosts["irc"].Remote(ircAddress, options); err != nil || again != irc {
+		t.Fatalf("binding again: %v, %v", again, err)
+	}
+	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: map[string]LinkRoom{"nowhere": {}}}); err == nil {
+		t.Fatal("a link to no room")
+	}
+	if got := irc.Options().Rooms[in]; got != (LinkRoom{Remote: "#in", Direction: LinkIn}) {
+		t.Fatalf("Options: %+v", got)
+	}
+
+	if _, err := alice.Post(ctx, in, "in"); err != nil {
+		t.Fatal(err)
+	}
+	hidden := ada.reply(t, "room_set", map[string]any{"title": "Hidden", "private": true})["result"].(map[string]any)["room_id"].(string)
+	for what, err := range map[string]error{
+		"a post elsewhere": func() error { _, err := alice.Post(ctx, elsewhere, "x"); return err }(),
+		"a join elsewhere": alice.Join(ctx, elsewhere),
+		"typing elsewhere": alice.Typing(ctx, elsewhere, time.Second),
+	} {
+		if !errors.Is(err, ErrDenied) || remoteErrorData(err) != "not_joined" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for what, err := range map[string]error{
+		"a post in an out room": func() error { _, err := alice.Post(ctx, out, "out"); return err }(),
+		"history of an in room": func() error { _, err := alice.History(ctx, in, HistoryOptions{}); return err }(),
+	} {
+		if !errors.Is(err, ErrDenied) || remoteErrorData(err) != "" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for what, err := range map[string]error{
+		"a post in no room":        func() error { _, err := alice.Post(ctx, "1700000000000", "x"); return err }(),
+		"a post in a hidden room":  func() error { _, err := alice.Post(ctx, hidden, "x"); return err }(),
+		"a join of a hidden room":  alice.Join(ctx, hidden),
+		"history of a hidden room": func() error { _, err := alice.History(ctx, hidden, HistoryOptions{}); return err }(),
+		"typing in a hidden room":  alice.Typing(ctx, hidden, time.Second),
+		"history of no room":       func() error { _, err := alice.History(ctx, "nowhere", HistoryOptions{}); return err }(),
+	} {
+		if !errors.Is(err, ErrInvalidParams) || remoteErrorData(err) != "" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if _, err := alice.History(ctx, out, HistoryOptions{}); err != nil {
+		t.Fatalf("history of an out room: %v", err)
+	}
+	if _, err := alice.Call(ctx, "room_list", map[string]any{}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("room_list: %v", err)
+	}
+	// A message here is sent out only from a room the link sends out.
+	native := ada.reply(t, "message", map[string]any{"room_id": in, "body": map[string]any{"text": "here"}})["result"].(map[string]any)["message_id"].(string)
+	if err := irc.Record(ctx, logIDOf(native), apron.Remote{RoomID: "#in", MessageID: "9"}); err == nil {
+		t.Fatal("recorded a message of a room the link does not send out")
+	}
+
+	// The consent names the rooms, and the grant covers them alone.
+	text := privateReply(t, ada, "/delegate "+ircAddress)
+	for _, want := range []string{"General (`general`)", "In (`" + in + "`), where it only writes", "Out (`" + out + "`), where it only reads"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the consent does not name %s: %s", want, text)
+		}
+	}
+	puppet, err := irc.Actor(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := puppet.Post(ctx, in, "as ada"); err != nil {
+		t.Fatal(err)
+	}
+	options.Rooms[elsewhere] = LinkRoom{}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, elsewhere, "now it may"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := puppet.Post(ctx, elsewhere, "not as ada"); !errors.Is(err, ErrDenied) || remoteErrorData(err) != "" {
+		t.Fatalf("a room ada did not grant: %v", err)
+	}
+	// Ada sees her private room, which is not the link's.
+	if _, err := puppet.Post(ctx, hidden, "not as ada"); !errors.Is(err, ErrDenied) || remoteErrorData(err) != "not_joined" {
+		t.Fatalf("a room ada sees outside the link's: %v", err)
+	}
+	// The link asks again for the room ada did not grant.
+	if err := irc.RequestDelegation(ctx, adaID, "general", "a new room"); err != nil {
+		t.Fatal(err)
+	}
+	asked := ada.readUntil(t, isPrivateNotice)["params"].(map[string]any)
+	if text := asked["body"].(map[string]any)["text"].(string); !strings.Contains(text, "Elsewhere (`"+elsewhere+"`)") {
+		t.Fatalf("the ask: %s", text)
+	}
+	runLine(t, ada, "/delegate "+ircAddress)
+	if _, err := puppet.Post(ctx, elsewhere, "as ada"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// isPrivateNotice reports whether frame is a ~private notice.
+func isPrivateNotice(frame map[string]any) bool {
+	params, _ := frame["params"].(map[string]any)
+	from, _ := params["from"].(map[string]any)
+	return frame["method"] == "message" && from["user_id"] == "~private"
+}
+
+// newRoomAs makes a public room titled title as c, and returns its
+// room_id.
+func newRoomAs(t *testing.T, c *testClient, title string) string {
+	t.Helper()
+	reply := c.reply(t, "room_set", map[string]any{"title": title})
+	result, ok := reply["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("room_set: %#v", reply)
+	}
+	return result["room_id"].(string)
+}
+
+// Links are bound at run time too, and not stored: what the server keeps
+// for one waits for it to be bound again after a restart. Its limit on
+// new messages is across its users.
+func TestRuntimeLinks(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts := map[string]*Host{}
+	config := hostsConfig(hosts, "irc", "other")
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	irc, err := hosts["irc"].Remote(ircAddress, generalLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hosts["other"].Remote(ircAddress, generalLink); err == nil {
+		t.Fatal("another extension bound the link")
+	}
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "hi", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hosts = map[string]*Host{}
+	config = hostsConfig(hosts, "irc")
+	config.Store = memory
+	app = openServer(t, config, 10*time.Second)
+	app.mu.RLock()
+	bound := app.links[ircAddress]
+	app.mu.RUnlock()
+	if bound != nil {
+		t.Fatal("the link was stored")
+	}
+	if user, ok := hosts["irc"].User(alice.UserID()); !ok || user.Remote.Server != ircAddress {
+		t.Fatalf("the remote user: %+v", user)
+	}
+	irc, err = hosts["irc"].Remote(ircAddress, generalLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linked, ok := irc.Find("#a", "1"); !ok || linked.MessageID != id {
+		t.Fatal("the index did not wait for the link")
+	}
+	alice, err = irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Its limit on new messages is the link's, across its users.
+	options := generalLink
+	options.MessagesPerMinute = 2
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	bob, err := irc.User(ctx, "bob", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, actor := range []*Actor{alice, bob, alice} {
+		_, err := actor.Post(ctx, "general", "hi")
+		if limited := errors.Is(err, ErrRetryAfter); limited != (i == 2) {
+			t.Fatalf("post %d: %v", i, err)
+		}
+	}
+}
+
+// Outbound sends a link only what its network shows, of its rooms, and
+// not what its own acts wrote; OnTyping only with CapTyping.
+func TestLinkCapabilities(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	irc, hooks := links[ircAddress], links[hooksAddress]
+	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: generalLink.Rooms}); err != nil {
+		t.Fatal(err)
+	}
+	typed := map[string]chan Typing{ircAddress: make(chan Typing, 8), hooksAddress: make(chan Typing, 8)}
+	for _, l := range []*Link{irc, hooks} {
+		l.OnTyping(func(_ context.Context, t Typing) { typed[l.Address()] <- t })
+	}
+	guest := dialTestClient(t, httpServer)
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol, err := hooks.User(ctx, "carol", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := guest.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "new"}})["result"].(map[string]any)["message_id"].(string)
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": "general", "body": map[string]any{"text": "edited"}})
+	guest.reply(t, "reactions", map[string]any{"message_id": id, "emojis": []any{"👍"}})
+	other := newRoomAs(t, guest, "Other")
+	guest.reply(t, "message", map[string]any{"room_id": other, "body": map[string]any{"text": "elsewhere"}})
+	if _, err := alice.Post(ctx, "general", "from irc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.Post(ctx, "general", "from hooks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	var toIRC, toHooks []string
+	for _, e := range events {
+		if room := irc.Outbound(e); room != "" {
+			m, _ := DecodeMessage(e)
+			toIRC = append(toIRC, string(e.Kind)+" "+m.Body.Text)
+		}
+		if room := hooks.Outbound(e); room != "" {
+			m, _ := DecodeMessage(e)
+			toHooks = append(toHooks, string(e.Kind)+" "+m.Body.Text)
+		}
+	}
+	eventsMu.Unlock()
+	if want := []string{"message new", "message from hooks"}; !slices.Equal(toIRC, want) {
+		t.Errorf("to irc, without capabilities: %q, want %q", toIRC, want)
+	}
+	// The guest's join, and alice's, which her post made, but not carol's.
+	if want := []string{"membership ", "message new", "message edited", "reactions ", "membership ", "message from irc"}; !slices.Equal(toHooks, want) {
+		t.Errorf("to hooks, with every capability: %q, want %q", toHooks, want)
+	}
+
+	// Typing goes to the links that show it, but the typist's own.
+	guest.write(t, map[string]any{"method": "activity", "params": map[string]any{"room_id": "general", "typing": 5}})
+	if err := carol.Typing(ctx, "general", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-typed[hooksAddress]; got != (Typing{RoomID: "general", UserID: guest.userID, For: 5 * time.Second}) {
+		t.Fatalf("hooks was sent %+v", got)
+	}
+	select {
+	case got := <-typed[hooksAddress]:
+		t.Fatalf("hooks was sent its own typing: %+v", got)
+	case got := <-typed[ircAddress]:
+		t.Fatalf("irc, without CapTyping, was sent %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A remote user's first write in a room of its link's joins it, also
+// after it left, but not after another removed it, until someone adds it
+// again; a person's account is never joined on their behalf. Its
+// messages ping only the room's members.
+func TestRemoteUsersJoinOnWrite(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	owner := dialTestClient(t, httpServer)
+	room := newRoomAs(t, owner, "Ops")
+	options := generalLink
+	options.Rooms = map[string]LinkRoom{"general": {}, room: {}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.rooms.Get(room).Member(alice.UserID()) != nil
+	}
+	id, err := alice.Post(ctx, room, "first")
+	if err != nil || !member() {
+		t.Fatalf("the first post: %v, member %v", err, member())
+	}
+	if _, err := alice.Call(ctx, "room_leave", map[string]any{"room_id": room}); err != nil || member() {
+		t.Fatalf("leave: %v", err)
+	}
+	if err := alice.React(ctx, id, "👍", true); err != nil || !member() {
+		t.Fatalf("a reaction after leaving: %v, member %v", err, member())
+	}
+	// The room's creator removes alice: her writes there are refused, and
+	// she joins only when someone adds her.
+	if reply := owner.reply(t, "room_leave", map[string]any{"room_id": room, "user_id": alice.UserID()}); reply["result"] == nil {
+		t.Fatalf("removing alice: %#v", reply)
+	}
+	for what, err := range map[string]error{
+		"a post": func() error { _, err := alice.Post(ctx, room, "back"); return err }(),
+		"a join": alice.Join(ctx, room),
+	} {
+		if !errors.Is(err, ErrDenied) || remoteErrorData(err) != "removed" || member() {
+			t.Fatalf("%s after removal: %v", what, err)
+		}
+	}
+	if reply := owner.reply(t, "room_join", map[string]any{"room_id": room, "user_id": alice.UserID()}); reply["result"] == nil || !member() {
+		t.Fatalf("adding alice: %#v", reply)
+	}
+	if _, err := alice.Post(ctx, room, "back"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The person's account posts without joining.
+	ada, adaID := passkeyAccount(t, httpServer)
+	runLine(t, ada, "/delegate "+ircAddress)
+	puppet, err := irc.Actor(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := puppet.Post(ctx, room, "as ada"); err != nil {
+		t.Fatal(err)
+	}
+	app.mu.RLock()
+	joined := app.rooms.Get(room).Member(adaID) != nil
+	app.mu.RUnlock()
+	if joined {
+		t.Fatal("ada was joined on her behalf")
+	}
+
+	// A link's message pings only the room's members: not ada, who sees
+	// the room, and has not joined it.
+	pinged, err := alice.Post(ctx, room, "@ada @owner", Mention(adaID, owner.userID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := messageNamed(t, ctx, alice, room, pinged); !slices.Equal(m.Body.Mentions, []string{owner.userID}) {
+		t.Fatalf("mentions %v", m.Body.Mentions)
+	}
+}
+
+// An ask to delegate to a person with no connection open waits, across a
+// restart, for their next sign-in; one ask waits for each link; a person
+// who granted the link is not asked.
+func TestDelegationAsks(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	app, httpServer := newTestServer(t, config)
+	c, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
+	registered := registerTestPasskey(t, c, newTestAuthenticator(t))
+	token, _ := registered["token"].(string)
+	bobID := registered["you"].(map[string]any)["user_id"].(string)
+	if token == "" {
+		t.Fatalf("no session token: %#v", registered)
+	}
+	_ = c.ws.Close(websocket.StatusNormalClosure, "away")
+	waitDisconnected(t, app, bobID)
+	for _, reason := range []string{"first", "You said the code as bob_irc."} {
+		if err := links[ircAddress].RequestDelegation(ctx, bobID, "general", reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedEntry(t, memory, "user", bobID); !strings.Contains(got, `"asks":{"`+ircAddress+`":{"principal":"~ext:irc","room":"general","reason":"You said the code as bob_irc."`) {
+		t.Fatalf("stored %s", got)
+	}
+
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	app, httpServer = newTestServer(t, config)
+	resumed, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
+	resumed.result(t, "auth", "resume", map[string]any{"scheme": "token", "token": token})
+	asked := resumed.readUntil(t, isPrivateNotice)["params"].(map[string]any)
+	if text := asked["body"].(map[string]any)["text"].(string); !strings.Contains(text, "> You said the code as bob_irc.") || strings.Contains(text, "> first") || !strings.Contains(text, "`/delegate "+ircAddress+"`") {
+		t.Fatalf("the ask: %s", text)
+	}
+	app.mu.RLock()
+	waiting := len(app.users.Get(bobID).Asks)
+	app.mu.RUnlock()
+	if waiting != 0 {
+		t.Fatal("the ask still waits once sent")
+	}
+	// Once granted, the link is not asked again.
+	runLine(t, resumed, "/delegate "+ircAddress)
+	resumed.drain(t)
+	if err := links[ircAddress].RequestDelegation(ctx, bobID, "general", "again"); err != nil {
+		t.Fatal(err)
+	}
+	if frames := resumed.drain(t); len(frames) != 0 {
+		t.Fatalf("asked once granted: %#v", frames)
+	}
+}
+
+// newRoom makes a public room titled title as the Actor's user, and
+// returns its room_id.
+func newRoom(t *testing.T, ctx context.Context, a *Actor, title string) string {
+	t.Helper()
+	result, err := callResult[apron.RoomSetResult](ctx, a.send, "room_set", map[string]any{"title": title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.RoomID
+}
+
+// FollowBy keeps a place for each partition: an event its function
+// cannot handle yet holds up only its partition, and after a restart each
+// partition gets what it had not handled, and nothing it had.
+func TestFollowBy(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	var stuck sync.Map // room_id -> true while its events fail
+	handled := make(chan string, 64)
+	var bot *Bot
+	open := func() *Server {
+		config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
+			var err error
+			bot, err = r.Bot("follower", BotOptions{})
+			r.FollowBy(func(e Event) string {
+				if e.Kind != EventMessage {
+					return ""
+				}
+				return e.Rooms[0]
+			}, func(_ context.Context, e Event) error {
+				if _, ok := stuck.Load(e.Rooms[0]); ok {
+					return errors.New("stuck")
+				}
+				m, _ := DecodeMessage(e)
+				handled <- m.Body.Text
+				return nil
+			})
+			return err
+		}})
+		config.Store = memory
+		return openServer(t, config, 10*time.Second)
+	}
+	app := open()
+	room := newRoom(t, ctx, bot.Actor, "Stuck")
+	stuck.Store(room, true)
+	for _, post := range []struct{ room, text string }{{room, "s1"}, {"general", "g1"}, {room, "s2"}, {"general", "g2"}} {
+		if _, err := bot.Post(ctx, post.room, post.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"g1", "g2"} {
+		if got := <-handled; got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	stuck.Delete(room)
+	app = open()
+	if _, err := bot.Post(ctx, "general", "g3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(handled)
+	var got []string
+	for text := range handled {
+		got = append(got, text)
+	}
+	slices.Sort(got)
+	if want := []string{"g3", "s1", "s2"}; !slices.Equal(got, want) {
+		t.Fatalf("after the restart: %q, want %q", got, want)
+	}
+}
+
+// Actor.React changes one emoji of the user's set on the server, under
+// its lock: reactions made at once by the Actors of two links that act
+// as a person all stay, and so does the set the person's own connection
+// set before. (The person's own reactions request replaces their whole
+// set, as §4.7 says: a client sends the set it knows.)
+func TestReactIsAtomic(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc", "hooks"}
+	app, httpServer := newTestServer(t, config)
+	ada, adaID := passkeyAccount(t, httpServer)
+	var actors []*Actor
+	for _, address := range []string{ircAddress, hooksAddress} {
+		runLine(t, ada, "/delegate "+address)
+		actor, err := links[address].Actor(ctx, adaID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actors = append(actors, actor)
+	}
+	id := ada.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "react"}})["result"].(map[string]any)["message_id"].(string)
+	set := func() []string {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return slices.Sorted(slices.Values(app.rooms.Message(id).Emojis(adaID)))
+	}
+	emojis := []string{"😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩"}
+	for round := range 3 { // within the limit on changes (actionBurst)
+		ada.reply(t, "reactions", map[string]any{"message_id": id, "emojis": []any{"⭐"}})
+		var wg sync.WaitGroup
+		errs := make(chan error, len(emojis))
+		for i, emoji := range emojis {
+			wg.Go(func() { errs <- actors[i%2].React(ctx, logIDOf(id), emoji, true) })
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := set()
+		for _, emoji := range append(emojis, "⭐") {
+			if !slices.Contains(got, emoji) {
+				t.Fatalf("round %d: %s was lost: %v", round, emoji, got)
+			}
+		}
+		// Taking each away leaves Ada's own.
+		for i, emoji := range emojis {
+			if err := actors[i%2].React(ctx, logIDOf(id), emoji, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := set(); !slices.Equal(got, []string{"⭐"}) {
+			t.Fatalf("round %d: once taken away: %v", round, got)
+		}
+		ada.reply(t, "reactions", map[string]any{"message_id": id, "emojis": []any{}})
+	}
+}
+
+// A move out of a link's rooms goes out from the room the message left,
+// as a move away (Moved), so that the bridge deletes its copies there; a
+// move in goes out from the room it moved to, as an edit.
+func TestOutboundMoves(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"hooks", []string{hooksAddress}})
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	hooks := links[hooksAddress]
+	guest := dialTestClient(t, httpServer)
+	other := newRoomAs(t, guest, "Other")
+	id := guest.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "moving"}})["result"].(map[string]any)["message_id"].(string)
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": other, "body": map[string]any{"text": "moved out"}})
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": other, "body": map[string]any{"text": "edited elsewhere"}})
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": "general", "body": map[string]any{"text": "moved back"}})
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	var got []string
+	for _, e := range events {
+		if room := hooks.Outbound(e); room != "" && e.Kind == EventMessage {
+			m, _ := DecodeMessage(e)
+			got = append(got, fmt.Sprintf("%s %s %v", room, m.Body.Text, hooks.Moved(e)))
+		}
+	}
+	if want := []string{"general moving false", "general moved out true", "general moved back false"}; !slices.Equal(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+	// Message reads a message of a room the link sends out, and no other.
+	if m, ok := hooks.Message(logIDOf(id)); !ok || m.Body.Text != "moved back" || m.RoomID != "general" {
+		t.Fatalf("Message = %+v, %v", m, ok)
+	}
+	elsewhere := guest.reply(t, "message", map[string]any{"room_id": other, "body": map[string]any{"text": "not sent"}})["result"].(map[string]any)["message_id"].(string)
+	if _, ok := hooks.Message(logIDOf(elsewhere)); ok {
+		t.Fatal("Message of a room the link does not send out")
+	}
+}
+
+// A partition that falls behind keeps at most followBacklog of its
+// events in memory, and reads the rest from the log again once it
+// handled those: each is handled once, in order, while the others go on.
+func TestFollowByBounded(t *testing.T) {
+	ctx := testContext(t)
+	defer func(n int) { followBacklog = n }(followBacklog)
+	followBacklog = 4
+	release := make(chan struct{})
+	var stuckRoom atomic.Value
+	stuckRoom.Store("")
+	handled := make(chan string, 256)
+	var host *Host
+	var bot *Bot
+	config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
+		var err error
+		host = r.Host
+		bot, err = r.Bot("follower", BotOptions{})
+		r.FollowBy(func(e Event) string {
+			if e.Kind != EventMessage {
+				return ""
+			}
+			return e.Rooms[0]
+		}, func(ctx context.Context, e Event) error {
+			if e.Rooms[0] == stuckRoom.Load() {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			m, _ := DecodeMessage(e)
+			handled <- m.Body.Text
+			return nil
+		})
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	room := newRoom(t, ctx, bot.Actor, "Stuck")
+	stuckRoom.Store(room)
+	const n = 30
+	var first apron.LogID
+	for i := range n {
+		id, err := bot.Post(ctx, room, fmt.Sprintf("s%02d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = id
+		}
+		if i%3 == 0 {
+			if _, err := bot.Post(ctx, "general", fmt.Sprintf("g%02d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for i := 0; i < n; i += 3 {
+		if got, want := <-handled, fmt.Sprintf("g%02d", i); got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	// The general room is handled, and the stuck one holds up to the
+	// bound, once the read goroutine has read the whole log.
+	f := host.partitioned
+	app.mu.RLock()
+	last := app.log.Last()
+	app.mu.RUnlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		p := f.places[room]
+		done := f.read == last && p != nil && p.behind
+		f.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stuck partition is not behind")
+		}
+	}
+	f.mu.Lock()
+	if queued := len(f.places[room].queue); queued > followBacklog {
+		t.Fatalf("%d events kept in memory, past the bound %d", queued, followBacklog)
+	}
+	f.mu.Unlock()
+	// The floor a restart reads from is below what is unhandled.
+	var floor int64
+	if _, err := host.Store().Get(followCursorKey, &floor); err != nil || floor >= int64(first) {
+		t.Fatalf("the floor %d, the first unhandled %d: %v", floor, first, err)
+	}
+	close(release)
+	for i := range n {
+		if got, want := <-handled, fmt.Sprintf("s%02d", i); got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-handled:
+		t.Fatalf("handled %q again", got)
+	default:
+	}
+}
+
+// OnRevoke hears of each grant to the link that ends, by the person or
+// by the extension, and of no other link's.
+func TestOnRevoke(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc", "hooks"}
+	_, httpServer := newTestServer(t, config)
+	revoked := make(chan string, 8)
+	links[ircAddress].OnRevoke(func(_ context.Context, userID string) { revoked <- userID })
+	ada, adaID := passkeyAccount(t, httpServer)
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case got := <-revoked:
+			if got != want {
+				t.Fatalf("revoked %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no revocation, want %q", want)
+		}
+	}
+	runLine(t, ada, "/delegate "+ircAddress)
+	runLine(t, ada, "/delegate "+hooksAddress)
+	runLine(t, ada, "/undelegate "+hooksAddress)
+	runLine(t, ada, "/undelegate "+ircAddress)
+	expect(adaID)
+	runLine(t, ada, "/delegate "+ircAddress)
+	if err := links[ircAddress].Revoke(ctx, adaID); err != nil {
+		t.Fatal(err)
+	}
+	expect(adaID)
+	// A revocation of nothing is none.
+	if err := links[ircAddress].Revoke(ctx, adaID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-revoked:
+		t.Fatalf("revoked %q again", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A link's rooms leave out their private threads, which not every member
+// of the room sees: the link does not act there, nor sends them out, so
+// nothing of them goes to the network.
+func TestLinkPrivateThreads(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, adaID := passkeyAccount(t, httpServer)
+	open := ada.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Open"})["result"].(map[string]any)["room_id"].(string)
+	aside := ada.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Aside", "private": true})["result"].(map[string]any)["room_id"].(string)
+	deeper := ada.reply(t, "room_set", map[string]any{"parent_room_id": aside, "title": "Deeper"})["result"].(map[string]any)["room_id"].(string)
+
+	if _, err := alice.Post(ctx, open, "in the open thread"); err != nil {
+		t.Fatalf("a post in a thread every member sees: %v", err)
+	}
+	for _, room := range []string{aside, deeper} {
+		if _, err := alice.Post(ctx, room, "x"); !errors.Is(err, ErrInvalidParams) || remoteErrorData(err) != "" {
+			t.Errorf("a post in a private thread alice does not see: %v", err)
+		}
+	}
+	runLine(t, ada, "/delegate "+ircAddress)
+	puppet, err := irc.Actor(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := puppet.Post(ctx, aside, "as ada"); !errors.Is(err, ErrDenied) || remoteErrorData(err) != "not_joined" {
+		t.Fatalf("a post as ada in a private thread she sees: %v", err)
+	}
+
+	native := map[string]string{}
+	for _, room := range []string{open, aside, deeper} {
+		native[room] = ada.reply(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": "here"}})["result"].(map[string]any)["message_id"].(string)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	sent := map[string]bool{}
+	for _, e := range events {
+		if e.Kind != EventMessage || len(e.Rooms) == 0 {
+			continue
+		}
+		if room := irc.Outbound(e); room != "" {
+			sent[room] = true
+		}
+	}
+	eventsMu.Unlock()
+	if !sent[open] || sent[aside] || sent[deeper] {
+		t.Fatalf("sent out of %v; open %s, aside %s, deeper %s", sent, open, aside, deeper)
+	}
+	if _, ok := irc.Message(logIDOf(native[aside])); ok {
+		t.Fatal("Message of a private thread")
+	}
+	if err := irc.Record(ctx, logIDOf(native[deeper]), apron.Remote{RoomID: "#general", MessageID: "9"}); err == nil {
+		t.Fatal("recorded a message of a private thread")
+	}
+}
+
+// A room that leaves a link's rooms, when the extension binds it again
+// with other options, its remote users leave, with its threads, as they
+// would leave themselves, not as removals: the link brings them back
+// with their next write once the room is its again. A room above one of
+// the link's, which they joined to see it, they keep.
+func TestLinkRoomsShrink(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, _ := passkeyAccount(t, httpServer)
+	thread := ada.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Thread"})["result"].(map[string]any)["room_id"].(string)
+	outer := ada.reply(t, "room_set", map[string]any{"title": "Outer", "private": true})["result"].(map[string]any)["room_id"].(string)
+	inner := ada.reply(t, "room_set", map[string]any{"parent_room_id": outer, "title": "Inner"})["result"].(map[string]any)["room_id"].(string)
+	options := generalLink
+	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general"}, inner: {Remote: "#inner"}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range []string{"general", thread, inner} {
+		if _, err := alice.Post(ctx, room, "hi"); err != nil {
+			t.Fatalf("a post in %s: %v", room, err)
+		}
+	}
+	member := func(room string) bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.rooms.Get(room).Member(alice.UserID()) != nil
+	}
+	for _, room := range []string{"general", thread, outer, inner} {
+		if !member(room) {
+			t.Fatalf("alice is not in %s", room)
+		}
+	}
+
+	options.Rooms = map[string]LinkRoom{inner: {Remote: "#inner"}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	if member("general") || member(thread) {
+		t.Fatal("alice stays in a room that is no longer the link's")
+	}
+	if !member(outer) || !member(inner) {
+		t.Fatal("alice left a room of the link's, or the room above it")
+	}
+	app.mu.RLock()
+	removed := app.users.Get(alice.UserID()).Removed
+	app.mu.RUnlock()
+	if len(removed) != 0 {
+		t.Fatalf("alice left as removed from %v", removed)
+	}
+	if _, err := alice.Post(ctx, "general", "gone"); remoteErrorData(err) != "not_joined" {
+		t.Fatalf("a post in a room no longer the link's: %v", err)
+	}
+
+	// The room is the link's again: alice's next write brings her back.
+	options.Rooms["general"] = LinkRoom{Remote: "#general"}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, thread, "back"); err != nil || !member(thread) {
+		t.Fatalf("back in the thread: %v", err)
+	}
+}

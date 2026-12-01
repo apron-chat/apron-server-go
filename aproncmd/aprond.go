@@ -56,6 +56,8 @@ type Options struct {
 	Avatar                 string   `long:"avatar" description:"Square icon of this server, at least 256 pixels wide (server.avatar): an https: URL or a small data:image URL; an admin's /server avatar overrides it"`
 	DisableGuests          bool     `long:"disable-guests" description:"Do not offer guest sign-in, so only accounts sign in: by passkey, email, or an extension's external sign-in"`
 	Roles                  []string `long:"role" description:"Grant a role to an account as role=user_id, role=email, or role=scheme:subject, such as admin=ada; repeat for more. admin and moderator may remove others from rooms, and admin may replace and remove custom emoji and set the server's title, description, and avatar with /server"`
+	Delegation             []string `long:"delegation" description:"Let this extension's links act as the people who grant them (/delegate), such as a bridge posting what someone says on another network as their account here; repeat for more (default: none)"`
+	SecretKeys             []string `long:"secret-key" description:"A key that seals what extensions keep as secrets, such as a bridge's tokens of people on its network, so the store holds them sealed: 32 random bytes in base64 (openssl rand -base64 32); repeat to rotate, the first sealing and each opening (default: none, and extensions keep no secrets)"`
 
 	WebAuthn struct {
 		RPID             string   `long:"rp-id" default:"localhost" description:"Passkey relying party domain; empty disables passkeys"`
@@ -282,6 +284,10 @@ func serverConfig(options Options) (aprond.Config, error) {
 		}
 		config.Roles[role] = append(config.Roles[role], holder)
 	}
+	for _, name := range options.Delegation {
+		config.Delegation = append(config.Delegation, strings.TrimSpace(name))
+	}
+	config.SecretKeys = options.SecretKeys
 	config.DisablePush = options.Push.Disable
 	if options.Push.AllowInsecure && (options.PublicURL != "" || len(options.TLS.Domains) > 0) {
 		return config, errors.New("--push.allow-insecure lets any client make the server POST to http and internal addresses; it is for tests and refused with --public-url or --tls.domain")

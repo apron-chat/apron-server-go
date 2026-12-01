@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"slices"
 	"time"
 
@@ -88,13 +89,27 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		body = &p.Body
 	}
 	extWrite := clientExt(p.Ext)
-	// The save acts as its actor throughout, resolved in the first hold of
-	// s.mu. The extensions' filters see what is saved, outside s.mu, and
+	// A link's act names the remote message it writes (WithRemote), which
+	// the link's index maps to the message here (index.go): key, when the
+	// remote message has an ID.
+	named, key := namedRemote(c, p.Ext)
+	// The save acts as the connection's user, or the user a principal
+	// acts as (actingClient), throughout. The extensions' filters see what is saved, outside s.mu, and
 	// may change it or refuse it (Registrar.FilterMessage).
 	var draft *Draft
 	var filters []extensionFilter
 	s.mu.RLock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
+	// A post of a remote message the index has is a resend: it is answered
+	// with the message posted before, without running filters again.
+	if replayed, err := s.replayLocked(u, key, replacing); replayed != 0 || err != nil {
+		s.mu.RUnlock()
+		if err != nil {
+			return err
+		}
+		_ = reply.Send(apron.MessageResult{MessageID: replayed})
+		return nil
+	}
 	if !deleted {
 		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
 		filters = s.filtersLocked(u, draft)
@@ -109,10 +124,22 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		sharedFiltered = draft.shared
 	}
 
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
 	if c.conn.Closing() {
 		return connectionClosing()
+	}
+	if replayed, err := s.replayLocked(u, key, replacing); replayed != 0 || err != nil {
+		if err != nil {
+			return err
+		}
+		_ = reply.Send(apron.MessageResult{MessageID: replayed})
+		return nil
+	}
+	if !replacing {
+		if err := s.autoJoinLocked(c, roomID); err != nil {
+			return err
+		}
 	}
 	destination := s.visibleRoomLocked(u, roomID)
 	if destination == nil {
@@ -156,6 +183,16 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that fewer people can see"}
 		}
 		from = current.From()
+		// An edit that names a remote ID alone keeps the remote room the
+		// message has.
+		if key != (rooms.RemoteID{}) && named.RoomID == "" {
+			if stored, ok := current.Current().Ext.Remote(); ok {
+				key.Room = stored.RoomID
+			}
+		}
+		if other := s.remoteMessageLocked(key); other != nil && other != current {
+			return invalidParams("The remote message %s of %s is message %s here", named.MessageID, named.RoomID, other.ID())
+		}
 	}
 	if hasReply {
 		target := s.visibleMessageLocked(u, replyID)
@@ -190,6 +227,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// creation, and a save onto a tombstone, merges into an empty ext, and a
 	// save with deleted: true drops it (§4.12).
 	var ext extObject
+	// A tombstone has no ext, remote (ext:remote) included: the message
+	// index keeps where the message came from (Link.Find).
 	if !deleted {
 		var kept extObject
 		if previous != nil && !previous.Deleted {
@@ -197,11 +236,18 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		ext = mergeExt(kept, extWrite)
 		// ext:editors: edited_by names who saved the snapshot, when not
-		// the sender, and requests do not set it.
+		// the sender, and requests do not set it. ext:remote: what a link
+		// saves of its own, as a remote user or as a person who granted
+		// it, carries the remote it is from, which the server sets
+		// (remoteOf); its save of another's shared text is told by
+		// edited_by, and leaves the author's remote as it was.
 		if editor {
 			ext = withEditedBy(ext, u.id)
 		} else {
 			ext = withEditedBy(ext, "")
+			if remote, ok := remoteOf(c, u, previous, named); ok {
+				ext = stampRemote(ext, remote)
+			}
 		}
 		if err := messages.CheckExt(ext); err != nil {
 			return err
@@ -212,6 +258,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 			return invalidParams("A new message needs text or embeds")
 		}
 		if err := s.admitPostLocked(u); err != nil {
+			return err
+		}
+		if err := s.admitLinkPostLocked(c); err != nil {
 			return err
 		}
 	}
@@ -235,6 +284,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// body was decoded for this request, so it is the snapshot's own.
 		if body.Embeds = embeds; len(embeds) == 0 {
 			body.Omit(apron.BodyEmbeds)
+		}
+		if c.delegation.link() != "" {
+			s.linkMentionsLocked(body, destination)
 		}
 	}
 	s.releaseEmbedsLocked(previous, body)
@@ -269,8 +321,14 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// The author's own message moves their read position (§4.9).
 		s.unreadChangedLocked(u, destination.ID())
 	}
+	if key != (rooms.RemoteID{}) && s.remoteMessageLocked(key) != current {
+		s.indexRemoteLocked(current, key)
+	}
 	saved := current.Current()
 	switch {
+	case !replacing && withoutPush(c.request):
+		// A post that the extension backfills, such as history the
+		// network kept while the bridge was down, pushes nothing.
 	case !replacing:
 		s.wakeNewLocked(current, saved)
 	case current.pushHeld:
@@ -315,7 +373,10 @@ func (s *Server) republishLocked(m *messageState, edit func(body *roomlog.Body) 
 	}
 	logID := s.log.NextID()
 	snapshot.LogID = formatID(logID)
-	s.commitSnapshotLocked(m, snapshot, logID)
+	// It names the link whose act wrote the message, if any, as the
+	// message's own snapshots do (Event.Link).
+	records := m.Records()
+	s.writingAsLocked(records[len(records)-1].Link, func() { s.commitSnapshotLocked(m, snapshot, logID) })
 }
 
 // admitPostLocked applies MessagesPerMinute to new messages, room_set,
@@ -372,12 +433,32 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
+	if m := s.rooms.Message(messageID); m != nil {
+		if err := s.autoJoinLocked(c, m.RoomID()); err != nil {
+			return err
+		}
+	}
 	m := s.visibleMessageLocked(u, messageID)
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)
+	}
+	if on, ok := reactDelta(c.request); ok && len(emojis) == 1 {
+		// Actor.React's change of one emoji, to the set stored now.
+		emoji, current := emojis[0], m.Emojis(u.id)
+		switch has := slices.Contains(current, emoji); {
+		case on && !has:
+			emojis = append(slices.Clone(current), emoji)
+		case !on && has:
+			emojis = slices.DeleteFunc(slices.Clone(current), func(e string) bool { return e == emoji })
+		default:
+			emojis = slices.Clone(current)
+		}
+		if len(emojis) > messages.MaxDistinctEmoji {
+			return Denied(fmt.Sprintf("At most %d distinct emoji per message", messages.MaxDistinctEmoji))
+		}
 	}
 	// A key must be a custom emoji (ext:emoji), unless the set has it
 	// already, so that a removed one does not keep the user from changing

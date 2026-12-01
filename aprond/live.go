@@ -60,12 +60,17 @@ type ogCard struct {
 
 // pendingPost is the message a /embed-terminal or /embed-append command
 // posts once its write starts: from user, in roomID, replying to replyTo
-// if set, with text as an append's opening body.text.
+// if set, with text as an append's opening body.text, and ext, the
+// ext.remote of a link's post (remoteOf), if any.
 type pendingPost struct {
 	user    *userState
 	roomID  string
 	replyTo string
 	text    string
+	ext     extObject
+	// link is the address of the link whose act posts it, if any
+	// (Event.Link).
+	link string
 }
 
 // startLiveLocked gives a new terminal or append embed its live text. Its
@@ -160,7 +165,7 @@ func (s *Server) postPendingLocked(e *embedState) bool {
 	logID := s.log.NextID()
 	messageID := formatID(logID)
 	from := u.from()
-	snapshot := &roomlog.Message{MessageID: messageID, LogID: messageID, RoomID: r.ID(), From: from, Body: &roomlog.Body{Body: body}}
+	snapshot := &roomlog.Message{MessageID: messageID, LogID: messageID, RoomID: r.ID(), From: from, Body: &roomlog.Body{Body: body}, Ext: p.ext}
 	if target := s.visibleMessageLocked(u, p.replyTo); target != nil && !r.RevealsTo(s.rooms.Get(target.RoomID())) {
 		snapshot.ReplyTo = &roomlog.Ref{MessageID: p.replyTo}
 	}
@@ -168,7 +173,7 @@ func (s *Server) postPendingLocked(e *embedState) bool {
 	e.MessageID = messageID
 	e.post = nil
 	s.embeds.Touch(e.ID)
-	s.commitSnapshotLocked(m, snapshot, logID)
+	s.writingAsLocked(p.link, func() { s.commitSnapshotLocked(m, snapshot, logID) })
 	s.messageUnreadLocked(m, nil, nil)
 	s.unreadChangedLocked(u, r.ID())
 	s.wakeNewLocked(m, m.Current())
@@ -490,7 +495,12 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 		return apron.CommandResult{}, err
 	}
 	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), kind, "")
-	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text}
+	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text, link: c.delegation.link()}
+	if remote, ok := remoteOf(c, c.user, nil, apron.Remote{}); ok {
+		// A link's live text is written for the remote server, and
+		// marked so as its posts are (ext:remote).
+		e.post.ext = stampRemote(nil, remote)
+	}
 	if kind == kindTerminal {
 		e.Title = text
 		text = ""

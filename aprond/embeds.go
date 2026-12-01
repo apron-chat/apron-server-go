@@ -1,11 +1,13 @@
 package aprond
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"mime"
 	"net/http"
@@ -626,6 +628,49 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 }
 
 var errNotAvatar = errors.New("not an avatar image")
+
+// writeInProcess writes body, of contentType, or sniffed for "", to the
+// upload whose write token is token, as a PUT to its write URL does
+// (handleWrite), with the same checks and limits, for an Actor's or a
+// Session's post (WithUpload): it returns an error with the server's
+// message for one handleWrite refuses.
+func (s *Server) writeInProcess(ctx context.Context, token, contentType string, body io.Reader) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, writePath+token, body)
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	w := &inProcessWrite{header: make(http.Header)}
+	s.handleWrite(w, request)
+	if w.status/100 != 2 {
+		return fmt.Errorf("apron: the upload was refused: %s", strings.TrimSpace(w.body.String()))
+	}
+	return nil
+}
+
+// inProcessWrite is the answer to an in-process write (writeInProcess).
+type inProcessWrite struct {
+	header http.Header
+	status int
+	body   strings.Builder
+}
+
+func (w *inProcessWrite) Header() http.Header { return w.header }
+
+func (w *inProcessWrite) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.body.Write(p)
+}
+
+func (w *inProcessWrite) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
 
 // writeRevokedMessage refuses a write whose author may no longer make it
 // (writeAllowedLocked).
