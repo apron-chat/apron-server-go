@@ -159,6 +159,11 @@ Flags (`aprond --help` lists them all):
 - `--delegation <extension>` (repeat for more) lets an extension's links,
   such as a bridge's, act as the people who grant them; none may by
   default. See [Links, remote users, and delegation](#links-remote-users-and-delegation).
+- `--secret-key <key>` (repeat to rotate) seals what extensions keep as
+  secrets (`Host.Secrets`), such as a bridge's tokens of people on its
+  network: 32 random bytes in base64 (`openssl rand -base64 32`). The
+  first seals, and each opens; see [Storage](#storage).
+  Without one, extensions keep no secrets.
 - `--email.enable` turns on [email sign-in](#email-sign-in), which is off
   by default. `--email.sender` chooses how its codes are delivered: `smtp`
   (the default) sends them through `--email.smtp-addr host:port` from `--email.from`, with
@@ -300,6 +305,22 @@ means the change is stored. If it cannot be, the connection closes with an
 internal error instead. An embedding program does the same with
 `Server.Sync`, and an extension with `Host.Sync`, after a change such as
 `Host.Store().Put`.
+
+An extension keeps what must not leak with the rest of its store, such as
+a bridge's tokens of the people who signed in to its network, in
+`Host.Secrets()` (`Get`, `Set`, `Delete`, `Keys`): sealed with AES-256-GCM
+under a key the operator gives the server (`--secret-key`,
+`Config.SecretKeys`), each value bound to its extension and its key, so
+that the store, and each copy or backup of it, holds them sealed. The key
+lives outside the store, in the server's configuration, and is the
+operator's to keep; the server's own secrets, such as its VAPID key, stay
+in the store, as the server's process reads both. To rotate, put a new key
+first and keep the old one after it: each extension reseals its secrets
+under the first key the first time it uses `Secrets` after a start, and
+once each has started, the old key may go. A secret sealed with a key the
+server no longer has is an error to read, and may be set again or
+deleted. Without a key, `Secrets` refuses (`ErrNoSecretKey`), and an
+extension decides whether to go without.
 
 A store that fails to apply a batch stays failed: the server writes nothing
 more, so the store holds a consistent state as of the batch before, logs
@@ -2804,7 +2825,10 @@ rest of the server does:
   cannot handle yet holds up only its partition: each partition's events
   are handled in order, on a goroutine of its own, and after a restart
   the log is read again from below the earliest place, each partition
-  skipping what it handled. A room is public to an extension, such as for a web
+  skipping what it handled. A partition that falls behind keeps at most
+  1,024 of its events in memory, and reads the rest from the log again
+  once it handled those, so that a channel down for a day holds no day of
+  the log in memory, and loses none of it. A room is public to an extension, such as for a web
   page, when a newcomer sees it: guests may sign in, and the room is not
   private, nor a thread of one, nor outside what the server's policy shows
   a new guest.
@@ -2861,7 +2885,9 @@ asks to delegate. A link's options are:
   room it does not send out, of a kind its network does not show, or that
   its own act wrote, which came from there; a bridge follows the log with
   `r.FollowBy(link.Outbound, send)`, so each room goes out in order, and
-  holds up no other. `Link.OnTyping` gets the typing of its rooms that it
+  holds up no other. A message moved out of the link's rooms goes out from
+  the room it left, as a move away (`Link.Moved(e)`), so that the bridge
+  deletes its copies there, as it does a deletion's. `Link.OnTyping` gets the typing of its rooms that it
   sends out, but its own, with `CapTyping`; typing that falls behind is
   dropped.
 
@@ -2954,7 +2980,10 @@ names a message ID adds an entry, and so does `Link.Record(ctx, id,
 remote)`, for a message the bridge sent to the network, of a room it
 sends out; a message may have several, such as one sent in parts.
 `Link.Find(room, message)` returns the message here (`Linked{MessageID,
-RoomID, Author, Deleted}`), and `Link.Remotes(id)` its IDs there. The
+RoomID, Author, Deleted}`), and `Link.Remotes(id)` its IDs there;
+`Link.Message(id)` returns the current snapshot of a message in a room the
+link sends out, such as the one a reply replies to, which a bridge quotes
+when its network has no copy of it. The
 entries are kept with their message, in its store entry, so they survive
 restarts and deletions, and history retention lets go of them with it. A
 post whose remote message the index has posts nothing, and answers the
@@ -3036,7 +3065,13 @@ extension holds the link now), and revokes one with `/undelegate
 reauthentication, as they only take access away; the extension drops one
 it no longer needs with `Link.Revoke`. A revocation is stored before its
 answer: the link's Actor of the account is no longer kept, and its
-requests fail with `ErrNotDelegated`. A grant names the principal that
+requests fail with `ErrNotDelegated`. `Link.OnRevoke(fn)` hears of each
+grant to the link that ends, by the person or by the extension, so that a
+bridge lets go of what it holds for the person, such as their token on
+its network, which it revokes there too; revocations are not stored, so
+one that ends as the server stops is not heard of, and a bridge that keeps
+something for each person also checks `Delegated` for each at its start.
+A grant names the principal that
 held the link, so it lapses if another extension holds the address later.
 Signing the account out everywhere (`Server.SignOut`, `account.sign_out`
 with `others`, or an allowlist taking it off) leaves the grant, as
@@ -3083,7 +3118,9 @@ the same checks and limits (`--max-upload-bytes` and the others), and
 posts without push notifications, such as what a bridge backfills after
 an outage, which still counts as unread. `React(ctx, id, emoji, on)`
 adds or takes one emoji from the user's set, which the server keeps
-whole, and `Typing(ctx, roomID, d)` shows the user typing. This is the one acting seam:
+whole: it applies the change to the set it stores, under its lock, so
+that no reaction the user makes meanwhile, on a connection of the
+person's own or through another link, is lost, and `Typing(ctx, roomID, d)` shows the user typing. This is the one acting seam:
 a federation link that signs in from the network, acting as its remote
 users with `ext.remote.user_id`, would be resolved where these requests
 are, as another kind of principal, owning its remote users and holding
@@ -3092,36 +3129,49 @@ its grants the same way.
 ### Bridging a network
 
 A recipe for a bridge between a room and a network that does not speak
-Apron, which [`examples/irc-bridge`](examples/irc-bridge) and
-[`examples/webhook-bridge`](examples/webhook-bridge) follow. The server
-enforces what must hold whatever a bridge does (who a link acts as, the
-person's consent, and `ext.remote`); the rest is the bridge's, and
-package [`aprond/bridge`](aprond/bridge) has the parts both examples
-share.
+Apron, which [`examples/irc-bridge`](examples/irc-bridge),
+[`examples/webhook-bridge`](examples/webhook-bridge), and
+[`examples/slack-bridge`](examples/slack-bridge) follow; the Slack bridge
+is the worked case here. The server enforces what must hold whatever a
+bridge does (who a link acts as, the person's consent, and `ext.remote`);
+the rest is the bridge's, and package [`aprond/bridge`](aprond/bridge)
+has the parts the examples share.
 
 1. **Link to the network.** In `Init`, `Host.Remote` the network's
    address, with the rooms it bridges and what the network shows:
-   `ircs://<server>:<port>` for IRC, the network's own URL for webhooks.
-   The address is what `ext.remote.server` holds on everything the bridge
-   posts, and its host and port end the `user_id`s of the network's users
-   here. A bridge that links rooms at run time binds them again at each
-   start, from its store.
+   `ircs://<server>:<port>` for IRC, the network's own URL for webhooks,
+   and `https://slack.com` for a Slack app, one link for the app whatever
+   its workspaces, with `CapEdits | CapReactions`. The address is what
+   `ext.remote.server` holds on everything the bridge posts, and its host
+   and port end the `user_id`s of the network's users here. A bridge that
+   links rooms at run time binds them again at each start, from its store.
 2. **Post the network's users as remote users.** For each message from
    the network, `Link.User` the sender's ID (mapped to what a mention
    holds), and post as it, with `WithRemote(apron.Remote{RoomID:
    <channel>, MessageID: <the network's id, if any>, At: <its time>})`:
    its first post joins it to the room, and a message the network sends
-   again is posted once. Keep the remote user's name in step with
-   `SetProfile`, and `Link.Forget` users gone for good. Post what the
-   bridge backfills `WithoutPush`.
+   again is posted once. A Slack user's ID is their workspace's and
+   theirs, `T0123:U0456`, which `ext.remote.user_id` keeps as given, and
+   whose `user_id` here is `t0123:u0456@slack.com`, as a user ID is unique
+   only in its workspace. Keep the remote user's name and avatar in step
+   (`SetProfile`, from Slack's `users.info`), and `Link.Forget` users gone
+   for good. Post what the bridge backfills `WithoutPush`. Take what the
+   network pushes quickly: the Slack bridge checks each Events API
+   request's signature, keeps the event in its store, and answers at
+   once, then posts it in order, so that Slack, which waits three seconds,
+   does not send it again; what it sends again all the same
+   (`X-Slack-Retry-Num`) is the same message, by the index.
 3. **Let people claim their IDs, with proof.** A person here proves that
-   an ID on the network is theirs before the bridge acts as them: the
-   network's own account of the ID (NickServ's, from WHOIS 330, or
-   IRCv3's `account-tag`), or a code the bridge gives them to say there
-   as the ID (`bridge.Claims.Start` and `Prove`, or `Confirm` for a proof
-   of the bridge's own). Only after the proof does the bridge ask
-   (`Link.RequestDelegation`, which `Claims` calls), so that no grant
-   waits on a proof that never comes.
+   an ID on the network is theirs before the bridge acts as them: a code
+   the bridge gives them to say there as the ID (`bridge.Claims.Start`
+   and `Prove`); a sign-in to the network, whose end names the ID
+   (`Claims.Begin`, whose state the sign-in carries, and `Complete`, as
+   the Slack bridge does with Sign in with Slack); or the network's own
+   account of the ID (NickServ's, from WHOIS 330, or IRCv3's
+   `account-tag`), which the bridge confirms itself (`Confirm`). Claims
+   under way are kept in the store, and expire after ten minutes. Only
+   after the proof does the bridge ask (`Link.RequestDelegation`, which
+   `Claims` calls), so that no grant waits on a proof that never comes.
 4. **Post as the person, once they grant it.** The person runs
    `/delegate <address>`, which the server's notice gives them. While
    `Link.Delegated` holds, the bridge posts what their ID says as them
@@ -3129,13 +3179,19 @@ share.
    network's id and no `user_id`; otherwise as the ID's remote user
    (`bridge.Claims.Actor` chooses). A person who releases their last ID
    no longer needs the grant: `Link.Revoke` drops it (`Claims.Release`).
+   A grant that ends, by the person too, is heard of in `Link.OnRevoke`,
+   where the bridge lets go of what it holds for them: the Slack bridge
+   ends the claim, so that a new grant takes a new sign-in; one that
+   posts as the person on the network revokes their token there.
 5. **Edit, delete, and react by the index.** For an edit, a deletion, or
    a reaction on the network, `Link.Find` its message, and `Edit`,
    `Delete`, or `React` it as the network's user; drop one `Find` does
-   not know, rather than post it as new. For a message the bridge sends
-   to the network, `Link.Record` the ID the network answers with, before
-   handling anything the network sends about it, so `Link.Remotes` finds
-   it for its edits.
+   not know, rather than post it as new, and an "edit" that changes no
+   text (`bridge.Unchanged`), such as Slack's `message_changed` for a
+   link's preview. For a message the bridge sends to the network,
+   `Link.Record` each ID the network answers with, before handling
+   anything the network sends about it, so `Link.Remotes` finds them for
+   its edits and deletion.
 6. **Send the room's records to the network, but its own.** Follow the
    log with `r.FollowBy(link.Outbound, send)`, which sends each room in
    order, holding up no other, and skips what the link's own acts wrote
@@ -3146,9 +3202,75 @@ share.
    for the network's and drop it, nor make it send the network's back.
    Do not test the bridge's own key in `ext`, or the sender's `user_id`:
    anyone can write the one, and the person's copies have the other.
+   Delete the copies of a message deleted, or moved out of the room
+   (`Link.Moved`). Send through a `bridge.Outbox`:
+   - it keeps each remote room's limit (`Limit{Every, Burst}`, such as
+     Slack's message a second, or an IRC server's flood limit), and waits
+     as long as a refusal's `Retry-After` says (`bridge.RetryAfter`),
+     holding up the room's later sends; nothing is dropped, as a send
+     that fails fails its event, which `FollowBy` hands again, and a room
+     that waits holds its events in the log, not in memory;
+   - it sends a new message once (`Outbox.Post`): `FollowBy` hands an
+     event at least once, so `Post` records each part as it is sent, and
+     keeps an intent in the store before each send, which tells a
+     restart that a part may have been sent before the bridge stopped,
+     and is not sent again: a message lost in a crash, rather than one
+     sent twice. Edits, deletions, and reactions are the same sent twice,
+     and go through `Outbox.Send`;
+   - `bridge.Reconnect` keeps a connection, such as IRC's, waiting longer
+     after each end, and stops on a refusal of the bridge's credentials
+     (`bridge.Unauthorized`), such as a revoked token.
+
+   Show each message as its author, where the network lets the bridge
+   name the sender: `bridge.Identities` names them with where they are
+   from, `Ada (apron)`, or a remote user of another network's
+   `alice (irc.libera.chat)`, without invisible characters (`SafeName`),
+   and their avatar only by an `https:` URL (or one `Rehost` makes), read
+   from `Host.User`, as a message's `from` carries none. Fit the network:
+   `bridge.Split` cuts text to its length, each part recorded; a reply to
+   a message the network has no copy of quotes it (`bridge.Quote`); and
+   on a network without edits, an edit is sent as a new message ending
+   with `bridge.EditSuffix`.
 7. **Run it.** The operator lets the bridge act as people with
    `--delegation <extension>`; without it, the network's users still post
-   as remote users, and `/delegate` is not offered.
+   as remote users, and `/delegate` is not offered. A bridge that keeps
+   people's tokens on its network needs `--secret-key` for
+   `Host.Secrets`.
+
+Notes on networks:
+
+- **Slack.** A message's `ts` is unique only in its channel, which the
+  index's key holds with it. The Events API sends an event again, up to
+  three times, when it is not answered within three seconds
+  (`X-Slack-Retry-Num`), and signs each request with the app's signing
+  secret (`v0=` HMAC-SHA256 of `v0:<timestamp>:<body>`, which a bridge
+  checks, and refuses five minutes on). What the app posts comes back as
+  events with its `app_id` and `bot_id`, which the bridge drops. A post
+  shows another name and avatar than the app's (`username`, `icon_url`)
+  only with the scope `chat:write.customize`. A thread is one level deep,
+  so a reply goes in the thread of its thread's first message
+  (`thread_ts`), or to the channel too with `reply_broadcast`.
+  `chat.postMessage` takes about one message a second for each channel,
+  and a 429 says how long to wait (`Retry-After`). A reaction is the
+  app's own on Slack, one of each emoji, so the bridge shows each emoji
+  that someone here has, and takes it away once no one has. Sign in with
+  Slack gives a token of the scopes `openid`, `profile`, and `email`
+  alone, which proves who the person is: posting as them on Slack takes
+  a user token with `chat:write`, from an OAuth v2 install with
+  `user_scope`, which a bridge would keep in `Host.Secrets`, post with
+  while `Link.Delegated` holds, and revoke (`auth.revoke`) in
+  `OnRevoke`; the example does not.
+- **Discord** (no example). A webhook posts as any name and avatar, which
+  suits the messages of people here, but cannot reply to a message, nor
+  read: a bridge reads with a bot, whose message text needs the
+  privileged `MESSAGE_CONTENT` intent. Names are at most 32 characters
+  (`Identities.MaxName`), messages 2,000 (`Split`, each part recorded),
+  and `allowed_mentions` keeps a message from pinging `@everyone`.
+- **IRC.** Lines have no IDs, but IRCv3's `msgid` tag, no edits
+  (`EditSuffix`), nor deletions, and a server disconnects a client that
+  sends past its flood limit (`Outbox`). A line that starts with a name
+  highlights everyone of that nick (`Identities.Unhighlight`), and a
+  server with `draft/relaymsg` relays a line as another nick, `ada/apron`.
 
 `ext:remote` is a draft for links between Apron servers, and a bridge
 stretches it: `server` is the address of a network that does not speak
