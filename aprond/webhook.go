@@ -257,8 +257,14 @@ func (s *Server) webhookConfigLocked() webhookConfig {
 	return webhookConfig{SignatureKeys: public, Triggers: push.Supported(push.Webhook).Names(), Modes: []string{push.ModeFull, push.ModeThin}}
 }
 
+// webhookDenied is the refusal of a webhook to an account that may not
+// register one (mayRegisterWebhook), for the person who set the account up.
+const webhookDenied = "Only a bot can register a webhook on this server; an admin makes an account a bot with the role bot"
+
 // mayRegisterWebhook reports whether c's account may register a webhook:
-// an account with the role bot, as the server's policy (§4.9.1).
+// an account with the role bot, as the server's policy (§4.9.1). The bot
+// recipe also allows federation links (ext:remote), which this server
+// does not have yet.
 func mayRegisterWebhook(c *client) bool {
 	return c.user != nil && c.user.Account() && c.user.hasRole(webhookRole)
 }
@@ -289,7 +295,7 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 	}
 	u := c.user
 	if !mayRegisterWebhook(c) {
-		return &Error{Code: CodeDenied, Message: "Only an account with the role bot may register a webhook on this server"}
+		return &Error{Code: CodeDenied, Message: webhookDenied}
 	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)

@@ -1720,10 +1720,13 @@ A bot that keeps no connection open registers the kind `webhook`
 (§4.9.4, and the protocol's `recipes/bot.md`), and the server calls it
 with the records that match its triggers. The server's policies:
 
-- Who: only an account with the role `bot` may register one (`denied`
-  otherwise): an extension's bot ([Extensions](#extensions)), over its
-  service token or its own connection, or an account `--role bot=<user_id>`
-  names. A webhook registered over a [service token](#service-accounts)
+- Who: only an account with the role `bot` may register one: an
+  extension's bot ([Extensions](#extensions)), over its service token or
+  its own connection, or an account `--role bot=<user_id>` names. Any other
+  account, and a guest, is `denied`, as "Only a bot can register a webhook
+  on this server; an admin makes an account a bot with the role bot". The
+  bot recipe also allows a federation link (`ext:remote`), which this
+  server does not have yet. A webhook registered over a [service token](#service-accounts)
   belongs to that token: revoking it, or its expiry, removes the webhook,
   whose calls would otherwise hand out tokens past it, and a rotation
   (`Bot.RotateToken`) hands the webhook to the replacement. One registered

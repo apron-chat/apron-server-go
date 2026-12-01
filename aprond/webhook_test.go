@@ -587,17 +587,25 @@ func TestWebhookErrorCalls(t *testing.T) {
 }
 
 // Who may register a webhook, and with what (§4.9.1, §4.9.2): only an
-// account with the role bot, here; triggers with none the server supports
+// account with the role bot, here, not a guest nor another account;
+// triggers with none the server supports
 // is invalid_params, as is a mode other than full and thin, knock, the
 // stored name of thin, included; one registration for each url, of any
 // kind.
 func TestWebhookRegistration(t *testing.T) {
-	app, httpServer, _, _, token := webhookTestServer(t)
+	app, httpServer, _, _, token := webhookTestServer(t, func(c *Config) { c.WebAuthn = testWebAuthn(t) })
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
 	guest := dialTestClient(t, httpServer)
+	person, _ := passkeyAccount(t, httpServer)
 	robo.drain(t)
+	guest.drain(t)
 	guest.expectError(t, "push_register", "guest", map[string]any{"kind": "webhook", "url": bot.URL + "/g"}, CodeDenied)
+	// So is an account without the role bot, with text for its person.
+	refused := person.call(t, "push_register", "person", map[string]any{"kind": "webhook", "url": bot.URL + "/p"})
+	if failure, _ := refused["error"].(map[string]any); failure["code"] != float64(CodeDenied) || failure["message"] != webhookDenied {
+		t.Fatalf("an account without the role bot: %#v", refused)
+	}
 	for i, params := range []map[string]any{
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{}},
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{"badge", "ext:later"}},
