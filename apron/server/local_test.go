@@ -427,9 +427,9 @@ func TestLocalCallAs(t *testing.T) {
 }
 
 // A request that acts as another user is that user's for deduplication
-// (§1.2), in its connection's scope: a resend as the same user gets the
-// original's outcome, and the same id as another user, or as none, is
-// another request.
+// (§1.2), in a scope of its connection's user's: a resend as the same
+// user gets the original's outcome, on any connection of that user, and
+// the same id as another user, or as none, is another request.
 func TestLocalCallAsDedup(t *testing.T) {
 	s := wired(&backend{}, server.Config{})
 	calls := padded(s, 0)
@@ -450,6 +450,21 @@ func TestLocalCallAsDedup(t *testing.T) {
 		if want := fmt.Sprintf(`"call":%d`, step.want); !strings.Contains(string(result), want) {
 			t.Fatalf("as %q: %s, want %s", step.as, result, want)
 		}
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("%d calls", calls.Load())
+	}
+
+	// Another connection of the same user, as a pool of them has, resends
+	// it as the same user: a duplicate, whichever connection carries it.
+	other, err := s.Local(server.LocalOptions{User: apron.User{UserID: "~ext"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	other.SharePrefix(l)
+	if result, err := other.Resend(ctx, 1, "bob", "big", nil); err != nil || !strings.Contains(string(result), `"call":2`) {
+		t.Fatalf("a resend on another connection: %s %v", result, err)
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("%d calls", calls.Load())

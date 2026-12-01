@@ -30,3 +30,7 @@ func (c *Conn) NotifyRaw(method string, params any) bool {
 func (l *Local) Resend(ctx context.Context, n uint64, as, method string, params any) (jsontext.Value, error) {
 	return l.callNumbered(ctx, n, as, method, params)
 }
+
+// SharePrefix makes the ids of l's requests those of other's, as two
+// connections of one client resending a request with its id would.
+func (l *Local) SharePrefix(other *Local) { l.prefix = other.prefix }

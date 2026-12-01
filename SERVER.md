@@ -427,7 +427,7 @@ bound); a webhook's call counts once, as its last attempt is answered,
 and its verifications and error calls not at all. Under `engine` are package `apron/server`'s counts
 (`server.Stats`): the network connections open, as `--max-connections`
 bounds them, and the Local ones (the extensions' sessions, and each
-extension's one connection that its Actors act through), then, since the
+extension's connections that its Actors act through), then, since the
 server started, the connections `opened`, `refused` at capacity, and
 closed because they `fell_behind`, their queue full, and the
 `requests` handlers served and `duplicates` answered from deduplication
@@ -2764,8 +2764,8 @@ rest of the server does:
   [ghosts](#ghosts-and-double-puppets) it makes for the people there, and,
   with their consent and the operator's, the accounts of people here, as
   double puppets. Each is an `Actor`, as a bot is, whose requests go
-  through the extension's one connection in the server's process, with
-  the checks and limits of that user.
+  through a few connections of the extension's in the server's process,
+  with the checks and limits of that user.
 - An extension may offer [external sign-in](#external-sign-in): the
   server's sign-in page hands the person to it, and it completes the
   sign-in with the identity it proved, such as with an OpenID Connect
@@ -2902,30 +2902,36 @@ posted through it from what the person wrote here; recorded `from`
 objects carry no `ext`. A save of another's shared text (ext:editors) is
 not marked, and is told by its `edited_by`. A bot's posts are not marked.
 
-**The acting path.** Each extension holds one connection in the server's
-process, opened at its Actors' first request, and every request of its
-Actors (`Post`, `Join`, `History`, `Call`, `SetProfile`, and the streams)
-goes through it, naming the user it acts as. The server serves each as a
+**The acting path.** Each extension holds a pool of connections in the
+server's process, and every request of its Actors (`Post`, `Join`,
+`History`, `Call`, `SetProfile`, and the streams) takes one of them
+while it runs, naming the user it acts as. The server serves each as a
 request of that user's, with the checks, limits, scope, authorship, and
 push of that user, once the delegation allows it. Only a caller in the
 server's process names the user so (package `apron/server`'s
 `Local.CallAs`): no request from the network acts as another user. The
-connection is signed in as the extension's system identity,
+connections are signed in as the extension's system identity,
 `~ext:<name>`, under the prefix the protocol reserves for system
 identities (Appendix A.3), which is no user: it has no records,
-presence, or user object, is the author of nothing, and a request of its
-that names no user is refused. It is sent none of the frames of the
-users it acts as, so a bridge with hundreds of ghosts in a busy room
-holds one connection, which is delivered nothing, where a connection for
-each would be delivered every message. An Actor that is to see what its
+presence, or user object, is the author of nothing, and a request that
+names no user is refused. They join no room and are sent none of the
+frames of the users they act as, so a bridge with hundreds of ghosts in
+a busy room holds a few connections, which are delivered nothing, where
+a connection for each would be delivered every message. A request finds
+an idle connection, or opens one, up to 16 for an extension, and gives
+it back once answered, idle for the next, so the pool holds as many as
+its requests at once have needed. So the Actors' requests run in
+parallel: one held up, such as by a slow filter, holds up no other, and
+one an extension sends while another of its own is handled, such as
+from its filter of its ghost's post, takes another connection. At 16 at
+once, a request waits for one with its context, as does one nested more
+than 16 deep. A request's deduplication (§1.2) is the acting user's in
+the extension's scope, whichever connection carries it. An Actor that is to see what its
 user sees opens a session of its own (`Actor.Connect`, `Actor.Conn`),
 which `Stats` counts among `sessions`, and which the server checks as it
 checks the Actor's requests; a bot holds one from `Registrar.Bot` on,
-which shows it present. The Actors of an extension share its
-connection's order, one request at a time, so a request it sends from
-inside the handling of another of its own, such as from its filter of
-its ghost's post, is `ErrReentrant`. A federation link acting as its
-remote users would take the same path, from the network.
+which shows it present. A federation link acting as its remote users
+would take the same path, from the network.
 
 ### Room scopes
 

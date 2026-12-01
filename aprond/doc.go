@@ -55,7 +55,7 @@
 //     post as them ([CommandCall.AllowDoublePuppet]), which the operator
 //     allows too ([Config].DoublePuppet); a bot, a ghost, and a double
 //     puppet are each an [Actor] ([Host.Actor]), whose requests go
-//     through the extension's one connection, and what a ghost or a
+//     through a few connections of the extension's, and what a ghost or a
 //     double puppet posts is marked as the extension's in its ext;
 //   - followers of the log ([Registrar.OnEvent], [Registrar.OnEventFrom],
 //     and [Registrar.Follow], which keeps its place across restarts), with

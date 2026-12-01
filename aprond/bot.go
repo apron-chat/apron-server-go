@@ -28,9 +28,9 @@ var (
 	// ErrReentrant is returned by a request a Session is asked to send
 	// while the request it is sending waits on the caller, such as from a
 	// filter or command that the session's own message runs: the session
-	// sends one request at a time. So are an extension's Actors' requests
-	// while one of theirs waits so, as they share its connection. Send it
-	// with another Session (Actor.Connect).
+	// sends one request at a time. Send it with another Session
+	// (Actor.Connect), or as the Actor, whose requests each take a
+	// connection of their own.
 	ErrReentrant = server.ErrReentrant
 )
 
@@ -40,10 +40,13 @@ var (
 // them, a double puppet. Its requests (Post, Join, History, Call,
 // SetProfile, StreamAppend, and StreamTerminal) are its user's, with the
 // same checks, limits, delivery, and push as a client's of that user,
-// and go through the extension's one connection, which every Actor of
-// the extension shares, one request at a time, and which is sent none of
-// the user's frames: an Actor holds no connection of its own until it
-// opens one, a Session (Connect, Conn), which gets them. What a ghost or
+// and go through the extension's pool of connections, each request on
+// one of its own while it runs, which are sent none of the user's frames
+// (principal.go): an Actor holds no connection of its own until it opens
+// one, a Session (Connect, Conn), which gets them. Its requests run in
+// parallel, up to 16 of the extension's at once, beyond which they wait
+// with their contexts, as does a request nested in the handling of others
+// more than 16 deep. What a ghost or
 // a double puppet posts is marked as the extension's in its ext (§4.13),
 // as Host.Actor says. An Actor is safe for concurrent use.
 type Actor struct {
@@ -141,29 +144,36 @@ func (h *Host) actor(userID string) *Actor {
 // UserID is the user_id of the user the Actor acts as.
 func (a *Actor) UserID() string { return a.userID }
 
-// send sends a request as the Actor's user, on the extension's own
-// connection (Host.principal), once the extension may still act as the
-// user, which the server checks again as it serves the request
-// (actingClient): the error of one it may not is ErrMayNotAct's, such as
-// ErrDoublePuppetNotAllowed once the grant is revoked.
+// send sends a request as the Actor's user (withUser).
 func (a *Actor) send(ctx context.Context, method string, params any) (jsontext.Value, error) {
-	p, err := a.host.principal()
-	if err != nil {
-		return nil, err
-	}
+	var result jsontext.Value
+	err := a.withUser(ctx, func(send sender, _ *principalConn) error {
+		var err error
+		result, err = send(ctx, method, params)
+		return err
+	})
+	return result, err
+}
+
+// withUser runs fn, which sends requests as the Actor's user with send,
+// on a principal connection of the extension's (Host.withPrincipal), p,
+// once the extension may still act as the user, which the server checks
+// again as it serves each request (actingClient): the error of one it
+// may not is ErrMayNotAct's, such as ErrDoublePuppetNotAllowed once the
+// grant is revoked.
+func (a *Actor) withUser(ctx context.Context, fn func(send sender, p *principalConn) error) error {
 	s := a.s
 	s.mu.RLock()
-	_, err = s.mayActAsLocked(a.host.name, s.users.Get(a.userID))
+	_, err := s.mayActAsLocked(a.host.name, s.users.Get(a.userID))
 	s.mu.RUnlock()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	result, err := p.conn.CallAs(ctx, a.userID, method, params)
-	if errors.Is(err, apron.ErrClosed) {
-		// The extension's connection closes only as the server does.
-		err = ErrServerClosed
-	}
-	return result, err
+	return a.host.withPrincipal(ctx, func(p *principalConn) error {
+		return fn(func(ctx context.Context, method string, params any) (jsontext.Value, error) {
+			return p.callAs(ctx, a.userID, method, params)
+		}, p)
+	})
 }
 
 // conn returns the Actor's own Session, made again if it was closed.
@@ -245,11 +255,13 @@ func (a *Actor) StreamTerminal(ctx context.Context, roomID, title string, option
 }
 
 func (a *Actor) stream(ctx context.Context, roomID, command, args string, options []StreamOption) (*LiveWriter, error) {
-	p, err := a.host.principal()
-	if err != nil {
-		return nil, err
-	}
-	return stream(ctx, a.send, p.c, a.host.name, roomID, command, args, options)
+	var w *LiveWriter
+	err := a.withUser(ctx, func(send sender, p *principalConn) error {
+		var err error
+		w, err = stream(ctx, send, p.c, a.host.name, roomID, command, args, options)
+		return err
+	})
+	return w, err
 }
 
 // Session is an in-process connection of an Actor's own (Actor.Connect),

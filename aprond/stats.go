@@ -16,8 +16,9 @@ type Stats struct {
 	// Actors open now (Actor.Connect), their bots', ghosts', and double
 	// puppets', which SignedIn counts too: each bot holds one, and other
 	// Actors only those the extension opens. The extensions' own
-	// connections, through which their Actors' requests go, one of each
-	// extension once it acts, are counted by Engine's Local alone.
+	// connections, through which their Actors' requests go, as many of
+	// each extension as its requests at once have needed, at most 16, are
+	// counted by Engine's Local alone.
 	Users       int `json:"users"`
 	SignedIn    int `json:"signed_in"`
 	NotSignedIn int `json:"not_signed_in"`

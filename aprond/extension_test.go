@@ -532,18 +532,22 @@ func TestSessionThatFallsBehindIsForgotten(t *testing.T) {
 
 func TestSessionRefusesReentrantCalls(t *testing.T) {
 	var bot *Bot
-	reentrant := make(chan error, 1)
+	var session *Session
+	reentrant, nested := make(chan error, 1), make(chan error, 1)
 	_, _ = newTestServer(t, extensionConfig(testExtension{"loop", func(r *Registrar) error {
 		var err error
 		if bot, err = r.Bot("loop", BotOptions{}); err != nil {
 			return err
 		}
 		// The bot's own message runs this filter, which posts with the
-		// same session: that waits on itself, so it is refused.
+		// same session: that waits on itself, so it is refused. The bot's
+		// own Post takes a connection of its own, so it is not.
 		r.FilterMessage(func(ctx context.Context, d *Draft) error {
 			if d.From.ID == "loop" && d.Text() == "first" {
-				_, err := bot.Post(ctx, "general", "second")
+				_, err := session.Post(ctx, "general", "second")
 				reentrant <- err
+				_, err = bot.Post(ctx, "general", "third")
+				nested <- err
 			}
 			return nil
 		})
@@ -551,11 +555,18 @@ func TestSessionRefusesReentrantCalls(t *testing.T) {
 	}}))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := bot.Post(ctx, "general", "first"); err != nil {
+	var err error
+	if session, err = bot.Connect(SessionOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Post(ctx, "general", "first"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-reentrant; !errors.Is(err, ErrReentrant) {
 		t.Fatalf("re-entrant post = %v, want ErrReentrant", err)
+	}
+	if err := <-nested; err != nil {
+		t.Fatalf("the bot's post from the filter: %v", err)
 	}
 }
 

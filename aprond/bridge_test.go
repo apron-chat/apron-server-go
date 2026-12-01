@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -554,22 +555,24 @@ func TestActorsShareOneConnection(t *testing.T) {
 	if err := actors[0].SetProfile(ctx, apron.MeParams{Name: apron.To("Nick")}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := irc.principal()
+	carol := addAccount(t, app, "carol")
+	err = irc.withPrincipal(ctx, func(p *principalConn) error {
+		if got := p.conn.Identity(); got.UserID != "~ext:irc" {
+			t.Errorf("the extension's connection is %+v", got)
+		}
+		if _, err := p.conn.Call(ctx, "message", apron.MessageParams{RoomID: "general", Body: apron.Body{Text: "as nobody"}}); !errors.Is(err, ErrDenied) {
+			t.Errorf("a request of no user: %v", err)
+		}
+		if _, err := p.conn.CallAs(ctx, carol.id, "room_join", apron.RoomJoinParams{RoomID: "general"}); !errors.Is(err, ErrDenied) {
+			t.Errorf("a request as a user it may not act as: %v", err)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p.conn.Identity(); got.UserID != "~ext:irc" {
-		t.Fatalf("the extension's connection is %+v", got)
-	}
 	if user, _ := irc.User("~ext:irc"); user.ID != "" {
 		t.Fatalf("the extension's identity is a user: %+v", user)
-	}
-	if _, err := p.conn.Call(ctx, "message", apron.MessageParams{RoomID: "general", Body: apron.Body{Text: "as nobody"}}); !errors.Is(err, ErrDenied) {
-		t.Fatalf("a request of no user: %v", err)
-	}
-	carol := addAccount(t, app, "carol")
-	if _, err := p.conn.CallAs(ctx, carol.id, "room_join", apron.RoomJoinParams{RoomID: "general"}); !errors.Is(err, ErrDenied) {
-		t.Fatalf("a request as a user it may not act as: %v", err)
 	}
 
 	// An Actor that is to see its user's frames connects, which is the
@@ -590,5 +593,118 @@ func TestActorsShareOneConnection(t *testing.T) {
 	app.mu.RUnlock()
 	if shown != statusOffline {
 		t.Fatalf("a ghost shows %q", shown)
+	}
+}
+
+// An extension's Actors' requests take connections of a pool, each its
+// own while it runs: one that waits holds up no other, one that its
+// extension's filter sends while it runs for another takes another, and
+// the pool holds at most principalPoolSize, as many as were needed at
+// once, however many ghosts act.
+func TestActorPool(t *testing.T) {
+	ctx := testContext(t)
+	var host *Host
+	var gateMu sync.Mutex
+	gate := make(chan struct{})
+	entered := make(chan string, 2*principalPoolSize)
+	var nested *Actor
+	nestedErr := make(chan error, 1)
+	config := extensionConfig(testExtension{"irc", func(r *Registrar) error {
+		host = r.Host
+		r.FilterMessage(func(ctx context.Context, d *Draft) error {
+			switch d.Body.Text {
+			case "block":
+				gateMu.Lock()
+				wait := gate
+				gateMu.Unlock()
+				entered <- d.From.ID
+				select {
+				case <-wait:
+				case <-ctx.Done():
+				}
+			case "nest":
+				_, err := nested.Post(ctx, "general", "from the filter")
+				nestedErr <- err
+			}
+			return nil
+		})
+		return nil
+	}})
+	app := openServer(t, config, 10*time.Second)
+	ghost := func(id string) *Actor {
+		t.Helper()
+		a, err := host.Ghost(ctx, id, GhostOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Join(ctx, "general"); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	post := func(a *Actor, text string, done chan<- error) {
+		_, err := a.Post(ctx, "general", text)
+		done <- err
+	}
+
+	// A post its filter holds up holds up no other ghost's.
+	slow, fast := ghost("slow"), ghost("fast")
+	slowDone := make(chan error, 1)
+	go post(slow, "block", slowDone)
+	<-entered
+	if _, err := fast.Post(ctx, "general", "meanwhile"); err != nil {
+		t.Fatalf("a post while another waits: %v", err)
+	}
+	gateMu.Lock()
+	close(gate)
+	gate = make(chan struct{})
+	gateMu.Unlock()
+	if err := <-slowDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// The extension's filter, running for one ghost's post, posts as
+	// another.
+	nested = ghost("nested")
+	if _, err := ghost("nester").Post(ctx, "general", "nest"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-nestedErr; err != nil {
+		t.Fatalf("a post from the filter: %v", err)
+	}
+	if got := app.Stats().Engine.Local; got != 2 {
+		t.Fatalf("%d connections for two requests at once at most", got)
+	}
+
+	// At the cap, the next requests wait for a connection.
+	ghosts := make([]*Actor, principalPoolSize+4)
+	for i := range ghosts {
+		ghosts[i] = ghost(fmt.Sprintf("many%d", i))
+	}
+	done := make(chan error, len(ghosts))
+	for _, a := range ghosts {
+		go post(a, "block", done)
+	}
+	for range principalPoolSize {
+		<-entered
+	}
+	select {
+	case id := <-entered:
+		t.Fatalf("%s posted beyond the cap", id)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if got := app.Stats().Engine.Local; got != principalPoolSize {
+		t.Fatalf("%d connections at the cap of %d", got, principalPoolSize)
+	}
+	gateMu.Lock()
+	close(gate)
+	gateMu.Unlock()
+	for range ghosts {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := app.Stats().Engine.Local; got != principalPoolSize {
+		t.Fatalf("%d connections once done, for %d ghosts", got, len(ghosts)+4)
 	}
 }

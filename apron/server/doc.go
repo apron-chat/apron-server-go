@@ -336,7 +336,7 @@
 // seconds.
 //
 // A Local connection may also send requests that act as another user than
-// its own ([Local.CallAs]), such as an extension's one connection posting
+// its own ([Local.CallAs]), such as an extension's few connections posting
 // as each of the many users it acts as, which would otherwise hold a
 // connection each, and be sent each one's frames. The handler reads the
 // user with [Request.As], decides whether the connection's user may act
@@ -381,7 +381,7 @@
 // text (Bot.Mentioned, Bot.Addressed, Bot.Reply), and as the user the
 // backend made it (Bot.User). It takes its connection from a Dialer, and a
 // *Local is one. Package aprond's extensions make the requests of the
-// users they act as, their bots among them, on one Local connection each
+// users they act as, their bots among them, on a few Local connections each
 // (Local.CallAs), and examples/minimal has a Bot. The params of the
 // requests a client sends, such as [apron.MessageParams], encode as it
 // sends them.

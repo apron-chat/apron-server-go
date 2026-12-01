@@ -143,7 +143,7 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("extension %q is added twice", name)
 		}
 		names[name] = true
-		r := &Registrar{Host: &Host{s: s, name: name, logger: s.logger.With("extension", name), acting: new(hostActors)}}
+		r := &Registrar{Host: &Host{s: s, name: name, logger: s.logger.With("extension", name), acting: newHostActors()}}
 		err := extension.Init(r)
 		r.done.Store(true)
 		if err = errors.Join(append(r.errs, err)...); err != nil {
