@@ -1058,9 +1058,9 @@ func TestWebhookRetriesStopWhenGone(t *testing.T) {
 	}
 	// failOnce answers the next call's first attempt 503, so that the call
 	// waits to be retried, and returns the webhook's state.
-	failOnce := func(endpointID, id string) *webhookState {
+	failOnce := func(path, endpointID, id string) *webhookState {
 		t.Helper()
-		bot.answer("/apron", botAnswer{status: http.StatusServiceUnavailable})
+		bot.answer(path, botAnswer{status: http.StatusServiceUnavailable})
 		mention(id)
 		if call := next(t, bot.calls, "call"); call.params["attempt"] != float64(1) {
 			t.Fatalf("attempt %v, want 1", call.params["attempt"])
@@ -1084,25 +1084,27 @@ func TestWebhookRetriesStopWhenGone(t *testing.T) {
 			}
 		}
 	}
-	register := func() string {
+	// register registers a webhook at a path of its own, as the bot answers
+	// a verification for the endpoint_id it knows of the path.
+	register := func(path string) string {
 		t.Helper()
 		robo.drain(t)
-		endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+		endpointID := registerHook(t, robo, bot, path, nil)["endpoint_id"].(string)
 		next(t, bot.verifications, "verification")
 		waitHook(t, app, endpointID, "on")
 		return endpointID
 	}
 
 	// push_unregister after the first attempt failed.
-	h := failOnce(register(), "unregistered")
+	h := failOnce("/unregistered", register("/unregistered"), "unregistered")
 	robo.drain(t)
-	robo.result(t, "push_unregister", "unregister", map[string]any{"url": bot.URL + "/apron"})
+	robo.result(t, "push_unregister", "unregister", map[string]any{"url": bot.URL + "/unregistered"})
 	idle(h)
 	none(t, bot.calls, "retry after push_unregister")
 
 	// /webhook pause after the first attempt failed.
-	endpointID := register()
-	h = failOnce(endpointID, "paused")
+	endpointID := register("/paused")
+	h = failOnce("/paused", endpointID, "paused")
 	if _, reply := runCommand(t, robo, "/webhook pause"); reply["error"] != nil {
 		t.Fatalf("/webhook pause: %#v", reply)
 	}
