@@ -1129,3 +1129,42 @@ func TestServerFrameLinks(t *testing.T) {
 		t.Fatalf("after a link is bound: %v", got)
 	}
 }
+
+// A remote user its network marks as a bot holds the role bot, across a
+// restart too, and is no extension's bot: its link acts as it as any
+// remote user.
+func TestRemoteUserBot(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	irc := links[ircAddress]
+	robot, err := irc.User(ctx, "robot", RemoteUserOptions{Name: "Robot", Bot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	person, err := irc.User(ctx, "person", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string][]string{robot.UserID(): {RoleBot}, person.UserID(): nil} {
+		if u, _ := hosts["irc"].User(id); !slices.Equal(u.Roles, want) || u.Bot {
+			t.Fatalf("%s: %+v", id, u)
+		}
+	}
+	if _, err := robot.Post(ctx, "general", "beep"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	openServer(t, config, 10*time.Second)
+	if u, _ := hosts["irc"].User(robot.UserID()); !slices.Equal(u.Roles, []string{RoleBot}) || u.Remote.UserID != "robot" {
+		t.Fatalf("after a restart: %+v", u)
+	}
+}

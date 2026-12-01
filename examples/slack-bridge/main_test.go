@@ -143,8 +143,8 @@ func (f *fakeSlack) serve(w http.ResponseWriter, r *http.Request) {
 		case method == "auth.test":
 			answer["team_id"], answer["user_id"], answer["bot_id"] = "T1", "UBOT", "BBOT"
 		case method == "users.info":
-			names := map[string]string{"U2": "Carol", "U3": "Ada on Slack"}
-			answer["user"] = map[string]any{"id": r.PostForm.Get("user"), "name": strings.ToLower(r.PostForm.Get("user")),
+			names := map[string]string{"U2": "Carol", "U3": "Ada on Slack", "UB2": "Deploys"}
+			answer["user"] = map[string]any{"id": r.PostForm.Get("user"), "name": strings.ToLower(r.PostForm.Get("user")), "is_bot": strings.HasPrefix(r.PostForm.Get("user"), "UB"),
 				"profile": map[string]any{"display_name": names[r.PostForm.Get("user")], "image_192": "https://avatars.example/" + r.PostForm.Get("user") + ".png"}}
 		case method == "chat.postMessage":
 			f.posted++
@@ -353,6 +353,15 @@ func TestBridge(t *testing.T) {
 	}
 	if remote, _ := hello.From.Ext.Remote(); remote.UserID != "T1:U2" {
 		t.Fatalf("from %+v", hello.From)
+	}
+	// Another app's bot user posts as a remote user that holds the role
+	// bot.
+	events.event(message("UB2", "1700000001.000200", "deployed"), 2)
+	if m := ada.Message(newFrom("T1-UB2@slack.com")); m.Body.Text != "deployed" {
+		t.Fatalf("a bot's message: %+v", m)
+	}
+	if u, _ := b.host.User("T1-UB2@slack.com"); !slices.Equal(u.Roles, []string{aprond.RoleBot}) {
+		t.Fatalf("a Slack bot's remote user: %+v", u)
 	}
 	events.event(message("U2", "1700000002.000100", "once"), 0)
 	if m := ada.Message(newFrom("T1-U2@slack.com")); m.Body.Text != "once" {

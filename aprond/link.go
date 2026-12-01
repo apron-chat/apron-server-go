@@ -328,6 +328,11 @@ type RemoteUserOptions struct {
 	// T0123:U0456 of the id T0123-U0456, or an IRC nick with [ or |. It
 	// is at most 256 bytes, without control characters; "" is id.
 	RemoteID string
+	// Bot is set for a user the network marks as a bot, such as a Slack
+	// user with is_bot or a Discord bot: it holds the role bot (§3.3.4),
+	// as the recipe lets a server give one, so that clients show it as
+	// one. It is not the extension's bot, which Registrar.Bot makes.
+	Bot bool
 }
 
 // maxRemoteIDBytes bounds RemoteUserOptions.RemoteID.
@@ -405,7 +410,8 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 	case u != nil && u.OwnedBy(owner) && u.Remote.Server == l.address:
 		// Forgotten: the same remote user, which the link makes again.
 		u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
-		u.Remote.UserID = remoteID
+		u.Remote.UserID, u.Remote.Bot = remoteID, options.Bot
+		s.grantRolesLocked(u)
 		s.users.Touch(userID)
 	case u != nil:
 		s.unlock()
@@ -415,8 +421,9 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		return nil, fmt.Errorf("%w: %q, or another case of it, was used", ErrRemoteUserIDTaken, userID)
 	default:
 		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: owner})
-		u.Remote = users.Remote{Server: l.address, UserID: remoteID}
+		u.Remote = users.Remote{Server: l.address, UserID: remoteID, Bot: options.Bot}
 		u.Avatar = options.Avatar
+		s.grantRolesLocked(u)
 	}
 	s.remoteUsers++
 	f := s.newFenceLocked()

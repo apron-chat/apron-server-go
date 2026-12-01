@@ -198,7 +198,10 @@ type slackSelf struct {
 // slackUser is a Slack user as users.info gives them, and when.
 type slackUser struct {
 	name, avatar string
-	fetched      time.Time
+	// bot is set for an app's bot user (is_bot), whose remote user holds
+	// the role bot (aprond.RemoteUserOptions.Bot).
+	bot     bool
+	fetched time.Time
 }
 
 func (*Bridge) Name() string { return "slack-bridge" }
@@ -545,7 +548,7 @@ func (b *Bridge) actor(ctx context.Context, team, user string) (*aprond.Actor, e
 	if err != nil {
 		return nil, err
 	}
-	actor, person, err := b.claims.Actor(ctx, remoteID(team, user), aprond.RemoteUserOptions{Name: profile.name, Avatar: profile.avatar, RemoteID: slackID(team, user)})
+	actor, person, err := b.claims.Actor(ctx, remoteID(team, user), aprond.RemoteUserOptions{Name: profile.name, Avatar: profile.avatar, RemoteID: slackID(team, user), Bot: profile.bot})
 	if err != nil || person || !changed {
 		return actor, err
 	}
@@ -583,6 +586,7 @@ func (b *Bridge) user(ctx context.Context, id string) (slackUser, bool, error) {
 	var info struct {
 		User struct {
 			Name    string `json:"name"`
+			IsBot   bool   `json:"is_bot"`
 			Profile struct {
 				DisplayName string `json:"display_name"`
 				RealName    string `json:"real_name"`
@@ -594,7 +598,7 @@ func (b *Bridge) user(ctx context.Context, id string) (slackUser, bool, error) {
 		return slackUser{}, false, err
 	}
 	p := info.User.Profile
-	u := slackUser{name: cmp.Or(p.DisplayName, p.RealName, info.User.Name, id), fetched: time.Now()}
+	u := slackUser{name: cmp.Or(p.DisplayName, p.RealName, info.User.Name, id), bot: info.User.IsBot, fetched: time.Now()}
 	if strings.HasPrefix(p.Image, "https://") {
 		u.avatar = p.Image
 	}

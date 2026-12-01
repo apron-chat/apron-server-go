@@ -715,7 +715,9 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 		for _, granted := range u.Granted {
 			roles = append(roles, granted...)
 		}
-		if u.Bot {
+		// An extension's bot, and a remote user its network marks as one
+		// (RemoteUserOptions.Bot), hold the role bot.
+		if u.Bot || u.Remote.Bot {
 			roles = append(roles, "bot")
 		}
 		slices.Sort(roles)
