@@ -212,8 +212,9 @@ func (s *Server) guestsAllowedLocked() bool {
 
 // admittedLocked reports whether the account may sign in: always, unless
 // sign-in is restricted, and then when the list names it. A user an
-// extension owns, its bot or its ghost, always may, as the operator added
-// the extension, and a ghost is acted as only by its extension; a guest
+// principal owns, an extension's bot or a link's remote user, always may,
+// as the operator added the extension, and a remote user is acted as only
+// by its link; a guest
 // never may on a restricted server.
 func (s *Server) admittedLocked(u *userState) bool {
 	switch {

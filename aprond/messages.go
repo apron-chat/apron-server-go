@@ -88,13 +88,13 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		body = &p.Body
 	}
 	extWrite := clientExt(p.Ext)
-	// The save acts as its actor throughout, resolved in the first hold of
-	// s.mu. The extensions' filters see what is saved, outside s.mu, and
+	// The save acts as the connection's user, or the user a principal
+	// acts as (actingClient), throughout. The extensions' filters see what is saved, outside s.mu, and
 	// may change it or refuse it (Registrar.FilterMessage).
 	var draft *Draft
 	var filters []extensionFilter
 	s.mu.RLock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	if !deleted {
 		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
 		filters = s.filtersLocked(u, draft)
@@ -197,14 +197,18 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		ext = mergeExt(kept, extWrite)
 		// ext:editors: edited_by names who saved the snapshot, when not
-		// the sender, and requests do not set it. What an extension saves
-		// of its own by delegation, as a ghost or a double puppet, carries
-		// the extension's mark (viaExt); its save of another's shared text
-		// is told by edited_by, and leaves the author's message unmarked.
+		// the sender, and requests do not set it. ext:remote: what a link
+		// saves of its own, as a remote user or as a person who granted
+		// it, carries the remote it is from, which the server sets
+		// (remoteOf); its save of another's shared text is told by
+		// edited_by, and leaves the author's remote as it was.
 		if editor {
 			ext = withEditedBy(ext, u.id)
 		} else {
-			ext = viaExt(withEditedBy(ext, ""), c.delegation.via())
+			ext = withEditedBy(ext, "")
+			if remote, ok := remoteOf(c, u, p.Ext); ok {
+				ext = stampRemote(ext, remote)
+			}
 		}
 		if err := messages.CheckExt(ext); err != nil {
 			return err
@@ -377,7 +381,7 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	}
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	m := s.visibleMessageLocked(u, messageID)
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)

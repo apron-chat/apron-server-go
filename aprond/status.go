@@ -126,7 +126,8 @@ func (s *Server) status(c *client, p apron.StatusParams, reply server.Reply[apro
 	defer s.unlock()
 	u := c.user
 	if !c.delegation.changesProfile() {
-		// A double puppet leaves the person's status and mutes to them.
+		// A link acting as a person leaves their status and mutes to
+		// them.
 		return delegateRefusal()
 	}
 	// A room mute the user has stays clearable after the room is no longer
@@ -303,8 +304,8 @@ func (u *userState) attended() bool {
 }
 
 // connected reports whether the user has a connection that shows it
-// present (delegation.present): an extension's session as a ghost or a
-// double puppet does not.
+// present (delegation.present): a link's session as a remote user or as
+// a person does not.
 func (u *userState) connected() bool {
 	for c := range u.clients {
 		if c.delegation.present() {
@@ -353,7 +354,7 @@ func (s *Server) publishLocked(u *userState) bool {
 // is known (§4.5.2).
 func (u *userState) shownObject() apron.CurrentUser {
 	status, seen := u.Presence.Status, u.Presence.Seen
-	object := apron.CurrentUser{UserID: u.id, Status: apron.Status(status)}
+	object := apron.CurrentUser{UserID: u.id, Status: apron.Status(status), Ext: u.recordedExt()}
 	switch {
 	case status == statusNone:
 		object.Cleared = []string{"status"}

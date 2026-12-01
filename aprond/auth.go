@@ -522,10 +522,10 @@ type newAccount struct {
 	roles  []string
 	// guest is the guest whose sign-up makes it (addProvenLocked); inv the
 	// invitation that makes it at now (enrollAccountLocked); and owner the
-	// extension that owns it, as its bot (Registrar.Bot) when bot is set,
-	// else as its ghost (Host.Ghost). Each is zero otherwise, as for an
-	// account someone signs up for with an identity alone
-	// (provenAccountLocked).
+	// ID of the principal that owns it, as an extension's bot
+	// (Registrar.Bot) when bot is set, else as a link's remote user
+	// (Link.User). Each is zero otherwise, as for an account someone signs
+	// up for with an identity alone (provenAccountLocked).
 	guest *userState
 	inv   *invitation
 	now   time.Time
@@ -535,11 +535,10 @@ type newAccount struct {
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
 // an identity someone signs up with, an invitation, a guest's sign-up, or
-// an extension's bot or ghost. It decides the account's user_id (§3.3):
-// the one asked for if this server would assign it, else user_<n>
-// (assignAccountIDLocked); a bot's or a ghost's own, which Registrar.Bot
-// or Host.Ghost claimed; and a
-// guest's own: the guest becomes the account in place (attachLocked),
+// an extension's bot or a link's remote user. It decides the account's
+// user_id (§3.3): the one asked for if this server would assign it, else
+// user_<n> (assignAccountIDLocked); a bot's or a remote user's own, which
+// Registrar.Bot or Link.User claimed; and a guest's own: the guest becomes the account in place (attachLocked),
 // keeping its user_id, so the one its sign-up asked for goes unused, and
 // its name unless the proof asks for another. An invitation admits the
 // account (invitations.Enrollment), and the account holds the roles that

@@ -13,20 +13,20 @@ type Stats struct {
 	// connections it has; SignedIn counts the connections signed in now,
 	// and NotSignedIn those open that are not, before auth (§3.2) or
 	// after a sign-out. Sessions counts the Sessions of the extensions'
-	// Actors open now (Actor.Connect), their bots', ghosts', and double
-	// puppets', which SignedIn counts too: each bot holds one, and other
+	// Actors open now (Actor.Connect), their bots', remote users', and
+	// people's, which SignedIn counts too: each bot holds one, and other
 	// Actors only those the extension opens. The extensions' own
-	// connections, through which their Actors' requests go, as many of
-	// each extension as its requests at once have needed, at most 16, are
-	// counted by Engine's Local alone.
+	// connections, through which their Actors' requests go, as many for
+	// each extension and each of its links as its requests at once have
+	// needed, at most 16, are counted by Engine's Local alone.
 	Users       int `json:"users"`
 	SignedIn    int `json:"signed_in"`
 	NotSignedIn int `json:"not_signed_in"`
 	Sessions    int `json:"sessions"`
-	// Ghosts counts the users the extensions made to stand for people on
-	// the networks they bridge (Host.Ghost), connected or not: they are
-	// never retired, so they only grow.
-	Ghosts int `json:"ghosts"`
+	// RemoteUsers counts the remote users of the extensions' links, who
+	// stand for people on the networks they bridge (Link.User), connected
+	// or not, but those a link forgot (Link.Forget).
+	RemoteUsers int `json:"remote_users"`
 	// Rooms counts the rooms (§4.2).
 	Rooms int `json:"rooms"`
 	// Pushes count the push deliveries (§4.9) answered since the server
@@ -56,7 +56,7 @@ func (s *Server) Stats() Stats {
 	s.mu.RLock()
 	stats.Users, stats.SignedIn = s.online, s.signedIn
 	stats.NotSignedIn = len(s.clients) - s.signedIn
-	stats.Sessions, stats.Ghosts = s.sessionCount, s.ghosts
+	stats.Sessions, stats.RemoteUsers = s.sessionCount, s.remoteUsers
 	stats.Rooms = s.rooms.Len()
 	for _, kind := range push.Kinds {
 		stats.Pushes[kind] = s.pushStats[kind]

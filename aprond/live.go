@@ -60,8 +60,8 @@ type ogCard struct {
 
 // pendingPost is the message a /embed-terminal or /embed-append command
 // posts once its write starts: from user, in roomID, replying to replyTo
-// if set, with text as an append's opening body.text, and ext, the mark
-// of a post by delegation (viaExt), if any.
+// if set, with text as an append's opening body.text, and ext, the
+// ext.remote of a link's post (remoteOf), if any.
 type pendingPost struct {
 	user    *userState
 	roomID  string
@@ -492,7 +492,12 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 		return apron.CommandResult{}, err
 	}
 	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), kind, "")
-	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text, ext: viaExt(nil, c.delegation.via())}
+	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text}
+	if remote, ok := remoteOf(c, c.user, nil); ok {
+		// A link's live text is written for the remote server, and
+		// marked so as its posts are (ext:remote).
+		e.post.ext = stampRemote(nil, remote)
+	}
 	if kind == kindTerminal {
 		e.Title = text
 		text = ""

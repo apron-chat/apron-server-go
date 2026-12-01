@@ -174,8 +174,9 @@ type userDetail uint8
 const (
 	// recordedUser is a recorded object, as a logged record carries its
 	// user (a message's or reaction's from, a membership's user): user_id
-	// and name. Avatars, roles, and ext travel only in current objects
-	// (§3.3, §4.8.6).
+	// and name, and a remote user's remote, which ext:remote sets on every
+	// user object of a remote user (recordedExt). Avatars, roles, and other
+	// ext travel only in current objects (§3.3, §4.8.6).
 	recordedUser userDetail = iota
 	// currentUser is a current object as results and listings carry it,
 	// which a client keeps whole: user_id, the published fields the user
@@ -201,7 +202,7 @@ var publishedFields = []string{"name", "avatar", "roles", "status", "ext"}
 // own connections do (you), with its chosen status and never seen.
 func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 	if detail == recordedUser {
-		return apron.CurrentUser{User: apron.User{UserID: u.id, Name: u.Name}}
+		return apron.CurrentUser{User: apron.User{UserID: u.id, Name: u.Name, Ext: u.recordedExt()}}
 	}
 	status, withSeen := u.Presence.Status, true
 	if own {
@@ -209,7 +210,7 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 	}
 	object := apron.CurrentUser{User: apron.User{
 		UserID: u.id, Name: u.Name, Avatar: u.Avatar, Status: apron.Status(status),
-		Roles: slices.Clone(u.shownRoles()), Ext: maps.Clone(u.Ext),
+		Roles: slices.Clone(u.shownRoles()), Ext: u.userExt(),
 	}}
 	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
 		object.Seen = apron.LogID(u.Presence.Seen)
@@ -222,7 +223,7 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 	}
 	if detail == completeUser {
 		for _, field := range publishedFields {
-			empty := field == "name" && u.Name == "" || field == "avatar" && u.Avatar == "" || field == "ext" && len(u.Ext) == 0
+			empty := field == "name" && u.Name == "" || field == "avatar" && u.Avatar == "" || field == "ext" && len(object.Ext) == 0
 			if empty && !slices.Contains(object.Cleared, field) {
 				object.Cleared = append(object.Cleared, field)
 			}
@@ -234,7 +235,7 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 // from is u's recorded object, as logged records carry it (recordedUser).
 func (u *userState) from() roomlog.Author {
 	recorded := u.object(recordedUser, false)
-	return roomlog.Author{UserID: recorded.UserID, Name: recorded.Name}
+	return roomlog.Author{UserID: recorded.UserID, Name: recorded.Name, Ext: recorded.Ext}
 }
 
 // hasRole reports whether the user holds a server role, which grants it
@@ -463,22 +464,6 @@ func (s *Server) detachLocked(c *client) {
 	s.announceStatusLocked(user)
 }
 
-// actorLocked is the user that a write request acts as: the user whose
-// message, reactions, profile, or memberships a message, reactions, me,
-// room_join, room_leave, or room_set request changes, whose rules and
-// limits it follows, and whom the records it logs are from. A handler
-// resolves it once, with s.mu held for reading at least, and acts as it
-// throughout; what is the connection's own, such as its sign-in, its
-// sessions, and the frames only it receives, stays c.user. ext is the
-// request's ext (§4.13) as it arrived, before clientExt, nil for a request
-// that carries none. A request an extension sends as one of the users it
-// acts as is served as a client of that user's already (actingClient),
-// whose user is the actor; no request's ext names another user yet, so
-// the actor is the connection's user, whatever ext says.
-func (c *client) actorLocked(ext extObject) *userState {
-	return c.user
-}
-
 // retireLocked removes a guest identity for good. It leaves every room it
 // joined, logging each leave as a membership for the remaining members
 // (§4.2.2). Its user_id is never reissued, so its records stay consistent
@@ -581,6 +566,20 @@ func (s *Server) rolesChangedLocked(u *userState, except *client, before userVie
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
+	if u.IsRemote() {
+		// ext:remote: every user object of a remote user carries its
+		// remote, a user notification's new too, also when only its name
+		// changed. The patch of a change leaves out what did not change,
+		// so a change is told as if remote were new.
+		if _, changed := now.shown.Patch(before.shown); changed {
+			before.shown = before.shown.Clone()
+			delete(before.shown.Ext, apron.RemoteExt)
+		}
+		if _, changed := now.you.Patch(before.you); changed {
+			before.you = before.you.Clone()
+			delete(before.you.Ext, apron.RemoteExt)
+		}
+	}
 	change := server.UserChange{Before: before.you, After: now.you, ShownBefore: before.shown, ShownAfter: now.shown}
 	if except != nil {
 		change.Except = except.conn
@@ -620,10 +619,10 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	if !c.delegation.changesProfile() {
-		// A double puppet posts for the person, and leaves their profile
-		// and status to them.
+		// A link acting as a person posts for them, and leaves their
+		// profile and status to them.
 		return delegateRefusal()
 	}
 	if hasAvatar && avatar != "" && avatar != u.Avatar && !validAvatar(avatar) {
@@ -640,10 +639,6 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	ext := u.Ext
 	if hasExt {
 		ext = mergeExt(u.Ext, extWrite)
-		if u.Ghost() {
-			// A ghost's ext keeps saying it is one (Host.Ghost).
-			ext = ghostExt(ext, u.Owner)
-		}
 		if encodedSize(ext) > maxProfileExtBytes {
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("Your profile's ext would be over %d bytes", maxProfileExtBytes)}
 		}

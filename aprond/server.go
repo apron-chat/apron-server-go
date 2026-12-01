@@ -109,11 +109,12 @@ type client struct {
 	conn    *server.Conn
 	session *Session
 	// delegation is how the connection acts as its user: as itself, or,
-	// for an extension's Session, or a request an extension sends as a
-	// user (actingClient), by the extension's delegation
-	// (mayActAsLocked), which decides what it may do. principal is set
-	// on an extension's principal connection, which acts as no user of
-	// its own, each of its requests as the user it names (principal.go).
+	// for an Actor's Session, or a request an Actor sends
+	// (actingClient), by its principal's delegation (mayActAsLocked),
+	// which decides what it may do. principal is set on a principal
+	// connection, which acts as no user of its own, each of its requests
+	// as the user it names (principal.go); its delegation names its
+	// principal.
 	delegation delegation
 	principal  bool
 	// request is the context of the request being processed, which the
@@ -335,10 +336,15 @@ type Server struct {
 	allowlist *allowlist
 	logger    *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
-	// MaxConnections does not bound; ghosts counts the extensions' ghosts
-	// (Host.Ghost).
+	// MaxConnections does not bound; remoteUsers counts the links' remote
+	// users that are not forgotten (Link.User, Link.Forget).
 	sessionCount int
-	ghosts       int
+	remoteUsers  int
+	// links are the extensions' links to remote servers (Registrar.Remote),
+	// by their addresses, and by the host and port their remote users'
+	// user_ids end with, which no two links share. They are made during
+	// Open, and read under s.mu.
+	links, linkHosts map[string]*Link
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).

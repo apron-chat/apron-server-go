@@ -318,8 +318,8 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		if u := s.users.Get(id); !u.Account() {
 			s.retireLocked(u)
 		} else {
-			if u.Ghost() {
-				s.ghosts++
+			if u.IsRemote() && !u.Forgotten {
+				s.remoteUsers++
 			}
 			s.grantRolesLocked(u)
 			s.viewChangedLocked(u)

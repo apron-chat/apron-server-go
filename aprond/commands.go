@@ -152,6 +152,28 @@ func coreCommands() *serverCommands {
 		},
 		{
 			command: commands.Command{
+				Name: "delegate",
+				Forms: []commands.Form{{
+					Group: commands.GroupMember, Hint: "[<address>]", Help: "let the link to a remote network, such as a bridge's, act as you; without an address, list the links you let",
+					May: mayLocked(func(s *Server, c *client, _ *roomState) bool { return s.mayDelegateFormLocked(c) }),
+				}},
+			},
+			run: (*Server).delegateCommand,
+		},
+		{
+			command: commands.Command{
+				Name: "undelegate",
+				Forms: []commands.Form{{
+					Group: commands.GroupMember, Hint: "<address>", Help: "stop the link to a remote network acting as you, at once",
+					May: mayLocked(func(s *Server, c *client, _ *roomState) bool {
+						return s.mayDelegateLocked(c) == nil && len(c.user.Delegations) > 0
+					}),
+				}},
+			},
+			run: (*Server).undelegateCommand,
+		},
+		{
+			command: commands.Command{
 				Name: "emoji",
 				Forms: []commands.Form{
 					{
@@ -459,6 +481,10 @@ func (s *Server) listCommands(c *client, r *server.Request, reply server.Reply[a
 // sender's avatar when its write finishes (§4.8.6). The result carries the
 // write URL.
 func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ string) (apron.CommandResult, *Error) {
+	if !c.delegation.changesProfile() {
+		// A link acting as a person leaves their avatar to them.
+		return apron.CommandResult{}, delegateRefusal()
+	}
 	if _, ok := soleUpload(body); !ok {
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")
 	}

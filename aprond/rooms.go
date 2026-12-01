@@ -394,7 +394,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	var parent *roomState
 	var keptExt extObject
 	if updating {
@@ -631,7 +631,7 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 	hasTarget := targetID != ""
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)
@@ -680,7 +680,7 @@ func (s *Server) leaveRoom(c *client, p apron.RoomLeaveParams, reply server.Repl
 	hasTarget := targetID != ""
 	s.mu.Lock()
 	defer s.unlock()
-	u := c.actorLocked(p.Ext)
+	u := c.user
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)

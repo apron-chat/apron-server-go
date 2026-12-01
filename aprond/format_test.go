@@ -133,13 +133,13 @@ func TestStoreUpgradeOwners(t *testing.T) {
 			t.Fatalf("%s: %v", when, err)
 		}
 		user, ok := hosts["helper"].User("helper-bot")
-		if !ok || user.Owner != "maker" || !user.Bot || !user.HasRole(RoleBot) {
+		if !ok || user.Owner != "~ext:maker" || !user.Bot || !user.HasRole(RoleBot) {
 			t.Fatalf("%s: %+v", when, user)
 		}
 		if err := app.Shutdown(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if got := storedEntry(t, memory, users.EntryKind, "helper-bot"); !strings.Contains(got, `"owner":"maker"`) || !strings.Contains(got, `"bot":true`) {
+		if got := storedEntry(t, memory, users.EntryKind, "helper-bot"); !strings.Contains(got, `"owner":"~ext:maker"`) || !strings.Contains(got, `"bot":true`) {
 			t.Fatalf("%s: stored %s", when, got)
 		}
 		if got := storedFormatOf(t, memory); got != `{"version":2}` {

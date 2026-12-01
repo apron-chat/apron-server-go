@@ -1,33 +1,35 @@
 // Command irc-bridge is an Apron server whose room is bridged to an IRC
-// channel, both ways. Each nick that speaks in the channel posts here as a
-// ghost of its own (aprond.Host.Ghost), the user irc-bridge:<nick>, with
-// the channel and the nick in the message's ext under irc-bridge
-// (PROTOCOL.md §4.13); messages people post here are sent to the channel.
-// The bridge keeps the log_id of the last message it relayed, so it relays
+// channel, both ways, as a link to the IRC network (aprond.Link): each
+// nick that speaks in the channel posts here as a remote user of the
+// network, such as alice@irc.libera.chat:6697, whose messages, like the
+// rest of what the bridge posts, carry ext.remote with the network's
+// address and the channel, which only the server writes (SERVER.md,
+// "Bridging a network"); messages people post here are sent to the
+// channel, unless they came from it, as ext.remote.server says. The
+// bridge keeps the log_id of the last message it relayed, so it relays
 // what was posted while it was down once it is back.
 //
 // Someone here who is also on IRC claims their nick with /irc claim
-// <nick>, which lets the bridge post as their account (double puppeting:
-// aprond.Host.Actor of their account), so that what they say on IRC shows
-// here as theirs, not a ghost's. The operator lets the bridge do that with
-// --double-puppet irc-bridge, and each person with the command, which
-// gives them a code to say in the channel as that nick: once the bridge
-// sees it, the nick is theirs. The code is the simplest proof that they
-// speak as the nick; a real bridge would ask the network instead, such as
-// NickServ for the account the nick is identified to (WHOIS 330, or the
-// account-tag of IRCv3). /irc unclaim <nick> gives it back to its ghost,
-// and their last nick's unclaim revokes the bridge's double puppet; so
-// does the account's own account.double_puppet_revoke.
+// <nick>, which gives them a code to say in the channel as that nick:
+// once the bridge sees it, the nick is theirs, and the server asks them
+// to let the bridge's link act as them (/delegate), so that what they
+// say on IRC shows here as theirs, a copy of the IRC message, not as the
+// nick's remote user. The operator lets the bridge ask with --delegation
+// irc-bridge. The code is the simplest proof that they speak as the
+// nick; a real bridge would ask the network instead, such as NickServ for
+// the account the nick is identified to (WHOIS 330), or IRCv3's
+// account-tag (bridge.Claims.Confirm). /irc unclaim <nick> gives the nick
+// back to its remote user, and their last nick's unclaim revokes the
+// link's grant; their own /undelegate does too.
 //
 //	go run ./examples/irc-bridge --irc-bridge.server irc.libera.chat:6697 \
 //	  --irc-bridge.channel '#my-project' --irc-bridge.nick apron-bridge \
-//	  --double-puppet irc-bridge
+//	  --delegation irc-bridge
 package main
 
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"net"
@@ -35,8 +37,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/bridge"
 )
 
 func main() { aproncmd.Main(&Bridge{}) }
@@ -50,27 +54,15 @@ type Bridge struct {
 		Channel   string `long:"channel" description:"The IRC channel, such as #my-project"`
 		Room      string `long:"room" default:"general" description:"The Apron room bridged to the channel"`
 	}
-	host *aprond.Host
+	host   *aprond.Host
+	link   *aprond.Link
+	claims *bridge.Claims
 
 	mu   sync.Mutex
 	conn *ircConn // nil while disconnected
-	// joined are the ghosts that joined the room, by user_id, and pending
-	// the claims of nicks whose code has not been said yet, by nick
-	// lowercased.
-	joined  map[string]bool
-	pending map[string]claim
+	// joined are the remote users that joined the room, by user_id.
+	joined map[string]bool
 }
-
-// claim is someone's claim of a nick, which its code, said on IRC as the
-// nick, confirms before expires.
-type claim struct {
-	userID, code string
-	expires      time.Time
-}
-
-// claimKey keeps the user_id of the account that claimed a nick, by the
-// nick lowercased, in the extension's store.
-const claimKey = "claim:"
 
 func (*Bridge) Name() string { return "irc-bridge" }
 func (b *Bridge) Flags() any { return &b.Settings }
@@ -79,15 +71,25 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	if b.Settings.Server == "" || !strings.HasPrefix(b.Settings.Channel, "#") {
 		return errors.New("set --irc-bridge.server and --irc-bridge.channel")
 	}
-	b.host = r.Host
-	b.joined, b.pending = make(map[string]bool), make(map[string]claim)
+	// The network's address, which its remote users' user_ids end with,
+	// and ext.remote.server names.
+	scheme := "ircs://"
+	if b.Settings.Plaintext {
+		scheme = "irc://"
+	}
+	link, err := r.Remote(scheme + b.Settings.Server)
+	if err != nil {
+		return err
+	}
+	b.host, b.link, b.claims = r.Host, link, bridge.New(r.Host, link)
+	b.joined = make(map[string]bool)
 	r.Command(aprond.Command{
 		Name: "irc", Group: aprond.GroupMember,
-		// Only people's accounts may let the bridge post as them.
+		// Only people's accounts claim nicks.
 		Available: func(u aprond.User, _ aprond.Room) bool { return u.Account && u.Owner == "" },
 		Forms: []aprond.Form{
-			{Name: "irc claim", Usage: "/irc claim <nick>", Help: "post what you say on IRC as <nick> as you, here", Run: b.claim},
-			{Name: "irc unclaim", Usage: "/irc unclaim <nick>", Help: "post what <nick> says on IRC as its ghost again", Run: b.unclaim},
+			{Name: "irc claim", Usage: "/irc claim <nick>", Help: "prove that <nick> is you, to have what you say on IRC posted as you, here", Run: b.claim},
+			{Name: "irc unclaim", Usage: "/irc unclaim <nick>", Help: "post what <nick> says on IRC as its remote user again", Run: b.unclaim},
 		},
 	})
 	// Follow keeps the bridge's place in the log, so what was posted while
@@ -97,54 +99,40 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-// claim lets the bridge post as the account that runs it, and gives the
-// code to say on IRC as the nick to confirm it is theirs.
+// claim gives the code to say on IRC as the nick, which proves it is the
+// person's; only then does the server ask them to let the bridge act as
+// them.
 func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]any, error) {
 	nick := call.Args
 	if nick == "" || strings.ContainsAny(nick, " !@") {
 		return nil, call.UsageError("")
 	}
-	// The grant is made in the person's own request, which only this
-	// command's run can do.
-	if err := call.AllowDoublePuppet(); errors.Is(err, aprond.ErrDoublePuppetDisabled) {
-		return nil, aprond.Denied("This server does not let the bridge post as you")
-	} else if err != nil {
-		return nil, err
-	}
-	code := rand.Text()[:8]
-	b.mu.Lock()
-	b.pending[strings.ToLower(nick)] = claim{userID: call.User.ID, code: code, expires: time.Now().Add(10 * time.Minute)}
-	b.mu.Unlock()
-	call.Notice("To confirm that **" + nick + "** is you, say `!apron " + code + "` in " + b.Settings.Channel +
-		" as " + nick + " within ten minutes. Then what you say there is posted here as you.")
+	code := b.claims.Start(call.User.ID, call.Room.ID, remoteID(nick))
+	call.Notice("To prove that **" + nick + "** is you, say `!apron " + code + "` in " + b.Settings.Channel +
+		" as " + nick + " within ten minutes. The server then asks you to let the bridge post what you say there as you.")
 	return nil, nil
 }
 
-// unclaim gives a nick the account claimed back to its ghost, and revokes
-// the bridge's double puppet of the account once it claims no nick.
+// unclaim gives a nick the person claimed back to its remote user, and
+// revokes the link's grant once they claim no nick.
 func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
-	key := claimKey + strings.ToLower(call.Args)
-	var owner string
-	if ok, err := b.host.Store().Get(key, &owner); err != nil || !ok || owner != call.User.ID {
+	err := b.claims.Release(ctx, remoteID(call.Args), call.User.ID)
+	if errors.Is(err, bridge.ErrNotClaimed) {
 		return nil, aprond.InvalidParams("You have not claimed " + call.Args)
 	}
-	if err := b.host.Store().Delete(key); err != nil {
-		return nil, err
-	}
-	for _, other := range b.host.Store().Keys(claimKey) {
-		if ok, _ := b.host.Store().Get(other, &owner); ok && owner == call.User.ID {
-			return nil, nil
-		}
-	}
-	return nil, b.host.RevokeDoublePuppet(ctx, call.User.ID)
+	return nil, err
 }
 
 // outbound sends a message posted in the room to the channel, unless it
-// came from IRC: what the bridge posts carries its ext. While the bridge is
+// came from IRC: what the bridge's link posts carries ext.remote with the
+// network's address, which no one else can write. While the bridge is
 // disconnected it fails, and Follow sends the event again later.
 func (b *Bridge) outbound(_ context.Context, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
-	if !ok || m.PrevLogID != 0 || m.Deleted || m.RoomID != b.Settings.Room || m.Ext[b.host.Name()] != nil || strings.HasPrefix(m.From.UserID, "~") {
+	if !ok || m.PrevLogID != 0 || m.Deleted || m.RoomID != b.Settings.Room || strings.HasPrefix(m.From.UserID, "~") {
+		return nil
+	}
+	if remote, ok := m.Ext.Remote(); ok && remote.Server == b.link.Address() {
 		return nil
 	}
 	b.mu.Lock()
@@ -167,82 +155,67 @@ func (b *Bridge) outbound(_ context.Context, e aprond.Event) error {
 	return nil
 }
 
-// inbound posts what nick said in the channel: as the account that claimed
-// the nick, while it lets the bridge, or else as the nick's ghost.
+// inbound posts what nick said in the channel, a copy of the IRC message
+// from the channel: as the person who claimed the nick, while they let
+// the link act as them, or else as the nick's remote user.
 func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
-	ext := aprond.WithExt(map[string]any{"channel": b.Settings.Channel, "nick": nick})
-	var owner string
-	if ok, _ := b.host.Store().Get(claimKey+strings.ToLower(nick), &owner); ok {
-		if account, err := b.host.Actor(ctx, owner); err == nil {
-			_, err = account.Post(ctx, b.Settings.Room, text, ext)
-			if !errors.Is(err, aprond.ErrMayNotAct) {
-				return err
-			}
-		}
-		// The bridge may no longer post as the account, such as once it
-		// revoked that: the nick posts as its ghost.
-	}
-	ghost, err := b.ghost(ctx, nick)
+	actor, person, err := b.claims.Actor(ctx, remoteID(nick), aprond.RemoteUserOptions{Name: nick})
 	if err != nil {
 		return err
 	}
-	_, err = ghost.Post(ctx, b.Settings.Room, text, ext)
+	if !person {
+		if err := b.join(ctx, actor); err != nil {
+			return err
+		}
+	}
+	// IRC has no message IDs, but IRCv3's msgid tag: a bridge that asks
+	// for it names it as MessageID.
+	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel}))
 	return err
 }
 
-// ghost is the nick's ghost, made the first time the nick speaks, which
-// joins the room so that it is listed among its members.
-func (b *Bridge) ghost(ctx context.Context, nick string) (*aprond.Actor, error) {
-	ghost, err := b.host.Ghost(ctx, ghostID(nick), aprond.GhostOptions{Name: nick})
-	if err != nil {
-		return nil, err
+// join joins a nick's remote user to the room the first time it speaks,
+// so that it is listed among its members.
+func (b *Bridge) join(ctx context.Context, remote *aprond.Actor) error {
+	b.mu.Lock()
+	joined := b.joined[remote.UserID()]
+	b.mu.Unlock()
+	if joined {
+		return nil
+	}
+	if err := remote.Join(ctx, b.Settings.Room); err != nil {
+		return err
 	}
 	b.mu.Lock()
-	joined := b.joined[ghost.UserID()]
+	b.joined[remote.UserID()] = true
 	b.mu.Unlock()
-	if !joined {
-		if err := ghost.Join(ctx, b.Settings.Room); err != nil {
-			return nil, err
-		}
-		b.mu.Lock()
-		b.joined[ghost.UserID()] = true
-		b.mu.Unlock()
-	}
-	return ghost, nil
+	return nil
 }
 
-// ghostID is a nick as a ghost's id: lowercased, with each character a
-// ghost's id has not, such as IRC's [ ] \ ` ^ { | }, as _.
-func ghostID(nick string) string {
+// remoteID is a nick as a remote user's ID: lowercased, as IRC tells
+// nicks apart ignoring case, with each character a remote user's ID has
+// not (aprond.Link.User), such as IRC's [ ] \ ` ^ { | }, as _, and a
+// leading - too. Two nicks that differ only in those are one user here.
+func remoteID(nick string) string {
 	id := []byte(strings.ToLower(nick))
 	id = id[:min(len(id), 64)]
 	for i, c := range id {
-		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' || (c == '-' || c == '.') && i > 0 && i < len(id)-1) {
+		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' || (c == '-' || c == '.') && i > 0) {
 			id[i] = '_'
 		}
 	}
 	return string(id)
 }
 
-// confirm confirms the pending claim of nick whose code text says, and
-// reports whether text was one.
-func (b *Bridge) confirm(nick, text string) bool {
+// prove proves the claim of nick whose code text says, and reports
+// whether text was one, which is not relayed.
+func (b *Bridge) prove(ctx context.Context, nick, text string) bool {
 	code, ok := strings.CutPrefix(text, "!apron ")
 	if !ok {
 		return false
 	}
-	key := strings.ToLower(nick)
-	b.mu.Lock()
-	c, pending := b.pending[key]
-	confirmed := pending && c.code == strings.TrimSpace(code) && time.Now().Before(c.expires)
-	if confirmed {
-		delete(b.pending, key)
-	}
-	b.mu.Unlock()
-	if confirmed {
-		if err := b.host.Store().Put(claimKey+key, c.userID); err != nil {
-			b.host.Logger().Error("keeping a claim", "nick", nick, "error", err)
-		}
+	if _, _, err := b.claims.Prove(ctx, remoteID(nick), code); err != nil {
+		b.host.Logger().Warn("asking to act as the person who proved a nick", "nick", nick, "error", err)
 	}
 	return true
 }
@@ -307,7 +280,7 @@ func (b *Bridge) session(ctx context.Context) error {
 		case "PRIVMSG":
 			if len(params) == 2 && strings.EqualFold(params[0], b.Settings.Channel) {
 				from, text := nickOf(prefix), params[1]
-				if b.confirm(from, text) {
+				if b.prove(ctx, from, text) {
 					continue
 				}
 				if action, ok := strings.CutPrefix(text, "\x01ACTION "); ok {

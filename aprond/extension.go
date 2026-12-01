@@ -109,9 +109,10 @@ type Host struct {
 	name   string
 	logger *slog.Logger
 
-	// acting is what the extension keeps for acting as users: its Actors
-	// and its principal connection (principal.go).
-	acting *hostActors
+	// acting is what the extension keeps for acting as its bots, the
+	// Actors and the principal connections of the extension itself; each
+	// of its links keeps its own (principal.go).
+	acting *actingPool
 }
 
 // Registrar registers an extension's features during its Init. Its methods
@@ -126,9 +127,9 @@ type Registrar struct {
 
 // initExtensions runs each extension's Init, in order.
 func (s *Server) initExtensions(extensions []Extension) error {
-	for _, name := range s.config.DoublePuppet {
+	for _, name := range s.config.Delegation {
 		if !slices.ContainsFunc(extensions, func(e Extension) bool { return e.Name() == name }) {
-			return fmt.Errorf("Config.DoublePuppet names %q, which is no extension of the server's (aprond --double-puppet)", name)
+			return fmt.Errorf("Config.Delegation names %q, which is no extension of the server's (aprond --delegation)", name)
 		}
 	}
 	names := make(map[string]bool)
@@ -143,7 +144,9 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("extension %q is added twice", name)
 		}
 		names[name] = true
-		r := &Registrar{Host: &Host{s: s, name: name, logger: s.logger.With("extension", name), acting: newHostActors()}}
+		h := &Host{s: s, name: name, logger: s.logger.With("extension", name)}
+		h.acting = newActingPool(h, extensionPrincipal(name))
+		r := &Registrar{Host: h}
 		err := extension.Init(r)
 		r.done.Store(true)
 		if err = errors.Join(append(r.errs, err)...); err != nil {
@@ -357,11 +360,6 @@ type CommandCall struct {
 	Body apron.Body
 
 	call *commands.Call
-	// host is the extension whose command runs, client the connection
-	// that ran it, and live set while Run runs (AllowDoublePuppet).
-	host   *Host
-	client *client
-	live   *atomic.Bool
 }
 
 // Notice sends a ~private notice (Appendix A.1), Markdown, to the connection
@@ -512,11 +510,8 @@ func (h *Host) runCommand(ctx context.Context, call *commands.Call, run func(con
 	if callErr != nil {
 		return callErr
 	}
-	cc.host, cc.client, cc.live = h, c, new(atomic.Bool)
-	cc.live.Store(true)
 	var typed apron.CommandResult
 	result, runErr := run(ctx, cc)
-	cc.live.Store(false)
 	if runErr == nil {
 		typed, runErr = commandResult(call.Form.Name, result)
 	}
@@ -568,13 +563,6 @@ type MethodCall struct {
 	// when it had none): the call's own copy, which the extension may
 	// keep.
 	Params jsontext.Value
-
-	// host is the extension whose method answers, client the connection
-	// that sent the request, and live set while the method runs
-	// (AllowDoublePuppet).
-	host   *Host
-	client *client
-	live   *atomic.Bool
 }
 
 // decodeOptions match JSON names to Go fields as encoding/json/v2's
@@ -631,10 +619,7 @@ func (r *Registrar) Method(name string, fn MethodFunc) {
 			s.mu.RLock()
 			user := userViewOf(c.user)
 			s.mu.RUnlock()
-			call := &MethodCall{User: user, Params: slices.Clone(r.Params()), host: h, client: c, live: new(atomic.Bool)}
-			call.live.Store(true)
-			result, err := fn(s.requestContext(c), call)
-			call.live.Store(false)
+			result, err := fn(s.requestContext(c), &MethodCall{User: user, Params: slices.Clone(r.Params())})
 			if err != nil {
 				return h.protocolError(err)
 			}
@@ -873,12 +858,14 @@ type User struct {
 	Roles []string
 	// Account is false for a guest.
 	Account bool
-	// Owner names the extension that manages the user, "" for a person or
-	// a guest: an owned user is the extension's bot (Registrar.Bot) when
-	// Bot is set, and else its ghost (Host.Ghost), which stands for
-	// someone on another network. Neither is a guest: Account is true.
-	Owner string
-	Bot   bool
+	// Owner is the ID of the principal that manages the user, "" for a
+	// person or a guest: ~ext:<name> for an extension's bot
+	// (Registrar.Bot), when Bot is set, and for the remote users of the
+	// extension's links (Link.User), whose Remote says where they are
+	// from (ext:remote). Neither is a guest: Account is true.
+	Owner  string
+	Bot    bool
+	Remote apron.Remote
 	// Email is the account's sign-in address, if any.
 	Email string
 	// Created is when the user was made, zero if not known, as for
@@ -895,7 +882,7 @@ func userViewOf(u *userState) User {
 	}
 	return User{
 		ID: u.id, Name: u.Name, Roles: slices.Clone(u.roles), Account: u.Account(), Owner: u.Owner, Bot: u.Bot,
-		Email: u.Identities[email.Name], Created: u.Created,
+		Remote: u.remote(), Email: u.Identities[email.Name], Created: u.Created,
 	}
 }
 

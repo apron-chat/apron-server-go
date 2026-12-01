@@ -259,13 +259,13 @@ type Config struct {
 	// emoji (ext:emoji) and set the server's title, description, and avatar
 	// with /server.
 	Roles map[string][]string
-	// DoublePuppet names the extensions the operator lets double puppet:
-	// post as the accounts whose owners allow it, each in a request of
-	// their own (CommandCall.AllowDoublePuppet), such as a bridge posting
-	// what someone says on another network as their account here
-	// (Host.Actor). Open refuses a name that is no extension of the
-	// server's. None by default.
-	DoublePuppet []string
+	// Delegation names the extensions the operator lets act as people:
+	// whose links (Registrar.Remote) may act as the accounts of the
+	// people who grant them, each with /delegate or account.delegate,
+	// such as a bridge posting what someone says on another network as
+	// their account here (Link.Actor). Open refuses a name that is no
+	// extension of the server's. None by default.
+	Delegation []string
 	// EmailSender enables email sign-in (§4.11) and delivers its codes; nil
 	// disables it. LogEmailSender logs codes, for development.
 	EmailSender EmailSender

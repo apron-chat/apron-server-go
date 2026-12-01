@@ -34,24 +34,26 @@ var (
 	ErrReentrant = server.ErrReentrant
 )
 
-// Actor is a user an extension acts as (Host.Actor): its own bot
-// (Registrar.Bot), a ghost it made to stand for someone on another
-// network (Host.Ghost), or a person's account that allowed it to post as
-// them, a double puppet. Its requests (Post, Join, History, Call,
-// SetProfile, StreamAppend, and StreamTerminal) are its user's, with the
-// same checks, limits, delivery, and push as a client's of that user,
-// and go through the extension's pool of connections, each request on
-// one of its own while it runs, which are sent none of the user's frames
-// (principal.go): an Actor holds no connection of its own until it opens
-// one, a Session (Connect, Conn), which gets them. Its requests run in
-// parallel, up to 16 of the extension's at once, beyond which they wait
-// with their contexts, as does a request nested in the handling of others
-// more than 16 deep. What a ghost or
-// a double puppet posts is marked as the extension's in its ext (§4.13),
-// as Host.Actor says. An Actor is safe for concurrent use.
+// Actor is a user an extension acts as: its own bot (Registrar.Bot), a
+// remote user of one of its links (Link.User), or a person's account
+// that granted the link to act as it (Link.Actor). Its requests (Post,
+// Join, History, Call, SetProfile, StreamAppend, and StreamTerminal) are
+// its user's, with the same checks, limits, delivery, and push as a
+// client's of that user, and go through its principal's pool of
+// connections, the extension's for a bot and the link's otherwise, each
+// request on one of its own while it runs, which are sent none of the
+// user's frames (principal.go): an Actor holds no connection of its own
+// until it opens one, a Session (Connect, Conn), which gets them. Its
+// requests run in parallel, up to 16 of the pool's at once, beyond which
+// they wait with their contexts, as does a request nested in the
+// handling of others more than 16 deep. What a link's Actor writes is
+// marked with the remote server's address (ext:remote), as Link says. An
+// Actor is safe for concurrent use.
 type Actor struct {
-	s      *Server
-	host   *Host
+	s *Server
+	// pool is the principal's that acts as the user: the extension's, or
+	// one of its links'.
+	pool   *actingPool
 	userID string
 
 	mu      sync.Mutex
@@ -95,10 +97,10 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 	s.mu.Lock()
 	u := s.users.Get(userID)
 	switch {
-	case u != nil && u.OwnedBy(r.name) && u.Bot:
+	case u != nil && u.OwnedBy(r.acting.principal.id()) && u.Bot:
 	case u != nil && u.Owned():
 		s.unlock()
-		return nil, fmt.Errorf("apron: user_id %q is extension %s's", userID, u.Owner)
+		return nil, fmt.Errorf("apron: user_id %q is %s's", userID, u.Owner)
 	case u != nil:
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q belongs to someone who is not a bot", userID)
@@ -107,7 +109,7 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 			s.unlock()
 			return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 		}
-		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: r.name, bot: true})
+		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: r.acting.principal.id(), bot: true})
 		// Its scope goes first, so that one without the default room does
 		// not join it.
 		s.setScopeLocked(u, newRoomScope(options.Scope))
@@ -117,28 +119,11 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 		s.setScopeLocked(u, newRoomScope(options.Scope))
 	}
 	s.unlock()
-	b := &Bot{Actor: r.actor(userID)}
+	b := &Bot{Actor: r.acting.actor(userID)}
 	if _, err := b.conn(); err != nil {
 		return nil, err
 	}
 	return b, nil
-}
-
-// actor is the extension's Actor of the user userID: the same one each
-// time, however often the extension asks for it (Host.Actor, Host.Ghost).
-func (h *Host) actor(userID string) *Actor {
-	acting := h.acting
-	acting.mu.Lock()
-	defer acting.mu.Unlock()
-	a := acting.actors[userID]
-	if a == nil {
-		a = &Actor{s: h.s, host: h, userID: userID}
-		if acting.actors == nil {
-			acting.actors = make(map[string]*Actor)
-		}
-		acting.actors[userID] = a
-	}
-	return a
 }
 
 // UserID is the user_id of the user the Actor acts as.
@@ -156,20 +141,19 @@ func (a *Actor) send(ctx context.Context, method string, params any) (jsontext.V
 }
 
 // withUser runs fn, which sends requests as the Actor's user with send,
-// on a principal connection of the extension's (Host.withPrincipal), p,
-// once the extension may still act as the user, which the server checks
-// again as it serves each request (actingClient): the error of one it
-// may not is ErrMayNotAct's, such as ErrDoublePuppetNotAllowed once the
-// grant is revoked.
+// on a principal connection of its pool's (actingPool.with), p, once the
+// principal may still act as the user, which the server checks again as
+// it serves each request (actingClient): the error of one it may not is
+// ErrMayNotAct's, such as ErrNotDelegated once the grant is revoked.
 func (a *Actor) withUser(ctx context.Context, fn func(send sender, p *principalConn) error) error {
 	s := a.s
 	s.mu.RLock()
-	_, err := s.mayActAsLocked(a.host.name, s.users.Get(a.userID))
+	_, err := s.mayActAsLocked(a.pool.principal, s.users.Get(a.userID))
 	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
-	return a.host.withPrincipal(ctx, func(p *principalConn) error {
+	return a.pool.with(ctx, func(p *principalConn) error {
 		return fn(func(ctx context.Context, method string, params any) (jsontext.Value, error) {
 			return p.callAs(ctx, a.userID, method, params)
 		}, p)
@@ -218,7 +202,7 @@ func (a *Actor) Call(ctx context.Context, method string, params any) (jsontext.V
 
 // Post posts a message as the Actor's user (Session.Post).
 func (a *Actor) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	return post(ctx, a.send, a.host.name, roomID, text, options)
+	return post(ctx, a.send, a.pool.host.name, roomID, text, options)
 }
 
 // Join joins a room as the Actor's user (Session.Join).
@@ -234,9 +218,10 @@ func (a *Actor) History(ctx context.Context, roomID string, options HistoryOptio
 
 // SetProfile changes the Actor's user's profile with a `me` request
 // (§3.3): a field the params set replaces the current value, one they
-// leave out stays, and an empty value clears it. A bridge keeps a ghost's
-// name and avatar in step with the other network's with it. A double
-// puppet's is denied: the person's profile is theirs to change.
+// leave out stays, and an empty value clears it. A bridge keeps a remote
+// user's name and avatar in step with the remote network's with it. The
+// Actor of a person's account is denied: the person's profile is theirs
+// to change.
 func (a *Actor) SetProfile(ctx context.Context, params apron.MeParams) error {
 	_, err := a.send(ctx, "me", params)
 	return err
@@ -258,14 +243,14 @@ func (a *Actor) stream(ctx context.Context, roomID, command, args string, option
 	var w *LiveWriter
 	err := a.withUser(ctx, func(send sender, p *principalConn) error {
 		var err error
-		w, err = stream(ctx, send, p.c, a.host.name, roomID, command, args, options)
+		w, err = stream(ctx, send, p.c, a.pool.host.name, roomID, command, args, options)
 		return err
 	})
 	return w, err
 }
 
 // Session is an in-process connection of an Actor's own (Actor.Connect),
-// signed in as its user, which the server checks the extension may act
+// signed in as its user, which the server checks the principal may act
 // as, as it does each request of the Actor's. It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
 // would. Its methods, Post, Join, History, Call, and the streams, take
@@ -300,8 +285,8 @@ const sessionFrameQueue = 1024
 // Connect opens a connection of the Actor's own, signed in as its user,
 // such as one that reads the user's frames with OnFrame, which Close
 // ends: the way to see what the user would see. The Actor's own requests
-// do not need one (Actor). A ghost's or a double puppet's does not show
-// its user present (§4.5).
+// do not need one (Actor). A link's does not show its user present
+// (§4.5).
 func (a *Actor) Connect(options SessionOptions) (*Session, error) {
 	s := a.s
 	c := &client{server: s}
@@ -331,9 +316,9 @@ func (a *Actor) Connect(options SessionOptions) (*Session, error) {
 
 // connectSession signs a Session's connection in as its Actor's user, as
 // a network connection is signed in by auth, while srv opens it, if the
-// extension may act as that user (mayActAsLocked), with the delegation
-// that decides what it may do: frames sent to it meanwhile, such as
-// those after a sign-in, go after its server frame.
+// Actor's principal may act as that user (mayActAsLocked), with the
+// delegation that decides what it may do: frames sent to it meanwhile,
+// such as those after a sign-in, go after its server frame.
 func (s *Server) connectSession(c *client, wc *server.Conn) error {
 	a := c.session.actor
 	s.mu.Lock()
@@ -342,7 +327,7 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 		return ErrServerClosed
 	}
 	u := s.users.Get(a.userID)
-	d, err := s.mayActAsLocked(a.host.name, u)
+	d, err := s.mayActAsLocked(a.pool.principal, u)
 	if err != nil {
 		return err
 	}
@@ -569,7 +554,7 @@ func Mention(userIDs ...string) PostOption {
 }
 
 // WithExt writes value under the extension's name in the message's ext
-// (§4.12), such as a bridge's ID for the message it relays.
+// (§4.13), such as a bridge's own data about the message it relays.
 func WithExt(value any) PostOption {
 	return postFunc(func(p *postRequest) {
 		encoded, err := apron.Marshal(value)
@@ -584,9 +569,32 @@ func WithExt(value any) PostOption {
 	})
 }
 
+// WithRemote names the message's original on the remote server, which a
+// link's Actor posts a copy of (ext:remote): its room there, such as an
+// IRC channel, and its ID there, if it has one. The server stamps them in
+// the message's ext.remote, with the link's server, which it sets itself,
+// so that no extension claims another server's messages: on a copy that
+// a person's account posts, beside no user_id, and on a remote user's
+// message, beside its user_id. Only a link's Actor writes them: the
+// server drops remote from everyone else's writes, and ignores
+// remote.Server and remote.UserID here.
+func WithRemote(remote apron.Remote) ReplyOption { return withRemote(remote) }
+
+type withRemote apron.Remote
+
+func (r withRemote) applyPost(p *postRequest) {
+	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID}
+	if remote == (apron.Remote{}) {
+		return
+	}
+	p.params.Ext = p.params.Ext.With(apron.RemoteExt, remote)
+}
+
+func (r withRemote) applyStream(p *postRequest) { r.applyPost(p) }
+
 // Post posts a message with text to the room and returns its message_id.
 func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	return post(ctx, b.send, b.actor.host.name, roomID, text, options)
+	return post(ctx, b.send, b.actor.pool.host.name, roomID, text, options)
 }
 
 // post posts a message with text to the room with send, whose WithExt
@@ -660,7 +668,7 @@ func history(ctx context.Context, send sender, roomID string, options HistoryOpt
 // returns ErrLiveTextEnded. Live text needs Config.PublicURL, the address
 // people open it at, except on a loopback host in development.
 func (b *Session) StreamAppend(ctx context.Context, roomID, opening string, options ...StreamOption) (*LiveWriter, error) {
-	return stream(ctx, b.send, b.c, b.actor.host.name, roomID, "/embed-append", opening, options)
+	return stream(ctx, b.send, b.c, b.actor.pool.host.name, roomID, "/embed-append", opening, options)
 }
 
 // StreamTerminal posts a terminal with this title to the room, an 80×40
@@ -668,7 +676,7 @@ func (b *Session) StreamAppend(ctx context.Context, roomID, opening string, opti
 // /embed-terminal does. Write a program's output to it, and Close it when
 // the program ends. It needs Config.PublicURL as StreamAppend does.
 func (b *Session) StreamTerminal(ctx context.Context, roomID, title string, options ...StreamOption) (*LiveWriter, error) {
-	return stream(ctx, b.send, b.c, b.actor.host.name, roomID, "/embed-terminal", title, options)
+	return stream(ctx, b.send, b.c, b.actor.pool.host.name, roomID, "/embed-terminal", title, options)
 }
 
 // stream runs command, with args, in the room with send, on the

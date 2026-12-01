@@ -27,12 +27,15 @@ import (
 // up, and storeUpgrades gets the step that brings the previous version's
 // entries to it.
 //
-// Version 2 has owned users: users an extension manages, which carry its
-// name in owner, and bot set for its bot (users.Stored). Version 1 named
-// a bot's extension in bot, and had no ghost (Host.Ghost), a user that no
-// credential proves and that is no bot, which a server of version 1 would
-// take for a guest and retire, logging its leaves, and whose user_id it
-// would keep as used, so that its extension could not make it again.
+// Version 2 has owned users: users a principal manages, which carry its
+// ID in owner, such as ~ext:irc-bridge for an extension, with bot set for
+// an extension's bot, and remote, a remote user's origin (ext:remote),
+// for a link's remote user; and the links each account lets act as it,
+// in delegations (users.Stored). Version 1 named a bot's extension in
+// bot, and had no remote user, a user that no credential proves and that
+// is no bot, which a server of version 1 would take for a guest and
+// retire, logging its leaves, and whose user_id it would keep as used,
+// so that its link could not make it again.
 const storeFormat = 2
 
 // entryFormat is the meta entry that says a store's format.
@@ -51,9 +54,8 @@ var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) ([]stor
 }
 
 // upgradeOwners brings users from format 1 to 2: a bot's extension moves
-// from bot, a string, to owner, and bot becomes true. The ghost of a
-// store that a development build of version 2 wrote names its extension
-// in ghost, which moves to owner too.
+// from bot, a string, its name, to owner, its principal ID, and bot
+// becomes true.
 func upgradeOwners(entries map[string]map[string]jsontext.Value) ([]store.Entry, error) {
 	var changed []store.Entry
 	for _, id := range slices.Sorted(maps.Keys(entries[users.EntryKind])) {
@@ -62,26 +64,16 @@ func upgradeOwners(entries map[string]map[string]jsontext.Value) ([]store.Entry,
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			return nil, fmt.Errorf("stored %s %q: %w", users.EntryKind, id, err)
 		}
-		var owner string
-		bot := false
-		for _, name := range []string{"bot", "ghost"} {
-			value, ok := fields[name]
-			if !ok {
-				continue
-			}
-			if err := json.Unmarshal(value, &owner); err != nil {
-				return nil, fmt.Errorf("stored %s %q: %s is no extension's name: %s", users.EntryKind, id, name, value)
-			}
-			bot = name == "bot"
-			delete(fields, name)
-		}
-		if owner == "" {
+		value, ok := fields["bot"]
+		if !ok {
 			continue
 		}
-		fields["owner"] = encodeJSON(owner)
-		if bot {
-			fields["bot"] = jsontext.Value("true")
+		var name string
+		if err := json.Unmarshal(value, &name); err != nil || name == "" {
+			return nil, fmt.Errorf("stored %s %q: bot is no extension's name: %s", users.EntryKind, id, value)
 		}
+		fields["owner"] = encodeJSON(extensionPrincipal(name).id())
+		fields["bot"] = jsontext.Value("true")
 		raw = encodeJSON(fields)
 		entries[users.EntryKind][id] = raw
 		changed = append(changed, store.Entry{Kind: users.EntryKind, ID: id, Value: raw})
