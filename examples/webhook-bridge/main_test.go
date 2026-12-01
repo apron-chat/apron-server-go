@@ -75,6 +75,30 @@ func TestBridge(t *testing.T) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
 
+	// The network sends it again: it is posted once. It edits and deletes
+	// it by its id, as its sender; an edit of an id the bridge does not
+	// know, or as another user, changes nothing, and posts nothing.
+	if status, again := hook("s3cret", hookMessage{User: "carol", Text: "hello from the network", ID: "h1"}); status != http.StatusOK || again["message_id"] != result["message_id"] {
+		t.Fatalf("sent again: %d, %v", status, again)
+	}
+	for _, change := range []struct {
+		m    hookMessage
+		want int
+	}{
+		{hookMessage{User: "carol", Text: "nowhere", ID: "h0", Edited: true}, http.StatusNotFound},
+		{hookMessage{User: "dave", Text: "not dave's", ID: "h1", Edited: true}, http.StatusForbidden},
+		{hookMessage{User: "carol", Text: "hello, edited", ID: "h1", Edited: true}, http.StatusNoContent},
+	} {
+		if status, _ := hook("s3cret", change.m); status != change.want {
+			t.Fatalf("%+v: %d, want %d", change.m, status, change.want)
+		}
+	}
+	ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello, edited" && m.MessageID == relayed.MessageID })
+	if status, _ := hook("s3cret", hookMessage{User: "carol", ID: "h1", Deleted: true}); status != http.StatusNoContent {
+		t.Fatalf("the deletion: %d", status)
+	}
+	ada.Message(func(m apron.Message) bool { return m.Deleted && m.MessageID == relayed.MessageID })
+
 	// Outbound: what Ada posts is sent to the network, also when she
 	// writes a remote that names the network, which the server drops, so
 	// that no one here can make the bridge take their message for the
@@ -148,23 +172,39 @@ func TestBridge(t *testing.T) {
 		t.Fatal("unclaimed twice")
 	}
 
-	// Nothing from the network went back to it, nor did the codes.
-	if _, err := ada.Post("general", "bye"); err != nil {
+	// Nothing from the network went back to it, nor did the codes; Ada's
+	// edits and deletions go.
+	bye, err := ada.Post("general", "bye")
+	if err != nil {
 		t.Fatal(err)
 	}
 	expectReceived(t, received, "ada", "bye")
+	if err := ada.Call("message", map[string]any{"message_id": bye, "room_id": "general", "body": map[string]any{"text": "bye!"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if m := expectReceived(t, received, "ada", "bye!"); !m.Edited || m.ID != bye.String() {
+		t.Fatalf("the edit: %+v", m)
+	}
+	if err := ada.Call("message", map[string]any{"message_id": bye, "room_id": "general", "deleted": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if m := expectReceived(t, received, "ada", ""); !m.Deleted {
+		t.Fatalf("the deletion: %+v", m)
+	}
 }
 
-func expectReceived(t *testing.T, received chan hookMessage, user, text string) {
+func expectReceived(t *testing.T, received chan hookMessage, user, text string) hookMessage {
 	t.Helper()
 	select {
 	case m := <-received:
 		if m.User != user || m.Text != text || m.ID == "" {
 			t.Fatalf("the network received %+v, want %s's %q", m, user, text)
 		}
+		return m
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the network received nothing, want %s's %q", user, text)
 	}
+	return hookMessage{}
 }
 
 // expectNotice waits for a ~private notice to c that has want in its

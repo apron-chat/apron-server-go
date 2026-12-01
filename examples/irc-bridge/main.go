@@ -5,9 +5,10 @@
 // rest of what the bridge posts, carry ext.remote with the network's
 // address and the channel, which only the server writes (SERVER.md,
 // "Bridging a network"); messages people post here are sent to the
-// channel, unless they came from it, as ext.remote.server says. The
-// bridge keeps the log_id of the last message it relayed, so it relays
-// what was posted while it was down once it is back.
+// channel, unless they came from it, which the server tells the bridge
+// (aprond.Link.Outbound). The bridge keeps the log_id of the last
+// message it relayed, so it relays what was posted while it was down
+// once it is back.
 //
 // Someone here who is also on IRC claims their nick with /irc claim
 // <nick>, which gives them a code to say in the channel as that nick:
@@ -93,9 +94,11 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 			{Name: "irc unclaim", Usage: "/irc unclaim <nick>", Help: "post what <nick> says on IRC as its remote user again", Run: b.unclaim},
 		},
 	})
-	// Follow keeps the bridge's place in the log, so what was posted while
-	// the bridge was down is relayed once it is back.
-	r.Follow(b.outbound)
+	// FollowBy keeps the bridge's place in the log, so what was posted
+	// while the bridge was down is relayed once it is back, and the
+	// link's Outbound sends it only the room's new messages, but those
+	// its own link wrote, which came from IRC.
+	r.FollowBy(link.Outbound, b.outbound)
 	r.Go(b.connectLoop)
 	return nil
 }
@@ -124,16 +127,13 @@ func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[str
 	return nil, err
 }
 
-// outbound sends a message posted in the room to the channel, unless it
-// came from IRC: what the bridge's link posts carries ext.remote with the
-// network's address, which no one else can write. While the bridge is
-// disconnected it fails, and Follow sends the event again later.
+// outbound sends a message posted in the room to the channel, which
+// the link's Outbound picked: not one from IRC, which the bridge's link
+// wrote (Event.Link), and no edit, as IRC has none. While the bridge is
+// disconnected it fails, and FollowBy sends the event again later.
 func (b *Bridge) outbound(_ context.Context, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
-	if !ok || m.PrevLogID != 0 || m.Deleted || m.RoomID != b.Settings.Room || strings.HasPrefix(m.From.UserID, "~") {
-		return nil
-	}
-	if remote, ok := m.Ext.Remote(); ok && remote.Server == b.link.Address() {
+	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
 	b.mu.Lock()

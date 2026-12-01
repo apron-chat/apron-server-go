@@ -9,9 +9,14 @@
 //     the user's remote user, such as carol@hooks.example, or as the
 //     person here who claimed the user and lets the bridge act as them: a
 //     copy whose ext.remote names the network, its channel, and the id.
-//   - Each message posted in the room, but what came from the network,
-//     as ext.remote.server tells, which only the server writes, is POSTed
-//     to the network's URL in the same JSON, with the same header.
+//     A message sent again, with the same id, is posted once. With
+//     "edited": true, it edits the message of its id, and with "deleted":
+//     true, deletes it; one of an id the bridge does not know is refused,
+//     never posted as new.
+//   - Each message posted, edited, or deleted in the room, but what came
+//     from the network, which the server tells the bridge
+//     (aprond.Link.Outbound), is POSTed to the network's URL in the same
+//     JSON, with the same header, and its message_id here as its id.
 //
 // Someone here claims their user on the network with /hook claim <user>,
 // which gives them a code to send as that user: once it arrives, the
@@ -61,10 +66,12 @@ type Bridge struct {
 
 // hookMessage is a message as the network sends and receives it.
 type hookMessage struct {
-	User string `json:"user"`
-	Name string `json:"name,omitempty"`
-	Text string `json:"text"`
-	ID   string `json:"id,omitempty"`
+	User    string `json:"user"`
+	Name    string `json:"name,omitempty"`
+	Text    string `json:"text"`
+	ID      string `json:"id,omitempty"`
+	Edited  bool   `json:"edited,omitzero"`
+	Deleted bool   `json:"deleted,omitzero"`
 }
 
 // secretHeader carries the shared secret both ways.
@@ -77,9 +84,11 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	if b.Settings.Address == "" || b.Settings.Secret == "" || b.Settings.Outbound == "" {
 		return errors.New("set --webhook-bridge.address, --webhook-bridge.secret, and --webhook-bridge.outbound")
 	}
-	// The link acts in the room alone, which it bridges both ways.
+	// The link acts in the room alone, which it bridges both ways, with
+	// its edits and deletions.
 	link, err := r.Remote(b.Settings.Address, aprond.LinkOptions{
-		Rooms: map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
+		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
+		Capabilities: aprond.CapEdits,
 	})
 	if err != nil {
 		return err
@@ -96,7 +105,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 			{Name: "hook unclaim", Usage: "/hook unclaim <user>", Help: "post what <user> sends on the network as its remote user again", Run: b.unclaim},
 		},
 	})
-	r.Follow(b.outbound)
+	r.FollowBy(link.Outbound, b.outbound)
 	return nil
 }
 
@@ -138,7 +147,9 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(body, &m)
 	}
-	if _, idErr := apron.RemoteUserID(m.User, b.link.Address()); err != nil || idErr != nil || strings.TrimSpace(m.Text) == "" {
+	_, idErr := apron.RemoteUserID(m.User, b.link.Address())
+	switch {
+	case err != nil, idErr != nil, strings.TrimSpace(m.Text) == "" && !m.Deleted, (m.Edited || m.Deleted) && m.ID == "":
 		http.Error(w, "send {user, name, text, id}, with a user an Apron mention holds", http.StatusBadRequest)
 		return
 	}
@@ -156,6 +167,10 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	// A remote user's first post joins it to the room.
 	actor, _, err := b.claims.Actor(ctx, m.User, aprond.RemoteUserOptions{Name: name})
+	if err == nil && (m.Edited || m.Deleted) {
+		b.change(w, r, actor, m)
+		return
+	}
 	var messageID apron.LogID
 	if err == nil {
 		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}))
@@ -169,19 +184,42 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	_ = json.MarshalWrite(w, map[string]string{"message_id": messageID.String()})
 }
 
-// outbound POSTs a message posted in the room to the network, unless it
-// came from the network: what the bridge's link posts carries ext.remote
-// with the network's address, which no one else can write. A failed call
-// fails the event, which Follow sends again later.
+// change edits or deletes the message of m's id as actor, the user who
+// sent it: one the link's index does not know is refused, never posted
+// as new, and one of another user's, too.
+func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Actor, m hookMessage) {
+	linked, ok := b.link.Find(b.Settings.Channel, m.ID)
+	if !ok {
+		http.Error(w, "no message has this id", http.StatusNotFound)
+		return
+	}
+	var err error
+	if m.Deleted {
+		err = actor.Delete(r.Context(), linked.MessageID)
+	} else {
+		err = actor.Edit(r.Context(), linked.MessageID, m.Text)
+	}
+	switch {
+	case errors.Is(err, aprond.ErrDenied):
+		http.Error(w, "the message is another user's", http.StatusForbidden)
+	case err != nil:
+		b.host.Logger().Error("changing a message from the network", "user", m.User, "error", err)
+		http.Error(w, "not changed", http.StatusServiceUnavailable)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// outbound POSTs a message posted, edited, or deleted in the room to the
+// network, which the link's Outbound picked: not one from the network,
+// which the bridge's link wrote (Event.Link). A failed call fails the
+// event, which FollowBy sends again later.
 func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
-	if !ok || m.PrevLogID != 0 || m.Deleted || m.RoomID != b.Settings.Room || strings.HasPrefix(m.From.UserID, "~") {
+	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
-	if remote, ok := m.Ext.Remote(); ok && remote.Server == b.link.Address() {
-		return nil
-	}
-	body, err := json.Marshal(hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String()})
+	body, err := json.Marshal(hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !m.Deleted, Deleted: m.Deleted})
 	if err != nil {
 		return err
 	}
