@@ -166,8 +166,16 @@ func TestMessageIndex(t *testing.T) {
 	if linked, ok := irc.Find("#a", "1"); !ok || !linked.Deleted || linked.MessageID != id {
 		t.Fatalf("Find a deleted message: %+v, %v", linked, ok)
 	}
-	if m := messageNamed(t, ctx, alice, "general", id); !m.Deleted || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) || len(m.Ext) != 1 {
+	// The tombstone has no ext, remote neither (§4.13), while the index
+	// keeps the message's IDs on the network: Find finds it by each.
+	if m := messageNamed(t, ctx, alice, "general", id); !m.Deleted || len(m.Ext) != 0 {
 		t.Fatalf("the tombstone: %+v %s", m, m.Ext)
+	}
+	if linked, ok := irc.Find("#a", "1b"); !ok || !linked.Deleted || linked.MessageID != id {
+		t.Fatalf("Find a deleted message by its later ID: %+v, %v", linked, ok)
+	}
+	if got := irc.Remotes(id); len(got) != 2 || got[0].MessageID != "1" || got[1].MessageID != "1b" {
+		t.Fatalf("Remotes of a deleted message: %+v", got)
 	}
 	if again, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
 		t.Fatalf("a resend of a deleted message: %v, %v", again, err)

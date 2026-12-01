@@ -268,9 +268,10 @@ func (a *Actor) current(id apron.LogID) (*roomlog.Message, error) {
 }
 
 // Delete deletes the message id as the Actor's user (§4.4), which only
-// its author may: its tombstone keeps ext.remote, if it had one. A
-// bridge deletes the message of a remote one that Link.Find finds, and
-// drops a deletion of one it does not.
+// its author may: its tombstone has no ext, ext.remote neither, but the
+// link's message index keeps it, so Link.Find still finds it. A bridge
+// deletes the message of a remote one that Link.Find finds, and drops a
+// deletion of one it does not.
 func (a *Actor) Delete(ctx context.Context, id apron.LogID) error {
 	current, err := a.current(id)
 	if err != nil {

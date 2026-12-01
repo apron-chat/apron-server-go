@@ -1053,12 +1053,13 @@ func (u *userState) recordedExt() extObject {
 // names (WithRemote), if any. An edit keeps the remote its message has,
 // those it names replacing the stored ones, and never gives one to a
 // message that has none: a link's edit of what a person wrote here
-// leaves it theirs, not a copy. The server, not the request, sets server
-// and user_id. Nothing is stamped on anyone else's save.
+// leaves it theirs, not a copy. A save onto a tombstone, which has no
+// ext, is stamped as a new message is. The server, not the request, sets
+// server and user_id. Nothing is stamped on anyone else's save.
 func remoteOf(c *client, u *userState, previous *roomlog.Message, named apron.Remote) (apron.Remote, bool) {
 	var remote apron.Remote
 	switch {
-	case previous != nil:
+	case previous != nil && !previous.Deleted:
 		stored, ok := previous.Ext.Remote()
 		if !ok || c.delegation.link() == "" {
 			return apron.Remote{}, false

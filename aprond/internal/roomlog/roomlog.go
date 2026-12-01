@@ -152,23 +152,17 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 }
 
 // Redact rewrites a message snapshot into a tombstone at its log_id
-// (§4.4): without body, and deleted, and with no ext but remote, the
-// origin of a copy or of a remote user's message (ext:remote), which
-// only the server writes: so that a bridge, or a mirror, that reads the
-// tombstone still tells where the message came from, and does not send
-// its deletion back there.
+// (§4.4): without body, and deleted, and with no ext (§4.13), remote
+// (ext:remote) included: where the message came from, or the copies it
+// has on remote networks, is the server's to keep, in its message index,
+// not the tombstone's to tell.
 func (l *Log) Redact(record *Record) {
 	var fields map[string]jsontext.Value
 	if json.Unmarshal(record.Raw, &fields) != nil {
 		return
 	}
 	delete(fields, "body")
-	var ext map[string]jsontext.Value
-	if json.Unmarshal(fields["ext"], &ext) == nil && ext[apron.RemoteExt] != nil {
-		fields["ext"] = encode(map[string]jsontext.Value{apron.RemoteExt: ext[apron.RemoteExt]})
-	} else {
-		delete(fields, "ext")
-	}
+	delete(fields, "ext")
 	fields["deleted"] = jsontext.Value("true")
 	record.Raw = encode(fields)
 	l.dirty[record] = struct{}{}

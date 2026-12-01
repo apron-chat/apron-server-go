@@ -102,15 +102,17 @@ func TestRedact(t *testing.T) {
 	if len(l.Entries()) != 1 {
 		t.Fatal("a redaction is not stored")
 	}
-	// A copy's, or a remote user's, remote stays on its tombstone.
+	// A copy's, or a remote user's, remote goes with the rest of ext
+	// (§4.13), while from keeps its user's: it is a user object, which
+	// carries a remote user's remote in every record.
 	r = New(6, KindMessage, map[string]any{
-		"message_id": "6", "log_id": "6", "room_id": "a", "from": Author{UserID: "ada", Name: "Ada"},
+		"message_id": "6", "log_id": "6", "room_id": "a", "from": map[string]any{"user_id": "ada@irc.x", "ext": map[string]any{"remote": map[string]any{"server": "irc://x", "user_id": "ada"}}},
 		"body": map[string]any{"text": "oops"}, "ext": map[string]any{"x": 1, "remote": map[string]any{"server": "irc://x", "message_id": "9"}},
 	})
 	l.Redact(r)
-	const kept = `{"deleted":true,"ext":{"remote":{"message_id":"9","server":"irc://x"}},"from":{"name":"Ada","user_id":"ada"},"log_id":"6","message_id":"6","room_id":"a"}`
-	if string(r.Raw) != kept {
-		t.Fatalf("redacted %s, want %s", r.Raw, kept)
+	const dropped = `{"deleted":true,"from":{"ext":{"remote":{"server":"irc://x","user_id":"ada"}},"user_id":"ada@irc.x"},"log_id":"6","message_id":"6","room_id":"a"}`
+	if string(r.Raw) != dropped {
+		t.Fatalf("redacted %s, want %s", r.Raw, dropped)
 	}
 }
 

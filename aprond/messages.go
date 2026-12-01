@@ -227,13 +227,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// creation, and a save onto a tombstone, merges into an empty ext, and a
 	// save with deleted: true drops it (§4.12).
 	var ext extObject
-	if deleted {
-		// A tombstone keeps where the message came from (ext:remote),
-		// which only the server writes.
-		if remote, ok := previous.Ext.Remote(); ok {
-			ext = stampRemote(nil, remote)
-		}
-	} else {
+	// A tombstone has no ext, remote (ext:remote) included: the message
+	// index keeps where the message came from (Link.Find).
+	if !deleted {
 		var kept extObject
 		if previous != nil && !previous.Deleted {
 			kept = previous.Ext
