@@ -33,19 +33,46 @@ var (
 	ErrReentrant = server.ErrReentrant
 )
 
-// Bot is an account an extension owns and speaks through: it holds the
-// "bot" role (§3.3.4), and is never a person's or another extension's. Its
-// requests (Post, Join, History, Call, StreamAppend, and StreamTerminal)
-// go through a connection of its own, made again if the server closed it,
-// so they get the same checks, limits, delivery, and push as a client's.
-// A Bot is safe for concurrent use.
-type Bot struct {
+// Actor is a user an extension acts as: its own bot (Registrar.Bot), a
+// ghost it made to stand for someone on another network (Host.Ghost), or
+// a person's account that allowed it to post as them, a double puppet
+// (Host.DoublePuppet). Its requests (Post, Join, History, Call,
+// SetProfile, StreamAppend, and StreamTerminal) go through a connection
+// of its own, made again if the server closed it, so they get the same
+// checks, limits, delivery, and push as a client's of that user. What a
+// ghost or a double puppet posts is marked as the extension's in its ext
+// (§4.13), as Host.Ghost says. An Actor is safe for concurrent use.
+type Actor struct {
 	s      *Server
 	host   *Host
 	userID string
+	kind   actorKind
 
 	mu      sync.Mutex
 	session *Session
+}
+
+// actorKind says what user an Actor acts as, which decides who may
+// connect as it (actsAsLocked).
+type actorKind uint8
+
+const (
+	// actorBot is the extension's own bot (Registrar.Bot).
+	actorBot actorKind = iota
+	// actorGhost is a ghost the extension made (Host.Ghost).
+	actorGhost
+	// actorDoublePuppet is a person's account that allowed the extension
+	// to post as them (Host.DoublePuppet).
+	actorDoublePuppet
+)
+
+// Bot is an account an extension owns and speaks through: it holds the
+// "bot" role (§3.3.4), and is never a person's or another extension's. It
+// is an Actor, whose requests are the bot's, with what only the
+// extension's own account has besides: its service tokens (IssueToken).
+// A Bot is safe for concurrent use.
+type Bot struct {
+	*Actor
 }
 
 // BotOptions configure a Bot.
@@ -97,116 +124,135 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 		s.setScopeLocked(u, newRoomScope(options.Scope))
 	}
 	s.unlock()
-	b := &Bot{s: s, host: r.Host, userID: userID}
+	b := &Bot{Actor: r.actor(userID, actorBot)}
 	if _, err := b.conn(); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-// UserID is the bot's user_id.
-func (b *Bot) UserID() string { return b.userID }
+// actor is the extension's Actor of the user userID, of kind.
+func (h *Host) actor(userID string, kind actorKind) *Actor {
+	return &Actor{s: h.s, host: h, userID: userID, kind: kind}
+}
 
-// conn returns the bot's own connection, made again if it was closed.
-func (b *Bot) conn() (*Session, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.session != nil {
+// UserID is the user_id of the user the Actor acts as.
+func (a *Actor) UserID() string { return a.userID }
+
+// conn returns the Actor's own connection, made again if it was closed.
+func (a *Actor) conn() (*Session, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.session != nil {
 		select {
-		case <-b.session.Done():
+		case <-a.session.Done():
 		default:
-			return b.session, nil
+			return a.session, nil
 		}
 	}
-	session, err := b.Connect(SessionOptions{})
+	session, err := a.Connect(SessionOptions{})
 	if err != nil {
 		return nil, err
 	}
-	b.session = session
+	a.session = session
 	return session, nil
 }
 
-// Conn is the bot's own connection in package apron/server's terms
+// Conn is the Actor's own connection in package apron/server's terms
 // (Session.Conn), made again if the server closed it. An extension needs
-// it only for what the Bot's own methods do not cover, with package
+// it only for what the Actor's own methods do not cover, with package
 // apron's params and results: such as a message request with an
 // apron.MessageParams, or history, whose page has every kind of record,
 // not only messages. It is a bot.Conn, for a bot of package apron/bot.
-func (b *Bot) Conn() (*server.Local, error) {
-	session, err := b.conn()
+func (a *Actor) Conn() (*server.Local, error) {
+	session, err := a.conn()
 	if err != nil {
 		return nil, err
 	}
 	return session.conn, nil
 }
 
-// Call sends a request on the bot's connection (Session.Call).
-func (b *Bot) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
-	session, err := b.conn()
+// Call sends a request on the Actor's connection (Session.Call).
+func (a *Actor) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
+	session, err := a.conn()
 	if err != nil {
 		return nil, err
 	}
 	return session.Call(ctx, method, params)
 }
 
-// Post posts a message on the bot's connection (Session.Post).
-func (b *Bot) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	session, err := b.conn()
+// Post posts a message on the Actor's connection (Session.Post).
+func (a *Actor) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
+	session, err := a.conn()
 	if err != nil {
 		return 0, err
 	}
 	return session.Post(ctx, roomID, text, options...)
 }
 
-// Join joins a room on the bot's connection (Session.Join).
-func (b *Bot) Join(ctx context.Context, roomID string) error {
-	session, err := b.conn()
+// Join joins a room on the Actor's connection (Session.Join).
+func (a *Actor) Join(ctx context.Context, roomID string) error {
+	session, err := a.conn()
 	if err != nil {
 		return err
 	}
 	return session.Join(ctx, roomID)
 }
 
-// History reads a room's messages on the bot's connection (Session.History).
-func (b *Bot) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
-	session, err := b.conn()
+// History reads a room's messages on the Actor's connection
+// (Session.History).
+func (a *Actor) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
+	session, err := a.conn()
 	if err != nil {
 		return nil, err
 	}
 	return session.History(ctx, roomID, options)
 }
 
-// StreamAppend streams text into a message on the bot's connection
+// SetProfile changes the Actor's profile with a `me` request (§3.3) on
+// its connection: a field the params set replaces the current value, one
+// they leave out stays, and an empty value clears it. A bridge keeps a
+// ghost's name and avatar in step with the other network's with it.
+func (a *Actor) SetProfile(ctx context.Context, params apron.MeParams) error {
+	session, err := a.conn()
+	if err != nil {
+		return err
+	}
+	_, err = session.Call(ctx, "me", params)
+	return err
+}
+
+// StreamAppend streams text into a message on the Actor's connection
 // (Session.StreamAppend).
-func (b *Bot) StreamAppend(ctx context.Context, roomID, opening string, options ...StreamOption) (*LiveWriter, error) {
-	session, err := b.conn()
+func (a *Actor) StreamAppend(ctx context.Context, roomID, opening string, options ...StreamOption) (*LiveWriter, error) {
+	session, err := a.conn()
 	if err != nil {
 		return nil, err
 	}
 	return session.StreamAppend(ctx, roomID, opening, options...)
 }
 
-// StreamTerminal streams a terminal on the bot's connection
+// StreamTerminal streams a terminal on the Actor's connection
 // (Session.StreamTerminal).
-func (b *Bot) StreamTerminal(ctx context.Context, roomID, title string, options ...StreamOption) (*LiveWriter, error) {
-	session, err := b.conn()
+func (a *Actor) StreamTerminal(ctx context.Context, roomID, title string, options ...StreamOption) (*LiveWriter, error) {
+	session, err := a.conn()
 	if err != nil {
 		return nil, err
 	}
 	return session.StreamTerminal(ctx, roomID, title, options...)
 }
 
-// Session is one in-process connection of a Bot. It speaks the protocol
+// Session is one in-process connection of an Actor. It speaks the protocol
 // (PROTOCOL.md) as a WebSocket client does, and gets the frames a client
 // would. Its methods, Post, Join, History, Call, and the streams, take
 // aprond's options and give package apron's message_ids (apron.LogID) and
 // messages (apron.Message). It sends one request at a time, in order; its
 // methods are safe to call from any goroutine.
 type Session struct {
-	s    *Server
-	bot  *Bot
-	c    *client
-	conn *server.Local
+	s     *Server
+	actor *Actor
+	c     *client
+	conn  *server.Local
 	// done is closed once the server has forgotten the connection, with
 	// err set.
 	done  chan struct{}
@@ -218,7 +264,7 @@ type Session struct {
 type SessionOptions struct {
 	// OnFrame receives the session's notifications, in order, on a
 	// goroutine of the session's own: the frames that a client receives,
-	// such as messages in the rooms the bot joined and room_update. nil
+	// such as messages in the rooms its user joined and room_update. nil
 	// drops them. A handler that falls far behind closes the session with
 	// ErrFellBehind, as a client that does not read is disconnected.
 	OnFrame func(frame jsontext.Value)
@@ -227,16 +273,16 @@ type SessionOptions struct {
 // sessionFrameQueue bounds the notifications waiting for OnFrame.
 const sessionFrameQueue = 1024
 
-// Connect opens another connection for the bot, such as one that reads its
-// frames with OnFrame, which Close ends. The bot's own requests use a
+// Connect opens another connection for the Actor, such as one that reads
+// its frames with OnFrame, which Close ends. The Actor's own requests use a
 // connection of their own.
-func (b *Bot) Connect(options SessionOptions) (*Session, error) {
-	s := b.s
+func (a *Actor) Connect(options SessionOptions) (*Session, error) {
+	s := a.s
 	c := &client{server: s}
-	session := &Session{s: s, bot: b, c: c, done: make(chan struct{})}
+	session := &Session{s: s, actor: a, c: c, done: make(chan struct{})}
 	c.session = session
 	local := server.LocalOptions{
-		User:  apron.User{UserID: b.userID},
+		User:  apron.User{UserID: a.userID},
 		Data:  c,
 		Queue: max(s.config.OutgoingQueue, sessionFrameQueue),
 	}
@@ -257,19 +303,20 @@ func (b *Bot) Connect(options SessionOptions) (*Session, error) {
 	return session, nil
 }
 
-// connectSession signs a Session's connection in as its bot, as a network
-// connection is signed in by auth, while srv opens it: frames sent to it
+// connectSession signs a Session's connection in as its Actor's user, as
+// a network connection is signed in by auth, while srv opens it, if the
+// extension may act as that user (actsAsLocked): frames sent to it
 // meanwhile, such as those after a sign-in, go after its server frame.
 func (s *Server) connectSession(c *client, wc *server.Conn) error {
-	b := c.session.bot
+	a := c.session.actor
 	s.mu.Lock()
 	defer s.unlock()
-	u := s.users.Get(b.userID)
-	switch {
-	case s.closed:
+	if s.closed {
 		return ErrServerClosed
-	case u == nil || u.Bot != b.host.name:
-		return fmt.Errorf("apron: %s is not extension %s's bot", b.userID, b.host.name)
+	}
+	u := s.users.Get(a.userID)
+	if err := s.actsAsLocked(a, u); err != nil {
+		return err
 	}
 	c.conn = wc
 	c.baseURL = s.sessionBaseURLLocked()
@@ -327,18 +374,18 @@ func (s *Server) streamBaseURLLocked() (string, error) {
 			return s.seenBaseURL, nil
 		}
 	}
-	return "", errors.New("apron: a bot's live text needs Config.PublicURL (aprond --public-url), the address people open it at")
+	return "", errors.New("apron: an Actor's live text needs Config.PublicURL (aprond --public-url), the address people open it at")
 }
 
-// UserID is the bot's user_id.
-func (b *Session) UserID() string { return b.bot.userID }
+// UserID is the user_id of the user the session is signed in as.
+func (b *Session) UserID() string { return b.actor.userID }
 
 // Conn is the session's connection in package apron/server's terms, as
-// Bot.Conn is the bot's: for what the session's own methods do not cover,
+// Actor.Conn is the Actor's: for what the session's own methods do not cover,
 // with package apron's params and results. Its errors are apron/server's:
 // a refusal as a *apron.Error, which is an *Error, and apron.ErrClosed
 // once the session is closed, where the session's own methods return
-// Err's. auth is refused: a session stays signed in as its bot.
+// Err's. auth is refused: a session stays signed in as its user.
 func (b *Session) Conn() *server.Local { return b.conn }
 
 // Done is closed once the session is closed, by Close or by the server.
@@ -370,8 +417,8 @@ func (b *Session) closing() {
 	b.setErr(ErrSessionClosed)
 }
 
-// Close ends the session and waits until the server forgot it. The bot's
-// account stays.
+// Close ends the session and waits until the server forgot it. The
+// Actor's user stays.
 func (b *Session) Close() error {
 	b.closing()
 	_ = b.conn.Close()
@@ -391,10 +438,10 @@ func (b *Session) closedErr() error {
 
 // Call sends a request (PROTOCOL.md §1) and returns its result, or its
 // error as an *Error. params is any value that encodes as a JSON object,
-// or nil. auth is refused: a session stays signed in as its bot.
+// or nil. auth is refused: a session stays signed in as its user.
 func (b *Session) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
 	if method == "auth" {
-		return nil, errors.New("apron: a session is signed in as its bot")
+		return nil, errors.New("apron: a session is signed in as its user")
 	}
 	result, err := b.conn.Call(ctx, method, params)
 	return result, b.requestErr(err)
@@ -515,7 +562,7 @@ func (b *Session) Post(ctx context.Context, roomID, text string, options ...Post
 
 // post starts a message with text to the room.
 func (b *Session) post(roomID, text string) *postRequest {
-	return newPost(roomID, text, b.bot.host.name)
+	return newPost(roomID, text, b.actor.host.name)
 }
 
 // newPost starts a message with text to the room, whose WithExt writes
@@ -538,7 +585,7 @@ type HistoryOptions struct {
 }
 
 // History returns the room's message records in a page of its log, oldest
-// first, as the bot may read them (§4.3). A message edited within the page
+// first, as the session's user may read them (§4.3). A message edited within the page
 // has a record for each snapshot. A history request on Conn reads the
 // page in package apron's terms, with its other records and bounds.
 func (b *Session) History(ctx context.Context, roomID string, options HistoryOptions) ([]apron.Message, error) {
@@ -609,7 +656,7 @@ func (b *Session) stream(ctx context.Context, roomID, command, args string, opti
 
 // ErrLiveTextEnded is returned by Write to live text that ended: it reached
 // a limit (Config.LiveTextMaxBytes, LiveTextMaxDuration), its message was
-// saved without it, or its bot lost access to the room or was signed out,
+// saved without it, or its user lost access to the room or was signed out,
 // which keeps what it wrote. Close it still.
 var ErrLiveTextEnded = errors.New("apron: the live text ended")
 
