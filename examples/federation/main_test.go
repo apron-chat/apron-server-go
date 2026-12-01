@@ -479,6 +479,40 @@ func TestRefusals(t *testing.T) {
 	if _, err := w.dave.Command(w.mirrorRoom, "/federation connect `https://link.apron.chat/#server=wss://a.example/ws&room=general&token=wrong`"); err == nil {
 		t.Fatal("connected with a wrong token")
 	}
+	// A private room of the owner's is mirrored only in a private room.
+	secret, err := w.carol.CreateRoom("Secret", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Command(secret, "/federation invite "+mirrorAddress); err == nil || !strings.Contains(err.Error(), "add @link-b.example") {
+		t.Fatalf("a private room shared before its link is added: %v", err)
+	}
+	if err := w.carol.Call("room_join", map[string]string{"room_id": secret, "user_id": "link-b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	notices, err := w.carol.Command(secret, "/federation invite "+mirrorAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	public, err := w.dave.CreateRoom("Public", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.dave.Command(public, "/federation connect "+invite); err == nil || !strings.Contains(err.Error(), "private") {
+		t.Fatalf("a private room mirrored in a public one: %v", err)
+	}
+	private, err := w.dave.CreateRoom("Private", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.dave.Command(private, "/federation connect "+invite); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(secret, "psst"); err != nil {
+		t.Fatal(err)
+	}
+	w.dave.Message(func(m apron.Message) bool { return m.RoomID == private && m.Body.Text == "psst" })
 }
 
 // TestLinkWire: what the mirror sends the owner, as the link account,
@@ -589,5 +623,35 @@ func TestRename(t *testing.T) {
 	}
 	if m := w.carol.Message(func(m apron.Message) bool { return m.Body.Text == "renamed" }); m.From.Name != "Bob B." {
 		t.Fatalf("Bob's name on A: %+v", m.From)
+	}
+}
+
+// TestReconnect: the connection to the owner ends; what the owner's room
+// has meanwhile is read with history once the mirror connects again,
+// each record once, and Bob's write waits for the connection.
+func TestReconnect(t *testing.T) {
+	w := setUp(t)
+	m := w.mirrorOf()
+	m.connMu.Lock()
+	conn := m.conn
+	m.connMu.Unlock()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "while the link was down"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "bob while the link was down"); err != nil {
+		t.Fatal(err)
+	}
+	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "while the link was down" })
+	w.carol.Message(func(m apron.Message) bool { return m.Body.Text == "bob while the link was down" })
+	w.a.Settle()
+	w.b.Settle()
+	want := []string{"bob: bob while the link was down", "carol@a.example: while the link was down"}
+	got := summary(messages(t, w.bob, w.mirrorRoom))
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("B's room: %q", got)
 	}
 }

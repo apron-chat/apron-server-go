@@ -55,7 +55,11 @@ func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall) (map[
 		return nil, err
 	}
 	if err := p.bot.Join(ctx, room); err != nil {
-		return nil, err
+		// A private room takes a member's room_join with the bot's
+		// user_id: aprond gives an extension no way to add its bot.
+		if bot, _ := f.host.User(p.bot.UserID()); !f.host.Visible(bot, room) {
+			return nil, aprond.Denied("This room is private: add @" + bot.ID + " to it first, then invite again")
+		}
 	}
 	// Each invite carries a new token; the earlier ones keep working
 	// until they expire, for invites still on their way.
