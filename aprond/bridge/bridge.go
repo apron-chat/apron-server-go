@@ -36,8 +36,8 @@ import (
 const CodeLifetime = 10 * time.Minute
 
 // The store keys of a link's claims, each its prefix, the link's
-// address, and a space: claimPrefix then the remote ID lowercased, for a
-// proved one; codePrefix then the remote ID lowercased, for one that
+// address, and a space: claimPrefix then the remote ID, for a
+// proved one; codePrefix then the remote ID, for one that
 // waits for its code (Start); and statePrefix then the state, for one
 // that waits for its sign-in's end (Begin).
 const (
@@ -75,9 +75,10 @@ func New(host *aprond.Host, link *aprond.Link) *Claims {
 	return &Claims{host: host, link: link}
 }
 
-// key is the store key of the link's entry of kind prefix for id: remote
-// IDs are told apart ignoring case, as the remote users' are
-// (aprond.Link.User).
+// key is the store key of the link's entry of kind prefix for id: a
+// remote ID as the bridge gives it, case and all, the id of its remote
+// user (aprond.Link.User), which a bridge to a network that tells IDs
+// apart ignoring case, such as IRC, folds itself.
 func (c *Claims) key(prefix, id string) string {
 	return prefix + c.link.Address() + " " + id
 }
@@ -124,7 +125,7 @@ func (c *Claims) take(key string, accept func(pending) bool) (pending, bool) {
 func (c *Claims) Start(userID, roomID, remoteID string) (code string, err error) {
 	code = rand.Text()[:10]
 	p := pending{UserID: userID, RoomID: roomID, Code: code, Expires: time.Now().Add(CodeLifetime).UnixMilli()}
-	if err := c.begin(c.key(codePrefix, strings.ToLower(remoteID)), p); err != nil {
+	if err := c.begin(c.key(codePrefix, remoteID), p); err != nil {
 		return "", err
 	}
 	return code, nil
@@ -136,7 +137,7 @@ func (c *Claims) Start(userID, roomID, remoteID string) (code string, err error)
 // A wrong or expired code proves nothing, and a matching one proves once.
 func (c *Claims) Prove(ctx context.Context, remoteID, text string) (userID string, ok bool, err error) {
 	code := strings.TrimSpace(text)
-	p, ok := c.take(c.key(codePrefix, strings.ToLower(remoteID)), func(p pending) bool {
+	p, ok := c.take(c.key(codePrefix, remoteID), func(p pending) bool {
 		return code != "" && subtle.ConstantTimeCompare([]byte(p.Code), []byte(code)) == 1
 	})
 	if !ok {
@@ -186,7 +187,7 @@ func (c *Claims) Complete(ctx context.Context, state, remoteID string) (userID s
 // asks them to (aprond.Link.RequestDelegation) in the room roomID, at once
 // or, when they have no connection open, at their next sign-in.
 func (c *Claims) Confirm(ctx context.Context, remoteID, userID, roomID string) error {
-	if err := c.host.Store().Put(c.key(claimPrefix, strings.ToLower(remoteID)), userID); err != nil {
+	if err := c.host.Store().Put(c.key(claimPrefix, remoteID), userID); err != nil {
 		return err
 	}
 	if c.link.Delegated(userID) {
@@ -198,12 +199,11 @@ func (c *Claims) Confirm(ctx context.Context, remoteID, userID, roomID string) e
 
 // Owner is the person who proved remoteID theirs, if anyone did.
 func (c *Claims) Owner(remoteID string) (userID string, ok bool) {
-	ok, err := c.host.Store().Get(c.key(claimPrefix, strings.ToLower(remoteID)), &userID)
+	ok, err := c.host.Store().Get(c.key(claimPrefix, remoteID), &userID)
 	return userID, ok && err == nil
 }
 
-// IDs are the remote IDs the person userID proved theirs, lowercased,
-// sorted.
+// IDs are the remote IDs the person userID proved theirs, sorted.
 func (c *Claims) IDs(userID string) []string {
 	kv := c.host.Store()
 	prefix := c.key(claimPrefix, "")
@@ -228,7 +228,7 @@ func (c *Claims) Release(ctx context.Context, remoteID, userID string) error {
 	if owner, ok := c.Owner(remoteID); !ok || owner != userID {
 		return ErrNotClaimed
 	}
-	if err := c.host.Store().Delete(c.key(claimPrefix, strings.ToLower(remoteID))); err != nil {
+	if err := c.host.Store().Delete(c.key(claimPrefix, remoteID)); err != nil {
 		return err
 	}
 	if len(c.IDs(userID)) > 0 {

@@ -151,10 +151,21 @@ func TestBridge(t *testing.T) {
 	if b.link.Delegated("ada") {
 		t.Fatal("delegated before the proof")
 	}
-	if status, _ := hook("s3cret", hookMessage{User: "Carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {
+	// Users are as the network names them, case and all: Carol is not
+	// carol, and her code proves nothing.
+	if status, _ := hook("s3cret", hookMessage{User: "Carol", Text: "!apron " + code[1]}); status != http.StatusNoContent || b.link.Delegated("ada") {
+		t.Fatalf("the code as Carol: %d", status)
+	}
+	if owner, ok := b.claims.Owner("carol"); ok {
+		t.Fatalf("Carol proved carol's claim, for %s", owner)
+	}
+	if status, _ := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusConflict {
+		t.Fatalf("Carol posted: %d", status)
+	}
+	if status, _ := hook("s3cret", hookMessage{User: "carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {
 		t.Fatalf("the code: %d", status)
 	}
-	if asked := expectNotice(t, ada, "/delegate "+address); !strings.Contains(asked, "You proved that Carol on "+address+" is you") {
+	if asked := expectNotice(t, ada, "/delegate "+address); !strings.Contains(asked, "You proved that carol on "+address+" is you") {
 		t.Fatalf("the ask: %q", asked)
 	}
 	// Proved, but not yet granted: carol still posts as her remote user.

@@ -12,7 +12,11 @@
 //     A message sent again, with the same id, is posted once. With
 //     "edited": true, it edits the message of its id, and with "deleted":
 //     true, deletes it; one of an id the bridge does not know is refused,
-//     never posted as new.
+//     never posted as new. A user is as the network names it, case and
+//     all, carol@hooks.example's ext.remote.user_id carol: user_ids here
+//     are told apart ignoring case, so once carol posts, Carol is refused
+//     (409), not taken for carol (aprond.Link.User), as the network may
+//     tell them apart.
 //   - Each message posted, edited, or deleted in the room, but what came
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
@@ -187,6 +191,10 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	var messageID apron.LogID
 	if err == nil {
 		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}))
+	}
+	if errors.Is(err, aprond.ErrRemoteUserIDTaken) {
+		http.Error(w, "another case of this user's name is someone else's here", http.StatusConflict)
+		return
 	}
 	if err != nil {
 		b.host.Logger().Error("posting from the network", "user", m.User, "error", err)

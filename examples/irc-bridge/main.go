@@ -1,7 +1,7 @@
 // Command irc-bridge is an Apron server whose room is bridged to an IRC
 // channel, both ways, as a link to the IRC network (aprond.Link): each
 // nick that speaks in the channel posts here as a remote user of the
-// network, such as alice@irc.libera.chat:6697, whose messages, like the
+// network, such as Alice@irc.libera.chat:6697, whose messages, like the
 // rest of what the bridge posts, carry ext.remote with the network's
 // address and the channel, which only the server writes (SERVER.md,
 // "Bridging a network"); messages people post here are sent to the
@@ -21,6 +21,16 @@
 // their name, <ada>, which highlights no one of that nick
 // (Identities.Unhighlight). The bridge reconnects, waiting longer each
 // time, until the server refuses it (Reconnect).
+//
+// IRC tells nicks apart ignoring case, by its casemapping, rfc1459 by
+// default, in which [ ] \ ~ are { } | ^ in another case: Alice and alice
+// are one person there. A user_id here keeps its case, and is refused in
+// another case of one taken (aprond.Link.User), so the bridge folds nicks
+// itself: it keeps the nick it first saw of each, in its store, and maps
+// the later ones to it (canonical), so that Alice, then alice, posts as
+// one remote user, Alice@irc.libera.chat:6697, whose ext.remote.user_id
+// is Alice. Nicks that differ only in characters a user_id does not hold,
+// which are _ here, such as [ and ], are one remote user too.
 //
 // Someone here who is also on IRC claims their nick with /irc claim
 // <nick>, which gives them a code to say in the channel as that nick:
@@ -146,7 +156,11 @@ func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]
 	if nick == "" || strings.ContainsAny(nick, " !@") {
 		return nil, call.UsageError("")
 	}
-	code, err := b.claims.Start(call.User.ID, call.Room.ID, remoteID(nick))
+	first, err := b.canonical(nick)
+	if err != nil {
+		return nil, err
+	}
+	code, err := b.claims.Start(call.User.ID, call.Room.ID, remoteID(first))
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +172,10 @@ func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]
 // unclaim gives a nick the person claimed back to its remote user, and
 // revokes the link's grant once they claim no nick.
 func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
-	err := b.claims.Release(ctx, remoteID(call.Args), call.User.ID)
+	first, err := b.canonical(call.Args)
+	if err == nil {
+		err = b.claims.Release(ctx, remoteID(first), call.User.ID)
+	}
 	if errors.Is(err, bridge.ErrNotClaimed) {
 		return nil, aprond.InvalidParams("You have not claimed " + call.Args)
 	}
@@ -258,7 +275,11 @@ const recentMessages = 256
 // the link act as them, or else as the nick's remote user, which its
 // first post joins to the room.
 func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
-	actor, _, err := b.claims.Actor(ctx, remoteID(nick), aprond.RemoteUserOptions{Name: nick})
+	first, err := b.canonical(nick)
+	if err != nil {
+		return err
+	}
+	actor, _, err := b.claims.Actor(ctx, remoteID(first), aprond.RemoteUserOptions{Name: first, RemoteID: first})
 	if err != nil {
 		return err
 	}
@@ -268,19 +289,39 @@ func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
 	return err
 }
 
-// remoteID is a nick as a remote user's ID: lowercased, as IRC tells
-// nicks apart ignoring case, with each character a remote user's ID has
-// not (aprond.Link.User), such as IRC's [ ] \ ` ^ { | }, as _, and a
-// leading - too. Two nicks that differ only in those are one user here.
+// remoteID is a nick as a remote user's ID, in its case, with each
+// character a remote user's ID has not (aprond.Link.User), such as IRC's
+// [ ] \ ` ^ { | }, as _, and a leading - too, at most 64 bytes of it.
 func remoteID(nick string) string {
-	id := []byte(strings.ToLower(nick))
+	id := []byte(nick)
 	id = id[:min(len(id), 64)]
 	for i, c := range id {
-		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' || (c == '-' || c == '.') && i > 0) {
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || (c == '-' || c == '.') && i > 0) {
 			id[i] = '_'
 		}
 	}
 	return string(id)
+}
+
+// nickPrefix starts the store keys of the nicks the bridge saw, each
+// nickPrefix and the nick's remoteID lowercased, whose value is the nick
+// it first saw of those.
+const nickPrefix = "nick "
+
+// canonical is the nick the bridge first saw of those that are one with
+// nick: the same on IRC, ignoring case by rfc1459's casemapping, or the
+// same as a remote user's ID, ignoring case, whose user_ids are told
+// apart ignoring case. It keeps nick as the first, if it saw none.
+func (b *Bridge) canonical(nick string) (string, error) {
+	key := nickPrefix + strings.ToLower(remoteID(nick))
+	kv := b.host.Store()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var first string
+	if ok, err := kv.Get(key, &first); err != nil || ok {
+		return first, err
+	}
+	return nick, kv.Put(key, nick)
 }
 
 // prove proves the claim of nick whose code text says, and reports
@@ -290,7 +331,11 @@ func (b *Bridge) prove(ctx context.Context, nick, text string) bool {
 	if !ok {
 		return false
 	}
-	if _, _, err := b.claims.Prove(ctx, remoteID(nick), code); err != nil {
+	first, err := b.canonical(nick)
+	if err == nil {
+		_, _, err = b.claims.Prove(ctx, remoteID(first), code)
+	}
+	if err != nil {
 		b.host.Logger().Warn("asking to act as the person who proved a nick", "nick", nick, "error", err)
 	}
 	return true

@@ -99,13 +99,18 @@ func TestBridge(t *testing.T) {
 
 	// A nick posts as its remote user, a copy of the line in the channel.
 	say <- ":Alice!a@test PRIVMSG #apron :hello from irc"
-	relayed := ada.Message(func(m apron.Message) bool { return m.From.UserID == "alice@"+host })
+	relayed := ada.Message(func(m apron.Message) bool { return m.From.UserID == "Alice@"+host })
 	if remote, _ := relayed.Ext.Remote(); relayed.Body.Text != "hello from irc" || relayed.From.Name != "Alice" ||
-		remote != (apron.Remote{Server: address, UserID: "alice", RoomID: "#apron"}) {
+		remote != (apron.Remote{Server: address, UserID: "Alice", RoomID: "#apron"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
-	if remote, _ := relayed.From.Ext.Remote(); remote != (apron.Remote{Server: address, UserID: "alice"}) {
+	if remote, _ := relayed.From.Ext.Remote(); remote != (apron.Remote{Server: address, UserID: "Alice"}) {
 		t.Fatalf("relayed from %+v", relayed.From)
+	}
+	// IRC tells nicks apart ignoring case: alice is Alice, as first seen.
+	say <- ":alice!a@test PRIVMSG #apron :hello again"
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello again" }); m.From.UserID != "Alice@"+host {
+		t.Fatalf("alice posted as %+v", m.From)
 	}
 	// What the remote user posted is not sent back to IRC; what Ada
 	// posts is, even when she writes the bridge's ext or a remote of the
@@ -286,7 +291,7 @@ func expectSent(t *testing.T, sent chan string, want string) {
 }
 
 func TestRemoteID(t *testing.T) {
-	for nick, want := range map[string]string{"Alice": "alice", "[Ada]": "_ada_", "a.b-c": "a.b-c", "-x-": "_x-", "z|w`": "z_w_", "1st": "1st"} {
+	for nick, want := range map[string]string{"Alice": "Alice", "[Ada]": "_Ada_", "a.b-c": "a.b-c", "-x-": "_x-", "z|w`": "z_w_", "1st": "1st"} {
 		if got := remoteID(nick); got != want {
 			t.Errorf("remoteID(%q) = %q, want %q", nick, got, want)
 		}

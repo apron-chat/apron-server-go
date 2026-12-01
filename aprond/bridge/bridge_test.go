@@ -42,9 +42,12 @@ func TestClaims(t *testing.T) {
 	claims := l.claims
 
 	actor, person, err := claims.Actor(ctx, "Ada_IRC", aprond.RemoteUserOptions{Name: "ada_irc"})
-	if err != nil || person || actor.UserID() != "ada_irc@irc.example:6697" {
+	if err != nil || person || actor.UserID() != "Ada_IRC@irc.example:6697" {
 		t.Fatalf("an unclaimed ID: %v, %v, %v", actor, person, err)
 	}
+	// IDs are as the bridge gives them, case and all: one that differs in
+	// case is another, which the bridge folds itself where its network
+	// does.
 	code, err := claims.Start("ada", "general", "ada_irc")
 	if err != nil {
 		t.Fatal(err)
@@ -54,10 +57,12 @@ func TestClaims(t *testing.T) {
 			t.Fatalf("Prove(%q) = %v, %v", wrong, ok, err)
 		}
 	}
-	if _, ok, _ := claims.Prove(ctx, "someone", code); ok {
-		t.Fatal("another ID proved the claim")
+	for _, other := range []string{"someone", "ADA_IRC"} {
+		if _, ok, _ := claims.Prove(ctx, other, code); ok {
+			t.Fatalf("%s proved the claim", other)
+		}
 	}
-	if userID, ok, err := claims.Prove(ctx, "ADA_IRC", code); !ok || err != nil || userID != "ada" {
+	if userID, ok, err := claims.Prove(ctx, "ada_irc", code); !ok || err != nil || userID != "ada" {
 		t.Fatalf("Prove = %q, %v, %v", userID, ok, err)
 	}
 	if _, ok, _ := claims.Prove(ctx, "ada_irc", code); ok {
@@ -128,16 +133,19 @@ func TestClaimsBySignIn(t *testing.T) {
 	if _, err := claims.Complete(ctx, state, "T1:U2"); !errors.Is(err, bridge.ErrUnknownState) {
 		t.Fatalf("a state used twice: %v", err)
 	}
-	if owner, ok := claims.Owner("t1:u1"); !ok || owner != "ada" {
+	if owner, ok := claims.Owner("T1:U1"); !ok || owner != "ada" {
 		t.Fatalf("Owner = %q, %v", owner, ok)
 	}
 	if _, err := claims.Start("ada", "general", "ada_irc"); err != nil {
 		t.Fatal(err)
 	}
-	if err := claims.Confirm(ctx, "ADA_IRC", "ada", "general"); err != nil {
+	if err := claims.Confirm(ctx, "Ada_IRC", "ada", "general"); err != nil {
 		t.Fatal(err)
 	}
-	if ids := claims.IDs("ada"); len(ids) != 2 || ids[0] != "ada_irc" || ids[1] != "t1:u1" {
+	if _, ok := claims.Owner("t1:u1"); ok {
+		t.Fatal("an ID owned in another case")
+	}
+	if ids := claims.IDs("ada"); len(ids) != 2 || ids[0] != "Ada_IRC" || ids[1] != "T1:U1" {
 		t.Fatalf("IDs = %q", ids)
 	}
 	if ids := claims.IDs("bob"); len(ids) != 0 {

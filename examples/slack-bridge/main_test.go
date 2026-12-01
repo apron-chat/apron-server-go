@@ -346,7 +346,7 @@ func TestBridge(t *testing.T) {
 		return func(m apron.Message) bool { return m.From.UserID == userID && m.PrevLogID == 0 }
 	}
 	events.event(message("U2", "1700000001.000100", "hello from <#C1|general> &amp; <https://example.com|a link>"), 2)
-	hello := ada.Message(newFrom("t1:u2@slack.com"))
+	hello := ada.Message(newFrom("T1-U2@slack.com"))
 	if remote, _ := hello.Ext.Remote(); hello.Body.Text != "hello from #general & a link (https://example.com)" || hello.From.Name != "Carol" ||
 		remote != (apron.Remote{Server: address, UserID: "T1:U2", RoomID: "C1", MessageID: "1700000001.000100", At: 1700000001000}) {
 		t.Fatalf("relayed %+v, ext %s", hello, hello.Ext["remote"])
@@ -355,7 +355,7 @@ func TestBridge(t *testing.T) {
 		t.Fatalf("from %+v", hello.From)
 	}
 	events.event(message("U2", "1700000002.000100", "once"), 0)
-	if m := ada.Message(newFrom("t1:u2@slack.com")); m.Body.Text != "once" {
+	if m := ada.Message(newFrom("T1-U2@slack.com")); m.Body.Text != "once" {
 		t.Fatalf("sent again, posted again: %+v", m)
 	}
 
@@ -377,15 +377,15 @@ func TestBridge(t *testing.T) {
 		return map[string]any{"type": kind, "user": user, "reaction": name, "item": map[string]any{"type": "message", "channel": "C1", "ts": "1700000001.000100"}}
 	}
 	events.event(reaction("reaction_added", "U2", "thumbsup::skin-tone-2"), 0)
-	expectReactions(t, ada, hello.MessageID, "t1:u2@slack.com", "👍")
+	expectReactions(t, ada, hello.MessageID, "T1-U2@slack.com", "👍")
 	events.event(reaction("reaction_removed", "U2", "thumbsup"), 0)
-	expectReactions(t, ada, hello.MessageID, "t1:u2@slack.com")
+	expectReactions(t, ada, hello.MessageID, "T1-U2@slack.com")
 
 	// A thread's reply replies to its first message.
 	threaded := message("U2", "1700000003.000100", "in the thread")
 	threaded["thread_ts"] = "1700000001.000100"
 	events.event(threaded, 0)
-	if m := ada.Message(newFrom("t1:u2@slack.com")); m.ReplyTo.MessageID != hello.MessageID {
+	if m := ada.Message(newFrom("T1-U2@slack.com")); m.ReplyTo.MessageID != hello.MessageID {
 		t.Fatalf("the reply: %+v", m)
 	}
 
@@ -482,7 +482,7 @@ func TestBridge(t *testing.T) {
 	if status := callback("good", query.Get("state")); status != http.StatusOK {
 		t.Fatalf("the sign-in's end: %d", status)
 	}
-	if ids := b.claims.IDs("ada"); !slices.Equal(ids, []string{"t1:u3"}) {
+	if ids := b.claims.IDs("ada"); !slices.Equal(ids, []string{"T1-U3"}) {
 		t.Fatalf("claimed %q", ids)
 	}
 	slack.mu.Lock()
@@ -493,7 +493,7 @@ func TestBridge(t *testing.T) {
 	}
 	expectNotice(t, ada, "/delegate "+address)
 	events.event(message("U3", "1700000005.000100", "before the grant"), 0)
-	if m := ada.Message(newFrom("t1:u3@slack.com")); m.Body.Text != "before the grant" || m.From.Name != "Ada on Slack" {
+	if m := ada.Message(newFrom("T1-U3@slack.com")); m.Body.Text != "before the grant" || m.From.Name != "Ada on Slack" {
 		t.Fatalf("before the grant: %+v", m)
 	}
 	if _, err := ada.Command("general", "/delegate "+address); err != nil {
@@ -517,7 +517,7 @@ func TestBridge(t *testing.T) {
 		}
 	}
 	events.event(message("U3", "1700000007.000100", "once revoked"), 0)
-	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "once revoked" }); m.From.UserID != "t1:u3@slack.com" {
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "once revoked" }); m.From.UserID != "T1-U3@slack.com" {
 		t.Fatalf("once revoked: %+v", m)
 	}
 	if _, err := ada.Command("general", "/slack unclaim"); err == nil {
@@ -590,7 +590,7 @@ func TestPuppet(t *testing.T) {
 		t.Fatalf("connecting: %d", status)
 	}
 	token := slack.userTokens("U3")[0]
-	if ids := b.claims.IDs("ada"); !slices.Equal(ids, []string{"t1:u3"}) {
+	if ids := b.claims.IDs("ada"); !slices.Equal(ids, []string{"T1-U3"}) {
 		t.Fatalf("claimed %q", ids)
 	}
 	if keys := b.host.Secrets().Keys(tokenPrefix); !slices.Equal(keys, []string{"token ada T1"}) {

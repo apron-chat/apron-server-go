@@ -2912,18 +2912,28 @@ an extension restricts admits it, as the operator let the extension in;
 and no other principal acts as it.
 
 A **remote user** stands for a user of the link's remote network, such as
-an IRC nick: `Link.User(ctx, id, RemoteUserOptions{Name, Avatar})` makes
-it the first time, and returns the same user, and the same Actor, at
-every later call, across restarts too. Its `user_id` is `id` lowercased,
-`@`, and the host of the link's address with its port, if any, such as
-`alice@irc.libera.chat:6697` (`apron.RemoteUserID`): the recipe's form,
-which no one else can take, as this server honors no requested `user_id`
-with `@`, and which no other link makes, as no two links share a host and
-port. `id` is what a mention holds (Appendix A.3) but `@`, starting with a
-letter, a digit, or `_`; a bridge maps its network's IDs to that, such as
-an IRC nick's `[` or `|` to `_`. It is lowercased because `user_id`s are
-told apart ignoring case; `ext.remote.user_id` keeps `id` as it was given
-when the user was made, such as `Alice`, which the network's IDs are.
+an IRC nick: `Link.User(ctx, id, RemoteUserOptions{Name, Avatar,
+RemoteID})` makes it the first time, and returns the same user, and the
+same Actor, at every later call with the same `id`, across restarts too.
+Its `user_id` is `id` exactly as given, `@`, and the host of the link's
+address with its port, if any, such as `Alice@irc.libera.chat:6697`
+(`apron.RemoteUserID`; only the address's scheme and host are
+lowercased): the recipe's form, which no one else can take, as this
+server honors no requested `user_id` with `@`, and which no other link
+makes, as no two links share a host and port. Its case is kept, as every
+`user_id`'s is, so that a mirror maps `carol@a.example` back to the
+remote server's `carol`. `id` is what a mention holds (Appendix A.3) but
+`@`, starting with a letter, a digit, or `_`; a bridge maps its network's
+IDs to that, such as an IRC nick's `[` or `|` to `_`, or Slack's
+`T0123:U0456` to `T0123-U0456`, and keeps that mapping stable, as the
+user is found by `id` alone. `ext.remote.user_id` is `RemoteID`, the ID
+on the network as the network spells it (at most 256 bytes, without
+control characters), or `id` when it is empty. `user_id`s are told apart
+ignoring case, as every user_id ever assigned is reserved lowercased, so
+no one passes for another: once `Alice` is made, `alice` is refused
+(`ErrRemoteUserIDTaken`), not taken for `Alice`, as the network may tell
+them apart. A bridge to a network that does not, such as IRC, folds its
+IDs itself: the IRC bridge keeps the case it first saw of each nick.
 
 A remote user is an ordinary member: it joins rooms, posts, reacts, and
 is limited as anyone is. Its first write in a room of its link's, a post
@@ -2939,8 +2949,9 @@ not a guest: it is never retired. No credential proves it: no scheme,
 session token, device token, or service token signs in as it, and its
 link may not manage it (`account.*`, `/invite-device`, `/delegate`, and
 `push_register` are `denied`). It shows offline, as its link acts as it
-and is not it. `Link.Forget(ctx, id)` retires one, such as one gone from
-the network: it leaves its rooms, logging each leave, its profile and
+and is not it. `Link.Forget(ctx, id)`, with `id` as `User` took it,
+retires one, such as one gone from the network: it leaves its rooms,
+logging each leave, its profile and
 sessions go, `Stats.RemoteUsers` stops counting it, and its Actor is
 refused and no longer kept; its `user_id` stays its own, never anyone
 else's, as `ext:remote` says, and `Link.User` makes it again.
@@ -3156,9 +3167,11 @@ has the parts the examples share.
    <channel>, MessageID: <the network's id, if any>, At: <its time>})`:
    its first post joins it to the room, and a message the network sends
    again is posted once. A Slack user's ID is their workspace's and
-   theirs, `T0123:U0456`, which `ext.remote.user_id` keeps as given, and
-   whose `user_id` here is `t0123:u0456@slack.com`, as a user ID is unique
-   only in its workspace. Keep the remote user's name and avatar in step
+   theirs, `T0123:U0456`, as a user ID is unique only in its workspace,
+   which `ext.remote.user_id` keeps as given (`RemoteUserOptions.RemoteID`),
+   and whose `user_id` here is `T0123-U0456@slack.com`, in Slack's case.
+   An IRC nick is told apart ignoring case on IRC, so the IRC bridge
+   keeps the case it first saw of each nick, and maps later ones to it. Keep the remote user's name and avatar in step
    (`SetProfile`, from Slack's `users.info`), and `Link.Forget` users gone
    for good. Post what the bridge backfills `WithoutPush`. Take what the
    network pushes quickly: the Slack bridge checks each Events API

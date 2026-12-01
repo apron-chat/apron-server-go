@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/time/rate"
@@ -260,23 +262,47 @@ type RemoteUserOptions struct {
 	// made: an https: URL or a small data:image URL (§4.8.6), or "" for
 	// none. Later changes go through its Actor's SetProfile.
 	Name, Avatar string
+	// RemoteID is the user's ID on the remote network, as the network
+	// spells it, which its ext.remote.user_id holds, when it is not the
+	// id that Link.User takes, which a user_id here holds: such as Slack's
+	// T0123:U0456 of the id T0123-U0456, or an IRC nick with [ or |. It
+	// is at most 256 bytes, without control characters; "" is id.
+	RemoteID string
 }
 
-// User returns the Actor of the link's remote user with the ID id on the
-// remote server, such as an IRC nick: a user that stands for them, so
+// maxRemoteIDBytes bounds RemoteUserOptions.RemoteID.
+const maxRemoteIDBytes = 256
+
+// ErrRemoteUserIDTaken is the error of Link.User with an id whose
+// user_id is someone else's, or was, ignoring case: another link's or
+// extension's user, a person's, or a remote user of the link's own made
+// with another case of the id, such as Alice for alice. user_ids are told
+// apart ignoring case, so that no one passes for another (§3.3).
+var ErrRemoteUserIDTaken = errors.New("apron: the remote user's user_id is someone else's, ignoring case")
+
+// User returns the Actor of the link's remote user with the ID id, such
+// as an IRC nick: a user that stands for a user of the remote server, so
 // that what they say there is posted here as theirs. The first call with
 // an id makes the user, with options, and returns once it is stored;
 // later calls, at this start or a later one, return the same user, and
 // ignore options. One that Forget retired is made again, with options.
 //
-// Its user_id is id lowercased, @, and the host of the link's address
-// with its port, if any, such as alice@irc.libera.chat:6697 (ext:remote):
-// user_ids are told apart ignoring case, so Alice and alice are one
-// user. Its ext.remote.user_id is id as given when it was made, such as
-// Alice, as the remote network spells it, which a bridge, or a mirror,
-// maps back to the network. id is letters, digits, _, ., +, :, and -, starting with a letter,
-// a digit, or _, which a mention holds (Appendix A.3); a bridge maps the
-// network's IDs to that, such as an IRC nick's [ or | to _.
+// Its user_id is id exactly as given, @, and the host of the link's
+// address with its port, if any, such as Alice@irc.libera.chat:6697
+// (ext:remote, apron.RemoteUserID): its case is kept, as a user_id's is,
+// so that a mirror maps carol@a.example back to the remote server's
+// carol. Its ext.remote.user_id is options.RemoteID, the user's ID on the
+// remote network, or id when that is "": what a bridge, or a mirror, maps
+// back to the network. id is letters, digits, _, ., +, :, and -, starting
+// with a letter, a digit, or _, which a mention holds (Appendix A.3); a
+// bridge maps the network's IDs to that, such as an IRC nick's [ or | to
+// _, and keeps that mapping stable, as the user is found by id alone.
+//
+// user_ids are told apart ignoring case, so that no one passes for
+// another: once Alice is made, alice is refused (ErrRemoteUserIDTaken),
+// not taken for Alice, as the remote network may tell them apart. A
+// bridge to a network that does not, such as IRC's nicks, folds its IDs
+// itself, to the case it first saw, say.
 //
 // A remote user is owned by the link (User.Owner, User.Remote), and is
 // its alone: no other link or extension gets its Actor. It is an
@@ -290,10 +316,16 @@ type RemoteUserOptions struct {
 // messages carry ext.remote with the link's server and its id there,
 // which the server sets. It joins no room until it joins one.
 func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (*Actor, error) {
-	local := strings.ToLower(id)
-	userID, err := apron.RemoteUserID(local, l.address)
+	userID, err := apron.RemoteUserID(id, l.address)
 	if err != nil {
 		return nil, err
+	}
+	remoteID := options.RemoteID
+	switch {
+	case remoteID == "":
+		remoteID = id
+	case len(remoteID) > maxRemoteIDBytes || !utf8.ValidString(remoteID) || strings.ContainsFunc(remoteID, unicode.IsControl):
+		return nil, fmt.Errorf("apron: a remote user's RemoteID is at most %d bytes of UTF-8, without control characters", maxRemoteIDBytes)
 	}
 	if options.Avatar != "" && !validAvatar(options.Avatar) {
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
@@ -313,17 +345,17 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 	case u != nil && u.OwnedBy(owner) && u.Remote.Server == l.address:
 		// Forgotten: the same remote user, which the link makes again.
 		u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
-		u.Remote.UserID = id
+		u.Remote.UserID = remoteID
 		s.users.Touch(userID)
 	case u != nil:
 		s.unlock()
-		return nil, fmt.Errorf("apron: user_id %q belongs to someone who is not this link's remote user", userID)
+		return nil, fmt.Errorf("%w: %q is not this link's remote user", ErrRemoteUserIDTaken, userID)
 	case !s.ids.ClaimGranted(userID, s.roomNamedLocked):
 		s.unlock()
-		return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
+		return nil, fmt.Errorf("%w: %q, or another case of it, was used", ErrRemoteUserIDTaken, userID)
 	default:
 		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: owner})
-		u.Remote = users.Remote{Server: l.address, UserID: id}
+		u.Remote = users.Remote{Server: l.address, UserID: remoteID}
 		u.Avatar = options.Avatar
 	}
 	s.remoteUsers++
@@ -382,7 +414,8 @@ func (l *Link) Delegated(userID string) bool {
 	return err == nil && d.grant == grantDelegated
 }
 
-// Forget retires the link's remote user with the ID id, such as one gone
+// Forget retires the link's remote user with the ID id, exactly as User
+// took it, such as one gone
 // from the remote network: it leaves every room, logging each leave, its
 // profile and its sessions go, its Actor is refused, and Stats no longer
 // counts it. Its user_id stays its own, never anyone else's, as
@@ -390,8 +423,7 @@ func (l *Link) Delegated(userID string) bool {
 // returns once that is stored, and does nothing for an id the link has
 // no user for.
 func (l *Link) Forget(ctx context.Context, id string) error {
-	local := strings.ToLower(id)
-	userID, err := apron.RemoteUserID(local, l.address)
+	userID, err := apron.RemoteUserID(id, l.address)
 	if err != nil {
 		return err
 	}
