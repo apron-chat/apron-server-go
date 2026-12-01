@@ -7,9 +7,9 @@
 // what was posted while it was down once it is back.
 //
 // Someone here who is also on IRC claims their nick with /irc claim
-// <nick>, which lets the bridge post as their account (double puppeting,
-// aprond.Host.DoublePuppet), so that what they say on IRC shows here as
-// theirs, not a ghost's. The operator lets the bridge do that with
+// <nick>, which lets the bridge post as their account (double puppeting:
+// aprond.Host.Actor of their account), so that what they say on IRC shows
+// here as theirs, not a ghost's. The operator lets the bridge do that with
 // --double-puppet irc-bridge, and each person with the command, which
 // gives them a code to say in the channel as that nick: once the bridge
 // sees it, the nick is theirs. The code is the simplest proof that they
@@ -173,14 +173,14 @@ func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
 	ext := aprond.WithExt(map[string]any{"channel": b.Settings.Channel, "nick": nick})
 	var owner string
 	if ok, _ := b.host.Store().Get(claimKey+strings.ToLower(nick), &owner); ok {
-		if puppet, err := b.host.DoublePuppet(ctx, owner); err == nil {
-			_, err = puppet.Post(ctx, b.Settings.Room, text, ext)
-			if !errors.Is(err, aprond.ErrDoublePuppetNotAllowed) {
+		if account, err := b.host.Actor(ctx, owner); err == nil {
+			_, err = account.Post(ctx, b.Settings.Room, text, ext)
+			if !errors.Is(err, aprond.ErrMayNotAct) {
 				return err
 			}
 		}
-		// The account no longer lets the bridge post as it, such as once
-		// it revoked that: the nick posts as its ghost.
+		// The bridge may no longer post as the account, such as once it
+		// revoked that: the nick posts as its ghost.
 	}
 	ghost, err := b.ghost(ctx, nick)
 	if err != nil {

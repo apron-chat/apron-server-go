@@ -18,9 +18,10 @@ import (
 )
 
 // Bridges. An extension that bridges another chat network acts as more
-// users than its own bot (Actor): ghosts, which it makes to stand for the
-// people on the other network (Host.Ghost), and double puppets, the
-// accounts of people here who let it post for them (Host.DoublePuppet).
+// users than its own bot (Actor): ghosts, which it makes and owns to
+// stand for the people on the other network (Host.Ghost), and double
+// puppets, the accounts of people here who let it post for them
+// (Host.Actor, delegation.go).
 // A ghost's user_id is the extension's name, a colon, and the ghost's id
 // on the other network, such as irc-bridge:alice: the suggested convention
 // keeps `@` and `:` out of the IDs that users choose (PROTOCOL.md Appendix
@@ -90,7 +91,7 @@ func (h *Host) Ghost(ctx context.Context, id string, options GhostOptions) (*Act
 	switch {
 	case u != nil && u.Ghost() && u.OwnedBy(h.name):
 		s.unlock()
-		return h.actor(userID, actorGhost), nil
+		return h.actor(userID), nil
 	case u != nil:
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q belongs to someone who is not extension %s's ghost", userID, h.name)
@@ -107,7 +108,7 @@ func (h *Host) Ghost(ctx context.Context, id string, options GhostOptions) (*Act
 	if err := f.Wait(ctx); err != nil {
 		return nil, err
 	}
-	return h.actor(userID, actorGhost), nil
+	return h.actor(userID), nil
 }
 
 // ghostUserID is the user_id of the extension's ghost with id, or the
@@ -148,43 +149,6 @@ func ghostExt(ext extObject, extension string) extObject {
 	return marked
 }
 
-// actsAsLocked refuses a Session of a that may not sign in as u, the user
-// a acts as: the extension's own bot, its ghost, or an account that lets
-// it double puppet (doublePuppetLocked), checked again at each connection
-// the Actor makes, so that a grant revoked or an account signed out of a
-// restricted server ends it.
-func (s *Server) actsAsLocked(a *Actor, u *userState) error {
-	switch a.kind {
-	case actorBot:
-		if u == nil || !u.OwnedBy(a.host.name) || !u.Bot {
-			return fmt.Errorf("apron: %s is not extension %s's bot", a.userID, a.host.name)
-		}
-		return nil
-	case actorGhost:
-		if u == nil || !u.OwnedBy(a.host.name) || u.Bot {
-			return fmt.Errorf("apron: %s is not extension %s's ghost", a.userID, a.host.name)
-		}
-		return nil
-	case actorDoublePuppet:
-		return s.doublePuppetLocked(a.host.name, u)
-	}
-	return fmt.Errorf("apron: extension %s may not act as %s", a.host.name, a.userID)
-}
-
-// acting reports whether the connection is a Session an extension acts as
-// someone through who is not its own bot: a ghost, or a double puppet.
-// Such a session posts, joins, and reads as its user, but may not manage
-// the account (actingRefusal): no account.* method, /invite-device, or
-// push registration, which would outlive what lets the extension act.
-func (c *client) acting() bool {
-	return c.session != nil && c.session.actor.kind != actorBot
-}
-
-// actingRefusal refuses what an acting session (client.acting) may not do.
-func actingRefusal() *Error {
-	return &Error{Code: CodeDenied, Message: "An extension acting as this account may not manage it"}
-}
-
 // Double puppets. An extension posts as a person's account only with two
 // consents: the operator's, who lists it in Config.DoublePuppet, and the
 // person's own, a grant made in a request of theirs, which the extension
@@ -198,15 +162,20 @@ func actingRefusal() *Error {
 // Actor connects again at its next request, which a server whose
 // allowlist no longer admits the account refuses.
 
-// Errors of double puppeting (Host.DoublePuppet, AllowDoublePuppet).
+// Errors of acting as users (Host.Actor), each of which is ErrMayNotAct:
+// errors.Is tells it from other errors, such as a closed server's.
 var (
-	// ErrDoublePuppetDisabled is the error of an extension that
-	// Config.DoublePuppet does not list.
-	ErrDoublePuppetDisabled = errors.New("apron: the operator does not let this extension double puppet (Config.DoublePuppet, aprond --double-puppet)")
-	// ErrDoublePuppetNotAllowed is the error of an account that has not
-	// allowed the extension to post as it, or revoked that, and why a
-	// session of a double puppet closed when it was revoked.
-	ErrDoublePuppetNotAllowed = errors.New("apron: the account has not allowed this extension to post as it")
+	// ErrMayNotAct is the error of a user an extension may not act as:
+	// one it does not own, which did not let it double puppet, such as a
+	// guest, another extension's bot or ghost, or no user at all.
+	ErrMayNotAct = errors.New("apron: the extension may not act as this user")
+	// ErrDoublePuppetDisabled is the error of a person's account, which
+	// an extension that Config.DoublePuppet does not list may not act as.
+	ErrDoublePuppetDisabled = fmt.Errorf("%w: the operator does not let this extension double puppet (Config.DoublePuppet, aprond --double-puppet)", ErrMayNotAct)
+	// ErrDoublePuppetNotAllowed is the error of a person's account that
+	// has not allowed the extension to act as it, or revoked that, and
+	// why a session of a double puppet closed when it was revoked.
+	ErrDoublePuppetNotAllowed = fmt.Errorf("%w: the account has not allowed this extension to post as it", ErrMayNotAct)
 )
 
 // doublePuppetsLocked reports whether the operator lets the extension
@@ -216,59 +185,27 @@ func (s *Server) doublePuppetsLocked(name string) bool {
 }
 
 // doublePuppetLocked refuses the extension named name a double puppet of
-// u: unless the operator lets it, u is a person's account, neither a
-// guest, a bot, nor a ghost, which allowed it, and which may sign in.
+// u, a user it does not own: unless the operator lets it, u is a person's
+// account, which allowed it, and which may sign in.
 func (s *Server) doublePuppetLocked(name string, u *userState) error {
 	switch {
 	case !s.doublePuppetsLocked(name):
 		return ErrDoublePuppetDisabled
-	case u == nil:
-		return errors.New("apron: no such user")
-	case !u.Account(), u.Owned():
-		return fmt.Errorf("apron: %s is no person's account, which a double puppet posts as", u.id)
+	case !u.Account():
+		return fmt.Errorf("%w: %s is a guest", ErrMayNotAct, u.id)
 	case u.DoublePuppets[name] == 0:
 		return ErrDoublePuppetNotAllowed
 	case !s.admittedLocked(u):
-		return fmt.Errorf("apron: %s may not sign in to this server", u.id)
+		return fmt.Errorf("%w: %s may not sign in to this server", ErrMayNotAct, u.id)
 	}
 	return nil
 }
 
-// DoublePuppet returns the Actor of the account userID, which the
-// extension posts as, double puppeting: such as a bridge posting what
-// someone says on another network as their account here, rather than as a
-// ghost. It is refused unless the operator lets the extension
-// (ErrDoublePuppetDisabled), and the account allowed it in a request of
-// its own (CommandCall.AllowDoublePuppet), and has not revoked that
-// (ErrDoublePuppetNotAllowed); never for a guest, a bot, or a ghost.
-//
-// The Actor's requests are the account's, with its rooms, scope, rules,
-// and limits, but it may not manage the account: no account.* method,
-// /invite-device, push registration, or `me` (its SetProfile is refused).
-// Its sessions do not count toward the account's presence (§4.5), as the
-// person may well be away. What it posts carries {"via": "<extension>"}
-// under the extension's name in ext (§4.13), unless the extension writes
-// that key itself. Revoking the grant closes its sessions at once, and
-// its requests then fail with ErrDoublePuppetNotAllowed. Each call for an
-// account returns the same Actor.
-func (h *Host) DoublePuppet(ctx context.Context, userID string) (*Actor, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	s := h.s
-	s.mu.RLock()
-	err := s.doublePuppetLocked(h.name, s.users.Get(userID))
-	s.mu.RUnlock()
-	if err != nil {
-		return nil, err
-	}
-	return h.actor(userID, actorDoublePuppet), nil
-}
-
 // RevokeDoublePuppet revokes the account userID's grant to the extension
 // to post as it, if any, and returns once that is stored: the
-// extension's sessions as the account close, and DoublePuppet refuses it
-// until the account allows it again.
+// extension's sessions as the account close, and Actor, and the
+// requests of the account's Actor, are refused until the account allows
+// it again.
 func (h *Host) RevokeDoublePuppet(ctx context.Context, userID string) error {
 	s := h.s
 	s.mu.Lock()
@@ -292,7 +229,7 @@ func (s *Server) revokeDoublePuppetLocked(u *userState, name string) {
 		s.users.Touch(u.id)
 	}
 	for c := range u.clients {
-		if c.session != nil && c.session.actor.kind == actorDoublePuppet && c.session.actor.host.name == name {
+		if c.delegation == (delegation{ext: name, grant: grantDoublePuppet}) {
 			c.session.setErr(ErrDoublePuppetNotAllowed)
 			c.closeWithError(Denied("This account revoked the extension's double puppet"))
 		}
@@ -311,8 +248,8 @@ func (s *Server) grantDoublePuppet(c *client, name string, userID string, live *
 		return errors.New("apron: AllowDoublePuppet is called while its request is handled, not after")
 	case !s.doublePuppetsLocked(name):
 		return ErrDoublePuppetDisabled
-	case c.session != nil:
-		// An extension's own session, of a bot, a ghost, or a double
+	case c.delegation.ext != "":
+		// An extension's own act, as its bot, a ghost, or a double
 		// puppet, is no person's request.
 		return Denied("Only a person, in a request of their own, allows an extension to post as them")
 	case u == nil || u.id != userID:
@@ -332,12 +269,12 @@ func (s *Server) grantDoublePuppet(c *client, name string, userID string, live *
 }
 
 // AllowDoublePuppet records that the user who ran the command allows the
-// extension to post as them (Host.DoublePuppet), until they revoke it
+// extension to post as them (Host.Actor), until they revoke it
 // with account.double_puppet_revoke, or the extension with
 // RevokeDoublePuppet. It works only while the command runs, in a request
 // of the user's own: it is refused after Run returns, for a guest, a bot,
-// or a ghost, on an extension's session, and unless the operator lets the
-// extension double puppet (ErrDoublePuppetDisabled). Its errors are
+// or a ghost, for an extension's own request, and unless the operator
+// lets the extension double puppet (ErrDoublePuppetDisabled). Its errors are
 // *Errors, to return as the command's, but ErrDoublePuppetDisabled.
 //
 // A grant lets the extension post as the person wherever they may, so
@@ -399,36 +336,4 @@ func (s *Server) revokeDoublePuppet(c *client, r *server.Request, reply server.R
 	c.fenceLocked()
 	_ = reply.Send(apron.OK{})
 	return nil
-}
-
-// via is the name of the extension whose session c is, when it acts as a
-// ghost or a double puppet, whose posts carry it in ext (viaExt); "" for
-// any other connection.
-func (c *client) via() string {
-	if !c.acting() {
-		return ""
-	}
-	return c.session.actor.host.name
-}
-
-// viaExt is a message's ext with {"via": extension} under the extension's
-// name, unless it has that key, which the extension wrote: what a ghost or
-// a double puppet posts is marked as the extension's, so that clients and
-// other extensions, such as the bridge itself, tell it from what the
-// person wrote here (Host.Ghost, Host.DoublePuppet). ext is not changed.
-func viaExt(ext extObject, extension string) extObject {
-	if _, ok := ext[extension]; ok || extension == "" {
-		return ext
-	}
-	marked := make(extObject, len(ext)+1)
-	maps.Copy(marked, ext)
-	marked[extension] = encodeJSON(map[string]string{"via": extension})
-	return marked
-}
-
-// present reports whether the connection shows its user present (§4.5):
-// every one but an extension's session as a double puppet, which posts
-// for a person who may well be away.
-func (c *client) present() bool {
-	return c.session == nil || c.session.actor.kind != actorDoublePuppet
 }

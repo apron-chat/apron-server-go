@@ -197,14 +197,14 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		ext = mergeExt(kept, extWrite)
 		// ext:editors: edited_by names who saved the snapshot, when not
-		// the sender, and requests do not set it. What an extension's
-		// ghost or double puppet saves of its own carries the extension's
-		// mark (viaExt); its save of another's shared text is told by
-		// edited_by, and leaves the author's message unmarked.
+		// the sender, and requests do not set it. What an extension saves
+		// of its own by delegation, as a ghost or a double puppet, carries
+		// the extension's mark (viaExt); its save of another's shared text
+		// is told by edited_by, and leaves the author's message unmarked.
 		if editor {
 			ext = withEditedBy(ext, u.id)
 		} else {
-			ext = viaExt(withEditedBy(ext, ""), c.via())
+			ext = viaExt(withEditedBy(ext, ""), c.delegation.via())
 		}
 		if err := messages.CheckExt(ext); err != nil {
 			return err

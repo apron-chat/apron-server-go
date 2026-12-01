@@ -110,10 +110,10 @@ type Host struct {
 	name   string
 	logger *slog.Logger
 
-	// actors are the extension's Actors, one of each user it acts as, of
-	// each kind (Host.actor).
+	// actors are the extension's Actors, one of each user it acts as
+	// (Host.actor).
 	actorsMu sync.Mutex
-	actors   map[actorKey]*Actor
+	actors   map[string]*Actor
 }
 
 // Registrar registers an extension's features during its Init. Its methods

@@ -123,10 +123,10 @@ func (s *Server) offersKind(kind string) bool {
 // wake selects none of the triggers the server supports, which in version
 // 10 woke for nothing, unregisters its url.
 func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
-	if c.acting() {
-		// What the extension's session registered would go on waking an
-		// endpoint once the extension may no longer act as the user.
-		return actingRefusal()
+	if !c.delegation.manages() {
+		// What the extension registered would go on waking an endpoint
+		// once the extension may no longer act as the user.
+		return delegateRefusal()
 	}
 	d := r.Decoder()
 	kind := d.String("kind", required)

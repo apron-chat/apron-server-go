@@ -239,13 +239,14 @@ func accountOps(ops map[string]operation) {
 
 // accountLocked refuses the account methods to a guest, and to a
 // connection that may not manage its account: a restricted service
-// token's, or an extension's acting as a ghost or a double puppet.
+// token's, or an extension's acting as it by delegation, as a ghost or a
+// double puppet (delegation.manages).
 func accountLocked(c *client) *Error {
 	if c.restrictedService() {
 		return serviceRefusal()
 	}
-	if c.acting() {
-		return actingRefusal()
+	if !c.delegation.manages() {
+		return delegateRefusal()
 	}
 	if !c.user.Account() {
 		return &Error{Code: CodeDenied, Message: "Sign in with an account to manage it"}

@@ -125,10 +125,9 @@ func (s *Server) status(c *client, p apron.StatusParams, reply server.Reply[apro
 	s.mu.Lock()
 	defer s.unlock()
 	u := c.user
-	if !c.present() {
-		// A double puppet leaves the person's status and mutes to them
-		// (Host.DoublePuppet).
-		return actingRefusal()
+	if !c.delegation.changesProfile() {
+		// A double puppet leaves the person's status and mutes to them.
+		return delegateRefusal()
 	}
 	// A room mute the user has stays clearable after the room is no longer
 	// visible to them, such as a private room they left, so it does not keep
@@ -293,10 +292,10 @@ func (u *userState) roomMuted(r *roomState, now time.Time) bool {
 }
 
 // attended reports whether any connection of the user that shows it
-// present (client.present) has not said it is idle (§4.5).
+// present (delegation.present) has not said it is idle (§4.5).
 func (u *userState) attended() bool {
 	for c := range u.clients {
-		if c.present() && !c.idle {
+		if c.delegation.present() && !c.idle {
 			return true
 		}
 	}
@@ -304,10 +303,11 @@ func (u *userState) attended() bool {
 }
 
 // connected reports whether the user has a connection that shows it
-// present (client.present): an extension's double puppet does not.
+// present (delegation.present): an extension's session as a ghost or a
+// double puppet does not.
 func (u *userState) connected() bool {
 	for c := range u.clients {
-		if c.present() {
+		if c.delegation.present() {
 			return true
 		}
 	}

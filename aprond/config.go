@@ -263,8 +263,8 @@ type Config struct {
 	// post as the accounts whose owners allow it, each in a request of
 	// their own (CommandCall.AllowDoublePuppet), such as a bridge posting
 	// what someone says on another network as their account here
-	// (Host.DoublePuppet). Open refuses a name that is no extension of
-	// the server's. None by default.
+	// (Host.Actor). Open refuses a name that is no extension of the
+	// server's. None by default.
 	DoublePuppet []string
 	// EmailSender enables email sign-in (§4.11) and delivers its codes; nil
 	// disables it. LogEmailSender logs codes, for development.

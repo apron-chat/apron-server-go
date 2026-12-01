@@ -33,10 +33,10 @@ var (
 	ErrReentrant = server.ErrReentrant
 )
 
-// Actor is a user an extension acts as: its own bot (Registrar.Bot), a
-// ghost it made to stand for someone on another network (Host.Ghost), or
-// a person's account that allowed it to post as them, a double puppet
-// (Host.DoublePuppet). Its requests (Post, Join, History, Call,
+// Actor is a user an extension acts as (Host.Actor): its own bot
+// (Registrar.Bot), a ghost it made to stand for someone on another
+// network (Host.Ghost), or a person's account that allowed it to post as
+// them, a double puppet. Its requests (Post, Join, History, Call,
 // SetProfile, StreamAppend, and StreamTerminal) go through a connection
 // of its own, made again if the server closed it, so they get the same
 // checks, limits, delivery, and push as a client's of that user. What a
@@ -46,25 +46,10 @@ type Actor struct {
 	s      *Server
 	host   *Host
 	userID string
-	kind   actorKind
 
 	mu      sync.Mutex
 	session *Session
 }
-
-// actorKind says what user an Actor acts as, which decides who may
-// connect as it (actsAsLocked).
-type actorKind uint8
-
-const (
-	// actorBot is the extension's own bot (Registrar.Bot).
-	actorBot actorKind = iota
-	// actorGhost is a ghost the extension made (Host.Ghost).
-	actorGhost
-	// actorDoublePuppet is a person's account that allowed the extension
-	// to post as them (Host.DoublePuppet).
-	actorDoublePuppet
-)
 
 // Bot is an account an extension owns and speaks through: it holds the
 // "bot" role (§3.3.4), and is never a person's or another extension's. It
@@ -124,36 +109,27 @@ func (r *Registrar) Bot(userID string, options BotOptions) (*Bot, error) {
 		s.setScopeLocked(u, newRoomScope(options.Scope))
 	}
 	s.unlock()
-	b := &Bot{Actor: r.actor(userID, actorBot)}
+	b := &Bot{Actor: r.actor(userID)}
 	if _, err := b.conn(); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-// actor is the extension's Actor of the user userID, of kind: the same
-// one each time, so that each user it acts as holds one connection,
-// however often the extension asks for its Actor (Host.Ghost,
-// Host.DoublePuppet).
-func (h *Host) actor(userID string, kind actorKind) *Actor {
+// actor is the extension's Actor of the user userID: the same one each
+// time, however often the extension asks for it (Host.Actor, Host.Ghost).
+func (h *Host) actor(userID string) *Actor {
 	h.actorsMu.Lock()
 	defer h.actorsMu.Unlock()
-	key := actorKey{userID, kind}
-	a := h.actors[key]
+	a := h.actors[userID]
 	if a == nil {
-		a = &Actor{s: h.s, host: h, userID: userID, kind: kind}
+		a = &Actor{s: h.s, host: h, userID: userID}
 		if h.actors == nil {
-			h.actors = make(map[actorKey]*Actor)
+			h.actors = make(map[string]*Actor)
 		}
-		h.actors[key] = a
+		h.actors[userID] = a
 	}
 	return a
-}
-
-// actorKey names an Actor of a Host's.
-type actorKey struct {
-	userID string
-	kind   actorKind
 }
 
 // UserID is the user_id of the user the Actor acts as.
@@ -326,8 +302,9 @@ func (a *Actor) Connect(options SessionOptions) (*Session, error) {
 
 // connectSession signs a Session's connection in as its Actor's user, as
 // a network connection is signed in by auth, while srv opens it, if the
-// extension may act as that user (actsAsLocked): frames sent to it
-// meanwhile, such as those after a sign-in, go after its server frame.
+// extension may act as that user (mayActAsLocked), with the delegation
+// that decides what it may do: frames sent to it meanwhile, such as
+// those after a sign-in, go after its server frame.
 func (s *Server) connectSession(c *client, wc *server.Conn) error {
 	a := c.session.actor
 	s.mu.Lock()
@@ -336,15 +313,13 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 		return ErrServerClosed
 	}
 	u := s.users.Get(a.userID)
-	if err := s.actsAsLocked(a, u); err != nil {
+	d, err := s.mayActAsLocked(a.host.name, u)
+	if err != nil {
 		return err
 	}
-	c.conn = wc
-	if c.acting() {
-		// It may not do all its user's other connections may do
-		// (actingRefusal), so their requests are no duplicates of its
-		// (server.Conn.SetDedupScope).
-		wc.SetDedupScope("acting")
+	c.conn, c.delegation = wc, d
+	if scope := d.dedupScope(); scope != "" {
+		wc.SetDedupScope(scope)
 	}
 	c.baseURL = s.sessionBaseURLLocked()
 	c.request = s.extContext

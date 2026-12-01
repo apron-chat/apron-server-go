@@ -61,7 +61,7 @@ type ogCard struct {
 // pendingPost is the message a /embed-terminal or /embed-append command
 // posts once its write starts: from user, in roomID, replying to replyTo
 // if set, with text as an append's opening body.text, and ext, the mark
-// of a ghost's or a double puppet's post (viaExt), if any.
+// of a post by delegation (viaExt), if any.
 type pendingPost struct {
 	user    *userState
 	roomID  string
@@ -492,7 +492,7 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 		return apron.CommandResult{}, err
 	}
 	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), kind, "")
-	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text, ext: viaExt(nil, c.via())}
+	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text, ext: viaExt(nil, c.delegation.via())}
 	if kind == kindTerminal {
 		e.Title = text
 		text = ""

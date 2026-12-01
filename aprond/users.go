@@ -619,10 +619,10 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	s.mu.Lock()
 	defer s.unlock()
 	u := c.actorLocked(p.Ext)
-	if !c.present() {
+	if !c.delegation.changesProfile() {
 		// A double puppet posts for the person, and leaves their profile
-		// and status to them (Host.DoublePuppet).
-		return actingRefusal()
+		// and status to them.
+		return delegateRefusal()
 	}
 	if hasAvatar && avatar != "" && avatar != u.Avatar && !validAvatar(avatar) {
 		if strings.HasPrefix(avatar, "data:") && len(avatar) > maxAvatarDataURLBytes {

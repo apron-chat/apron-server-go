@@ -81,8 +81,11 @@ func TestGhosts(t *testing.T) {
 	if err != nil || theirs.UserID() != "other:alice" {
 		t.Fatalf("the other extension's ghost: %v, %v", theirs, err)
 	}
-	if _, err := hosts["other"].actor(alice.UserID(), actorGhost).Connect(SessionOptions{}); err == nil {
-		t.Fatal("another extension connected as the ghost")
+	if _, err := hosts["other"].Actor(ctx, alice.UserID()); !errors.Is(err, ErrMayNotAct) {
+		t.Fatalf("another extension's Actor of the ghost: %v", err)
+	}
+	if _, err := hosts["other"].actor(alice.UserID()).Connect(SessionOptions{}); !errors.Is(err, ErrMayNotAct) {
+		t.Fatalf("another extension connected as the ghost: %v", err)
 	}
 
 	// It posts, joins, and changes its profile as anyone, keeping the mark
@@ -238,10 +241,10 @@ func TestDoublePuppets(t *testing.T) {
 
 	// Neither layer of consent yet: the operator lets irc, not other, and
 	// Ada allowed neither.
-	if _, err := irc.DoublePuppet(ctx, adaID); !errors.Is(err, ErrDoublePuppetNotAllowed) {
+	if _, err := irc.Actor(ctx, adaID); !errors.Is(err, ErrDoublePuppetNotAllowed) {
 		t.Fatalf("before Ada allowed it: %v", err)
 	}
-	if _, err := other.DoublePuppet(ctx, adaID); !errors.Is(err, ErrDoublePuppetDisabled) {
+	if _, err := other.Actor(ctx, adaID); !errors.Is(err, ErrDoublePuppetDisabled) {
 		t.Fatalf("an extension the operator did not list: %v", err)
 	}
 	if reply := runLine(t, ada, "/other-allow"); errorCode(reply) != CodeInternalError {
@@ -257,10 +260,19 @@ func TestDoublePuppets(t *testing.T) {
 			t.Fatalf("%s's /irc-allow: %v", actor.UserID(), err)
 		}
 	}
-	// Nor anyone but a person's account, whatever they allowed.
-	for _, userID := range []string{guest.userID, bot.UserID(), ghost.UserID(), "nobody"} {
-		if _, err := irc.DoublePuppet(ctx, userID); err == nil {
-			t.Fatalf("a double puppet of %s", userID)
+	// Nor anyone but a person's account, whatever they allowed, but the
+	// users the extension owns, its bot and its ghost.
+	for _, userID := range []string{guest.userID, "nobody"} {
+		if _, err := irc.Actor(ctx, userID); !errors.Is(err, ErrMayNotAct) {
+			t.Fatalf("an Actor of %s: %v", userID, err)
+		}
+	}
+	for _, owned := range []*Actor{bot.Actor, ghost} {
+		if a, err := irc.Actor(ctx, owned.UserID()); err != nil || a != owned {
+			t.Fatalf("the Actor of %s: %v, %v", owned.UserID(), a, err)
+		}
+		if _, err := other.Actor(ctx, owned.UserID()); !errors.Is(err, ErrMayNotAct) {
+			t.Fatalf("another extension's Actor of %s: %v", owned.UserID(), err)
 		}
 	}
 
@@ -275,7 +287,7 @@ func TestDoublePuppets(t *testing.T) {
 		t.Fatalf("account.double_puppets: %#v", listed)
 	}
 
-	puppet, err := irc.DoublePuppet(ctx, adaID)
+	puppet, err := irc.Actor(ctx, adaID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +369,7 @@ func TestDoublePuppets(t *testing.T) {
 	if _, err := puppet.Post(ctx, "general", "after"); !errors.Is(err, ErrDoublePuppetNotAllowed) {
 		t.Fatalf("posted once revoked: %v", err)
 	}
-	if _, err := irc.DoublePuppet(ctx, adaID); !errors.Is(err, ErrDoublePuppetNotAllowed) {
+	if _, err := irc.Actor(ctx, adaID); !errors.Is(err, ErrDoublePuppetNotAllowed) {
 		t.Fatalf("once revoked: %v", err)
 	}
 
