@@ -90,13 +90,19 @@ type Link struct {
 type LinkOptions struct {
 	// Rooms are the rooms the link may act in, by room_id, each with its
 	// room on the remote network and the direction the link bridges it,
-	// threads of each included. Its remote users, and the people who
-	// granted it, act as the link only there: a request of theirs in
-	// another room is denied, with the error data
-	// {"ext": {"remote": "not_joined"}} of ext:remote, and so is one the
-	// direction does not allow. The rooms are named in the consent the
-	// server asks of a person (/delegate), and a grant covers only the
-	// rooms named when the person made it. No rooms is no room.
+	// threads of each included but private ones, which not every member
+	// of the room sees, and their threads. Its remote users, and the
+	// people who granted it, act as the link only there: a request of
+	// theirs in a room they see outside them is denied, with the error
+	// data {"ext": {"remote": "not_joined"}} of ext:remote, and one in a
+	// room they do not see, or that does not exist, is invalid_params, as
+	// an unknown room's is (§1.1). One the direction does not allow, or in
+	// a room the person did not grant, is denied without that data. The
+	// rooms are named in the consent the server asks of a person
+	// (/delegate), and a grant covers only the rooms named when the person
+	// made it. No rooms is no room. A room that a later Host.Remote leaves
+	// out, or every room once the link unbinds, the link's remote users
+	// leave, with its threads.
 	Rooms map[string]LinkRoom
 	// MessagesPerMinute bounds the new messages the link posts, as any of
 	// its remote users and the people who granted it, together, a burst
@@ -221,7 +227,48 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 	if limit := options.MessagesPerMinute; limit > 0 {
 		l.posts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
 	}
+	s.leaveUnlinkedLocked(l)
 	return l, nil
+}
+
+// leaveUnlinkedLocked makes the remote users of l leave the rooms that
+// are not l's now (roomLocked), with their threads, as they would leave
+// themselves: not as removals, so that the link brings them back with
+// their next write once the room is its again. A room above one of l's,
+// which a remote user joined to see the thread that is l's (autoJoinLocked),
+// is kept. It follows each binding (Remote), the first one after a start
+// too, as links are not stored: a link whose rooms shrank while the
+// server was down, or that its extension binds again with no rooms, takes
+// its remote users out of the rooms it no longer has. A link its
+// extension does not bind again keeps their memberships until it does.
+func (s *Server) leaveUnlinkedLocked(l *Link) {
+	keep := func(r *roomState) bool {
+		if _, ok := l.roomLocked(r); ok {
+			return true
+		}
+		for id := range l.options.Rooms {
+			for above := s.rooms.Get(id); above != nil; above = above.Parent() {
+				if above == r {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	principal := l.acting.principal.id()
+	for _, u := range s.users.All() {
+		if !u.IsRemote() || u.Forgotten || u.Remote.Server != l.address || !u.OwnedBy(principal) {
+			continue
+		}
+		rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
+			return cmp.Compare(a.Log().Created(), b.Log().Created())
+		})
+		for _, r := range rooms {
+			if r.Member(u.id) != nil && !keep(r) {
+				s.leaveLocked(u, r)
+			}
+		}
+	}
 }
 
 // Options are the link's options (Remote), its rooms its own copy.
@@ -235,11 +282,17 @@ func (l *Link) Options() LinkOptions {
 }
 
 // roomLocked is the link's room that r is, or is a thread of, and
-// whether it has one.
+// whether it has one. A private thread of the link's room, or a thread of
+// one, is not the link's: every member of its room does not see it, and a
+// link acts only where they all do, so that nothing of it goes to the
+// remote network.
 func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
 	for ; r != nil; r = r.Parent() {
 		if room, ok := l.options.Rooms[r.ID()]; ok {
 			return room, true
+		}
+		if r.Private() {
+			return LinkRoom{}, false
 		}
 	}
 	return LinkRoom{}, false
@@ -1204,32 +1257,48 @@ func stampRemote(ext extObject, remote apron.Remote) extObject {
 // no room_list, nor an extension's methods, which would read or change
 // what lies beyond its rooms.
 
-// notJoined is the error of a link's act outside its rooms, with
-// ext:remote's error data, which tells a mirror to stop mirroring the
-// room.
+// notJoined is the error of a link's act in a room it sees and is not
+// in, with ext:remote's error data, which tells a mirror to stop
+// mirroring the room.
 func notJoined(roomID string) *Error {
 	return &Error{
 		Code:    CodeDenied,
-		Message: fmt.Sprintf("The link does not act in room %q that way", roomID),
+		Message: fmt.Sprintf("The link does not act in room %q", roomID),
 		Data:    map[string]any{"ext": map[string]any{apron.RemoteExt: "not_joined"}},
 	}
 }
 
 // inScopeLocked refuses an act by d as u in the room roomID, or its
 // thread, the way want says, unless d's link has the room so, and, by a
-// person's grant, the person granted it there.
+// person's grant, the person granted it there. A room that does not
+// exist, or that neither the link nor u sees, is invalid_params, as an
+// unknown room is, so that its ID tells nothing (§1.1); one that u sees
+// outside the link's rooms, a private thread of one of them too, is
+// denied with not_joined (notJoined). A room the link has, but not the
+// way want says, or that the person did not grant, is denied without it:
+// the link is in the room, and a mirror keeps mirroring it.
 func (s *Server) inScopeLocked(d delegation, u *userState, roomID string, want Direction) *Error {
 	l := s.links[d.link()]
-	if l == nil || !l.mayActLocked(roomID, want) {
+	r := s.rooms.Get(roomID)
+	var room LinkRoom
+	ok := false
+	if l != nil {
+		room, ok = l.roomLocked(r)
+	}
+	switch {
+	case !ok && (r == nil || s.visibleRoomLocked(u, roomID) == nil):
+		return invalidParams("Unknown room %q", roomID)
+	case !ok:
 		return notJoined(roomID)
+	case !room.Direction.covers(want):
+		return Denied(fmt.Sprintf("The link does not bridge room %q that way", roomID))
 	}
 	if d.grant == grantDelegated {
-		r := s.rooms.Get(roomID)
 		granted := u.Delegations[l.address].Rooms
 		for ; r != nil && !slices.Contains(granted, r.ID()); r = r.Parent() {
 		}
 		if r == nil {
-			return notJoined(roomID)
+			return Denied(fmt.Sprintf("The person did not grant the link room %q", roomID))
 		}
 	}
 	return nil
@@ -1293,6 +1362,9 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 		roomID, err := room("room_id")
 		if err != nil {
 			return err
+		}
+		if roomID == "" {
+			return Denied("A link reads the history of one of its rooms at a time")
 		}
 		return s.inScopeLocked(d, u, roomID, LinkOut)
 	}

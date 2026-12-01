@@ -319,8 +319,11 @@ func TestActorWrites(t *testing.T) {
 }
 
 // A link acts only in its rooms, each the way its direction says, and by
-// a person's grant only in those they granted: anything else is denied,
-// with ext:remote's not_joined. Its options change at run time.
+// a person's grant only in those they granted. Another room it sees is
+// denied with ext:remote's not_joined; one it does not see, or that does
+// not exist, is invalid_params without it, as an unknown room is (§1.1);
+// the wrong direction, or a room the person did not grant, is denied
+// without it. Its options change at run time.
 func TestLinkScope(t *testing.T) {
 	ctx := testContext(t)
 	hosts, links := map[string]*Host{}, map[string]*Link{}
@@ -350,14 +353,33 @@ func TestLinkScope(t *testing.T) {
 	if _, err := alice.Post(ctx, in, "in"); err != nil {
 		t.Fatal(err)
 	}
+	hidden := ada.reply(t, "room_set", map[string]any{"title": "Hidden", "private": true})["result"].(map[string]any)["room_id"].(string)
 	for what, err := range map[string]error{
-		"a post in an out room": func() error { _, err := alice.Post(ctx, out, "out"); return err }(),
-		"a post elsewhere":      func() error { _, err := alice.Post(ctx, elsewhere, "x"); return err }(),
-		"a join elsewhere":      alice.Join(ctx, elsewhere),
-		"typing elsewhere":      alice.Typing(ctx, elsewhere, time.Second),
-		"history of an in room": func() error { _, err := alice.History(ctx, in, HistoryOptions{}); return err }(),
+		"a post elsewhere": func() error { _, err := alice.Post(ctx, elsewhere, "x"); return err }(),
+		"a join elsewhere": alice.Join(ctx, elsewhere),
+		"typing elsewhere": alice.Typing(ctx, elsewhere, time.Second),
 	} {
 		if !errors.Is(err, ErrDenied) || remoteErrorData(err) != "not_joined" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for what, err := range map[string]error{
+		"a post in an out room": func() error { _, err := alice.Post(ctx, out, "out"); return err }(),
+		"history of an in room": func() error { _, err := alice.History(ctx, in, HistoryOptions{}); return err }(),
+	} {
+		if !errors.Is(err, ErrDenied) || remoteErrorData(err) != "" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for what, err := range map[string]error{
+		"a post in no room":        func() error { _, err := alice.Post(ctx, "1700000000000", "x"); return err }(),
+		"a post in a hidden room":  func() error { _, err := alice.Post(ctx, hidden, "x"); return err }(),
+		"a join of a hidden room":  alice.Join(ctx, hidden),
+		"history of a hidden room": func() error { _, err := alice.History(ctx, hidden, HistoryOptions{}); return err }(),
+		"typing in a hidden room":  alice.Typing(ctx, hidden, time.Second),
+		"history of no room":       func() error { _, err := alice.History(ctx, "nowhere", HistoryOptions{}); return err }(),
+	} {
+		if !errors.Is(err, ErrInvalidParams) || remoteErrorData(err) != "" {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -394,8 +416,12 @@ func TestLinkScope(t *testing.T) {
 	if _, err := alice.Post(ctx, elsewhere, "now it may"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := puppet.Post(ctx, elsewhere, "not as ada"); remoteErrorData(err) != "not_joined" {
+	if _, err := puppet.Post(ctx, elsewhere, "not as ada"); !errors.Is(err, ErrDenied) || remoteErrorData(err) != "" {
 		t.Fatalf("a room ada did not grant: %v", err)
+	}
+	// Ada sees her private room, which is not the link's.
+	if _, err := puppet.Post(ctx, hidden, "not as ada"); !errors.Is(err, ErrDenied) || remoteErrorData(err) != "not_joined" {
+		t.Fatalf("a room ada sees outside the link's: %v", err)
 	}
 	// The link asks again for the room ada did not grant.
 	if err := irc.RequestDelegation(ctx, adaID, "general", "a new room"); err != nil {
@@ -1070,5 +1096,152 @@ func TestOnRevoke(t *testing.T) {
 	case got := <-revoked:
 		t.Fatalf("revoked %q again", got)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A link's rooms leave out their private threads, which not every member
+// of the room sees: the link does not act there, nor sends them out, so
+// nothing of them goes to the network.
+func TestLinkPrivateThreads(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, adaID := passkeyAccount(t, httpServer)
+	open := ada.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Open"})["result"].(map[string]any)["room_id"].(string)
+	aside := ada.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Aside", "private": true})["result"].(map[string]any)["room_id"].(string)
+	deeper := ada.reply(t, "room_set", map[string]any{"parent_room_id": aside, "title": "Deeper"})["result"].(map[string]any)["room_id"].(string)
+
+	if _, err := alice.Post(ctx, open, "in the open thread"); err != nil {
+		t.Fatalf("a post in a thread every member sees: %v", err)
+	}
+	for _, room := range []string{aside, deeper} {
+		if _, err := alice.Post(ctx, room, "x"); !errors.Is(err, ErrInvalidParams) || remoteErrorData(err) != "" {
+			t.Errorf("a post in a private thread alice does not see: %v", err)
+		}
+	}
+	runLine(t, ada, "/delegate "+ircAddress)
+	puppet, err := irc.Actor(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := puppet.Post(ctx, aside, "as ada"); !errors.Is(err, ErrDenied) || remoteErrorData(err) != "not_joined" {
+		t.Fatalf("a post as ada in a private thread she sees: %v", err)
+	}
+
+	native := map[string]string{}
+	for _, room := range []string{open, aside, deeper} {
+		native[room] = ada.reply(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": "here"}})["result"].(map[string]any)["message_id"].(string)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	sent := map[string]bool{}
+	for _, e := range events {
+		if e.Kind != EventMessage || len(e.Rooms) == 0 {
+			continue
+		}
+		if room := irc.Outbound(e); room != "" {
+			sent[room] = true
+		}
+	}
+	eventsMu.Unlock()
+	if !sent[open] || sent[aside] || sent[deeper] {
+		t.Fatalf("sent out of %v; open %s, aside %s, deeper %s", sent, open, aside, deeper)
+	}
+	if _, ok := irc.Message(logIDOf(native[aside])); ok {
+		t.Fatal("Message of a private thread")
+	}
+	if err := irc.Record(ctx, logIDOf(native[deeper]), apron.Remote{RoomID: "#general", MessageID: "9"}); err == nil {
+		t.Fatal("recorded a message of a private thread")
+	}
+}
+
+// A room that leaves a link's rooms, when the extension binds it again
+// with other options, its remote users leave, with its threads, as they
+// would leave themselves, not as removals: the link brings them back
+// with their next write once the room is its again. A room above one of
+// the link's, which they joined to see it, they keep.
+func TestLinkRoomsShrink(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, _ := passkeyAccount(t, httpServer)
+	thread := ada.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Thread"})["result"].(map[string]any)["room_id"].(string)
+	outer := ada.reply(t, "room_set", map[string]any{"title": "Outer", "private": true})["result"].(map[string]any)["room_id"].(string)
+	inner := ada.reply(t, "room_set", map[string]any{"parent_room_id": outer, "title": "Inner"})["result"].(map[string]any)["room_id"].(string)
+	options := generalLink
+	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general"}, inner: {Remote: "#inner"}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range []string{"general", thread, inner} {
+		if _, err := alice.Post(ctx, room, "hi"); err != nil {
+			t.Fatalf("a post in %s: %v", room, err)
+		}
+	}
+	member := func(room string) bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.rooms.Get(room).Member(alice.UserID()) != nil
+	}
+	for _, room := range []string{"general", thread, outer, inner} {
+		if !member(room) {
+			t.Fatalf("alice is not in %s", room)
+		}
+	}
+
+	options.Rooms = map[string]LinkRoom{inner: {Remote: "#inner"}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	if member("general") || member(thread) {
+		t.Fatal("alice stays in a room that is no longer the link's")
+	}
+	if !member(outer) || !member(inner) {
+		t.Fatal("alice left a room of the link's, or the room above it")
+	}
+	app.mu.RLock()
+	removed := app.users.Get(alice.UserID()).Removed
+	app.mu.RUnlock()
+	if len(removed) != 0 {
+		t.Fatalf("alice left as removed from %v", removed)
+	}
+	if _, err := alice.Post(ctx, "general", "gone"); remoteErrorData(err) != "not_joined" {
+		t.Fatalf("a post in a room no longer the link's: %v", err)
+	}
+
+	// The room is the link's again: alice's next write brings her back.
+	options.Rooms["general"] = LinkRoom{Remote: "#general"}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, thread, "back"); err != nil || !member(thread) {
+		t.Fatalf("back in the thread: %v", err)
 	}
 }
