@@ -247,6 +247,7 @@ func (s *Server) sendAfterAuthLocked(c *client) {
 	if len(frames) > 0 {
 		c.enqueueBatch(frames...)
 	}
+	s.deliverAsksLocked(c)
 }
 
 // muteEnded ends u's timed mute of the room roomID, or everywhere when

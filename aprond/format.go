@@ -30,8 +30,12 @@ import (
 // Version 2 has owned users: users a principal manages, which carry its
 // ID in owner, such as ~ext:irc-bridge for an extension, with bot set for
 // an extension's bot, and remote, a remote user's origin (ext:remote),
-// for a link's remote user; and the links each account lets act as it,
-// in delegations (users.Stored). Version 1 named a bot's extension in
+// for a link's remote user; the links each account lets act as it, in
+// delegations, with the rooms each grant covers, the links' asks to that
+// wait for the account, in asks, and the rooms a remote user was removed
+// from, in removed (users.Stored); the links' message index, in each
+// message's remotes (rooms.RemoteID); and the link whose act wrote a
+// record, in its link (roomlog). Version 1 named a bot's extension in
 // bot, and had no remote user, a user that no credential proves and that
 // is no bot, which a server of version 1 would take for a guest and
 // retire, logging its leaves, and whose user_id it would keep as used,

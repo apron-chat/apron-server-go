@@ -102,6 +102,16 @@ func TestRedact(t *testing.T) {
 	if len(l.Entries()) != 1 {
 		t.Fatal("a redaction is not stored")
 	}
+	// A copy's, or a remote user's, remote stays on its tombstone.
+	r = New(6, KindMessage, map[string]any{
+		"message_id": "6", "log_id": "6", "room_id": "a", "from": Author{UserID: "ada", Name: "Ada"},
+		"body": map[string]any{"text": "oops"}, "ext": map[string]any{"x": 1, "remote": map[string]any{"server": "irc://x", "message_id": "9"}},
+	})
+	l.Redact(r)
+	const kept = `{"deleted":true,"ext":{"remote":{"message_id":"9","server":"irc://x"}},"from":{"name":"Ada","user_id":"ada"},"log_id":"6","message_id":"6","room_id":"a"}`
+	if string(r.Raw) != kept {
+		t.Fatalf("redacted %s, want %s", r.Raw, kept)
+	}
 }
 
 func TestShapesKeepUnknownMembers(t *testing.T) {

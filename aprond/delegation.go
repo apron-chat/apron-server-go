@@ -150,8 +150,7 @@ var (
 	// extension that Config.Delegation does not list may not act as.
 	ErrDelegationDisabled = fmt.Errorf("%w: the operator does not let this extension act as people (Config.Delegation, aprond --delegation)", ErrMayNotAct)
 	// ErrNotDelegated is the error of a person's account that has not
-	// granted the link to act as it, or revoked that, and why a session
-	// of the account's that the link opened closed when it was revoked.
+	// granted the link to act as it, or revoked that.
 	ErrNotDelegated = fmt.Errorf("%w: the account has not granted this link to act as it", ErrMayNotAct)
 )
 
@@ -192,7 +191,7 @@ func (s *Server) delegationsLocked(name string) bool {
 func (s *Server) delegatedLocked(p principal, u *userState) error {
 	switch {
 	case p.server == "":
-		return fmt.Errorf("%w: an extension acts as people only through a link (Registrar.Remote)", ErrMayNotAct)
+		return fmt.Errorf("%w: an extension acts as people only through a link (Host.Remote)", ErrMayNotAct)
 	case !s.delegationsLocked(p.name):
 		return ErrDelegationDisabled
 	case !u.Account():

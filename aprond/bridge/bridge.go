@@ -98,9 +98,8 @@ func (c *Claims) Prove(ctx context.Context, remoteID, text string) (userID strin
 // Confirm records that remoteID is the person userID's, as a proof the
 // bridge made shows, such as Prove's code or the remote network's own
 // account of the ID, and, unless the person granted the link already,
-// asks them to (aprond.Link.RequestDelegation) in the room roomID. An ask
-// that finds them with no connection open fails with
-// aprond.ErrNotConnected, and the claim stands: the bridge can ask again.
+// asks them to (aprond.Link.RequestDelegation) in the room roomID, at once
+// or, when they have no connection open, at their next sign-in.
 func (c *Claims) Confirm(ctx context.Context, remoteID, userID, roomID string) error {
 	if err := c.host.Store().Put(c.key(remoteID), userID); err != nil {
 		return err

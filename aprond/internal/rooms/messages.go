@@ -31,6 +31,17 @@ type Message struct {
 	reactions map[string]roomlog.Reaction
 	// records are every logged snapshot, for redaction; the last is current.
 	records []*roomlog.Record
+	// remotes are the IDs the message has on remote networks, in the
+	// order they were added (AddRemote); nil for most.
+	remotes []RemoteID
+}
+
+// RemoteID is an ID of a message on a remote network, which one of the
+// server's links keeps (aprond's message index): the link's address, the
+// room there, and the message there. A message posted from the network,
+// or sent there, has one, or several, such as one sent in parts.
+type RemoteID struct {
+	Link, Room, Message string
 }
 
 // MessageHolder is the type of the values a Table keeps for messages: a
@@ -107,6 +118,17 @@ func (m *Message) Arrival(id string) int64 {
 		}
 	}
 	return 0
+}
+
+// Remotes are the message's IDs on remote networks (RemoteID), which the
+// caller does not modify.
+func (m *Message) Remotes() []RemoteID { return m.remotes }
+
+// AddRemote gives m the ID id on a remote network, which stays its own
+// for as long as m is kept, its deletion included.
+func (t *Table[U, M]) AddRemote(m *Message, id RemoteID) {
+	m.remotes = append(m.remotes, id)
+	t.dirtyMessages[m.id] = m
 }
 
 // Emojis is the reaction set of the user id, which the caller does not
@@ -239,6 +261,8 @@ type storedMessage struct {
 	RoomID    string                    `json:"room_id"`
 	Reactions map[string]storedReaction `json:"reactions,omitzero"`
 	Records   []int64                   `json:"records"`
+	// Remotes are [link, room, message] triples (RemoteID).
+	Remotes [][3]string `json:"remotes,omitzero"`
 }
 
 type storedReaction struct {
@@ -251,6 +275,9 @@ func MessageEntry(m *Message) store.Entry {
 	s := storedMessage{From: m.from, LogID: m.logID, Owner: m.owner, RoomID: m.room}
 	for _, record := range m.records {
 		s.Records = append(s.Records, record.ID)
+	}
+	for _, id := range m.remotes {
+		s.Remotes = append(s.Remotes, [3]string{id.Link, id.Room, id.Message})
 	}
 	if len(m.reactions) > 0 {
 		s.Reactions = make(map[string]storedReaction, len(m.reactions))
@@ -293,6 +320,9 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 	}
 	m := newMessage(id, s.From, s.Owner)
 	m.logID, m.room = s.LogID, s.RoomID
+	for _, id := range s.Remotes {
+		m.remotes = append(m.remotes, RemoteID{Link: id[0], Room: id[1], Message: id[2]})
+	}
 	for _, set := range s.Reactions {
 		m.react(roomlog.Reaction{From: set.From, Emojis: set.Emojis})
 	}

@@ -6,14 +6,18 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 )
 
 // Errors of Sessions, which Session.Err reports and their requests return.
@@ -37,18 +41,19 @@ var (
 // Actor is a user an extension acts as: its own bot (Registrar.Bot), a
 // remote user of one of its links (Link.User), or a person's account
 // that granted the link to act as it (Link.Actor). Its requests (Post,
-// Join, History, Call, SetProfile, StreamAppend, and StreamTerminal) are
-// its user's, with the same checks, limits, delivery, and push as a
-// client's of that user, and go through its principal's pool of
-// connections, the extension's for a bot and the link's otherwise, each
-// request on one of its own while it runs, which are sent none of the
-// user's frames (principal.go): an Actor holds no connection of its own
-// until it opens one, a Session (Connect, Conn), which gets them. Its
-// requests run in parallel, up to 16 of the pool's at once, beyond which
-// they wait with their contexts, as does a request nested in the
-// handling of others more than 16 deep. What a link's Actor writes is
-// marked with the remote server's address (ext:remote), as Link says. An
-// Actor is safe for concurrent use.
+// Edit, Delete, React, Typing, Join, History, Call, SetProfile,
+// StreamAppend, and StreamTerminal) are its user's, with the same
+// checks, limits, delivery, and push as a client's of that user, and go
+// through its principal's pool of connections, the extension's for a
+// bot and the link's otherwise, each request on one of its own while it
+// runs, which are sent none of the user's frames (principal.go): an
+// Actor holds no connection of its own until it opens one, a Session
+// (Connect, Conn), which gets them. Its requests run in parallel, up to
+// 16 of the pool's at once, beyond which they wait with their contexts,
+// as does a request nested in the handling of others more than 16 deep.
+// What a link's Actor writes is marked with the remote server's address
+// (ext:remote), as Link says, and is in the link's rooms alone. An Actor
+// is safe for concurrent use.
 type Actor struct {
 	s *Server
 	// pool is the principal's that acts as the user: the extension's, or
@@ -58,6 +63,8 @@ type Actor struct {
 
 	mu      sync.Mutex
 	session *Session
+	// reacting makes the Actor's React calls take turns.
+	reacting sync.Mutex
 }
 
 // Bot is an account an extension owns and speaks through: it holds the
@@ -200,9 +207,146 @@ func (a *Actor) Call(ctx context.Context, method string, params any) (jsontext.V
 	return a.send(ctx, method, params)
 }
 
-// Post posts a message as the Actor's user (Session.Post).
+// Post posts a message as the Actor's user (Session.Post). A post of a
+// link's Actor that names a remote message with an ID (WithRemote) that
+// the link's index has already (Link.Find) posts nothing: it returns the
+// message posted before, as the remote network's resends of a message,
+// and a bridge's after a crash, are the same message. One that another
+// user posted is refused.
 func (a *Actor) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	return post(ctx, a.send, a.pool.host.name, roomID, text, options)
+	return post(ctx, a.send, a.s, a.pool.host.name, roomID, text, options)
+}
+
+// Edit saves the message id as the Actor's user with the new text
+// (§4.4): its room, the message it replies to, its format, mentions,
+// embeds, and ext stay as they are, but for what options set, which
+// may add uploads (WithUpload), and name the remote message's new room
+// or ID (WithRemote). The rules are the user's: only its author saves
+// it. A bridge edits the message of a remote one that Link.Find finds,
+// and drops an edit of one it does not, which is never posted as new.
+// The edit of a message that has ext.remote keeps it, and one of a
+// message that has none, such as what a person wrote here, stays the
+// person's own, never a copy.
+func (a *Actor) Edit(ctx context.Context, id apron.LogID, text string, options ...PostOption) error {
+	current, err := a.current(id)
+	if err != nil {
+		return err
+	}
+	p := newPost(current.RoomID, text, a.pool.host.name)
+	p.edit = id
+	if current.Body != nil {
+		p.params.Body = current.Body.Body
+		p.params.Body.Text = text
+	}
+	mentions := p.params.Body.Mentions
+	p.params.Body.Mentions = nil
+	if current.ReplyTo != nil {
+		p.params.ReplyTo = apron.MessageRef{MessageID: logIDOf(current.ReplyTo.MessageID)}
+	}
+	for _, option := range options {
+		option.applyPost(p)
+	}
+	if p.params.Body.Mentions == nil {
+		p.params.Body.Mentions = mentions
+	}
+	if err := p.check(); err != nil {
+		return err
+	}
+	_, err = p.send(ctx, a.send, a.s)
+	return err
+}
+
+// current is the message id's current snapshot, as the Actor's user sees
+// it.
+func (a *Actor) current(id apron.LogID) (*roomlog.Message, error) {
+	s := a.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m := s.visibleMessageLocked(s.users.Get(a.userID), id.String())
+	if m == nil {
+		return nil, invalidParams("Unknown message %q", id.String())
+	}
+	return m.Current(), nil
+}
+
+// Delete deletes the message id as the Actor's user (§4.4), which only
+// its author may: its tombstone keeps ext.remote, if it had one. A
+// bridge deletes the message of a remote one that Link.Find finds, and
+// drops a deletion of one it does not.
+func (a *Actor) Delete(ctx context.Context, id apron.LogID) error {
+	current, err := a.current(id)
+	if err != nil {
+		return err
+	}
+	_, err = a.send(ctx, "message", editRequest{MessageID: id, RoomID: current.RoomID, Deleted: true})
+	return err
+}
+
+// React adds emoji to the Actor's user's reactions to the message id
+// (§4.7), or with on false, takes it away, and leaves its other
+// reactions as they are: the server keeps each user's whole set, which a
+// reactions request replaces, so React reads the set and sends it with
+// emoji added or removed. The Actor's React calls take turns, so that
+// two of them do not lose one another's reaction; a reaction the user
+// changes meanwhile on a connection of its own, as a person who granted
+// the link may, can be lost.
+func (a *Actor) React(ctx context.Context, id apron.LogID, emoji string, on bool) error {
+	a.reacting.Lock()
+	defer a.reacting.Unlock()
+	s := a.s
+	s.mu.RLock()
+	u := s.users.Get(a.userID)
+	m := s.visibleMessageLocked(u, id.String())
+	var emojis []string
+	if m != nil {
+		emojis = slices.Clone(m.Emojis(a.userID))
+	}
+	s.mu.RUnlock()
+	if m == nil {
+		return invalidParams("Unknown message %q", id.String())
+	}
+	has := slices.Contains(emojis, emoji)
+	switch {
+	case on && has, !on && !has:
+		return nil
+	case on:
+		emojis = append(emojis, emoji)
+	default:
+		emojis = slices.DeleteFunc(emojis, func(e string) bool { return e == emoji })
+	}
+	_, err := a.send(ctx, "reactions", map[string]any{"message_id": id, "emojis": emojis})
+	return err
+}
+
+// Typing shows the Actor's user typing in the room for d, rounded up to
+// whole seconds, or with d 0, stops (§4.6), as an activity notification
+// of the user's: it gets no reply, so a room the user may not type in
+// shows nothing, but a link's act outside its rooms is refused.
+func (a *Actor) Typing(ctx context.Context, roomID string, d time.Duration) error {
+	if roomID == "" {
+		roomID = defaultRoomID
+	}
+	s := a.s
+	s.mu.RLock()
+	u := s.users.Get(a.userID)
+	act, err := s.mayActAsLocked(a.pool.principal, u)
+	if err == nil && act.link() != "" {
+		if refused := s.inScopeLocked(act, u, roomID, LinkIn); refused != nil {
+			err = refused
+		}
+	}
+	s.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	typing := apron.TypingFor(d)
+	return a.pool.with(ctx, func(p *principalConn) error {
+		err := p.conn.NotifyAs(ctx, a.userID, "activity", map[string]any{"room_id": roomID, "typing": typing.Seconds})
+		if errors.Is(err, apron.ErrClosed) {
+			err = ErrServerClosed
+		}
+		return err
+	})
 }
 
 // Join joins a room as the Actor's user (Session.Join).
@@ -330,6 +474,11 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 	d, err := s.mayActAsLocked(a.pool.principal, u)
 	if err != nil {
 		return err
+	}
+	if d.grant == grantDelegated {
+		// A connection signed in as the person is sent what they see in
+		// every room, beyond the link's rooms (LinkOptions.Rooms).
+		return errors.New("apron: a link acts as a person only through its Actor's requests, in its rooms, and opens no connection as them")
 	}
 	c.conn, c.delegation = wc, d
 	if scope := d.dedupScope(); scope != "" {
@@ -489,6 +638,61 @@ type postRequest struct {
 	// extErr is the error of an ext value that is not JSON, and replyErr
 	// of a reply_to that is no message_id.
 	extErr, replyErr error
+	// edit is the message an edit saves (Actor.Edit), 0 for a new one;
+	// uploads are the files to write into the message's new upload
+	// embeds, in order (WithUpload); noPush posts without a push
+	// (WithoutPush).
+	edit    apron.LogID
+	uploads []upload
+	noPush  bool
+}
+
+// upload is a file to write into a message's upload embed (WithUpload).
+type upload struct {
+	contentType string
+	r           io.Reader
+}
+
+// editRequest is a save of an existing message (§4.4), as a request
+// sends it.
+type editRequest struct {
+	MessageID apron.LogID      `json:"message_id"`
+	RoomID    string           `json:"room_id"`
+	Deleted   bool             `json:"deleted,omitzero"`
+	Body      apron.Body       `json:"body,omitzero"`
+	ReplyTo   apron.MessageRef `json:"reply_to,omitzero"`
+	Ext       apron.Ext        `json:"ext,omitempty"`
+}
+
+// send sends the post, or the edit, with send, and then writes its
+// uploads in-process, as a client PUTs each to its write URL (§4.8.4),
+// to the server s.
+func (p *postRequest) send(ctx context.Context, send sender, s *Server) (apron.LogID, error) {
+	if p.noPush {
+		ctx = context.WithValue(ctx, noPushKey{}, true)
+	}
+	var params any = p.params
+	if p.edit != 0 {
+		params = editRequest{MessageID: p.edit, RoomID: p.params.RoomID, Body: p.params.Body, ReplyTo: p.params.ReplyTo, Ext: p.params.Ext}
+	}
+	result, err := callResult[apron.MessageResult](ctx, send, "message", params)
+	if err != nil {
+		return 0, err
+	}
+	writes := slices.DeleteFunc(result.Embeds, func(w apron.EmbedWrite) bool { return w.Kind != "upload" })
+	if len(writes) != len(p.uploads) {
+		return result.MessageID, errors.New("apron: the server reserved no write for each upload")
+	}
+	for i, w := range writes {
+		_, token, ok := strings.Cut(w.WriteURL, writePath)
+		if !ok {
+			return result.MessageID, errors.New("apron: the server returned no write URL")
+		}
+		if err := s.writeInProcess(ctx, token, p.uploads[i].contentType, p.uploads[i].r); err != nil {
+			return result.MessageID, err
+		}
+	}
+	return result.MessageID, nil
 }
 
 // check returns the error of a request that is not sent: one whose ext
@@ -583,7 +787,7 @@ func WithRemote(remote apron.Remote) ReplyOption { return withRemote(remote) }
 type withRemote apron.Remote
 
 func (r withRemote) applyPost(p *postRequest) {
-	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID}
+	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID, At: r.At}
 	if remote == (apron.Remote{}) {
 		return
 	}
@@ -594,12 +798,12 @@ func (r withRemote) applyStream(p *postRequest) { r.applyPost(p) }
 
 // Post posts a message with text to the room and returns its message_id.
 func (b *Session) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
-	return post(ctx, b.send, b.actor.pool.host.name, roomID, text, options)
+	return post(ctx, b.send, b.s, b.actor.pool.host.name, roomID, text, options)
 }
 
-// post posts a message with text to the room with send, whose WithExt
-// writes under extension's name.
-func post(ctx context.Context, send sender, extension, roomID, text string, options []PostOption) (apron.LogID, error) {
+// post posts a message with text to the room with send, on the server s,
+// whose WithExt writes under extension's name.
+func post(ctx context.Context, send sender, s *Server, extension, roomID, text string, options []PostOption) (apron.LogID, error) {
 	p := newPost(roomID, text, extension)
 	for _, option := range options {
 		option.applyPost(p)
@@ -607,11 +811,37 @@ func post(ctx context.Context, send sender, extension, roomID, text string, opti
 	if err := p.check(); err != nil {
 		return 0, err
 	}
-	result, err := callResult[apron.MessageResult](ctx, send, "message", p.params)
-	if err != nil {
-		return 0, err
-	}
-	return result.MessageID, nil
+	return p.send(ctx, send, s)
+}
+
+// WithUpload attaches a file to the message, an upload embed (§4.8.4)
+// with title, if not "", whose content is what r reads, of contentType,
+// or sniffed from it for "": the post's in-process equivalent of a
+// client's PUT to the embed's write URL, which the server checks as it
+// checks that, against the same limits (Config.MaxUploadBytes,
+// MaxMessageUploadBytes, MaxUploadStorageBytes). The post returns once
+// each file is written, or with the error of one that was not, too large
+// or otherwise, which leaves the message with a failed upload. A bridge
+// re-hosts a file posted on its network with it. A message with an
+// upload needs no text. Edit may add uploads too.
+func WithUpload(title, contentType string, r io.Reader) PostOption {
+	return postFunc(func(p *postRequest) {
+		embed := map[string]any{"kind": "upload"}
+		if title != "" {
+			embed["title"] = title
+		}
+		raw, _ := apron.Marshal(embed)
+		p.params.Body.Embeds = append(p.params.Body.Embeds, raw)
+		p.uploads = append(p.uploads, upload{contentType: contentType, r: r})
+	})
+}
+
+// WithoutPush posts the message without push notifications (§4.9), such
+// as one an extension backfills, which a network kept while the bridge
+// was down: it is a new message in every other way, which counts as
+// unread. Only an in-process caller asks so.
+func WithoutPush() PostOption {
+	return postFunc(func(p *postRequest) { p.noPush = true })
 }
 
 // newPost starts a message with text to the room, whose WithExt writes

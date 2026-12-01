@@ -340,11 +340,14 @@ type Server struct {
 	// users that are not forgotten (Link.User, Link.Forget).
 	sessionCount int
 	remoteUsers  int
-	// links are the extensions' links to remote servers (Registrar.Remote),
+	// links are the extensions' links to remote servers (Host.Remote),
 	// by their addresses, and by the host and port their remote users'
-	// user_ids end with, which no two links share. They are made during
-	// Open, and read under s.mu.
+	// user_ids end with, which no two links share. They are made by
+	// extensions, during Init or later, and kept under s.mu.
 	links, linkHosts map[string]*Link
+	// remoteIndex is the links' message index, from a remote message to
+	// the message here (index.go); the messages keep the other direction.
+	remoteIndex map[rooms.RemoteID]*messageState
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).

@@ -68,6 +68,9 @@ type pendingPost struct {
 	replyTo string
 	text    string
 	ext     extObject
+	// link is the address of the link whose act posts it, if any
+	// (Event.Link).
+	link string
 }
 
 // startLiveLocked gives a new terminal or append embed its live text. Its
@@ -170,7 +173,7 @@ func (s *Server) postPendingLocked(e *embedState) bool {
 	e.MessageID = messageID
 	e.post = nil
 	s.embeds.Touch(e.ID)
-	s.commitSnapshotLocked(m, snapshot, logID)
+	s.writingAsLocked(p.link, func() { s.commitSnapshotLocked(m, snapshot, logID) })
 	s.messageUnreadLocked(m, nil, nil)
 	s.unreadChangedLocked(u, r.ID())
 	s.wakeNewLocked(m, m.Current())
@@ -492,8 +495,8 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 		return apron.CommandResult{}, err
 	}
 	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), kind, "")
-	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text}
-	if remote, ok := remoteOf(c, c.user, nil); ok {
+	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text, link: c.delegation.link()}
+	if remote, ok := remoteOf(c, c.user, nil, apron.Remote{}); ok {
 		// A link's live text is written for the remote server, and
 		// marked so as its posts are (ext:remote).
 		e.post.ext = stampRemote(nil, remote)

@@ -57,12 +57,19 @@ type Event struct {
 	// path, as the log's own are every room's history and every frame
 	// sent of the record (PROFILING.md, "Sharing or copying").
 	Record jsontext.Value
+	// Link is the address of the link whose act wrote the record, as one
+	// of its remote users or a person who granted it (Host.Remote), and ""
+	// for any other: a person's own, a bot's, or the server's. A bridge
+	// sends its network nothing its own link wrote, which came from
+	// there, whatever the record says, such as a link's edit of what a
+	// person wrote here, which carries no ext.remote.
+	Link string
 }
 
 // eventOf is a follower's event of a record: its own copy of the record's
 // rooms and bytes.
 func eventOf(r *roomlog.Record) Event {
-	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw)}
+	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw), Link: r.Link}
 }
 
 // LastLogID is the log_id of the latest record, 0 for none.

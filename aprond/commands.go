@@ -403,7 +403,7 @@ func runCore(run coreRun) func(context.Context, *commands.Call) error {
 
 func (s *Server) runCoreCommand(c *client, call *commands.Call, run coreRun) *Error {
 	replyID := replyIDOf(call.Params)
-	s.mu.Lock()
+	s.lockAs(c)
 	defer s.unlock()
 	r := s.visibleRoomLocked(c.user, call.Params.RoomID)
 	switch {

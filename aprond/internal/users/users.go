@@ -87,8 +87,11 @@ type User struct {
 	// the external sign-in page, with when, in Unix milliseconds.
 	Consents map[string]int64
 	// Delegations are the links the account allowed to act as it, by the
-	// address of the remote server each writes for.
+	// address of the remote server each writes for; Asks are the links'
+	// asks to, by the same address, that wait for the account's next
+	// connection.
 	Delegations map[string]Delegation
+	Asks        map[string]Ask
 	// LeftAt maps each room the user left, and has not rejoined, to the
 	// log_id of the leave, for room_list's `left` (§4.2.1); Pings maps the
 	// rooms they have not joined where a message mentioned or replied to
@@ -96,6 +99,10 @@ type User struct {
 	// (§4.9).
 	LeftAt map[string]int64
 	Pings  map[string]int64
+	// Removed maps each room another user removed this remote user from,
+	// and no one added it to again, to the log_id of the removal: its
+	// next write there does not join it again (ext:remote).
+	Removed map[string]int64
 	// Presence is the status: the chosen status (§4.5.1), and the shown
 	// status as published, with its seen (§4.5.2).
 	Presence presence.State
@@ -125,11 +132,23 @@ type Remote struct {
 }
 
 // Delegation is an account's grant to a link to act as it: the principal
-// that holds the link, by its ID, and when, in Unix milliseconds. A
-// grant names the principal, so that it lapses when another principal
-// holds the link's address later.
+// that holds the link, by its ID, when, in Unix milliseconds, and the
+// rooms the link acts as it in, by room_id, which the person consented
+// to. A grant names the principal, so that it lapses when another
+// principal holds the link's address later.
 type Delegation struct {
+	Principal string   `json:"principal"`
+	At        int64    `json:"at"`
+	Rooms     []string `json:"rooms,omitzero"`
+}
+
+// Ask is a link's ask to an account to grant it, which waits for the
+// account's next connection: the principal that asked, by its ID, the
+// room to ask in, the link's reason, and when, in Unix milliseconds.
+type Ask struct {
 	Principal string `json:"principal"`
+	Room      string `json:"room"`
+	Reason    string `json:"reason"`
 	At        int64  `json:"at"`
 }
 
@@ -335,6 +354,8 @@ type Stored struct {
 	// Delegations are the links the account allowed to act as it, by the
 	// address of the remote server each writes for.
 	Delegations map[string]Delegation `json:"delegations,omitzero"`
+	Asks        map[string]Ask        `json:"asks,omitzero"`
+	Removed     map[string]int64      `json:"removed,omitzero"`
 	External    string                `json:"external,omitzero"`
 	Granted     []string              `json:"granted,omitzero"`
 }
@@ -358,7 +379,7 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 		Owner: u.Owner, Bot: u.Bot, Remote: u.Remote, Forgotten: u.Forgotten, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
-		Enrolled: u.Enrolled, Consents: u.Consents, Delegations: u.Delegations, ViewChanged: u.ViewChanged,
+		Enrolled: u.Enrolled, Consents: u.Consents, Delegations: u.Delegations, Asks: u.Asks, Removed: u.Removed, ViewChanged: u.ViewChanged,
 	}
 	if u.Scope != nil {
 		s.Scope = &storedScope{Rooms: u.Scope.Rooms(), Threads: u.Scope.Threads()}
@@ -447,7 +468,8 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 			restored.Scope = rooms.NewScope(s.Scope.Rooms, s.Scope.Threads)
 		}
 		restored.ViewChanged = s.ViewChanged
-		restored.Enrolled, restored.Consents, restored.Delegations = s.Enrolled, s.Consents, s.Delegations
+		restored.Enrolled, restored.Consents, restored.Delegations, restored.Asks = s.Enrolled, s.Consents, s.Delegations, s.Asks
+		restored.Removed = s.Removed
 		if s.LeftAt != nil {
 			restored.LeftAt = s.LeftAt
 		}

@@ -260,7 +260,7 @@ type Config struct {
 	// with /server.
 	Roles map[string][]string
 	// Delegation names the extensions the operator lets act as people:
-	// whose links (Registrar.Remote) may act as the accounts of the
+	// whose links (Host.Remote) may act as the accounts of the
 	// people who grant them, each with /delegate or account.delegate,
 	// such as a bridge posting what someone says on another network as
 	// their account here (Link.Actor). Open refuses a name that is no

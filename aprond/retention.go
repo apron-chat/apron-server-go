@@ -181,6 +181,7 @@ func (s *Server) retainLocked(now time.Time) int {
 	}
 	gone := s.rooms.Forget(discarded)
 	for _, m := range gone {
+		s.unindexLocked(m)
 		// Its uploads are released, as a deletion's are (§4.4): only one
 		// with embeds needs its snapshot decoded.
 		records := m.Records()

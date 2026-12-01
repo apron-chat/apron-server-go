@@ -54,12 +54,12 @@ import (
 //	meta     "profile"    the server's title, description, and avatar set
 //	                      with /server (§3.1, profile)
 //	used_id  lowercased user_id ever assigned (accounts)
-//	record   log_id       a logged record and the rooms whose logs hold it
-//	                      (roomlog)
+//	record   log_id       a logged record, the rooms whose logs hold it,
+//	                      and the link whose act wrote it (roomlog)
 //	room     room_id      a room, its members, and their read cursors
 //	                      (rooms)
-//	message  message_id   a message's room, sender, snapshots, and
-//	                      reactions (rooms)
+//	message  message_id   a message's room, sender, snapshots,
+//	                      reactions, and IDs on remote networks (rooms)
 //	user     user_id      a user, guests too, retired at the next start
 //	                      (users)
 //	session  hex SHA-256 of the bearer token (sessions)
@@ -81,6 +81,7 @@ const (
 // unlock writes the changes made under s.mu through to the store, then
 // releases the lock.
 func (s *Server) unlock() {
+	s.log.Writer = ""
 	s.flushLocked()
 	s.mu.Unlock()
 }
@@ -240,6 +241,7 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	if err := s.rooms.RestoreMessages(entries[entryMessage], records); err != nil {
 		return nil, err
 	}
+	s.restoreIndexLocked()
 
 	now := time.Now()
 	avatarEmbeds, err := s.users.Restore(entries[users.EntryKind], restoredUser, now)

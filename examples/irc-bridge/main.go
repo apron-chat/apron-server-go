@@ -60,8 +60,6 @@ type Bridge struct {
 
 	mu   sync.Mutex
 	conn *ircConn // nil while disconnected
-	// joined are the remote users that joined the room, by user_id.
-	joined map[string]bool
 }
 
 func (*Bridge) Name() string { return "irc-bridge" }
@@ -77,12 +75,15 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	if b.Settings.Plaintext {
 		scheme = "irc://"
 	}
-	link, err := r.Remote(scheme + b.Settings.Server)
+	// The link acts in the room alone, which it bridges both ways: IRC
+	// shows no edits, reactions, or typing, so the server sends it none.
+	link, err := r.Remote(scheme+b.Settings.Server, aprond.LinkOptions{
+		Rooms: map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
+	})
 	if err != nil {
 		return err
 	}
 	b.host, b.link, b.claims = r.Host, link, bridge.New(r.Host, link)
-	b.joined = make(map[string]bool)
 	r.Command(aprond.Command{
 		Name: "irc", Group: aprond.GroupMember,
 		// Only people's accounts claim nicks.
@@ -157,39 +158,17 @@ func (b *Bridge) outbound(_ context.Context, e aprond.Event) error {
 
 // inbound posts what nick said in the channel, a copy of the IRC message
 // from the channel: as the person who claimed the nick, while they let
-// the link act as them, or else as the nick's remote user.
+// the link act as them, or else as the nick's remote user, which its
+// first post joins to the room.
 func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
-	actor, person, err := b.claims.Actor(ctx, remoteID(nick), aprond.RemoteUserOptions{Name: nick})
+	actor, _, err := b.claims.Actor(ctx, remoteID(nick), aprond.RemoteUserOptions{Name: nick})
 	if err != nil {
 		return err
-	}
-	if !person {
-		if err := b.join(ctx, actor); err != nil {
-			return err
-		}
 	}
 	// IRC has no message IDs, but IRCv3's msgid tag: a bridge that asks
 	// for it names it as MessageID.
 	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel}))
 	return err
-}
-
-// join joins a nick's remote user to the room the first time it speaks,
-// so that it is listed among its members.
-func (b *Bridge) join(ctx context.Context, remote *aprond.Actor) error {
-	b.mu.Lock()
-	joined := b.joined[remote.UserID()]
-	b.mu.Unlock()
-	if joined {
-		return nil
-	}
-	if err := remote.Join(ctx, b.Settings.Room); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	b.joined[remote.UserID()] = true
-	b.mu.Unlock()
-	return nil
 }
 
 // remoteID is a nick as a remote user's ID: lowercased, as IRC tells

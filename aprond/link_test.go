@@ -20,6 +20,10 @@ const (
 	hooksAddress = "https://hooks.example"
 )
 
+// generalLink is the options of the tests' links: the default room, both
+// ways, and every capability.
+var generalLink = LinkOptions{Rooms: map[string]LinkRoom{"general": {Remote: "#general"}}, Capabilities: CapEdits | CapReactions | CapMemberships | CapTyping}
+
 // binding is a test extension, named name, that links to addresses.
 type binding struct {
 	name      string
@@ -34,7 +38,7 @@ func linksConfig(hosts map[string]*Host, links map[string]*Link, bindings ...bin
 		config.Extensions = append(config.Extensions, testExtension{b.name, func(r *Registrar) error {
 			hosts[b.name] = r.Host
 			for _, address := range b.addresses {
-				l, err := r.Remote(address)
+				l, err := r.Remote(address, generalLink)
 				if err != nil {
 					return err
 				}
@@ -126,7 +130,7 @@ func TestRegistrarRemote(t *testing.T) {
 		return testExtension{name, func(r *Registrar) error {
 			var first *Link
 			for _, address := range addresses {
-				l, err := r.Remote(address)
+				l, err := r.Remote(address, LinkOptions{})
 				mu.Lock()
 				switch {
 				case err != nil:
@@ -196,7 +200,7 @@ func TestRemoteUsers(t *testing.T) {
 	}
 	user, ok := hosts["other"].User(alice.UserID())
 	if !ok || user.Owner != "~ext:irc-bridge" || user.Bot || !user.Account || len(user.Roles) != 0 || user.Name != "Alice (IRC)" ||
-		user.Remote != (apron.Remote{Server: ircAddress, UserID: "alice"}) {
+		user.Remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) {
 		t.Fatalf("user %+v", user)
 	}
 	if got := app.Stats().RemoteUsers; got != 1 {
@@ -237,15 +241,15 @@ func TestRemoteUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := lastMessage(t, ctx, alice, "general")
-	if remote, _ := m.Ext.Remote(); m.MessageID != posted || remote != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#chan", MessageID: "m1"}) {
+	if remote, _ := m.Ext.Remote(); m.MessageID != posted || remote != (apron.Remote{Server: ircAddress, UserID: "Alice", RoomID: "#chan", MessageID: "m1"}) {
 		t.Fatalf("the message %+v, ext %s", m, m.Ext["remote"])
 	}
-	if remote, _ := m.From.Ext.Remote(); remote != (apron.Remote{Server: ircAddress, UserID: "alice"}) || len(m.From.Ext) != 1 {
+	if remote, _ := m.From.Ext.Remote(); remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || len(m.From.Ext) != 1 {
 		t.Fatalf("from %+v", m.From)
 	}
 	frame := guest.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "message" })
 	params := frame["params"].(map[string]any)
-	if remoteOfJSON(params["from"]) != (apron.Remote{Server: ircAddress, UserID: "alice"}) || remoteOfJSON(params).UserID != "alice" {
+	if remoteOfJSON(params["from"]) != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || remoteOfJSON(params).UserID != "Alice" {
 		t.Fatalf("the guest was sent %#v", params)
 	}
 
@@ -263,14 +267,14 @@ func TestRemoteUsers(t *testing.T) {
 		return frame["method"] == "user" && changed["user_id"] == alice.UserID()
 	}
 	changed := guest.readUntil(t, isAlice)["params"].(map[string]any)["new"]
-	if remoteOfJSON(changed) != (apron.Remote{Server: ircAddress, UserID: "alice"}) || changed.(map[string]any)["name"] != "Alice" {
+	if remoteOfJSON(changed) != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || changed.(map[string]any)["name"] != "Alice" {
 		t.Fatalf("user new %#v", changed)
 	}
 	if err := alice.SetProfile(ctx, apron.MeParams{Name: apron.To("Alicia")}); err != nil {
 		t.Fatal(err)
 	}
 	changed = guest.readUntil(t, isAlice)["params"].(map[string]any)["new"]
-	if remoteOfJSON(changed) != (apron.Remote{Server: ircAddress, UserID: "alice"}) || changed.(map[string]any)["name"] != "Alicia" {
+	if remoteOfJSON(changed) != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || changed.(map[string]any)["name"] != "Alicia" {
 		t.Fatalf("user new of a rename %#v", changed)
 	}
 	app.mu.RLock()
@@ -279,7 +283,7 @@ func TestRemoteUsers(t *testing.T) {
 	if _, ok := kept["remote"]; ok || string(kept["irc-bridge"]) != `{"nick":"Alice"}` {
 		t.Fatalf("kept ext %v", kept)
 	}
-	if remote, _ := current.Ext.Remote(); remote != (apron.Remote{Server: ircAddress, UserID: "alice"}) {
+	if remote, _ := current.Ext.Remote(); remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) {
 		t.Fatalf("current object %+v", current)
 	}
 
@@ -314,7 +318,7 @@ func TestRemoteUsers(t *testing.T) {
 	config.Store = memory
 	app = openServer(t, config, 10*time.Second)
 	user, ok = hosts["irc-bridge"].User(alice.UserID())
-	if !ok || user.Owner != "~ext:irc-bridge" || user.Remote.UserID != "alice" || user.Name != "Alicia" {
+	if !ok || user.Owner != "~ext:irc-bridge" || user.Remote.UserID != "Alice" || user.Name != "Alicia" {
 		t.Fatalf("after a restart: %+v, %v", user, ok)
 	}
 	if got := app.Stats().RemoteUsers; got != 2 {
@@ -532,7 +536,6 @@ func TestDelegation(t *testing.T) {
 	}{
 		{other, adaID, ErrDelegationDisabled},
 		{irc, guest.userID, nil},
-		{irc, addAccount(t, app, "bob").id, ErrNotConnected},
 	} {
 		if err := step.link.RequestDelegation(ctx, step.userID, "general", "please"); err == nil || (step.err != nil && !errors.Is(err, step.err)) {
 			t.Errorf("RequestDelegation of %s: %v, want %v", step.userID, err, step.err)
@@ -541,7 +544,7 @@ func TestDelegation(t *testing.T) {
 
 	// Ada grants it, and is told what it lets the link do.
 	ada.drain(t)
-	if granted := privateReply(t, ada, "/delegate IRCS://IRC.example:6697"); !strings.HasPrefix(granted, "You let **irc** act as you for `"+ircAddress+"`. In every room") {
+	if granted := privateReply(t, ada, "/delegate IRCS://IRC.example:6697"); !strings.HasPrefix(granted, "You let **irc** act as you for `"+ircAddress+"`. Only in these rooms, and their threads: General (`general`). There,") {
 		t.Fatalf("/delegate: %q", granted)
 	}
 	listed := ada.reply(t, "account.delegations", map[string]any{})["result"].(map[string]any)["delegations"].([]any)
@@ -573,17 +576,25 @@ func TestDelegation(t *testing.T) {
 	if m := lastMessage(t, ctx, puppet, "general"); string(m.Ext["remote"]) != `{"server":"`+ircAddress+`"}` {
 		t.Fatalf("a copy without ids: ext %s", m.Ext["remote"])
 	}
-	// An edit of what Ada wrote herself is a copy too.
+	// An edit of what Ada wrote herself stays hers, not a copy, and one
+	// of a copy keeps its remote, but what it names anew.
 	mine := ada.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "mine"}})["result"].(map[string]any)["message_id"].(string)
-	conn, err := puppet.Conn()
-	if err != nil {
+	if err := puppet.Edit(ctx, logIDOf(mine), "mine, edited", WithRemote(apron.Remote{RoomID: "#chan"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Call(ctx, "message", map[string]any{"message_id": mine, "room_id": "general", "body": map[string]any{"text": "mine, edited"}}); err != nil {
-		t.Fatal(err)
-	}
-	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID.String() != mine || remoteOfExt(m.Ext).Server != ircAddress {
+	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID.String() != mine || m.Body.Text != "mine, edited" || m.Ext["remote"] != nil {
 		t.Fatalf("the edit: %+v, ext %s", m, m.Ext["remote"])
+	}
+	if err := puppet.Edit(ctx, posted, "from irc, edited", WithRemote(apron.Remote{At: 1700000000000})); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID != posted || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, RoomID: "#chan", MessageID: "x1", At: 1700000000000}) {
+		t.Fatalf("the copy's edit: %+v, ext %s", m, m.Ext["remote"])
+	}
+	// The link opens no connection as Ada, which would be sent what she
+	// sees beyond the link's rooms.
+	if _, err := puppet.Connect(SessionOptions{}); err == nil {
+		t.Fatal("a link connected as a person")
 	}
 
 	// It may not manage the account, nor change its profile, avatar, or
@@ -600,9 +611,6 @@ func TestDelegation(t *testing.T) {
 		"push_register":             map[string]any{"kind": "relay", "url": "https://push.example/x"},
 		"command":                   apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-device phone"}},
 	} {
-		if _, err := conn.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
-			t.Errorf("%s on the link's session as Ada: %v", method, err)
-		}
 		if _, err := puppet.Call(ctx, method, params); !errors.Is(err, ErrDenied) {
 			t.Errorf("%s as Ada by the link: %v", method, err)
 		}
@@ -619,18 +627,10 @@ func TestDelegation(t *testing.T) {
 		t.Fatalf("Ada, connected, shows %q", shown)
 	}
 
-	// The extension revokes it: its sessions close, it acts as Ada no
-	// more, and keeps no Actor of hers.
-	session, err := puppet.Connect(SessionOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The extension revokes it: it acts as Ada no more, and keeps no
+	// Actor of hers.
 	if err := irc.Revoke(ctx, adaID); err != nil {
 		t.Fatal(err)
-	}
-	<-session.Done()
-	if !errors.Is(session.Err(), ErrNotDelegated) {
-		t.Fatalf("the session closed with %v", session.Err())
 	}
 	if _, err := puppet.Post(ctx, "general", "after"); !errors.Is(err, ErrNotDelegated) {
 		t.Fatalf("posted once revoked: %v", err)
@@ -666,13 +666,8 @@ func TestDelegation(t *testing.T) {
 		if _, err := puppet.Post(ctx, "general", "again"); err != nil {
 			t.Fatal(err)
 		}
-		session, err := puppet.Connect(SessionOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
 		ada.drain(t)
 		revoke()
-		<-session.Done()
 		if _, err := puppet.Post(ctx, "general", "after"); err == nil {
 			t.Fatal("posted once Ada revoked it")
 		}
@@ -681,8 +676,8 @@ func TestDelegation(t *testing.T) {
 		t.Fatalf("revoked twice: %#v", reply)
 	}
 
-	// Signing Ada out everywhere closes the link's sessions as her, and
-	// leaves her grant, so that it acts as her again.
+	// Signing Ada out everywhere leaves her grant, so that it acts as her
+	// again.
 	if reply := runLine(t, ada, "/delegate "+ircAddress); reply["result"] == nil {
 		t.Fatalf("/delegate again: %#v", reply)
 	}
@@ -690,19 +685,14 @@ func TestDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err = puppet.Connect(SessionOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := app.SignOut(ctx, adaID); err != nil {
 		t.Fatal(err)
 	}
-	<-session.Done()
 	waitDisconnected(t, app, adaID)
 	if _, err := puppet.Post(ctx, "general", "after a sign-out"); err != nil {
 		t.Fatalf("after a sign-out: %v", err)
 	}
-	// With Ada away, the link's session does not show her present.
+	// With Ada away, the link's acts do not show her present.
 	app.mu.RLock()
 	shown = app.users.Get(adaID).shownStatus()
 	app.mu.RUnlock()
@@ -980,7 +970,7 @@ func TestActorPool(t *testing.T) {
 	nestedErr := make(chan error, 1)
 	config := extensionConfig(testExtension{"irc", func(r *Registrar) error {
 		var err error
-		link, err = r.Remote(ircAddress)
+		link, err = r.Remote(ircAddress, generalLink)
 		r.FilterMessage(func(ctx context.Context, d *Draft) error {
 			switch d.Body.Text {
 			case "block":

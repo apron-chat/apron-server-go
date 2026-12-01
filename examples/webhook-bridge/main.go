@@ -34,7 +34,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -58,10 +57,6 @@ type Bridge struct {
 	link   *aprond.Link
 	claims *bridge.Claims
 	client *http.Client
-
-	mu sync.Mutex
-	// joined are the remote users that joined the room, by user_id.
-	joined map[string]bool
 }
 
 // hookMessage is a message as the network sends and receives it.
@@ -82,13 +77,15 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	if b.Settings.Address == "" || b.Settings.Secret == "" || b.Settings.Outbound == "" {
 		return errors.New("set --webhook-bridge.address, --webhook-bridge.secret, and --webhook-bridge.outbound")
 	}
-	link, err := r.Remote(b.Settings.Address)
+	// The link acts in the room alone, which it bridges both ways.
+	link, err := r.Remote(b.Settings.Address, aprond.LinkOptions{
+		Rooms: map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
+	})
 	if err != nil {
 		return err
 	}
 	b.host, b.link, b.claims = r.Host, link, bridge.New(r.Host, link)
 	b.client = &http.Client{Timeout: 30 * time.Second}
-	b.joined = make(map[string]bool)
 	r.Handle("POST /webhook-bridge/hook", http.HandlerFunc(b.inbound))
 	r.Command(aprond.Command{
 		Name: "hook", Group: aprond.GroupMember,
@@ -157,10 +154,8 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = m.User
 	}
-	actor, person, err := b.claims.Actor(ctx, m.User, aprond.RemoteUserOptions{Name: name})
-	if err == nil && !person {
-		err = b.join(ctx, actor)
-	}
+	// A remote user's first post joins it to the room.
+	actor, _, err := b.claims.Actor(ctx, m.User, aprond.RemoteUserOptions{Name: name})
 	var messageID apron.LogID
 	if err == nil {
 		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}))
@@ -172,24 +167,6 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.MarshalWrite(w, map[string]string{"message_id": messageID.String()})
-}
-
-// join joins a user's remote user to the room the first time it posts,
-// so that it is listed among its members.
-func (b *Bridge) join(ctx context.Context, remote *aprond.Actor) error {
-	b.mu.Lock()
-	joined := b.joined[remote.UserID()]
-	b.mu.Unlock()
-	if joined {
-		return nil
-	}
-	if err := remote.Join(ctx, b.Settings.Room); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	b.joined[remote.UserID()] = true
-	b.mu.Unlock()
-	return nil
 }
 
 // outbound POSTs a message posted in the room to the network, unless it

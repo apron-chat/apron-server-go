@@ -108,12 +108,12 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 	if err := b.s.grantRoomRefusal(c, method, rooms, messageID); err != nil {
 		return err
 	}
-	as := ""
+	as := server.As(ctx)
 	if r != nil {
 		as = r.As()
 	}
 	switch {
-	case c.principal && r == nil:
+	case c.principal && r == nil && as == "":
 		// A notification, such as activity, of no user.
 		return nil
 	case c.principal:
@@ -121,12 +121,22 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 		if err != nil {
 			return err
 		}
+		if r != nil && acting.delegation.link() != "" {
+			if err := b.s.linkScope(acting, r); err != nil {
+				return err
+			}
+		}
 		if err := handle(acting); err != nil {
 			return err
 		}
 		return nil
 	case as != "":
 		return Denied("Only an extension's own connection acts as another user")
+	case r != nil && c.delegation.link() != "":
+		// A Session a link opened as its remote user.
+		if err := b.s.linkScope(c, r); err != nil {
+			return err
+		}
 	}
 	previous := c.request
 	c.request = ctx
