@@ -732,3 +732,81 @@ func TestDelegationAsks(t *testing.T) {
 		t.Fatalf("asked once granted: %#v", frames)
 	}
 }
+
+// newRoom makes a public room titled title as the Actor's user, and
+// returns its room_id.
+func newRoom(t *testing.T, ctx context.Context, a *Actor, title string) string {
+	t.Helper()
+	result, err := callResult[apron.RoomSetResult](ctx, a.send, "room_set", map[string]any{"title": title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.RoomID
+}
+
+// FollowBy keeps a place for each partition: an event its function
+// cannot handle yet holds up only its partition, and after a restart each
+// partition gets what it had not handled, and nothing it had.
+func TestFollowBy(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	var stuck sync.Map // room_id -> true while its events fail
+	handled := make(chan string, 64)
+	var bot *Bot
+	open := func() *Server {
+		config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
+			var err error
+			bot, err = r.Bot("follower", BotOptions{})
+			r.FollowBy(func(e Event) string {
+				if e.Kind != EventMessage {
+					return ""
+				}
+				return e.Rooms[0]
+			}, func(_ context.Context, e Event) error {
+				if _, ok := stuck.Load(e.Rooms[0]); ok {
+					return errors.New("stuck")
+				}
+				m, _ := DecodeMessage(e)
+				handled <- m.Body.Text
+				return nil
+			})
+			return err
+		}})
+		config.Store = memory
+		return openServer(t, config, 10*time.Second)
+	}
+	app := open()
+	room := newRoom(t, ctx, bot.Actor, "Stuck")
+	stuck.Store(room, true)
+	for _, post := range []struct{ room, text string }{{room, "s1"}, {"general", "g1"}, {room, "s2"}, {"general", "g2"}} {
+		if _, err := bot.Post(ctx, post.room, post.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"g1", "g2"} {
+		if got := <-handled; got != want {
+			t.Fatalf("handled %q, want %q", got, want)
+		}
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	stuck.Delete(room)
+	app = open()
+	if _, err := bot.Post(ctx, "general", "g3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(handled)
+	var got []string
+	for text := range handled {
+		got = append(got, text)
+	}
+	slices.Sort(got)
+	if want := []string{"g3", "s1", "s2"}; !slices.Equal(got, want) {
+		t.Fatalf("after the restart: %q, want %q", got, want)
+	}
+}

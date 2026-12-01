@@ -1102,6 +1102,18 @@ func (kv KV) Delete(key string) error {
 	return nil
 }
 
+// deleteKey forgets the value under key, the server's too.
+func (kv KV) deleteKey(key string) error {
+	s := kv.h.s
+	s.mu.Lock()
+	defer s.unlock()
+	if s.store.Stopped() {
+		return ErrServerClosed
+	}
+	s.extData.Delete(kv.kind(), key)
+	return nil
+}
+
 // Keys lists the extension's keys that start with prefix, sorted.
 func (kv KV) Keys(prefix string) []string {
 	s := kv.h.s
