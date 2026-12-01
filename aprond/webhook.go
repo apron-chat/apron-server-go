@@ -124,6 +124,11 @@ type webhookState struct {
 	// the webhook was removed or paused, and the retry gives up at once
 	// (webhookCallStands) rather than after the wait.
 	retryNow chan struct{}
+	// grants are the connections its call tokens signed in, which close
+	// when it is paused or removed (closeGrantsLocked): those of clients,
+	// and those its calls' answers run their frames on, which are none of
+	// its account's connections.
+	grants map[*client]struct{}
 }
 
 // retryNowLocked ends the wait of a call that waits to be retried: it goes
@@ -241,7 +246,7 @@ func (s *Server) webhookBody(call *webhookCall, attempt int, now time.Time) []by
 func (s *Server) webhookStateLocked(endpointID string) *webhookState {
 	h := s.hooks[endpointID]
 	if h == nil {
-		h = &webhookState{endpointID: endpointID, retryNow: make(chan struct{}, 1)}
+		h = &webhookState{endpointID: endpointID, retryNow: make(chan struct{}, 1), grants: make(map[*client]struct{})}
 		s.hooks[endpointID] = h
 	}
 	return h
@@ -360,22 +365,33 @@ func (s *Server) webhookRemovedLocked(p *pushRegistration) {
 		h.queue, h.verification = nil, h.verification+1
 		// A retry that waits gives up now, not after its wait.
 		h.retryNowLocked()
+		s.closeGrantsLocked(h, "token: the webhook was removed")
 		delete(s.hooks, p.EndpointID)
 	}
-	s.closeGrantsLocked(p, "token: the webhook was removed")
 }
 
 // closeGrantsLocked closes the connections that the call tokens of a
-// webhook signed in.
-func (s *Server) closeGrantsLocked(p *pushRegistration, why string) {
-	u := s.users.Get(p.User)
-	if u == nil {
+// webhook signed in, its answers' included, whose frames still waiting do
+// not run.
+func (s *Server) closeGrantsLocked(h *webhookState, why string) {
+	for c := range h.grants {
+		c.closeWithError(&Error{Code: CodeDenied, Message: why})
+	}
+}
+
+// endGrantLocked ends what a call's token signed c in for, as c signs out
+// or in again: its expiry stops, and it is no longer one of its webhook's
+// connections.
+func (s *Server) endGrantLocked(c *client) {
+	s.mustHoldLock()
+	if c.grant == nil {
 		return
 	}
-	for c := range u.clients {
-		if c.grant != nil && c.grant.Endpoint == p.EndpointID {
-			c.closeWithError(&Error{Code: CodeDenied, Message: why})
-		}
+	if c.grant.expiry != nil {
+		c.grant.expiry.Stop()
+	}
+	if h := s.hooks[c.grant.Endpoint]; h != nil {
+		delete(h.grants, c)
 	}
 }
 
@@ -1388,6 +1404,7 @@ func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.A
 	c.token, c.device, c.credential = [32]byte{}, [32]byte{}, ""
 	s.switchUserLocked(c, reply, u, "", c.user != u, false)
 	c.grant = grant
+	s.webhookStateLocked(g.Endpoint).grants[c] = struct{}{}
 	grant.expiry = time.AfterFunc(time.Until(g.Expires), func() {
 		s.mu.Lock()
 		defer s.unlock()
@@ -1543,7 +1560,7 @@ func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
 		h.queue, h.since = nil, ""
 		// A retry that waits gives up now, not after its wait.
 		h.retryNowLocked()
-		s.closeGrantsLocked(p, "token: the webhook was paused")
+		s.closeGrantsLocked(h, "token: the webhook was paused")
 		return
 	}
 	p.Stopped, h.failingSince = false, time.Time{}

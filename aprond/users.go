@@ -399,6 +399,7 @@ func (s *Server) attachLocked(c *client, user *userState) {
 	}
 	// Each sign-in decides anew what the connection may do: a call's
 	// token's sets its grant after this (authenticateWebhookLocked).
+	s.endGrantLocked(c)
 	c.grant = nil
 	// A pending email proposal was made by the previous identity: it is
 	// dropped, so the connection cannot approve it as the next one
@@ -447,9 +448,7 @@ func (s *Server) detachLocked(c *client) {
 		s.online--
 	}
 	c.conn.SignOut()
-	if c.grant != nil && c.grant.expiry != nil {
-		c.grant.expiry.Stop()
-	}
+	s.endGrantLocked(c)
 	if c.answer {
 		return
 	}

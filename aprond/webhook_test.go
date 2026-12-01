@@ -493,6 +493,68 @@ func TestWebhookResponseLeavesARoom(t *testing.T) {
 	}
 }
 
+// A pause closes the connection a call's answer runs its frames on, which
+// is none of the bot's connections, as it closes those its call tokens
+// signed in: the answer's frames that still wait do not run.
+func TestWebhookPauseStopsAnAnswer(t *testing.T) {
+	// A filter holds the answer's first frame until the test lets it go.
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	hold := testExtension{"hold", func(r *Registrar) error {
+		r.FilterMessage(func(ctx context.Context, d *Draft) error {
+			if d.Body.Text == "held" {
+				entered <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return nil
+		})
+		return nil
+	}}
+	app, httpServer, _, host, token := webhookTestServer(t, func(c *Config) { c.Extensions = append(c.Extensions, hold) })
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	waitHook(t, app, endpointID, "on")
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	bot.answer("/apron", botAnswer{status: http.StatusOK, body: `{"method":"message","id":"held","params":{"room_id":"general","body":{"text":"held"}}}` + "\n" +
+		`{"method":"message","id":"after","params":{"room_id":"general","body":{"text":"after the pause"}}}` + "\n"})
+	save(t, alice, "mention", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	next(t, bot.calls, "call")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the answer's first frame did not run")
+	}
+	app.mu.RLock()
+	h := app.hooks[endpointID]
+	app.mu.RUnlock()
+	host.PauseWebhook("robo", endpointID, true)
+	close(release)
+	// Once the answer is over, nothing calls the webhook.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		app.mu.RLock()
+		running := h.running
+		app.mu.RUnlock()
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the answer did not end")
+		}
+	}
+	for _, frame := range alice.drain(t) {
+		if params, _ := frame["params"].(map[string]any); frame["method"] == "message" && params["body"].(map[string]any)["text"] == "after the pause" {
+			t.Fatalf("an answer's frame ran after a pause: %#v", frame)
+		}
+	}
+	none(t, bot.calls, "error call")
+}
+
 // After a response whose requests fail, or that holds a line that is not
 // a frame, the server sends an error call (§4.9.4): each failed request's
 // error reply with its id, with the message any connection gets; one
