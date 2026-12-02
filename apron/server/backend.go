@@ -47,10 +47,14 @@ type Backend interface {
 // which every server needs (§3.6), with a MessageHandler or a method of its
 // own. The body is present and well formed, and room_id is empty (the
 // default room) or a valid ID. It answers with the new message_id; the
-// backend broadcasts the snapshot, including to c, before it replies. A
-// message whose body is empty (Body.Empty) is invalid_params, neither saved
-// nor broadcast, once the backend has checked what it names, such as its
-// room.
+// backend broadcasts the snapshot, including to c, before it replies.
+//
+// The Server does not look at what the body holds: a body with neither
+// text nor embeds (Body.HasContent reports false), such as {}, reaches
+// Message, which refuses it as invalid_params (§3.5.1), neither saving nor
+// broadcasting it. It checks what the request names first, such as its
+// room, so that a message to a room that does not exist is refused for
+// that, whatever its body.
 type MessageHandler interface {
 	Message(ctx context.Context, c *Conn, p apron.MessageParams, reply Reply[apron.MessageResult]) error
 }
