@@ -23,7 +23,7 @@ func (*linking) Name() string { return "bridge" }
 
 func (l *linking) Init(r *aprond.Registrar) error {
 	var err error
-	l.link, err = r.Remote("ircs://irc.example:6697", aprond.LinkOptions{Rooms: map[string]aprond.LinkRoom{"general": {Remote: "#general"}}})
+	l.link, err = r.Remote("ircs://irc.example:6697", aprond.LinkOptions{Rooms: map[string]aprond.LinkRoom{"general": {Remote: "#general", Direction: aprond.LinkBoth}}})
 	l.host, l.claims = r.Host, bridge.New(r.Host, l.link)
 	return err
 }

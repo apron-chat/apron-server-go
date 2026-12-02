@@ -100,8 +100,8 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// The link acts in the room alone, which it bridges both ways, with
 	// its edits and deletions.
 	link, err := r.Remote(b.Settings.Address, aprond.LinkOptions{
-		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
-		Capabilities: aprond.CapEdits,
+		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel, Direction: aprond.LinkBoth}},
+		Capabilities: aprond.CapEdits | aprond.CapDeletes,
 	})
 	if err != nil {
 		return err

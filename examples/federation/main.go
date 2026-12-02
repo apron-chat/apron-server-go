@@ -228,7 +228,7 @@ func (f *Federation) bind(p *peer) error {
 		for _, share := range p.mirror.sharesLocked() {
 			options.Rooms[share.MirrorRoom] = aprond.LinkRoom{Remote: share.OwnerRoom, Direction: aprond.LinkBoth}
 		}
-		options.Capabilities = aprond.CapEdits | aprond.CapReactions
+		options.Capabilities = aprond.CapEdits | aprond.CapDeletes | aprond.CapReactions
 	}
 	f.mu.Unlock()
 	link, err := f.host.Remote(p.address, options)

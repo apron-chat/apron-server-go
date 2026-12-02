@@ -25,7 +25,7 @@ func (*outboxing) Name() string { return "outboxing" }
 
 func (o *outboxing) Init(r *aprond.Registrar) error {
 	var err error
-	o.link, err = r.Remote("https://chat.example", aprond.LinkOptions{Rooms: map[string]aprond.LinkRoom{"general": {Remote: "C1"}}})
+	o.link, err = r.Remote("https://chat.example", aprond.LinkOptions{Rooms: map[string]aprond.LinkRoom{"general": {Remote: "C1", Direction: aprond.LinkBoth}}})
 	o.host, o.outbox = r.Host, NewOutbox(r.Host, o.link, Limit{Every: 40 * time.Millisecond, Burst: 1})
 	return err
 }

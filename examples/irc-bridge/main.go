@@ -113,11 +113,12 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 		scheme = "irc://"
 	}
 	// The link acts in the room alone, which it bridges both ways. IRC
-	// shows no reactions or typing, so the server sends it none; it has
-	// no edits either, but the bridge sends one as a line of its own
-	// (EditSuffix), so it takes them.
+	// shows no reactions, typing, or deletions, so the server sends it
+	// none; it has no edits either, but the bridge sends one as a line of
+	// its own (EditSuffix), so it takes them, which no longer brings
+	// deletions with them (CapDeletes).
 	link, err := r.Remote(scheme+b.Settings.Server, aprond.LinkOptions{
-		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
+		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel, Direction: aprond.LinkBoth}},
 		Capabilities: aprond.CapEdits,
 	})
 	if err != nil {

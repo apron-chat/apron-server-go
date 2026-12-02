@@ -127,34 +127,41 @@ type LinkRoom struct {
 	Direction Direction
 }
 
-// Direction is the way a link bridges a room (LinkRoom).
+// Direction is the way a link bridges a room (LinkRoom). Its zero value
+// is no direction, which Host.Remote refuses, so that a room listed
+// without one is not taken to be bridged both ways.
 type Direction uint8
 
 const (
-	// LinkBoth bridges the room both ways, LinkIn and LinkOut.
-	LinkBoth Direction = iota
 	// LinkIn brings the remote room in: the link writes here what is
 	// said there, posting, editing, deleting, reacting, typing, joining,
 	// and leaving as its remote users and the people who granted it.
-	LinkIn
+	LinkIn Direction = 1 << iota
 	// LinkOut sends the room out: the link reads it, as the people who
 	// granted it (History), records what it sent there (Link.Record), and
 	// the server sends it the room's records (Outbound) and typing.
 	LinkOut
+	// LinkBoth bridges the room both ways, LinkIn and LinkOut.
+	LinkBoth = LinkIn | LinkOut
 )
 
 // covers reports whether d allows what want does.
-func (d Direction) covers(want Direction) bool { return d == LinkBoth || d == want }
+func (d Direction) covers(want Direction) bool { return d&want == want }
 
 // Capabilities are what a link's remote network shows of what happens
 // here beyond new messages (LinkOptions.Capabilities): the server sends
 // the link nothing it cannot show, so a bridge to a network without
-// edits, such as IRC, is not handed edits to drop.
-type Capabilities uint8
+// deletions, such as IRC, is not handed deletions to drop.
+type Capabilities uint32
 
 const (
-	// CapEdits: the network shows edits and deletions of messages.
+	// CapEdits: the network shows edits of messages, or the bridge shows
+	// them its own way, such as IRC's line of the new text
+	// (bridge.EditSuffix).
 	CapEdits Capabilities = 1 << iota
+	// CapDeletes: the network shows deletions of messages, and moves of
+	// messages out of the link's rooms, which are deletions there.
+	CapDeletes
 	// CapReactions: the network shows reactions.
 	CapReactions
 	// CapMemberships: the network shows joins and leaves.
@@ -204,8 +211,8 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		if s.rooms.Get(id) == nil {
 			return nil, fmt.Errorf("apron: the link's room %q does not exist", id)
 		}
-		if room.Direction > LinkOut {
-			return nil, fmt.Errorf("apron: the link's room %q has no direction %d", id, room.Direction)
+		if room.Direction == 0 || room.Direction&^LinkBoth != 0 {
+			return nil, fmt.Errorf("apron: the link's room %q has no direction (LinkIn, LinkOut, or LinkBoth): %d", id, room.Direction)
 		}
 	}
 	l := s.links[normalized]
@@ -1470,19 +1477,21 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 // link does not send: it is a record of a room the link does not send
 // out (LinkOptions.Rooms, LinkOut), or one the link's own act wrote
 // (Event.Link), which came from the network, or one of a kind the
-// network does not show (LinkOptions.Capabilities): an edit or a
-// deletion without CapEdits, reactions without CapReactions, a join or a
-// leave without CapMemberships, and a room's record. It is FollowBy's
+// network does not show (LinkOptions.Capabilities): an edit without
+// CapEdits, a deletion without CapDeletes, reactions without
+// CapReactions, a join or a leave without CapMemberships, and a room's
+// record. It is FollowBy's
 // partition for a bridge, which so sends each room in order, and holds
 // up no room for another's:
 //
 //	r.FollowBy(link.Outbound, b.send)
 //
 // A record of a thread is the thread's, and a move the room the message
-// moved to. A move out of the link's rooms, to a room it does not send
-// out, goes out from the room the message left, as an edit does (it
-// needs CapEdits): the message is gone from there, and the bridge
-// deletes its copies on the network (Remotes), as it does a deletion's.
+// moved to, where it is new, which needs no capability. A move out of the
+// link's rooms, to a room it does not send out, goes out from the room
+// the message left, as a deletion does (it needs CapDeletes): the message
+// is gone from there, and the bridge deletes its copies on the network
+// (Remotes), as it does a deletion's.
 // It tells one by the message's room_id (DecodeMessage), which is not
 // the room Outbound names, nor a thread of it: Moved reports it.
 func (l *Link) Outbound(e Event) string {
@@ -1517,15 +1526,18 @@ func (l *Link) outbound(e Event) (roomID string, left bool) {
 			return "", false
 		}
 		roomID = m.RoomID
-		if m.PrevLogID != "" || m.Deleted {
-			want = CapEdits
-		}
 		// A move's record is in both rooms' logs: the other is the room
 		// it left.
 		for _, id := range e.Rooms {
 			if id != m.RoomID {
 				from = id
 			}
+		}
+		switch {
+		case m.Deleted:
+			want = CapDeletes
+		case m.PrevLogID != "" && from == "":
+			want = CapEdits
 		}
 	case EventReactions:
 		want = CapReactions
@@ -1542,7 +1554,7 @@ func (l *Link) outbound(e Event) (roomID string, left bool) {
 		return "", false
 	case l.mayActLocked(roomID, LinkOut):
 		return roomID, false
-	case from != "" && l.mayActLocked(from, LinkOut):
+	case from != "" && l.mayActLocked(from, LinkOut) && l.options.Capabilities&CapDeletes != 0:
 		return from, true
 	}
 	return "", false

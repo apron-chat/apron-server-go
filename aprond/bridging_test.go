@@ -357,11 +357,11 @@ func TestLinkScope(t *testing.T) {
 	ada, adaID := passkeyAccount(t, httpServer)
 	in, out, elsewhere := newRoomAs(t, ada, "In"), newRoomAs(t, ada, "Out"), newRoomAs(t, ada, "Elsewhere")
 	options := generalLink
-	options.Rooms = map[string]LinkRoom{"general": {}, in: {Remote: "#in", Direction: LinkIn}, out: {Remote: "#out", Direction: LinkOut}}
+	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}, in: {Remote: "#in", Direction: LinkIn}, out: {Remote: "#out", Direction: LinkOut}}
 	if again, err := hosts["irc"].Remote(ircAddress, options); err != nil || again != irc {
 		t.Fatalf("binding again: %v, %v", again, err)
 	}
-	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: map[string]LinkRoom{"nowhere": {}}}); err == nil {
+	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: map[string]LinkRoom{"nowhere": {Direction: LinkBoth}}}); err == nil {
 		t.Fatal("a link to no room")
 	}
 	if got := irc.Options().Rooms[in]; got != (LinkRoom{Remote: "#in", Direction: LinkIn}) {
@@ -427,7 +427,7 @@ func TestLinkScope(t *testing.T) {
 	if _, err := puppet.Post(ctx, in, "as ada"); err != nil {
 		t.Fatal(err)
 	}
-	options.Rooms[elsewhere] = LinkRoom{}
+	options.Rooms[elsewhere] = LinkRoom{Remote: "#elsewhere", Direction: LinkBoth}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +563,7 @@ func TestLinkCapabilities(t *testing.T) {
 	}})
 	app, httpServer := newTestServer(t, config)
 	irc, hooks := links[ircAddress], links[hooksAddress]
-	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: generalLink.Rooms}); err != nil {
+	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: generalLink.Rooms, Capabilities: CapEdits}); err != nil {
 		t.Fatal(err)
 	}
 	typed := map[string]chan Typing{ircAddress: make(chan Typing, 8), hooksAddress: make(chan Typing, 8)}
@@ -606,12 +606,35 @@ func TestLinkCapabilities(t *testing.T) {
 		}
 	}
 	eventsMu.Unlock()
-	if want := []string{"message new", "message from hooks"}; !slices.Equal(toIRC, want) {
-		t.Errorf("to irc, without capabilities: %q, want %q", toIRC, want)
+	if want := []string{"message new", "message edited", "message from hooks"}; !slices.Equal(toIRC, want) {
+		t.Errorf("to irc, with edits alone: %q, want %q", toIRC, want)
 	}
 	// The guest's join, and alice's, which her post made, but not carol's.
 	if want := []string{"membership ", "message new", "message edited", "reactions ", "membership ", "message from irc"}; !slices.Equal(toHooks, want) {
 		t.Errorf("to hooks, with every capability: %q, want %q", toHooks, want)
+	}
+	// A deletion goes out only with CapDeletes, which CapEdits does not
+	// imply.
+	eventsMu.Lock()
+	events = nil
+	eventsMu.Unlock()
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": "general", "deleted": true})
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	var deletions int
+	for _, e := range events {
+		if m, ok := DecodeMessage(e); ok && m.Deleted {
+			deletions++
+			if irc.Outbound(e) != "" || hooks.Outbound(e) != "general" {
+				t.Errorf("the deletion goes out to irc %q, to hooks %q", irc.Outbound(e), hooks.Outbound(e))
+			}
+		}
+	}
+	eventsMu.Unlock()
+	if deletions != 1 {
+		t.Errorf("%d deletions", deletions)
 	}
 
 	// Typing goes to the links that show it, but the typist's own.
@@ -646,7 +669,7 @@ func TestRemoteUsersJoinOnWrite(t *testing.T) {
 	owner := dialTestClient(t, httpServer)
 	room := newRoomAs(t, owner, "Ops")
 	options := generalLink
-	options.Rooms = map[string]LinkRoom{"general": {}, room: {}}
+	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}, room: {Remote: "#ops", Direction: LinkBoth}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1214,7 +1237,7 @@ func TestLinkRoomsShrink(t *testing.T) {
 	outer := ada.reply(t, "room_set", map[string]any{"title": "Outer", "private": true})["result"].(map[string]any)["room_id"].(string)
 	inner := ada.reply(t, "room_set", map[string]any{"parent_room_id": outer, "title": "Inner"})["result"].(map[string]any)["room_id"].(string)
 	options := generalLink
-	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general"}, inner: {Remote: "#inner"}}
+	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}, inner: {Remote: "#inner", Direction: LinkBoth}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1234,7 +1257,7 @@ func TestLinkRoomsShrink(t *testing.T) {
 		}
 	}
 
-	options.Rooms = map[string]LinkRoom{inner: {Remote: "#inner"}}
+	options.Rooms = map[string]LinkRoom{inner: {Remote: "#inner", Direction: LinkBoth}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1255,7 +1278,7 @@ func TestLinkRoomsShrink(t *testing.T) {
 	}
 
 	// The room is the link's again: alice's next write brings her back.
-	options.Rooms["general"] = LinkRoom{Remote: "#general"}
+	options.Rooms["general"] = LinkRoom{Remote: "#general", Direction: LinkBoth}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}

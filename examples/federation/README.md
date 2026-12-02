@@ -67,7 +67,7 @@ messages it posts all hold as for any bridged network.
 makes it the mirror room (refused in a public room for a private owner
 room). B signs in to A, keeps the owner room's `latest_log_id` as the
 share's start, and binds a link to A's address with the mirror room
-(`LinkBoth`, `CapEdits | CapReactions`). A session per owner
+(`LinkBoth`, `CapEdits | CapDeletes | CapReactions`). A session per owner
 (`bridge.Reconnect`) lists the link's rooms (`room_list`), and stops the
 mirror rooms whose room the link is no longer in, or that are public for
 a now private room. It then reads the owner's log from its one cursor,

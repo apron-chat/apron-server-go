@@ -2875,7 +2875,8 @@ asks to delegate. A link's options are:
   private ones, which not every member of the room sees, and their
   threads, so that nothing of them goes to the network, each
   with its room on the remote network (`Remote`, such as `#ops`) and its
-  `Direction`: `LinkBoth`, the default, `LinkIn`, which brings the remote
+  `Direction`, which each room needs (the zero `Direction` is none, which
+  is refused): `LinkBoth`, `LinkIn`, which brings the remote
   room in (the link posts, edits, deletes, reacts, types, joins, and
   leaves there as its users), or `LinkOut`, which sends the room out (the
   link reads it, as the people who granted it, records what it sent, and
@@ -2891,8 +2892,10 @@ asks to delegate. A link's options are:
 - `MessagesPerMinute`, a bound on the new messages of all of its users
   together, beyond each user's own; 0 for none.
 - `Capabilities`, what the remote network shows beyond new messages:
-  `CapEdits` (edits and deletions), `CapReactions`, `CapMemberships`, and
-  `CapTyping`. The server sends the link nothing else: `Link.Outbound(e)`
+  `CapEdits`, `CapDeletes` (deletions, and moves out of the link's rooms),
+  `CapReactions`, `CapMemberships`, and `CapTyping`, each on its own, so
+  that a bridge that shows edits its own way, such as IRC's line of the
+  new text, is not handed deletions it would drop. The server sends the link nothing else: `Link.Outbound(e)`
   is the room an event goes out to the network from, or `""` for one of a
   room it does not send out, of a kind its network does not show, or that
   its own act wrote, which came from there; a bridge follows the log with
@@ -3185,7 +3188,7 @@ has the parts the examples share.
    address, with the rooms it bridges and what the network shows:
    `ircs://<server>:<port>` for IRC, the network's own URL for webhooks,
    and `https://slack.com` for a Slack app, one link for the app whatever
-   its workspaces, with `CapEdits | CapReactions`. The address is what
+   its workspaces, with `CapEdits | CapDeletes | CapReactions`. The address is what
    `ext.remote.server` holds on everything the bridge posts, and its host
    and port end the `user_id`s of the network's users here. A bridge that
    links rooms at run time binds them again at each start, from its store.
