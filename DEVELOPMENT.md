@@ -67,9 +67,12 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   `make dev-web`, and `make run` use; `make install` checks it out. To test
   another version, check out that commit in `.apron-web` (and commit the new
   pin to keep it), or point `APRON_WEB_DIR` at another checkout for the
-  interop tests. Dependabot (`.github/dependabot.yml`) opens a pull request
-  each week that moves the pin to apron-web's latest commit, which runs the
-  browser tests; merge it when they pass, or fix what broke.
+  interop tests. The pin doesn't move on its own: when a change touches
+  the web client's side of things (the browser tests, `make dev-web` or
+  `make run`, or what a client sees), check whether apron-web has moved on
+  (`git -C .apron-web fetch origin main && git -C .apron-web log --oneline
+  HEAD..FETCH_HEAD`) and, if so, move the pin in the same pull request,
+  which then runs the browser tests.
 - `tests/interop`: Playwright tests against real clients and the Go backend.
 - `testdata/apron`: a submodule of [shazow/apron](https://github.com/shazow/apron),
   pinned to the protocol version this server implements. Its
