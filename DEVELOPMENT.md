@@ -314,7 +314,7 @@ says how to measure with them. CI runs each benchmark once, its smallest case
 `PKGS` and `SKIP_PKGS` pick packages) and the allocation budgets without it
 (`make test-budget`). A test that hangs fails after `GO_TIMEOUT` (5m) with
 every goroutine's stack. Tests that only measure at scale, such as
-`examples/federation`'s `TestScale...`, build only with the `slow` tag:
+`aprond/federation`'s `TestScale...`, build only with the `slow` tag:
 `make test-slow` runs every test with them (`go test -tags slow`). Put a test
 behind the tag only when it is slow and every merge need not run it, its
 coverage being another test's too; make a slow test faster first, with a
