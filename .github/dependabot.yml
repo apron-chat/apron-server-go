@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Keeps the web client pin (.apron-web) near apron-web's main: a weekly pull
+  # request moves it, which runs every browser test (ci-slow.yml), so a
+  # client change that breaks against this server shows up within a week.
+  # testdata/apron is left out: it is pinned to the protocol version this
+  # server implements, and moves with the change that implements a new one.
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: testdata/apron
+    commit-message:
+      prefix: "deps(web)"
