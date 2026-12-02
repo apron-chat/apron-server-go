@@ -104,9 +104,10 @@ type Config struct {
 	PingTimeout  time.Duration
 	WriteTimeout time.Duration
 
-	// PublicURL is the external base URL (scheme and host, such as
-	// https://chat.example) of write, file, and live text URLs. Empty derives it
-	// from each WebSocket request's Host header.
+	// PublicURL is the external base URL (scheme, host, and any path prefix,
+	// such as https://chat.example) of write, file, and live text URLs, and
+	// of the WebSocket URL the root sends browsers to ClientURL with. Empty
+	// derives it from each request's Host header.
 	PublicURL string
 	// MaxUploadBytes bounds one upload; MaxAvatarBytes bounds a /avatar upload.
 	MaxUploadBytes int64

@@ -68,9 +68,12 @@ You don't need to deploy a frontend for people to use your server. Without
 `https://link.apron.chat/#server=wss://chat.example/ws`, which lets each
 visitor open the server in the Apron app they prefer. Share that link
 rather than hosting a copy of a web client yourself: the `server` stays in
-the fragment, so link.apron.chat never receives it. Use `--client-url` to
-send visitors to another page, or `--client-url=` to answer the root with
-`404`.
+the fragment, so link.apron.chat never receives it. A web app picked there
+connects from its own origin, so allow it with `--origin`, such as
+`--origin https://web.apron.chat`; apps that aren't in a browser send no
+origin and need none. Behind a proxy, set `--public-url` so the link names
+the address people reach. Use `--client-url` to send visitors to another
+page, or `--client-url=` to answer the root with `404`.
 
 Run `aprond --help` for every flag, or `aprond --print-config > aprond.toml`
 to start a config file.
