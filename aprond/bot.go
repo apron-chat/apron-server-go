@@ -768,13 +768,16 @@ func WithExt(value any) PostOption {
 
 // WithRemote names the message's original on the remote server, which a
 // link's Actor posts a copy of (ext:remote): its room there, such as an
-// IRC channel, and its ID there, if it has one. The server stamps them in
-// the message's ext.remote, with the link's server, which it sets itself,
-// so that no extension claims another server's messages: on a copy that
-// a person's account posts, beside no user_id, and on a remote user's
-// message, beside its user_id. Only a link's Actor writes them: the
+// IRC channel, and its ID there, if it has one, where it was copied from,
+// the link's remote server, also for a user it relays from another (whose
+// ext.remote has via). The server stamps them in the message's
+// ext.remote, with the server, and via, which it sets itself, so that no
+// extension claims another server's messages: on a copy that a person's
+// account posts, beside no user_id, and on a remote user's message,
+// beside its user_id. The link's index keys the message by the link, the
+// room, and the ID (Link.Find). Only a link's Actor writes them: the
 // server drops remote from everyone else's writes, and ignores
-// remote.Server and remote.UserID here.
+// remote.Server, Via, and UserID here.
 func WithRemote(remote apron.Remote) ReplyOption { return withRemote(remote) }
 
 type withRemote apron.Remote
