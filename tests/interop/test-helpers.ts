@@ -221,11 +221,15 @@ export function reactionChip(message: Locator, emoji: string): Locator {
 /**
  * Starts a thread from a message, as its Start thread dialog suggests it (titled
  * after the message's first line, the message quoted as its description), and waits
- * until the new thread is open; returns its room ID.
+ * until the new thread is open; returns its room ID. The dialog keeps the suggested
+ * description behind Add description and sends it only once shown, so this shows it:
+ * the thread is created with that description (§4.2.4), as these tests expect.
  */
 export async function startThread(page: Page, message: Locator): Promise<string> {
 	await (await messageAction(message, 'Start thread')).click();
 	const dialog = page.getByRole('dialog', { name: 'Start thread', exact: true });
+	await dialog.getByRole('button', { name: 'Add description', exact: true }).click();
+	await expect(dialog.getByTestId('description-input')).not.toBeEmpty();
 	await dialog.getByRole('button', { name: 'Start thread', exact: true }).click();
 	await expect(dialog).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Back to room', exact: true })).toBeVisible();

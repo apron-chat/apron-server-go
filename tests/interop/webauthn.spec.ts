@@ -128,8 +128,16 @@ test('a rejected passkey verification leaves the guest usable and allows retry',
 	await openPasskeySignIn(page);
 	const card = connectCard(page);
 	await signInWithPasskey(page).click();
-	await expect(card.getByRole('alert')).toContainText('Passkey verification failed');
+	// The server refuses the finish step as denied (§1.1), in words the client shows as they are. The client
+	// offers the server's sign-in page only for denied, so that offer shows the code too.
+	await expect(card.getByRole('status')).toContainText('Passkey verification failed');
+	await expect(card.getByRole('button', { name: /^Continue on .*, on the server’s sign-in page$/ })).toBeVisible();
+	// Cancel puts the offer away, back to the form; Cancel there leaves sign-in.
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.getByRole('status')).toHaveCount(0);
+	await expect(signInWithPasskey(page)).toBeVisible();
+	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card).toHaveCount(0);
 	expect(await identityOf(page)).toBe(guest);
 	await cdp.send('WebAuthn.setResponseOverrideBits', { authenticatorId, isBogusSignature: false });
 	await loginWithPasskey(page);
