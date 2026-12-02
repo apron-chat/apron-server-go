@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,11 @@ const DefaultTerminalViewerURL = "https://terminal.apron.chat/"
 // page, which lets its visitor choose an Apron app to open the server in.
 const DefaultClientURL = "https://link.apron.chat/"
 
+// DefaultClientOrigins are the web clients that may connect to a server by
+// default (Config.ClientOrigins): the hosted Apron web client, one of the
+// apps link.apron.chat offers.
+var DefaultClientOrigins = []string{"https://web.apron.chat"}
+
 // Config configures a Server: who may connect and sign in, its limits, what
 // it tells clients about itself, where it keeps state, and its extensions.
 // Start from DefaultConfig. Open uses the default for any limit, size,
@@ -66,6 +72,12 @@ type Config struct {
 	// OriginPatterns is passed to the WebSocket origin checker. Empty uses the
 	// local development origins for localhost, 127.0.0.1, and ::1.
 	OriginPatterns []string
+	// ClientOrigins are origin patterns, as OriginPatterns', of web clients
+	// on other sites that may connect, such as https://web.apron.chat, which
+	// link.apron.chat (ClientURL) offers. They apply beside OriginPatterns,
+	// so that setting the deployment's own origins keeps them. Connections
+	// carry no cookies, so a client from one still signs in as any other.
+	ClientOrigins []string
 	// AllowAnyOrigin disables origin checking. Use only for a trusted deployment.
 	AllowAnyOrigin bool
 	// StaticDir serves a built frontend from the HTTP root when non-empty.
@@ -330,6 +342,7 @@ func DefaultConfig() Config {
 		TerminalKeepBytes:     defaultTerminalKeepBytes,
 		TerminalViewerURL:     DefaultTerminalViewerURL,
 		ClientURL:             DefaultClientURL,
+		ClientOrigins:         slices.Clone(DefaultClientOrigins),
 		AppendMaxBytes:        defaultAppendMaxBytes,
 		MaxListedMembers:      defaultMaxListedMembers,
 	}

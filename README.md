@@ -47,8 +47,9 @@ aprond --static-dir .apron-web/build \
   --role admin=you@example.com
 ```
 
-To let a client on another domain, such as `https://web.apron.chat`, use
-passkeys too, add its origin with `--origin` and `--webauthn.origin`; see
+To let a client on another domain use passkeys too, add its origin with
+`--webauthn.origin` (and `--origin`, unless it is a `--client-origin`, as
+`https://web.apron.chat` is by default); see
 [Passkeys](SERVER.md#passkeys). Clients that cannot use the RP ID at all,
 such as apps on other domains and terminals, sign in with a passkey on the
 server's own [passkey page](SERVER.md#the-passkey-page), which aprond offers
@@ -68,10 +69,10 @@ You don't need to deploy a frontend for people to use your server. Without
 `https://link.apron.chat/#server=wss://chat.example/ws`, which lets each
 visitor open the server in the Apron app they prefer. Share that link
 rather than hosting a copy of a web client yourself: the `server` stays in
-the fragment, so link.apron.chat never receives it. A web app picked there
-connects from its own origin, so allow it with `--origin`, such as
-`--origin https://web.apron.chat`; apps that aren't in a browser send no
-origin and need none. Behind a proxy, set `--public-url` so the link names
+the fragment, so link.apron.chat never receives it. The hosted web client,
+`https://web.apron.chat`, may connect by default (`--client-origin`); allow
+another web app with `--client-origin` or `--origin`. Apps that aren't in a
+browser send no origin and need neither. Behind a proxy, set `--public-url` so the link names
 the address people reach. Use `--client-url` to send visitors to another
 page, or `--client-url=` to answer the root with `404`.
 

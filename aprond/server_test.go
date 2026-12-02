@@ -1137,6 +1137,38 @@ func TestRootRedirectsToClient(t *testing.T) {
 	}
 }
 
+// The hosted web client may connect by default, beside the deployment's own
+// origins; without ClientOrigins it may not.
+func TestClientOrigins(t *testing.T) {
+	dial := func(t *testing.T, config Config, origin string) error {
+		t.Helper()
+		_, httpServer := newTestServer(t, config)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, wsURL(httpServer), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}})
+		if err == nil {
+			conn.CloseNow()
+		}
+		return err
+	}
+	if err := dial(t, DefaultConfig(), "https://web.apron.chat"); err != nil {
+		t.Errorf("web.apron.chat by default: %v", err)
+	}
+	own := DefaultConfig()
+	own.OriginPatterns = []string{"https://chat.example"}
+	if err := dial(t, own, "https://web.apron.chat"); err != nil {
+		t.Errorf("web.apron.chat beside OriginPatterns: %v", err)
+	}
+	if err := dial(t, own, "https://evil.example"); err == nil {
+		t.Error("an origin neither list names connected")
+	}
+	none := DefaultConfig()
+	none.ClientOrigins = nil
+	if err := dial(t, none, "https://web.apron.chat"); err == nil {
+		t.Error("web.apron.chat connected without ClientOrigins")
+	}
+}
+
 func TestActivityRelaysTypingWithInlineIdentity(t *testing.T) {
 	_, httpServer := newTestServer(t, DefaultConfig())
 	c := dialTestClient(t, httpServer)

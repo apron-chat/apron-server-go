@@ -39,6 +39,7 @@ type Options struct {
 
 	Addr                   string   `long:"addr" default:"127.0.0.1:8080" description:"HTTP and WebSocket listen address; :8080 listens on every interface"`
 	StaticDir              string   `long:"static-dir" description:"Directory containing the built frontend"`
+	ClientOrigins          []string `long:"client-origin" default:"https://web.apron.chat" description:"Origin of a web client on another site that may connect, beside --origin, such as one --client-url offers; repeat for more (empty allows none)"`
 	ClientURL              string   `long:"client-url" default:"https://link.apron.chat/" description:"Without --static-dir, where a browser that opens the server's root goes, with #server=<this server's WebSocket URL>, to choose an Apron app (empty answers 404)"`
 	Origins                []string `long:"origin" description:"Allowed WebSocket origin pattern; repeat for more (default: localhost, 127.0.0.1, and ::1)"`
 	AllowAnyOrigin         bool     `long:"allow-any-origin" description:"Disable WebSocket origin checks"`
@@ -260,6 +261,12 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config := aprond.DefaultConfig()
 	config.StaticDir = options.StaticDir
 	config.ClientURL = strings.TrimSpace(options.ClientURL)
+	config.ClientOrigins = nil
+	for _, origin := range options.ClientOrigins {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			config.ClientOrigins = append(config.ClientOrigins, origin)
+		}
+	}
 	if client := config.ClientURL; client != "" {
 		parsed, err := url.Parse(client)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") || strings.Contains(client, "#") || parsed.User != nil {
