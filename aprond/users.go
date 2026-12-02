@@ -252,7 +252,7 @@ func (u *userState) from() roomlog.Author {
 		return roomlog.Author{UserID: u.id, Name: u.Name}
 	}
 	remote := u.remote()
-	if r := u.recorded.Load(); r != nil && r.remote == remote && r.author.Name == u.Name {
+	if r := u.recorded.Load(); r != nil && r.remote.Equal(remote) && r.author.Name == u.Name {
 		return r.author
 	}
 	author := roomlog.Author{UserID: u.id, Name: u.Name, Ext: u.recordedExt()}

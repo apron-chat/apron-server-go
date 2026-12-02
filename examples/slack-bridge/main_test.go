@@ -348,7 +348,7 @@ func TestBridge(t *testing.T) {
 	events.event(message("U2", "1700000001.000100", "hello from <#C1|general> &amp; <https://example.com|a link>"), 2)
 	hello := ada.Message(newFrom("T1:U2@slack.com"))
 	if remote, _ := hello.Ext.Remote(); hello.Body.Text != "hello from #general & a link (https://example.com)" || hello.From.Name != "Carol" ||
-		remote != (apron.Remote{Server: address, UserID: "T1:U2", RoomID: "C1", MessageID: "1700000001.000100", At: 1700000001000}) {
+		!remote.Equal(apron.Remote{Server: address, UserID: "T1:U2", RoomID: "C1", MessageID: "1700000001.000100", At: 1700000001000}) {
 		t.Fatalf("relayed %+v, ext %s", hello, hello.Ext["remote"])
 	}
 	if remote, _ := hello.From.Ext.Remote(); remote.UserID != "T1:U2" {
@@ -510,7 +510,7 @@ func TestBridge(t *testing.T) {
 	}
 	events.event(message("U3", "1700000006.000100", "as ada"), 0)
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "as ada" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || remote != (apron.Remote{Server: address, RoomID: "C1", MessageID: "1700000006.000100", At: 1700000006000}) {
+	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "C1", MessageID: "1700000006.000100", At: 1700000006000}) {
 		t.Fatalf("as ada: %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 	slack.quiet(t) // what came from Slack as Ada does not go back

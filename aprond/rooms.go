@@ -101,7 +101,7 @@ func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 		// With copies the cached record's ext, which is shared, once for
 		// the record and the links' bindings.
 		room = r.CachedShared(s.sharedVersion, roomOf, func(room apron.Room) apron.Room {
-			room.Ext = room.Ext.With(apron.RemoteExt, roomRemote{Links: links})
+			room.Ext = room.Ext.With(apron.RemoteExt, apron.Remote{Links: links})
 			return room
 		})
 	}

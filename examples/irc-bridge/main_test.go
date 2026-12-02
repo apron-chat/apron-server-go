@@ -109,10 +109,10 @@ func TestBridge(t *testing.T) {
 	say <- "@account=Alice :Alice!a@test PRIVMSG #apron :hello from irc"
 	relayed := ada.Message(func(m apron.Message) bool { return m.From.UserID == "alice@"+host })
 	if remote, _ := relayed.Ext.Remote(); relayed.Body.Text != "hello from irc" || relayed.From.Name != "Alice" ||
-		remote != (apron.Remote{Server: address, UserID: "alice", RoomID: "#apron"}) {
+		!remote.Equal(apron.Remote{Server: address, UserID: "alice", RoomID: "#apron"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
-	if remote, _ := relayed.From.Ext.Remote(); remote != (apron.Remote{Server: address, UserID: "alice"}) {
+	if remote, _ := relayed.From.Ext.Remote(); !remote.Equal(apron.Remote{Server: address, UserID: "alice"}) {
 		t.Fatalf("relayed from %+v", relayed.From)
 	}
 	// The same account, under another nick, is the same user.
@@ -184,7 +184,7 @@ func TestBridge(t *testing.T) {
 	}
 	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted as ada"
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as ada" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || remote != (apron.Remote{Server: address, RoomID: "#apron"}) {
+	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "#apron"}) {
 		t.Fatalf("puppeted %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 	// The nick she uses, without the account, is not her.

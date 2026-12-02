@@ -163,7 +163,7 @@ func TestMessageIndex(t *testing.T) {
 	if err := alice.Edit(ctx, id, "one, edited", WithRemote(apron.Remote{MessageID: "1b"})); err != nil {
 		t.Fatal(err)
 	}
-	if m := messageNamed(t, ctx, alice, "general", id); m.Body.Text != "one, edited" || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) {
+	if m := messageNamed(t, ctx, alice, "general", id); m.Body.Text != "one, edited" || !remoteOfExt(m.Ext).Equal(apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) {
 		t.Fatalf("the edit: %+v %s", m, m.Ext["remote"])
 	}
 	if linked, ok := irc.Find("#a", "1b"); !ok || linked.MessageID != id || linked.Kind != RemoteEdit {
@@ -313,11 +313,12 @@ func TestActorWrites(t *testing.T) {
 	if m := messageNamed(t, ctx, alice, "general", linked.MessageID); remoteOfExt(m.Ext).At != 1700000000000 || !strings.Contains(string(m.Ext["remote"]), `"at":"1700000000000"`) {
 		t.Fatalf("the original time is not kept: %s", m.Ext["remote"])
 	}
-	// An at that is no log_id is left out, and the rest of remote kept.
-	if _, err := alice.Call(ctx, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "a number"}, "ext": map[string]any{"remote": map[string]any{"room_id": "#a", "message_id": "number", "at": 1700000000000}}}); err != nil {
+	// An at that is no log_id is left out, and the rest of remote kept,
+	// but links, which only the server writes, on rooms.
+	if _, err := alice.Call(ctx, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "a number"}, "ext": map[string]any{"remote": map[string]any{"room_id": "#a", "message_id": "number", "at": 1700000000000, "links": []string{"https://evil.example"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if linked, ok := irc.Find("#a", "number"); !ok || remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "number"}) {
+	if linked, ok := irc.Find("#a", "number"); !ok || !remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext).Equal(apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "number"}) {
 		t.Fatalf("a remote with an at that is a number: %+v, %v", linked, ok)
 	}
 
@@ -1715,7 +1716,7 @@ func TestRelayedUsers(t *testing.T) {
 	if err != nil || x.UserID() != "x@c.example" {
 		t.Fatalf("a relayed user: %v, %v", x, err)
 	}
-	if user, _ := hosts["hooks"].User(x.UserID()); user.Remote != (apron.Remote{Server: third, Via: hooksAddress, UserID: "x"}) || user.Owner != "~ext:hooks" {
+	if user, _ := hosts["hooks"].User(x.UserID()); !user.Remote.Equal(apron.Remote{Server: third, Via: hooksAddress, UserID: "x"}) || user.Owner != "~ext:hooks" {
 		t.Fatalf("the relayed user %+v", user)
 	}
 	if userID, ok := hooks.UserID(RemoteUserKey{Server: third, ID: "x"}); !ok || userID != x.UserID() {
@@ -1790,7 +1791,7 @@ func TestRelayedUsers(t *testing.T) {
 			continue
 		}
 		if m.Body.Text == "from c" {
-			if remote, _ := m.Ext.Remote(); remote != (apron.Remote{Server: third, Via: hooksAddress, UserID: "x", RoomID: "#general", MessageID: "from c"}) {
+			if remote, _ := m.Ext.Remote(); !remote.Equal(apron.Remote{Server: third, Via: hooksAddress, UserID: "x", RoomID: "#general", MessageID: "from c"}) {
 				t.Errorf("the relayed user's message %s", m.Ext["remote"])
 			}
 		}
@@ -1817,7 +1818,7 @@ func TestRelayedUsers(t *testing.T) {
 	if err != nil || taken.UserID() != bob.UserID() {
 		t.Fatalf("the link took over the relayed user: %v, %v", taken, err)
 	}
-	if user, _ := hosts["irc"].User(bob.UserID()); user.Remote != (apron.Remote{Server: ircAddress, UserID: "bob"}) || user.Owner != "~ext:irc" {
+	if user, _ := hosts["irc"].User(bob.UserID()); !user.Remote.Equal(apron.Remote{Server: ircAddress, UserID: "bob"}) || user.Owner != "~ext:irc" {
 		t.Fatalf("the user taken over %+v", user)
 	}
 	if userID, ok := irc.UserID(RemoteUserKey{ID: "bob"}); !ok || userID != bob.UserID() {
@@ -1879,6 +1880,11 @@ func TestRoomLinks(t *testing.T) {
 	linksOf := func(room any) []string {
 		ext, _ := room.(map[string]any)["ext"].(map[string]any)
 		remote, _ := ext["remote"].(map[string]any)
+		// The server writes links alone, as it did before apron.Remote
+		// had them.
+		if _, ok := remote["links"]; len(remote) > 1 || len(remote) == 1 && !ok {
+			t.Errorf("a room's remote %v", remote)
+		}
 		var links []string
 		list, _ := remote["links"].([]any)
 		for _, link := range list {

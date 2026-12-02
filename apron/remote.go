@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -31,15 +32,15 @@ const RemoteExt = "remote"
 //     from;
 //   - a link's user object carries Server alone, and a mirror room Server
 //     and RoomID;
-//   - a room that links share carries links, the address of each, alone,
-//     or with Server and RoomID for a mirror room that is shared on,
-//     which Ext.RemoteLinks reads: Remote has no field for it, so that it
-//     stays comparable.
+//   - a room that links share carries Links, the address of each, alone,
+//     or with Server and RoomID for a mirror room that is shared on.
 //
 // RoomID and MessageID are those where it was copied from: on Via when
 // it is set, else on Server. The IDs are the remote servers', and refer
 // to nothing on this one. Clients read a user's or a message's origin
 // from it, never from the form of a user_id.
+//
+// Remote is not comparable, as Links is a slice: Equal compares two.
 type Remote struct {
 	// Server is the remote server's address (§1), normalized
 	// (NormalizeAddress): where the user, or the original, is from. Only a
@@ -67,6 +68,33 @@ type Remote struct {
 	// has a log_id of when it was written here, and a client shows At as
 	// the message's time instead.
 	At LogID `json:"at,omitzero"`
+	// Links are, on a room, the addresses of the links that share it, of
+	// a remote Apron server that joined it, or of a bridge that bridges
+	// it to its network, either way, which clients show as "Shared with"
+	// their hosts. Only the server writes them, from its links: they are
+	// in no other Remote, and none a request carries is kept.
+	Links []string `json:"links,omitempty"`
+}
+
+// Equal reports whether r and o are the same: each field equal, and the
+// same links in the same order.
+func (r Remote) Equal(o Remote) bool {
+	return r.Server == o.Server && r.Via == o.Via && r.UserID == o.UserID && r.RoomID == o.RoomID &&
+		r.MessageID == o.MessageID && r.At == o.At && slices.Equal(r.Links, o.Links)
+}
+
+// decodeRemote decodes the object under RemoteExt, and reports whether
+// there is one that is a Remote.
+func (e Ext) decodeRemote() (Remote, bool) {
+	raw, ok := e[RemoteExt]
+	if !ok {
+		return Remote{}, false
+	}
+	var r Remote
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return Remote{}, false
+	}
+	return r, true
 }
 
 // Remote reads the object under RemoteExt, and reports whether there is
@@ -74,33 +102,18 @@ type Remote struct {
 // (RemoteLinks), or one that is no Remote, such as one a server without
 // ext:remote kept from a client.
 func (e Ext) Remote() (Remote, bool) {
-	raw, ok := e[RemoteExt]
-	if !ok {
-		return Remote{}, false
-	}
-	var r Remote
-	if err := json.Unmarshal(raw, &r); err != nil || r.Server == "" {
+	r, ok := e.decodeRemote()
+	if !ok || r.Server == "" {
 		return Remote{}, false
 	}
 	return r, true
 }
 
 // RemoteLinks reads the links of the object under RemoteExt of a room's
-// ext: the addresses of the links that share the room, of a remote Apron
-// server that joined it, or of a bridge that bridges it to its network,
-// either way, which clients show as "Shared with" their hosts; none for a
-// room no link shares.
+// ext (Remote.Links), whether or not it has a server, which Remote does
+// not take for an origin: none for a room no link shares.
 func (e Ext) RemoteLinks() []string {
-	raw, ok := e[RemoteExt]
-	if !ok {
-		return nil
-	}
-	var r struct {
-		Links []string `json:"links"`
-	}
-	if json.Unmarshal(raw, &r) != nil {
-		return nil
-	}
+	r, _ := e.decodeRemote()
 	return r.Links
 }
 

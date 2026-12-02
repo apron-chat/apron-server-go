@@ -531,13 +531,6 @@ func (l *Link) ownLocked(address string) bool {
 // links share a room announces the room again, and its threads, to those
 // who see them (room_update updated).
 
-// roomRemote is a room's ext.remote as the server writes it: the links
-// that share it. apron.Remote has no field for them, so that it stays
-// comparable.
-type roomRemote struct {
-	Links []string `json:"links"`
-}
-
 // roomLinksLocked are the addresses of the links that share the room
 // roomID, or the room it is a thread of, sorted, none for most: those
 // that list it or a room above it, up to a private one, as roomLocked
@@ -612,7 +605,7 @@ func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext
 	if value, ok := room["ext"]; ok && json.Unmarshal(value, &ext) != nil {
 		return raw
 	}
-	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, roomRemote{Links: links}))
+	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, apron.Remote{Links: links}))
 	return encodeJSON(room)
 }
 

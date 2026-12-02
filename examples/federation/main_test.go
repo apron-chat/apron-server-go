@@ -209,10 +209,10 @@ func TestOwnerToMirror(t *testing.T) {
 	copied := w.bob.Message(func(m apron.Message) bool { return m.RoomID == w.mirrorRoom && m.PrevLogID == 0 })
 	remote, ok := copied.Ext.Remote()
 	want := apron.Remote{Server: ownerAddress, UserID: "carol", RoomID: w.ownerRoom, MessageID: hello.String(), At: hello}
-	if copied.From.UserID != "carol@a.example" || copied.Body.Text != "hello from **a**" || copied.Body.Format != apron.Markdown || !ok || remote != want {
+	if copied.From.UserID != "carol@a.example" || copied.Body.Text != "hello from **a**" || copied.Body.Format != apron.Markdown || !ok || !remote.Equal(want) {
 		t.Fatalf("the copy: %+v, remote %+v", copied, remote)
 	}
-	if from, ok := copied.From.Ext.Remote(); !ok || from != (apron.Remote{Server: ownerAddress, UserID: "carol"}) {
+	if from, ok := copied.From.Ext.Remote(); !ok || !from.Equal(apron.Remote{Server: ownerAddress, UserID: "carol"}) {
 		t.Fatalf("the copy's from: %+v", copied.From)
 	}
 	// The message from before the share is not copied.
@@ -289,7 +289,7 @@ func TestMirrorToOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	onA := w.carol.Message(func(m apron.Message) bool { return m.RoomID == w.ownerRoom && m.Body.Text == "hi from b" })
-	if from, _ := onA.From.Ext.Remote(); onA.From.UserID != "bob@b.example" || from != (apron.Remote{Server: mirrorAddress, UserID: "bob"}) {
+	if from, _ := onA.From.Ext.Remote(); onA.From.UserID != "bob@b.example" || !from.Equal(apron.Remote{Server: mirrorAddress, UserID: "bob"}) {
 		t.Fatalf("Bob's message on A: %+v", onA)
 	}
 	if remote, _ := onA.Ext.Remote(); remote.RoomID != w.mirrorRoom || remote.MessageID != hi.String() {
@@ -700,11 +700,11 @@ func TestThirdServerUsers(t *testing.T) {
 	}
 	copied := w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "from irc" })
 	remote, _ := copied.Ext.Remote()
-	if want := (apron.Remote{Server: network, Via: ownerAddress, UserID: "alice", RoomID: w.ownerRoom, MessageID: onA.String(), At: onA}); remote != want {
+	if want := (apron.Remote{Server: network, Via: ownerAddress, UserID: "alice", RoomID: w.ownerRoom, MessageID: onA.String(), At: onA}); !remote.Equal(want) {
 		t.Fatalf("the copy's remote %+v, want %+v", remote, want)
 	}
 	if from, _ := copied.From.Ext.Remote(); copied.From.UserID != "alice@irc.example" || copied.From.Name != "Alice" ||
-		from != (apron.Remote{Server: network, Via: ownerAddress, UserID: "alice"}) {
+		!from.Equal(apron.Remote{Server: network, Via: ownerAddress, UserID: "alice"}) {
 		t.Fatalf("the copy's from %+v", copied.From)
 	}
 	// Its reactions, and its name, are mirrored as anyone's of A's.

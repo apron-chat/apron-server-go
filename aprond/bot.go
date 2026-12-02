@@ -786,7 +786,7 @@ type withRemote apron.Remote
 
 func (r withRemote) applyPost(p *postRequest) {
 	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID, At: r.At}
-	if remote == (apron.Remote{}) {
+	if remote.Equal(apron.Remote{}) {
 		return
 	}
 	p.params.Ext = p.params.Ext.With(apron.RemoteExt, remote)

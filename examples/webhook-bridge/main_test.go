@@ -84,7 +84,7 @@ func TestBridge(t *testing.T) {
 	}
 	relayed := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello from the network" })
 	if remote, _ := relayed.Ext.Remote(); relayed.From.UserID != "carol@hooks.example" || relayed.From.Name != "Carol" ||
-		relayed.MessageID.String() != result["message_id"] || remote != (apron.Remote{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
+		relayed.MessageID.String() != result["message_id"] || !remote.Equal(apron.Remote{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
 
@@ -180,7 +180,7 @@ func TestBridge(t *testing.T) {
 	}
 	hook("s3cret", hookMessage{User: "carol", Text: "as ada now", ID: "h3"})
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "as ada now" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || remote != (apron.Remote{Server: address, RoomID: "main", MessageID: "h3"}) {
+	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "main", MessageID: "h3"}) {
 		t.Fatalf("as ada: %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 
