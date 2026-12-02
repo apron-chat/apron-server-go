@@ -65,6 +65,8 @@ type Room[U Member] struct {
 	// record of its log_id: replaced, never changed, so that readers under
 	// a read lock share it.
 	cached atomic.Pointer[cachedRecord]
+	// shared is the latest record as CachedShared last made it, likewise.
+	shared atomic.Pointer[cachedRecord]
 	// log is the room's log, from its creation record.
 	log     *roomlog.Timeline
 	members map[string]U
@@ -108,10 +110,11 @@ func (r *Room[U]) Private() bool { return r.private }
 // Record is r's latest room record.
 func (r *Room[U]) Record() roomlog.RoomRecord { return r.record }
 
-// cachedRecord is a room record as an apron.Room, of the record of logID.
+// cachedRecord is a room record as an apron.Room, of the record of logID,
+// and, for CachedShared, of the version.
 type cachedRecord struct {
-	logID int64
-	room  apron.Room
+	logID, version int64
+	room           apron.Room
 }
 
 // CachedRecord returns r's latest room record as an apron.Room, as decode
@@ -124,7 +127,20 @@ func (r *Room[U]) CachedRecord(decode func(roomlog.RoomRecord) apron.Room) apron
 		return c.room
 	}
 	room := decode(r.record)
-	r.cached.Store(&cachedRecord{r.recordLogID, room})
+	r.cached.Store(&cachedRecord{logID: r.recordLogID, room: room})
+	return room
+}
+
+// CachedShared returns extend of CachedRecord, kept from the last call
+// while the record is the same, and version too, which the caller
+// changes whenever extend would make another, such as a record with the
+// links that share the room. It is shared as CachedRecord's is.
+func (r *Room[U]) CachedShared(version int64, decode func(roomlog.RoomRecord) apron.Room, extend func(apron.Room) apron.Room) apron.Room {
+	if c := r.shared.Load(); c != nil && c.logID == r.recordLogID && c.version == version {
+		return c.room
+	}
+	room := extend(r.CachedRecord(decode))
+	r.shared.Store(&cachedRecord{logID: r.recordLogID, version: version, room: room})
 	return room
 }
 

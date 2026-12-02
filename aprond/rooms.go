@@ -91,14 +91,19 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 // (§4.2): its log head, and the inclusive lower bound of retained history.
 // The Go server retains every record, so history always starts at the
 // room's creation record. The record is the room's as an apron.Room, kept
-// while it is the same (rooms.Room.CachedRecord); it is never changed, so
-// the view may be encoded after s.mu is released.
+// while it is the same (rooms.Room.CachedRecord), with its links' ext.remote
+// while they are (CachedShared); it is never changed, so the view may be
+// encoded after s.mu is released.
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
 	room := r.CachedRecord(roomOf)
 	if links := s.roomLinksLocked(r.ID()); len(links) > 0 {
-		// With copies the cached record's ext, which is shared.
-		room.Ext = room.Ext.With(apron.RemoteExt, roomRemote{Links: links})
+		// With copies the cached record's ext, which is shared, once for
+		// the record and the links' bindings.
+		room = r.CachedShared(s.sharedVersion, roomOf, func(room apron.Room) apron.Room {
+			room.Ext = room.Ext.With(apron.RemoteExt, roomRemote{Links: links})
+			return room
+		})
 	}
 	return apron.RoomView{Room: room, LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: apron.At(created)}
 }

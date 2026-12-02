@@ -290,6 +290,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		}
 	}
 	l.options, l.rooms = options, rooms
+	s.shareLocked(l, changed)
 	s.announceSharedLocked(changed)
 	l.posts = nil
 	if limit := options.MessagesPerMinute; limit > 0 {
@@ -538,20 +539,60 @@ type roomRemote struct {
 }
 
 // roomLinksLocked are the addresses of the links that share the room
-// roomID, or the room it is a thread of, sorted, none for most.
+// roomID, or the room it is a thread of, sorted, none for most: those
+// that list it or a room above it, up to a private one, as roomLocked
+// has it. They are shared, and not to be changed.
 func (s *Server) roomLinksLocked(roomID string) []string {
-	r := s.rooms.Get(roomID)
-	if r == nil {
+	if len(s.sharedRooms) == 0 {
 		return nil
 	}
 	var links []string
-	for address, l := range s.links {
-		if _, ok := l.roomLocked(r); ok {
-			links = append(links, address)
+	merged := false
+	for r := s.rooms.Get(roomID); r != nil; r = r.Parent() {
+		if more := s.sharedRooms[r.ID()]; len(more) > 0 {
+			if links != nil {
+				links, merged = append(slices.Clip(links), more...), true
+			} else {
+				links = more
+			}
+		}
+		if r.Private() {
+			break
 		}
 	}
-	slices.Sort(links)
+	if merged {
+		slices.Sort(links)
+		links = slices.Compact(links)
+	}
 	return links
+}
+
+// shareLocked keeps sharedRooms as the link l's rooms are now, for the
+// rooms of changed: those l lists now and did not, or did and does not.
+func (s *Server) shareLocked(l *Link, changed map[string]bool) {
+	if len(changed) == 0 {
+		return
+	}
+	if s.sharedRooms == nil {
+		s.sharedRooms = make(map[string][]string)
+	}
+	for id := range changed {
+		links := slices.Clone(s.sharedRooms[id])
+		i, found := slices.BinarySearch(links, l.address)
+		_, lists := l.rooms[id]
+		switch {
+		case lists && !found:
+			links = slices.Insert(links, i, l.address)
+		case !lists && found:
+			links = slices.Delete(links, i, i+1)
+		}
+		if len(links) == 0 {
+			delete(s.sharedRooms, id)
+		} else {
+			s.sharedRooms[id] = links
+		}
+	}
+	s.sharedVersion++
 }
 
 // withRoomLinksLocked is the encoded room record raw of the room roomID

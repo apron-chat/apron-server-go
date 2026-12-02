@@ -345,6 +345,12 @@ type Server struct {
 	// user_ids end with, which no two links share. They are made by
 	// extensions, during Init or later, and kept under s.mu.
 	links, linkHosts map[string]*Link
+	// sharedRooms are the addresses of the links whose rooms list each
+	// room, sorted, by its room_id (roomLinksLocked), and sharedVersion
+	// counts their changes, which the rooms' records with their links
+	// are kept for (roomViewOfLocked).
+	sharedRooms   map[string][]string
+	sharedVersion int64
 	// linkAliases are the addresses links moved from (Host.MoveLink), each
 	// to the address of the link it moved to, which the store keeps
 	// (linkAliasEntries); linkAliasesDirty is set while it has a change to
