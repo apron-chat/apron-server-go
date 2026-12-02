@@ -1,0 +1,83 @@
+name: CI (slow)
+
+# What every merge need not wait for (DEVELOPMENT.md): the slow Go tests
+# (-tags slow), every case of every benchmark, and every browser test, the
+# push project and the web client's own tests (@slow) among them. Nightly
+# and on demand (Actions, CI (slow), Run workflow); on main, all but the
+# benchmarks; and on a pull request that changes the web client's pin or the
+# browser tests, the browser tests.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .apron-web
+      - tests/interop/**
+      - .github/workflows/ci-slow.yml
+      - .github/actions/web/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-slow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Every Go test under the race detector, with those that build only with
+  # the slow tag, such as examples/federation's TestScale... (make test-slow).
+  test-slow:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 testdata/apron
+      - uses: ./.github/actions/go
+        with:
+          cache: race-rest
+      - run: make test-slow
+
+  # Every case of every benchmark once, without -short: the sweeps' large
+  # cases too, such as a room of 5,000 members (make bench-sweep).
+  bench-sweep:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+        with:
+          cache: bench
+      - run: make bench-sweep
+
+  # Every browser test (make test-interop), and the rendering benchmarks on
+  # the production build (make test-perf).
+  interop:
+    runs-on: ubuntu-latest
+    # The push tests wait out the 30-second idle timeout (§4.5).
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: ./.github/actions/go
+        with:
+          cache: server
+      # Both Chromium builds: the headless shell for most tests, and full
+      # Chromium (channel: 'chromium') for the push project, as the shell
+      # denies notifications.
+      - uses: ./.github/actions/web
+        with:
+          browsers: chromium
+      - run: make test-interop
+      - run: make test-perf

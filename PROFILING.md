@@ -11,7 +11,8 @@ tell whether a change made them better.
 | `make bench` | Runs the Go benchmarks with `-benchmem`, 6 times each, into `build/bench/head.txt`. `BENCH` selects them (a `-bench` pattern), `BENCH_PKGS` the packages, `BENCH_COUNT` the runs, `BENCH_FLAGS` more `go test` flags (such as `-cpu=1,2,4`). |
 | `make bench-compare` | Runs the same benchmarks on `BASE` (`origin/main` by default) in a temporary worktree and on the working tree, and compares them with benchstat into `build/bench/compare.txt`. |
 | `make profile` | CPU, allocation, mutex, and block profiles of the benchmarks `BENCH` matches in one package `PKG`, into `build/profile`, with the top entries of each. |
-| `make bench-smoke` | Each benchmark once (`-benchtime 1x`), as CI runs it, so that benchmarks keep building and running. |
+| `make bench-smoke` | Each benchmark once (`-benchtime 1x`), its smallest case (`-short`), as CI runs it on every merge, so that benchmarks keep building and running, in under a minute. |
+| `make bench-sweep` | Every case of every benchmark once, without `-short`, as CI runs it nightly. |
 | `cmd/apron-hammer` | Load scenarios against a running server over the network, with server heap and goroutine sampling and profiles through `aprond --debug-addr` ([its README](cmd/apron-hammer/README.md)). |
 
 benchstat is a tool of the root module (`go tool benchstat`), at the version
@@ -71,9 +72,15 @@ report their own metrics:
 | `retainedB/op` | Heap kept for each message logged. |
 | `goroutines/conn`, `B-inuse/conn` | What an idle connection keeps. |
 
-`-short` skips the largest cases, such as a room of 5,000 members, whose
-setup takes seconds. CI runs every benchmark once with `-short`
-(`make bench-smoke`).
+With `-short`, a benchmark that sweeps a size runs its first, smallest,
+case alone (`sweep` in aprond's benchmarks), one of a million records runs
+on a tenth of them, and one that only measures at scale, such as 10,000
+idle connections, skips. Every merge runs each benchmark once that way
+(`make bench-smoke`); nightly CI runs every case once (`make bench-sweep`),
+and measuring is `make bench`'s, without `-short`. go test's `-timeout`
+does not cover benchmarks, so a wait of a benchmark on the server is
+bounded on its own (aprond's `benchWait`), and `make bench-smoke` stops a
+run that hangs after `BENCH_TIMEOUT` with every goroutine's stack.
 
 ### Engine: `apron/server`
 
