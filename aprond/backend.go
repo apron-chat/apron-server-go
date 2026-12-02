@@ -138,6 +138,25 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 		if err := b.s.linkScope(c, r); err != nil {
 			return err
 		}
+	case r != nil && c.user != nil && c.user.Link != "":
+		// A link's account, which acts as a remote user it names
+		// (ext:remote), or else as itself.
+		acting, err := b.s.linkActing(ctx, c, r)
+		if err != nil {
+			return err
+		}
+		if acting != nil {
+			if err := b.s.linkScope(acting, r); err != nil {
+				return err
+			}
+			if err := handle(acting); err != nil {
+				return err
+			}
+			return nil
+		}
+		if method == "room_set" {
+			return Denied("A link makes and saves threads as its remote users (ext.remote.user_id), and nothing as itself")
+		}
 	}
 	previous := c.request
 	c.request = ctx
@@ -296,7 +315,14 @@ func (b backend) RoomList(ctx context.Context, wc *server.Conn, p apron.RoomList
 }
 
 func (b backend) RoomSet(ctx context.Context, wc *server.Conn, p apron.RoomSetParams, reply server.Reply[apron.RoomSetResult]) error {
-	return b.serve(ctx, wc, reply.Request(), "room_set", func(c *client) *Error { return b.s.setRoom(c, p, reply) })
+	return b.serve(ctx, wc, reply.Request(), "room_set", func(c *client) *Error {
+		if c.delegation.link() != "" {
+			if err := b.s.linkRoomSetRefusal(&p); err != nil {
+				return err
+			}
+		}
+		return b.s.setRoom(c, p, reply)
+	})
 }
 
 // History (§4.3).

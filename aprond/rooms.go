@@ -204,6 +204,14 @@ func (s *Server) joinedLocked(u *userState, r *roomState) (apron.Membership, boo
 	return decodeRecord[apron.Membership](record.Raw), true
 }
 
+// linkJoinedLocked follows u joining r: a link's account shares r, and
+// its threads, from now on (linkAccountJoinedLocked).
+func (s *Server) linkJoinedLocked(u *userState, r *roomState) {
+	if u.Link != "" {
+		s.linkAccountJoinedLocked(u, r)
+	}
+}
+
 // addMemberLocked joins u to r (joinedLocked) and delivers the membership
 // to the room's other members (§4.2.2); u's status goes to those who did
 // not share a room with u, and u's unread counts r.
@@ -239,6 +247,7 @@ func (s *Server) joinLocked(u *userState, r *roomState) bool {
 	if len(u.clients) > 0 {
 		u.send(s.joinedUpdateLocked(r, membership))
 	}
+	s.linkJoinedLocked(u, r)
 	return true
 }
 
@@ -318,6 +327,9 @@ func (s *Server) leaveLocked(u *userState, r *roomState) bool {
 		s.endRefusedWritesLocked(u)
 	} else {
 		s.unreadChangedLocked(u, r.ID())
+	}
+	if u.Link != "" {
+		s.linkAccountLeftLocked(u, r)
 	}
 	return true
 }
@@ -470,6 +482,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	r := s.rooms.Create("", parent, private, u.id, fields)
 	membership, _ := s.joinedLocked(u, r)
 	u.send(s.joinedUpdateLocked(r, membership))
+	s.threadMadeLocked(r)
 	// A private thread's record goes only to its own members.
 	if parent != nil && !r.Private() {
 		frame := encodeNotification(apron.RoomUpdate{Updated: []apron.RoomView{s.roomViewOfLocked(r)}})
@@ -642,6 +655,20 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 	s.lockAs(c)
 	defer s.unlock()
 	u := c.user
+	if c.delegation.grant == grantOwner && u.IsRemote() && (!hasTarget || targetID == u.id) {
+		// A link's remote user joins one of the link's rooms, private ones
+		// too, as its first write there does, unless another user removed
+		// it (ext:remote).
+		if err := s.autoJoinLocked(c, roomID); err != nil {
+			return err
+		}
+		// The link is told of the join by its membership record, not by
+		// the remote user's room_update.
+		if r := s.rooms.Get(roomID); r != nil && r.Member(u.id) != nil {
+			_ = reply.Send(apron.OK{})
+			return nil
+		}
+	}
 	r := s.visibleRoomLocked(u, roomID)
 	if r == nil {
 		return invalidParams("Unknown room %q", roomID)

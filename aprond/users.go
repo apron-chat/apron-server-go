@@ -251,7 +251,7 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 // A remote user's ext, its remote, is shared by every record and message
 // that keeps it while it is the same, and is not to be changed.
 func (u *userState) from() roomlog.Author {
-	if !u.IsRemote() {
+	if !u.IsRemote() && u.Link == "" {
 		return roomlog.Author{UserID: u.id, Name: u.Name}
 	}
 	remote := u.remote()
@@ -591,7 +591,7 @@ func (s *Server) rolesChangedLocked(u *userState, except *client, before userVie
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
-	if u.IsRemote() {
+	if u.IsRemote() || u.Link != "" {
 		// ext:remote: every user object of a remote user carries its
 		// remote, a user notification's new too, also when only its name
 		// changed. The patch of a change leaves out what did not change,

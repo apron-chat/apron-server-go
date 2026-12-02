@@ -235,12 +235,18 @@ type webhookCall struct {
 	// rooms are the rooms the call lists, which its token names
 	// (callRooms).
 	rooms []string
+	// link is set for a call of a link's account, which carries no token:
+	// the link signs in with its own (ext:remote).
+	link bool
 }
 
 // body encodes the call for an attempt, with a token minted for it.
 func (s *Server) webhookBody(call *webhookCall, attempt int, now time.Time) []byte {
 	params := call.params
 	params.Attempt = attempt
+	if call.link {
+		return notification("webhook", params)
+	}
 	expires := now.Add(webhookTokenLifetime)
 	params.Token = s.hookTokens.Mint(webhook.Grant{User: call.user, Endpoint: call.endpointID, Expires: expires, Rooms: call.rooms})
 	params.TokenExpires = formatID(expires.UnixMilli())
@@ -628,6 +634,12 @@ func (s *Server) sendWebhook(userID string, r webhook.Request, wantedLocked func
 		u.hookSlots = make(chan struct{}, maxAccountWebhookCalls)
 	}
 	account := u.hookSlots
+	// A link's webhook is on its server, which the operator bound it to,
+	// loopback or internal as it may be (linkWebhookURL).
+	client := s.hookClient
+	if u.Link != "" {
+		client = s.linkHookClient
+	}
 	s.unlock()
 	for _, slots := range []chan struct{}{account, s.hookSlots} {
 		select {
@@ -647,7 +659,7 @@ func (s *Server) sendWebhook(userID string, r webhook.Request, wantedLocked func
 	if !wanted {
 		return unwanted
 	}
-	return s.hookClient.Send(s.extContext, r)
+	return client.Send(s.extContext, r)
 }
 
 // Triggers.
@@ -860,7 +872,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 		return nil
 	}
 	u := s.users.Get(p.User)
-	call := &webhookCall{url: p.URL, endpointID: p.EndpointID, user: p.User}
+	call := &webhookCall{url: p.URL, endpointID: p.EndpointID, user: p.User, link: u.Link != ""}
 	base := webhookParams{Server: p.Server, You: u.object(completeUser, true), Since: h.since, Skipped: h.skipped}
 	items := h.queue
 	if p.Mode == push.ModeThin {

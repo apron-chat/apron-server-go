@@ -329,6 +329,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 			if u.IsRemote() {
 				s.indexRemoteUserLocked(u)
 			}
+			if u.Link != "" {
+				s.indexLinkAccountLocked(u)
+			}
 			if u.IsRemote() && !u.Forgotten {
 				s.remoteUsers++
 			}

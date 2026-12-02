@@ -1,0 +1,265 @@
+package aprond
+
+import (
+	"net/http/httptest"
+	"slices"
+	"testing"
+)
+
+// linkB is the address of the remote server the tests' link is bound to.
+const linkB = "wss://b.example/ws"
+
+// linkAccountServer serves an extension that binds a link to linkB with
+// an account, link-b, and returns the link and the account's service
+// token.
+func linkAccountServer(t *testing.T) (*Server, *httptest.Server, *Link, string, *testClient) {
+	t.Helper()
+	var link *Link
+	var token string
+	config := extensionConfig(testExtension{"fed", func(r *Registrar) error {
+		var err error
+		if link, err = r.Remote(linkB, LinkOptions{}); err != nil {
+			return err
+		}
+		bot, err := link.Account(r.Context(), LinkAccountOptions{UserID: "link-b", Name: "b.example"})
+		if err != nil {
+			return err
+		}
+		issued, err := bot.IssueToken(r.Context(), ServiceTokenOptions{Name: "invite"})
+		token = issued.Token
+		return err
+	}})
+	app, httpServer := newTestServer(t, config)
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	linkConn, _ := dialRaw(t, httpServer)
+	you := linkConn.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})["you"].(map[string]any)
+	if you["user_id"] != "link-b" || remoteOfObject(you)["server"] != linkB || remoteOfObject(you)["user_id"] != nil {
+		t.Fatalf("the link signs in as %#v", you)
+	}
+	linkConn.drain(t)
+	return app, httpServer, link, token, ada
+}
+
+// remoteOfObject is the ext.remote of a user object or a record.
+func remoteOfObject(object map[string]any) map[string]any {
+	ext, _ := object["ext"].(map[string]any)
+	remote, _ := ext["remote"].(map[string]any)
+	return remote
+}
+
+// replyAfter sends a request and returns the frames before its reply,
+// and the reply.
+func replyAfter(t *testing.T, c *testClient, method, id string, params map[string]any) ([]map[string]any, map[string]any) {
+	t.Helper()
+	c.write(t, map[string]any{"method": method, "id": id, "params": params})
+	var before []map[string]any
+	for {
+		frame := c.read(t)
+		if frame["id"] == id {
+			return before, frame
+		}
+		before = append(before, frame)
+	}
+}
+
+// errorOf is a reply's error code and its data's ext.remote.
+func errorOf(frame map[string]any) (float64, any) {
+	failure, _ := frame["error"].(map[string]any)
+	code, _ := failure["code"].(float64)
+	data, _ := failure["data"].(map[string]any)
+	ext, _ := data["ext"].(map[string]any)
+	return code, ext["remote"]
+}
+
+// As remote users: a link's account writes as the remote users it names
+// with ext.remote.user_id, in the rooms it has joined alone, threads
+// included, the records reaching it before the results.
+func TestLinkAccountActsAsRemoteUsers(t *testing.T) {
+	app, httpServer, link, token, ada := linkAccountServer(t)
+	ctx := testContext(t)
+	ops, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops", "private": true})
+	open, _ := saveRoom(t, ada, "open", map[string]any{"parent_room_id": ops, "title": "Open", "private": false})
+	aside, _ := saveRoom(t, ada, "aside", map[string]any{"parent_room_id": ops, "title": "Aside", "private": true})
+	other, _ := saveRoom(t, ada, "other", map[string]any{"title": "Other"})
+	if err := link.Share(ctx, ops); err != nil {
+		t.Fatal(err)
+	}
+	if shared := link.Shared(); !slices.Equal(shared, sortedIDs(ops, open)) {
+		t.Fatalf("shared %v, want the room and its open thread", shared)
+	}
+	ada.drain(t)
+	// A room it shares carries the link in ext.remote.links.
+	listed := listRooms(t, ada, map[string]any{"room_id": ops})
+	if room := listed["joined"].([]any)[0].(map[string]any); !slices.Equal(asList(remoteOfObject(room)["links"]), []any{linkB}) {
+		t.Fatalf("shared room %#v", room)
+	}
+	lc := dialLink(t, httpServer, token)
+	as := func(user string, params map[string]any) map[string]any {
+		params["ext"] = map[string]any{"remote": map[string]any{"user_id": user}}
+		return params
+	}
+
+	// me: the result's you is the remote user.
+	_, me := replyAfter(t, lc, "me", "bob:1", as("bob", map[string]any{"name": "Bob"}))
+	you := me["result"].(map[string]any)["you"].(map[string]any)
+	if you["user_id"] != "bob@b.example" || you["name"] != "Bob" || remoteOfObject(you)["user_id"] != "bob" || remoteOfObject(you)["server"] != linkB {
+		t.Fatalf("me as bob: %#v", me)
+	}
+	// A message: the record before the result, from the remote user, in a
+	// private room it was not in, which its first write joins it to.
+	before, reply := replyAfter(t, lc, "message", "bob:2", as("bob", map[string]any{"room_id": ops, "body": map[string]any{"text": "hi"}}))
+	var record map[string]any
+	for _, frame := range before {
+		if frame["method"] == "message" {
+			record = frame["params"].(map[string]any)
+		}
+	}
+	id := reply["result"].(map[string]any)["message_id"]
+	if record == nil || record["message_id"] != id || record["from"].(map[string]any)["user_id"] != "bob@b.example" || remoteOfObject(record)["user_id"] != "bob" {
+		t.Fatalf("the record %#v before the result %#v", record, reply)
+	}
+	// The same request again is a duplicate.
+	if _, again := replyAfter(t, lc, "message", "bob:2", as("bob", map[string]any{"room_id": ops, "body": map[string]any{"text": "hi"}})); again["result"].(map[string]any)["message_id"] != id {
+		t.Fatalf("a duplicate: %#v", again)
+	}
+	// Not in a room it has not joined: not_joined in a room it sees,
+	// invalid_params in one it does not, nor in a private thread.
+	for _, c := range []struct {
+		room    string
+		code    int
+		remote  any
+		comment string
+	}{
+		{other, CodeDenied, "not_joined", "a public room it is not in"},
+		{aside, CodeInvalidParams, nil, "a private thread"},
+		{"nowhere", CodeInvalidParams, nil, "no room"},
+	} {
+		_, refused := replyAfter(t, lc, "message", "bob:"+c.room, as("bob", map[string]any{"room_id": c.room, "body": map[string]any{"text": "x"}}))
+		if code, remote := errorOf(refused); code != float64(c.code) || remote != c.remote {
+			t.Fatalf("%s: %#v", c.comment, refused)
+		}
+	}
+	// room_set: a thread of a room it shares, made visible to every member
+	// whatever private says, which the link joins before the result; the
+	// room itself, a top-level room, and the link's own room_set are denied.
+	before, made := replyAfter(t, lc, "room_set", "bob:3", as("bob", map[string]any{"parent_room_id": ops, "title": "Bob's", "private": true}))
+	thread := made["result"].(map[string]any)["room_id"].(string)
+	joined := false
+	for _, frame := range before {
+		if frame["method"] == "room_update" {
+			for _, room := range asList(frame["params"].(map[string]any)["joined"]) {
+				joined = joined || room.(map[string]any)["room_id"] == thread
+			}
+		}
+	}
+	if !joined || app.rooms.Get(thread).Private() {
+		t.Fatalf("the thread %s: joined before the result %v, private %v", thread, joined, app.rooms.Get(thread).Private())
+	}
+	for _, params := range []map[string]any{
+		as("bob", map[string]any{"room_id": ops, "title": "Taken"}),
+		as("bob", map[string]any{"title": "Elsewhere"}),
+		{"parent_room_id": ops, "title": "Own"},
+	} {
+		if _, refused := replyAfter(t, lc, "room_set", "set", params); refused["error"] == nil {
+			t.Fatalf("room_set %#v: %#v", params, refused)
+		}
+	}
+	if _, saved := replyAfter(t, lc, "room_set", "bob:4", as("bob", map[string]any{"room_id": thread, "title": "Bob's thread"})); saved["error"] != nil {
+		t.Fatalf("a save of the thread: %#v", saved)
+	}
+
+	// A remote user that another removed is not joined again: removed.
+	app.mu.RLock()
+	bob := app.users.Get("bob@b.example")
+	app.mu.RUnlock()
+	ada.drain(t)
+	ada.request(t, "room_leave", "kick", map[string]any{"room_id": ops, "user_id": bob.id})
+	for _, method := range []string{"message", "room_join"} {
+		params := as("bob", map[string]any{"room_id": ops, "body": map[string]any{"text": "back"}})
+		if method == "room_join" {
+			params = as("bob", map[string]any{"room_id": ops})
+		}
+		_, refused := replyAfter(t, lc, method, "bob:5"+method, params)
+		if code, remote := errorOf(refused); code != CodeDenied || remote != "removed" {
+			t.Fatalf("%s after the removal: %#v", method, refused)
+		}
+	}
+
+	// Carol joins, then the link is removed from the room: its remote
+	// users leave it and its threads, not as removals, and the link no
+	// longer acts there.
+	if _, joined := replyAfter(t, lc, "room_join", "carol:1", as("carol", map[string]any{"room_id": ops})); joined["error"] != nil {
+		t.Fatalf("carol's join: %#v", joined)
+	}
+	if _, posted := replyAfter(t, lc, "message", "carol:2", as("carol", map[string]any{"room_id": open, "body": map[string]any{"text": "in the thread"}})); posted["error"] != nil {
+		t.Fatalf("carol's post in the thread: %#v", posted)
+	}
+	ada.drain(t)
+	ada.request(t, "room_leave", "unlink", map[string]any{"room_id": ops, "user_id": "link-b"})
+	app.mu.RLock()
+	carol := app.users.Get("carol@b.example")
+	inRoom, inThread, removed := app.rooms.Get(ops).Member(carol.id) != nil, app.rooms.Get(open).Member(carol.id) != nil, carol.Removed[ops] != 0
+	app.mu.RUnlock()
+	if inRoom || inThread || removed {
+		t.Fatalf("carol after the link's removal: in the room %v, in the thread %v, removed %v", inRoom, inThread, removed)
+	}
+	if shared := link.Shared(); len(shared) != 0 {
+		t.Fatalf("still shared: %v", shared)
+	}
+	lc.drain(t)
+	_, refused := replyAfter(t, lc, "message", "carol:3", as("carol", map[string]any{"room_id": ops, "body": map[string]any{"text": "x"}}))
+	if code, _ := errorOf(refused); code != CodeInvalidParams {
+		t.Fatalf("after the link left the private room: %#v", refused)
+	}
+	// Shared again, carol writes again, joining it.
+	if err := link.Share(ctx, ops); err != nil {
+		t.Fatal(err)
+	}
+	lc.drain(t)
+	if _, posted := replyAfter(t, lc, "message", "carol:4", as("carol", map[string]any{"room_id": ops, "body": map[string]any{"text": "back"}})); posted["error"] != nil {
+		t.Fatalf("carol once shared again: %#v", posted)
+	}
+}
+
+// sortedIDs is ids, sorted.
+func sortedIDs(ids ...string) []string {
+	slices.Sort(ids)
+	return ids
+}
+
+// dialLink signs in as a link's account with its token, on a connection
+// of the server app's.
+func dialLink(t *testing.T, httpServer *httptest.Server, token string) *testClient {
+	t.Helper()
+	c, _ := dialRaw(t, httpServer)
+	c.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})
+	c.drain(t)
+	return c
+}
+
+// A link's webhook is on its server's host and port, https or http on a
+// loopback host.
+func TestLinkWebhookURL(t *testing.T) {
+	for _, c := range []struct {
+		url, address string
+		ok           bool
+	}{
+		{"https://b.example/remote/wake", "wss://b.example/ws", true},
+		{"https://b.example:443/remote/wake", "wss://b.example/ws", true},
+		{"https://B.example/x", "wss://b.example/ws", true},
+		{"http://b.example/x", "wss://b.example/ws", false},
+		{"https://c.example/x", "wss://b.example/ws", false},
+		{"https://b.example:8443/x", "wss://b.example/ws", false},
+		{"http://127.0.0.1:8082/x", "ws://127.0.0.1:8082/ws", true},
+		{"http://127.0.0.1:8083/x", "ws://127.0.0.1:8082/ws", false},
+		{"http://localhost/x", "ws://localhost/ws", true},
+		{"https://b.example:80/x", "ws://b.example/ws", true},
+	} {
+		if _, problem := linkWebhookURL(c.url, c.address); (problem == "") != c.ok {
+			t.Errorf("%s for %s: %q", c.url, c.address, problem)
+		}
+	}
+}

@@ -302,9 +302,12 @@ type Server struct {
 	hookKeyDirty bool
 	hookTokens   *webhook.Tokens
 	hookClient   *webhook.Client
-	hookSlots    chan struct{}
-	hookCalls    push.Day
-	hookWork     sync.WaitGroup
+	// linkHookClient calls the webhooks of links' accounts, which are on
+	// their servers, internal addresses too (linkWebhookURL).
+	linkHookClient *webhook.Client
+	hookSlots      chan struct{}
+	hookCalls      push.Day
+	hookWork       sync.WaitGroup
 	// hookRetry and hookStopAfter are webhookRetryDelays and
 	// webhookStopAfter, which a test may shorten before any webhook is
 	// registered.
@@ -371,6 +374,9 @@ type Server struct {
 	// last: those of an address may have moved since, which its readers
 	// check (leaveUnlinkedLocked).
 	linkUsers map[string]map[string]*userState
+	// linkAccounts are the links' accounts (Link.Account) by the address
+	// of their link, bound or not.
+	linkAccounts map[string]*userState
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).
@@ -451,6 +457,7 @@ func Open(config Config) (*Server, error) {
 	s.hooks = make(map[string]*webhookState)
 	s.hookTokens = webhook.NewTokens()
 	s.hookClient = webhook.NewClient(config.AllowInsecurePush)
+	s.linkHookClient = webhook.NewClient(true)
 	s.hookSlots = make(chan struct{}, maxConcurrentWebhookCalls)
 	s.hookRetry, s.hookStopAfter = webhookRetryDelays, webhookStopAfter
 	// Each record logged reaches the webhooks that wake for every record
