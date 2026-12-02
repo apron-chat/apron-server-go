@@ -155,7 +155,8 @@ Flags (`aprond --help` lists them all):
   see what before being admitted, and `--access.lobby-room <room_id>`
   (`lobby`) the Lobby of lobby mode; see [Access modes](#access-modes).
   `lobby` and `private` set `Config.Access` to package `aprond/lobby`'s
-  policy (`lobby.New`); `public` leaves it nil, `DefaultAccess`. An
+  policy (`lobby.New`); `public` leaves it nil, which admits everyone
+  with the default tiers ([Access policy](#access-policy)). An
   unknown mode, or a `room_id` that is not one, stops the server from
   starting. The config file's table is `[access]`.
 - `--disable-guests` (`Config.DisableGuests`) offers no guests, so only
@@ -1048,9 +1049,9 @@ In lobby mode the server creates the Lobby at start, `--access.lobby-room`
 (`lobby` by default), titled `Public Lobby`, with a logged room record
 like `general`'s, and never removes it. If a room with that `room_id`
 exists, it becomes the Lobby as it is; a private room or a thread cannot
-be one, and stops the server from starting. Only admins and moderators may
-edit the Lobby's record (`denied` otherwise); its threads are rooms like
-any other. Members are not joined to it: they join it like any other
+be one, and stops the server from starting. Its record is edited as any
+room's is, by whoever may edit rooms and sees it, restricted users not
+included; its threads are rooms like any other. Members are not joined to it: they join it like any other
 public room, as admins and moderators who want to see introductions do.
 
 Guests and **waiting accounts**, the **restricted users**, see only the
@@ -1065,20 +1066,22 @@ the Lobby can pass as a member by the `user_id` beside their name:
   `activity`, `read_message_id`), and `room_list` never lists it. A
   request without `room_id` addresses the Lobby, and a new restricted user
   joins the Lobby in place of `general`: the Lobby is its home room
-  (`Homer`). The policy's `Visible` limits what a restricted user sees to
-  the Lobby and its threads, met with any scope of its own
-  ([Room scopes](#room-scopes)), and limits a newcomer, who has not
-  signed in, the same way (`Host.Public`). A waiting account that joined
-  other rooms while the server was public leaves them, logged, when the
-  server starts in lobby mode, and a waiting account that is not in the
-  Lobby, as when `--access.lobby-room` changed or it left the Lobby while
-  the server was public, joins it then, so it is never in no room.
+  (`Tier.Home`). The policy's tiers limit what a restricted user sees to
+  the Lobby and its threads (`Tier.Rooms`), met with any scope of its own
+  ([Room scopes](#room-scopes)), and a newcomer, who has not signed in,
+  sees what a new guest's tier does (`Host.Public`). A waiting account
+  that joined other rooms while the server was public leaves them, logged,
+  when the server starts in lobby mode, and a waiting account that is not
+  in the Lobby, as when `--access.lobby-room` changed or it left the Lobby
+  while the server was public, joins it then, its tier's home, so it is
+  never in no room.
 - They may post, edit and delete their own messages, react, and type in
   the Lobby and its threads, within the same limits as everyone
   (`--messages-per-minute`; this server has no limits of guests' own).
   They start no room or thread, edit no room, add nobody to a room, and
   add or remove no custom emoji (`denied`, "In the Public Lobby you may
-  not …"). What a waiting account made while the server was public, such
+  not do that until an admin or moderator welcomes you in", the tiers'
+  `Refusal`, for whatever they are refused). What a waiting account made while the server was public, such
   as rooms or emoji, gives it nothing once it is restricted again: it sees
   none of those rooms, so it neither posts, edits, nor kicks there. A
   guest also sets no avatar, with `/avatar` or `me`, and registers no
@@ -1091,20 +1094,27 @@ the Lobby can pass as a member by the `user_id` beside their name:
   anyone's do.
 - The Lobby's edge is like a private room's: nothing logged in the Lobby or
   its threads names a room outside it, which restricted users cannot
-  see. A message cannot move out of the Lobby, nor in from another room
-  (`denied`: a move snapshot is logged in both rooms and names both), and
-  a reply in the Lobby, or `/embed-append` there, cannot quote a message
-  outside it (`denied`). A reply elsewhere may quote a Lobby message, since
-  every member can see the Lobby, and moves within the Lobby and its
-  threads are as anywhere. This is the policy's `MayMove`, which the
-  server asks of every move and reply across rooms.
+  see. A message cannot move out of the Lobby (`denied`: a move snapshot
+  is logged in both rooms and names both), and a reply in the Lobby, or
+  `/embed-append` there, cannot quote a message outside it (`denied`). A
+  reply elsewhere may quote a Lobby message, since every member can see
+  the Lobby, and so a member may move a message into the Lobby from a room
+  every one of its viewers sees the Lobby from, such as `general`: the
+  move's snapshot in the Lobby names no room it came from
+  (`prev_room_id`). Moves within the Lobby and its threads are as
+  anywhere. The server checks this of every move and reply across rooms
+  while some tier limits what its users see, as it does for private rooms
+  ([Access policy](#access-policy)).
 
-Admins and moderators (`--role admin=…`, `--role moderator=…`) are never
-restricted, so a server that starts in lobby mode gets its first admin by
+Admins and moderators (`--role admin=…`, `--role moderator=…`) are
+members, so a server that starts in lobby mode gets its first admin by
 granting the role to an email address or identity that then signs up, or
-to the `user_id` of an account made with a passkey. Bots, and every other
-user a principal owns, are never restricted either: an extension's bot
-posts where it may in any mode.
+to the `user_id` of an account made with a passkey: an account `--role`
+names is a member from the start, and a waiting account that holds
+either role becomes one at its next sign-in, and as the server starts
+(the policy's `Admit` of an existing account). Bots, and every other user
+a principal owns, are members too: an extension's bot posts where it may
+in any mode.
 
 The `server` frame of a connection that is not signed in, or is signed in
 as a restricted user, takes its `description`, when no `--description` or
@@ -1133,11 +1143,12 @@ email, external sign-in, and the passkey page's code. An invitation's
 account is a member, and so is an account whose roles make it an admin or
 moderator, or that `--role` or an allowlist names.
 
-User objects carry a role the policy shows of where a user stands
-(`RoleShower`), which grants nothing, and which the store does not keep:
-`waiting` on a waiting account, and `welcomed` on a welcomed guest; a
-guest that is not welcomed has none, as before. Both are reserved while
-the policy is configured, in lobby and private mode: no `--role`,
+User objects carry a role the policy's tiers show of where a user stands
+(`Tier.Shows`), which grants nothing, and which the store does not keep:
+`waiting` on a waiting account, in lobby and in private mode, and
+`welcomed` on a welcomed guest; a guest that is not welcomed has none, as
+before. Both are reserved while the policy is configured, in lobby and
+private mode: no `--role`,
 invitation, or identity grants them
 ([Identity and profiles](#identity-and-profiles)), and an extension's
 `User.Roles` leaves them out. Waiting accounts are never retired, like
@@ -1280,8 +1291,8 @@ unknown user is `invalid_params`. `Waiting` reports such an account, and
 `Welcome` lets it in. The operator's word admits one as well: a waiting
 account that an allowlist entry or a `--role` grant names signs in as a
 member, and joins `general`, rather than being refused (the policy's
-`SignIn`, which the server asks at every sign-in and of every account at
-start and when an allowlist entry is added).
+`Admit` of an existing account, which the server asks at every sign-in
+and of every account at start and when an allowlist entry is added).
 
 ### Switching modes
 
@@ -1291,8 +1302,8 @@ tiers and whether the Lobby is closed:
 - **public to lobby**: existing accounts are members, and the Lobby is
   created.
 - **lobby to public**: waiting accounts sign in as members (the tier is
-  kept, and ignored, since `DefaultAccess` grants `waiting` what it does
-  `member`), and the Lobby stays an ordinary public room. Back in lobby
+  kept, and ignored, since no tier `waiting` is defined then, and the
+  server reads one it does not define as `member`), and the Lobby stays an ordinary public room. Back in lobby
   mode the tiers apply again, and those accounts leave any other rooms
   they joined.
 - **lobby to private**: waiting accounts may not sign in (`denied`, "This
@@ -3971,62 +3982,102 @@ the account's connections, its bot's in-process ones, and those its
 
 The scope is stored with the account, and lifted with a nil scope. It
 limits what the account sees, not who sees the account: its profile still
-reaches the members of the rooms it is in. In lobby mode the access
-policy limits guests and waiting accounts the same way, to the Lobby with
-its threads, met with any scope of their own, and they start no thread
-there either ([Access modes](#access-modes)).
+reaches the members of the rooms it is in. A tier limits its users the
+same way (`Tier.Rooms`, [Access policy](#access-policy)), met with any
+scope of their own: in lobby mode guests and waiting accounts to the
+Lobby with its threads, where they start no thread either
+([Access modes](#access-modes)).
 
 ### Access policy
 
-`Config.Access` (an `AccessPolicy`, nil for `DefaultAccess`) decides what
-the server leaves to policy: whether a user sees a room beyond what its
-scope and private rooms allow (`Visible`, which only narrows), whether it
-may take an action (`May`, by `Capability`), and whether a newcomer is
-admitted, and with what tier (`Admit`). The tier is a string stored with
-the account (`tier`, absent in older stores, where `DefaultAccess` derives
-`guest` or `member`); `DefaultAccess` grants each tier its capabilities
-from `Tiers` and each role its own from `Roles`, which with the defaults
-is what is described above. A policy that changes its mind tells the
-server through the `AccessCore` it is bound to: `Changed(userIDs...)`
-applies a change of what users see as a scope change does, and
-`SetTier` stores a tier. A policy that is an `Arriver` hears of each new
-guest or account once it is stored; `Host.Join` joins a user to a room it
-sees.
+Who sees which rooms and may do what is data the server holds. Each user
+has a **tier**, a class of users that is never sent, stored with the
+account (`tier`, absent for the default) and with a guest for as long as
+it lasts, and a tier's definition (`Tier`) says what its users may do,
+which rooms they see, where they start, and which roles they are shown
+with:
 
-A policy may also implement any of these, which the server finds once, at
-`Open`, so that `DefaultAccess`, and a policy without them, costs nothing
-for them: no call, and no lookup beyond a nil check.
+- `Capabilities`: what its users may do (`Capability`: `write`,
+  `create_room`, `create_thread`, `edit_room`, `add_members`, `avatar`,
+  `push`, `emoji`, and those roles add), with what their roles add
+  (`Config.RoleCapabilities`, over `DefaultRoles`: `admin` and
+  `moderator` remove others from rooms, `admin` sets the server's
+  profile, manages custom emoji and others' webhooks, and `bot` has
+  webhooks). A policy may name capabilities of its own.
+- `Rooms`: the rooms its users see, with their threads when `Threads` is
+  set, as a [scope](#room-scopes) limits an account; nil is no limit.
+  `Hidden`: rooms its users never see, with their threads. `JoinedOnly`:
+  its users see only the rooms they are members of; they join none
+  themselves (`room_join` of another room is `invalid_params`, as for an
+  unknown room), the server (`Host.Join`) or another user adds them, and a
+  room they leave is gone from what they see. A tier's view is met with
+  the user's own scope, and sits on the server's own rules: private rooms,
+  the allowlist, and `--disable-guests`.
+- `Home`: the room its users start in, and that a request without
+  `room_id` addresses, in place of `general`, and whose description the
+  `server` frame carries for them when it differs from `general`'s. A
+  user that a change of tier gives another home joins it, and so does an
+  account not in its home as the server starts. A `JoinedOnly` tier
+  without one joins its users nowhere.
+- `Shows`: roles its users are shown with beside those they hold, which
+  grant nothing, and which no `--role`, invitation, or identity grants.
+- `Refusal`: the text of the `denied` error its users get for what they
+  may not do, in place of the server's own.
 
-- `Homer`: `Home(u)` names the room a user starts in and that a request
-  without `room_id` addresses, in place of `general`, and the room whose
-  description the `server` frame carries for the user, when it differs
-  from `general`'s. When a tier change moves a user's home, the user
-  joins its new home, as a welcomed account joins `general`.
-- `RoleShower`: `ShownRoles(u)` are roles shown beside a user's own,
-  which grant nothing and are not stored; `ShowsRoles` names all it may
-  show, which no `--role`, invitation, or identity may grant.
-- `Refuser`: `Refusal(u, capability, room)` words a refusal of `May`,
-  with its code, in place of the server's own.
-- `Mover`: `MayMove(u, from, to)` may refuse a move, or a reply, that
-  crosses from one room to another, as the Lobby's edge does.
-- `SignInGate`: `SignIn(u)` may refuse an existing account at sign-in, or
-  give it another tier, as private mode refuses a waiting account; the
-  server asks it at every sign-in, and of every account at start and when
-  an allowlist entry is added, signing out the ones it refuses.
-- `Extension`: the policy starts first of the extensions, without being
-  listed, so it may register commands and keep state in its store.
-  `Host.SeedRoom` creates or adopts a room at start, `Host.Disconnect`
-  closes a user's connections with an error, `Host.Schemes` lists the
-  sign-in schemes, and `AccessCore.Users` visits every user;
-  `AccessCore.OfferChanged` sends every connection a new `server` frame
-  when what the policy offers newcomers changed.
+`Config.Tiers` defines tiers over `DefaultTiers`, which are `guest` and
+`member`: each may do what everyone may above, and sees every room. A user
+with no tier stored, or one stored that no tier defines, is in `guest` or
+`member`, as it is a guest or an account; so a server that drops a tier
+keeps its users' tiers for when it defines it again. The server derives
+each user's view and capabilities from its tier, its scope, and its roles
+once, when one of them changes, and every check reads what it keeps: with
+the default tiers it keeps no view, and costs what it did without tiers.
+A reply or a move across rooms, which must not show a room to who cannot
+see it, asks about every user only while some tier limits what its users
+see.
 
-`Admit` is asked of a newcomer with what it came by (`Newcomer`: the
-scheme, an invitation, a name the operator gave by `--role` or an
-allowlist, the guest it signs up from), so that a policy may refuse a
-sign-up, as private mode does, and the server also asks it, for each
-scheme, whether `server.signup` should list the scheme. Package
-`aprond/lobby` is such a policy ([Access modes](#access-modes)).
+`Config.Access` (an `Access`, nil to admit everyone the server's own
+checks admit) decides who comes in, and with which tier: `Admit(Entrant)`
+is asked of a new guest; of a new account, with the scheme and identity
+it came by, whether an invitation made it, whether the operator names it
+(`--role` or an allowlist), and the guest it signs up from (`From`); and
+of an account that exists signing in (`Account`), by any scheme, a
+session, device, or service token's resume, a webhook's call token,
+whether email sign-in mails it a code, and of every account at start and
+as an allowlist entry is added, signing out the ones it refuses. It
+returns the tier, `""` for the default, or for an existing account to keep
+its own, or a refusal, `denied` unless it is an `*aprond.Error`. The
+server also asks it about newcomers who are not there, to say in the
+`server` frame whether it offers guests, and which schemes `signup`
+lists. `Admit` runs holding the server's lock, and is the only policy code
+that does: it is quick, and calls nothing that takes the lock.
+
+`Bind(*AccessCore)` hands the policy its handle, as `Open` starts the
+server, before it restores its state. Through it:
+
+- `DefineTier(ctx, name, tier)` defines a tier, in place of any
+  definition, `Config.Tiers`' and the defaults' included, and applies it
+  to every user of the tier as a scope change is applied: a user taken
+  out of rooms it no longer sees gets `room_update` `left`, then
+  `room_list` lists in full for a `latest_log_id` from before, and the
+  threads of its rooms that it sees now come in `room_update` `updated`.
+  A policy may call it in `Bind` to define its own tiers.
+- `SetTier(ctx, user_id, tier)` stores a user's tier, `""` for the
+  default, and applies it the same way; a user whose home changed joins
+  its new home.
+- `OfferChanged()` sends every connection a new `server` frame when what
+  the policy offers newcomers changed, as `/lobby` does.
+
+A policy that is an `Arriver` hears of each newcomer it admitted once it
+is stored (`Arrived`), outside the lock, so it may make a room for it with
+a bot and `Host.Join` it there. A policy that is an `Extension` starts
+first of the extensions, without being listed, so it may register
+commands and keep state in its store; `Host.SeedRoom` creates or adopts a
+room at start, `Host.Disconnect` closes a user's connections with an
+error, and `Host.Schemes` lists the sign-in schemes. Package
+`aprond/lobby` is such a policy ([Access modes](#access-modes)): tiers for
+guests, welcomed guests, and waiting accounts, limited to the Lobby, and
+`Admit`.
 
 ### Service accounts
 
@@ -4060,9 +4111,9 @@ embedding program's or extension's own policy must fit in:
 
 | Path | Who may | Checked |
 | --- | --- | --- |
-| Sign-in, every scheme, token resume, device and service tokens | the allowlist, if any, or an invitation's admission; the access policy's `Admit` and `SignIn`: in private mode not a waiting account, and a new account only with an invitation, or for an identity the allowlist names or a role is granted; in lobby mode no new account while the Lobby is closed | at each sign-in and resume; removal from the list signs the account out |
-| `history`, `room_list`, thread cards, `room_update` | who can see the room: private membership, then scope, met with the access policy's `Visible` (in lobby mode the Lobby, for guests and waiting accounts) | per request and per delivery |
-| `message`, `reactions`, `room_join`, `room_set`, commands | who can see the room; a scope makes no rooms; the access policy's `May` (in lobby mode guests and waiting accounts make none, and only admins and moderators edit the Lobby) | per request |
+| Sign-in, every scheme, token resume, device and service tokens | the allowlist, if any, or an invitation's admission; the access policy's `Admit`: in private mode not a waiting account, and a new account only with an invitation, or for an identity the allowlist names or a role is granted; in lobby mode no new account while the Lobby is closed | at each sign-in and resume; removal from the list signs the account out |
+| `history`, `room_list`, thread cards, `room_update` | who can see the room: private membership, then scope, met with the user's tier's view (in lobby mode the Lobby, for guests and waiting accounts) | per request and per delivery |
+| `message`, `reactions`, `room_join`, `room_set`, commands | who can see the room; a scope makes no rooms; the capabilities of the user's tier and roles (in lobby mode guests and waiting accounts make none) | per request |
 | Upload and live text writes (HTTP `PUT`, `LiveWriter`) | the write's author, while they may sign in and see the room | when the write starts, when an upload finishes, and at once when the author is signed out, leaves a private room, or is scoped out |
 | A live text's end by its duration limit | the server | whatever the author's access, the text written so far is kept |
 | File, live text, and emoji URLs (`GET`) | whoever holds the URL | never: they are bearer capabilities (see [Embeds](#embeds-uploads-and-live-text)) |
