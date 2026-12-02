@@ -11,6 +11,16 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 )
 
+// benchRecords is the size of the replay benchmarks' history: a million
+// records, or with -short, as make bench-smoke runs each benchmark once, a
+// tenth of it.
+func benchRecords() int {
+	if testing.Short() {
+		return 100_000
+	}
+	return 1_000_000
+}
+
 // benchMessages are n snapshots of a line of chat each, from 100 users,
 // with increasing log_ids.
 func benchMessages(n int) []apron.Message {
@@ -31,7 +41,7 @@ func benchMessages(n int) []apron.Message {
 // time, as a client that loads a room's whole history does, and reports
 // what each costs and what the Replay keeps of it.
 func BenchmarkReplayHistory(b *testing.B) {
-	const records = 1_000_000
+	records := benchRecords()
 	ms := benchMessages(records)
 	var kept uint64
 	for b.Loop() {
@@ -51,7 +61,7 @@ func BenchmarkReplayHistory(b *testing.B) {
 		runtime.KeepAlive(&r)
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*records), "ns/record")
-	b.ReportMetric(float64(kept)/records, "kept-B/record")
+	b.ReportMetric(float64(kept)/float64(records), "kept-B/record")
 }
 
 // BenchmarkReplayRaw applies a million message snapshots as they were
@@ -60,7 +70,7 @@ func BenchmarkReplayHistory(b *testing.B) {
 // the decoded strings included.
 // read is what reading them all back (Messages) then costs, each.
 func BenchmarkReplayRaw(b *testing.B) {
-	const records = 1_000_000
+	records := benchRecords()
 	ms := benchMessages(records)
 	raws := make([]jsontext.Value, records)
 	for i := range ms {
@@ -95,7 +105,7 @@ func BenchmarkReplayRaw(b *testing.B) {
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds()-reading.Nanoseconds())/float64(b.N*records), "ns/record")
 			b.ReportMetric(float64(reading.Nanoseconds())/float64(b.N*records), "read-ns/record")
-			b.ReportMetric(float64(kept)/records, "kept-B/record")
+			b.ReportMetric(float64(kept)/float64(records), "kept-B/record")
 		})
 	}
 }

@@ -141,6 +141,38 @@ func newBenchServer(tb testing.TB, config Config) *benchServer {
 	return &benchServer{tb: tb, s: s, ctx: ctx}
 }
 
+// sweep is the cases of a benchmark that sweeps a size: all of them, or
+// with -short, as make bench-smoke runs every benchmark once in CI, the
+// first, smallest, alone, so that the benchmark still builds and runs, in
+// a fraction of the time. make bench runs them all.
+func sweep[T any](cases ...T) []T {
+	if testing.Short() {
+		return cases[:1]
+	}
+	return cases
+}
+
+// benchWait bounds each wait of a benchmark on the server: a follower held
+// up for good, such as a stalled partition never let go, fails the
+// benchmark with what it waited for, rather than hanging it. go test's
+// -timeout does not cover benchmarks.
+const benchWait = 2 * time.Minute
+
+// sync is Server.Sync, within benchWait.
+func (bs *benchServer) sync() error {
+	ctx, cancel := context.WithTimeout(bs.ctx, benchWait)
+	defer cancel()
+	return bs.s.Sync(ctx)
+}
+
+// settle is Server.settle, within benchWait: every follower has handled
+// the log.
+func (bs *benchServer) settle() error {
+	ctx, cancel := context.WithTimeout(bs.ctx, benchWait)
+	defer cancel()
+	return bs.s.settle(ctx)
+}
+
 // connect opens a connection that is not signed in; with replies false, it
 // reads none of its replies, and only counts frames.
 func (bs *benchServer) connect(replies bool) *benchClient {
@@ -356,7 +388,7 @@ func room(b *testing.B, config Config, n int, quiet bool) (*benchServer, *benchC
 	}
 	poster := bs.resume(posterToken, true)
 	// Let the sign-ins' status announcements drain.
-	if err := bs.s.Sync(bs.ctx); err != nil {
+	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
 	return bs, poster, recipients
@@ -430,7 +462,7 @@ func longHistory(b *testing.B, n int) []store.Entry {
 			poster.wait(b, id)
 		}
 	}
-	if err := bs.s.Sync(bs.ctx); err != nil {
+	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
 	var entries []store.Entry

@@ -40,7 +40,8 @@ type messageInfo struct {
 	replyTo  string
 }
 
-// info returns what unread counts read of the current snapshot.
+// info returns what unread counts read of the current snapshot, which it
+// caches: it is called with s.mu held for writing.
 func (m *messageState) info() *messageInfo {
 	if m.cached == nil {
 		snapshot := m.Current()
@@ -102,7 +103,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	u := c.user
 	// A post of a remote message the index has is a resend: it is answered
 	// with the message posted before, without running filters again.
-	if replayed, err := s.replayLocked(u, key, replacing); replayed != 0 || err != nil {
+	if replayed, err := s.replayLocked(u, roomID, key, replacing); replayed != 0 || err != nil {
 		s.mu.RUnlock()
 		if err != nil {
 			return err
@@ -129,7 +130,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if c.conn.Closing() {
 		return connectionClosing()
 	}
-	if replayed, err := s.replayLocked(u, key, replacing); replayed != 0 || err != nil {
+	if replayed, err := s.replayLocked(u, roomID, key, replacing); replayed != 0 || err != nil {
 		if err != nil {
 			return err
 		}
@@ -322,7 +323,13 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		s.unreadChangedLocked(u, destination.ID())
 	}
 	if key != (rooms.RemoteID{}) && s.remoteMessageLocked(key) != current {
-		s.indexRemoteLocked(current, key)
+		// A remote message an edit names, which is not the message's, is
+		// the ID the edit got on the network (RemoteEdit).
+		entry := rooms.Remote{RemoteID: key}
+		if replacing && previous != nil && !previous.Deleted {
+			entry.Kind = string(RemoteEdit)
+		}
+		s.indexRemoteLocked(current, entry)
 	}
 	saved := current.Current()
 	switch {

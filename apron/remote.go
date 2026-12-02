@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -18,31 +19,45 @@ import (
 const RemoteExt = "remote"
 
 // Remote is the object under RemoteExt in a user's, a message's, or a
-// room's ext (the recipe's Remote class). Server is always set; the other
-// fields say what the object is:
+// room's ext (the recipe's Remote class). Server is where the user, or
+// the original, is from, however many servers it passed through; Via, the
+// link that wrote it here, when that is not Server. The other fields say
+// what the object is:
 //
 //   - a remote user's user objects and messages carry Server and UserID,
-//     the user's ID on the remote server;
+//     the user's exact ID on Server, and Via for a user relayed from
+//     Server by another server's link;
 //   - a copy of a message on the remote server carries Server, RoomID,
 //     and MessageID, and no UserID: the origin of its author is in its
 //     from;
 //   - a link's user object carries Server alone, and a mirror room Server
-//     and RoomID.
+//     and RoomID;
+//   - a room that links share carries Links, the address of each, alone,
+//     or with Server and RoomID for a mirror room that is shared on.
 //
-// The IDs are the remote server's, and refer to nothing on this one.
-// Clients read a user's or a message's origin from it, never from the
-// form of a user_id.
+// RoomID and MessageID are those where it was copied from: on Via when
+// it is set, else on Server. The IDs are the remote servers', and refer
+// to nothing on this one. Clients read a user's or a message's origin
+// from it, never from the form of a user_id.
+//
+// Remote is not comparable, as Links is a slice: Equal compares two.
 type Remote struct {
 	// Server is the remote server's address (§1), normalized
-	// (NormalizeAddress).
-	Server string `json:"server"`
-	// UserID is the user's ID on the remote server; absent on a link and
-	// on a copy.
+	// (NormalizeAddress): where the user, or the original, is from. Only a
+	// room's Remote may have none, with Links alone.
+	Server string `json:"server,omitempty"`
+	// Via is the address of the link that wrote it here, normalized, when
+	// it is not Server: such as a mirror's link to the server that bridges
+	// Server's network.
+	Via string `json:"via,omitempty"`
+	// UserID is the user's exact ID on Server; absent on a link and on a
+	// copy.
 	UserID string `json:"user_id,omitempty"`
-	// RoomID is, on a copy or a mirror room, its room on the remote
-	// server.
+	// RoomID is, on a copy or a mirror room, its room on the server it
+	// was copied from: Via when set, else Server.
 	RoomID string `json:"room_id,omitempty"`
-	// MessageID is, on a copy, its ID on the remote server. It is a
+	// MessageID is, on a copy, its ID on the server it was copied from,
+	// Via when set, else Server. It is a
 	// string, as the remote server's IDs need not be Apron's, and opaque:
 	// a client never reads a time, or an order, from it, as a network's
 	// IDs need not be times, such as an IRCv3 msgid. At is the time.
@@ -53,21 +68,53 @@ type Remote struct {
 	// has a log_id of when it was written here, and a client shows At as
 	// the message's time instead.
 	At LogID `json:"at,omitzero"`
+	// Links are, on a room, the addresses of the links that share it, of
+	// a remote Apron server that joined it, or of a bridge that bridges
+	// it to its network, either way, which clients show as "Shared with"
+	// their hosts. Only the server writes them, from its links: they are
+	// in no other Remote, and none a request carries is kept.
+	Links []string `json:"links,omitempty"`
 }
 
-// Remote reads the object under RemoteExt, and reports whether there is
-// one with a server: false for none, or one that is no Remote, such as
-// one a server without ext:remote kept from a client.
-func (e Ext) Remote() (Remote, bool) {
+// Equal reports whether r and o are the same: each field equal, and the
+// same links in the same order.
+func (r Remote) Equal(o Remote) bool {
+	return r.Server == o.Server && r.Via == o.Via && r.UserID == o.UserID && r.RoomID == o.RoomID &&
+		r.MessageID == o.MessageID && r.At == o.At && slices.Equal(r.Links, o.Links)
+}
+
+// decodeRemote decodes the object under RemoteExt, and reports whether
+// there is one that is a Remote.
+func (e Ext) decodeRemote() (Remote, bool) {
 	raw, ok := e[RemoteExt]
 	if !ok {
 		return Remote{}, false
 	}
 	var r Remote
-	if err := json.Unmarshal(raw, &r); err != nil || r.Server == "" {
+	if err := json.Unmarshal(raw, &r); err != nil {
 		return Remote{}, false
 	}
 	return r, true
+}
+
+// Remote reads the object under RemoteExt, and reports whether there is
+// one with a server: false for none, one of a room's with links alone
+// (RemoteLinks), or one that is no Remote, such as one a server without
+// ext:remote kept from a client.
+func (e Ext) Remote() (Remote, bool) {
+	r, ok := e.decodeRemote()
+	if !ok || r.Server == "" {
+		return Remote{}, false
+	}
+	return r, true
+}
+
+// RemoteLinks reads the links of the object under RemoteExt of a room's
+// ext (Remote.Links), whether or not it has a server, which Remote does
+// not take for an origin: none for a room no link shares.
+func (e Ext) RemoteLinks() []string {
+	r, _ := e.decodeRemote()
+	return r.Links
 }
 
 // NormalizeAddress normalizes a remote server's address as ext:remote

@@ -49,6 +49,13 @@ npx playwright install chromium
 npm test
 ```
 
+`npm run test:fast` (`make test-interop-fast`) runs what CI runs on every
+merge: the desktop project, less the tests tagged `@slow`, which check what
+the web client does on its own. Every test runs nightly, on demand, and on a
+pull request that changes the web client or these tests (CI (slow),
+`.github/workflows/ci-slow.yml`). Tag a test `@slow` (`{ tag: '@slow' }`)
+when it covers nothing of the server's that another test does not.
+
 The config starts both services itself with `reuseExistingServer: false`:
 
 * Go server: `127.0.0.1:8080`, started from the repository root with

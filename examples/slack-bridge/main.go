@@ -7,10 +7,10 @@
 //     request's signature with the app's signing secret, keeps the event
 //     in the store, and answers at once, well within Slack's three
 //     seconds; the bridge then posts it here, in order. Each Slack user
-//     posts as a remote user of the link, whose ID is their workspace and
-//     theirs, T0123:U0456, which ext.remote.user_id keeps
-//     (aprond.RemoteUserOptions.RemoteID), and whose user_id here is
-//     T0123-U0456@slack.com, in Slack's case, with their name and avatar
+//     posts as a remote user of the link, whose exact ID is their
+//     workspace's and theirs, T0123:U0456 (aprond.Link.User), which
+//     ext.remote.user_id keeps, and whose user_id here the server
+//     derives from it, T0123:U0456@slack.com, with their name and avatar
 //     from users.info. A thread's reply replies here to the thread's
 //     first message; an edit that changes no text, such as Slack's for a
 //     link's preview, is none (bridge.Unchanged); and an event Slack sends
@@ -138,7 +138,7 @@ import (
 func main() { aproncmd.Main(&Bridge{}) }
 
 // address is the link's: one for the Slack app, whatever its workspace,
-// which ends its remote users' user_ids, such as T0123-U0456@slack.com.
+// which ends its remote users' user_ids, such as T0123:U0456@slack.com.
 const address = "https://slack.com"
 
 // maxText bounds the text of each part of a message the bridge posts,
@@ -216,8 +216,8 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// its edits, deletions, and reactions: Slack shows no typing of an
 	// app's, nor joins of people who are not on it.
 	link, err := r.Remote(address, aprond.LinkOptions{
-		Rooms:        map[string]aprond.LinkRoom{s.Room: {Remote: s.Channel}},
-		Capabilities: aprond.CapEdits | aprond.CapReactions,
+		Rooms:        []aprond.LinkRoom{{Room: s.Room, Remote: s.Channel, Direction: aprond.LinkBoth}},
+		Capabilities: aprond.CapEdits | aprond.CapDeletes | aprond.CapReactions,
 	})
 	if err != nil {
 		return err
@@ -252,7 +252,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// A grant that ends ends the claim it was asked for, and the Slack
 	// token connected under it: a new grant takes a new sign-in.
 	link.OnRevoke(b.revoked)
-	r.FollowBy(link.Outbound, b.outbound)
+	r.FollowBy(link.Outbound, b.outbox.Handle(b.outbound))
 	r.Go(b.work)
 	r.Go(b.reconcile)
 	return nil
@@ -499,7 +499,8 @@ func (b *Bridge) edit(ctx context.Context, team string, m slackEvent) error {
 	// bridge's own edit of a person's message without its metadata; and
 	// one of a part of a message sent in parts is not this message's.
 	text := b.fromSlack(ctx, m.Text)
-	if current, ok := b.link.Message(linked.MessageID); ok && current.Body.Text == text || len(b.link.Remotes(linked.MessageID)) > 1 {
+	inParts := slices.ContainsFunc(b.link.Remotes(linked.MessageID), func(r aprond.RemoteMessage) bool { return r.Part > 0 })
+	if current, ok := b.link.Message(linked.MessageID); ok && current.Body.Text == text || inParts {
 		return nil
 	}
 	actor, err := b.actor(ctx, cmp.Or(m.Team, team), m.User)
@@ -548,7 +549,7 @@ func (b *Bridge) actor(ctx context.Context, team, user string) (*aprond.Actor, e
 	if err != nil {
 		return nil, err
 	}
-	actor, person, err := b.claims.Actor(ctx, remoteID(team, user), aprond.RemoteUserOptions{Name: profile.name, Avatar: profile.avatar, RemoteID: slackID(team, user), Bot: profile.bot})
+	actor, person, err := b.claims.Actor(ctx, remoteID(team, user), aprond.RemoteUserOptions{Name: profile.name, Avatar: profile.avatar, Bot: profile.bot})
 	if err != nil || person || !changed {
 		return actor, err
 	}
@@ -559,19 +560,12 @@ func (b *Bridge) actor(ctx context.Context, team, user string) (*aprond.Actor, e
 	return actor, nil
 }
 
-// remoteID is the id of the link's remote user of the Slack user user of
-// the workspace team, which its user_id holds, and claims and tokens
-// are of: T0123-U0456, in Slack's case, as an ID is unique only in its
-// workspace, and with a dash, as : in a user_id reads as a port's.
-func remoteID(team, user string) string { return team + "-" + user }
-
-// slackID is the ID of the Slack user user of the workspace team, as
-// Slack writes it, T0123:U0456, which ext.remote.user_id holds: what
-// remoteID is of.
-func slackID(team, user string) string { return team + ":" + user }
-
-// slackIDOf is the Slack ID of a remoteID.
-func slackIDOf(id string) string { return strings.Replace(id, "-", ":", 1) }
+// remoteID is the exact ID of the Slack user user of the workspace team,
+// as the link's remote user takes it (aprond.Link.User), which
+// ext.remote.user_id holds, and claims and tokens are of: T0123:U0456,
+// as an ID is unique only in its workspace. The server derives the
+// user's user_id from it, T0123:U0456@slack.com.
+func remoteID(team, user string) string { return team + ":" + user }
 
 // user is the Slack user's name and avatar, from users.info, which the
 // bridge asks again ten minutes later, and whether they changed since it
@@ -683,9 +677,10 @@ func tsMillis(ts string) int64 {
 // Outbound.
 
 // outbound sends to Slack a message posted, edited, or deleted in the
-// room, or its reactions, which the link's Outbound picked: not what
-// came from Slack, which the bridge's link wrote (Event.Link).
-func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
+// room, or its reactions, which the link's Outbound picked, and the
+// channel it goes to, the bridge's one: not what came from Slack, which
+// the bridge's link wrote (Event.Link).
+func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) error {
 	if e.Kind == aprond.EventReactions {
 		return b.sendReactions(ctx, e)
 	}
@@ -693,17 +688,16 @@ func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
-	channel := b.Settings.Channel
-	var parts []apron.Remote
+	var parts []aprond.RemoteMessage
 	for _, remote := range b.link.Remotes(m.MessageID) {
-		if remote.RoomID == channel {
+		if remote.Room == channel && remote.Kind == "" {
 			parts = append(parts, remote)
 		}
 	}
 	switch {
-	case m.Deleted || b.link.Moved(e):
+	case m.Deleted || b.link.Moved(e, channel):
 		for _, part := range parts {
-			if err := b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.MessageID}}, "message_not_found", "cant_delete_message"); err != nil {
+			if err := b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.Message}}, "message_not_found", "cant_delete_message"); err != nil {
 				return err
 			}
 		}
@@ -804,8 +798,8 @@ func (b *Bridge) thread(id apron.LogID) string {
 		id = parent.ReplyTo.MessageID
 	}
 	for _, remote := range b.link.Remotes(id) {
-		if remote.RoomID == b.Settings.Channel {
-			return remote.MessageID
+		if remote.Room == b.Settings.Channel && remote.Kind == "" {
+			return remote.Message
 		}
 	}
 	return ""
@@ -815,17 +809,17 @@ func (b *Bridge) thread(id apron.LogID) string {
 // parts it has no more are deleted, and the new ones posted, each as the
 // author, if they connected their Slack account, and the part is theirs
 // there, or else as the app.
-func (b *Bridge) update(ctx context.Context, m apron.Message, parts []apron.Remote) error {
+func (b *Bridge) update(ctx context.Context, m apron.Message, parts []aprond.RemoteMessage) error {
 	channel := b.Settings.Channel
 	texts := bridge.Split(toSlack(m.Body.Text), maxText)
 	for i, part := range parts {
 		var err error
 		if i < len(texts) {
 			// One deleted on Slack meanwhile stays so.
-			err = b.sendAs(ctx, m.From.UserID, "chat.update", url.Values{"channel": {channel}, "ts": {part.MessageID}, "text": {texts[i]}, "metadata": {b.metadata(m.MessageID)}},
+			err = b.sendAs(ctx, m.From.UserID, "chat.update", url.Values{"channel": {channel}, "ts": {part.Message}, "text": {texts[i]}, "metadata": {b.metadata(m.MessageID)}},
 				"message_not_found", "cant_update_message")
 		} else {
-			err = b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.MessageID}}, "message_not_found", "cant_delete_message")
+			err = b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.Message}}, "message_not_found", "cant_delete_message")
 		}
 		if err != nil {
 			return err
@@ -834,7 +828,7 @@ func (b *Bridge) update(ctx context.Context, m apron.Message, parts []apron.Remo
 	if len(texts) <= len(parts) {
 		return nil
 	}
-	send, done, err := b.poster(ctx, m, parts[0].MessageID)
+	send, done, err := b.poster(ctx, m, parts[0].Message)
 	if err != nil {
 		return err
 	}
@@ -866,8 +860,8 @@ func (b *Bridge) sendReactions(ctx context.Context, e aprond.Event) error {
 	}
 	var ts string
 	for _, remote := range b.link.Remotes(record.MessageID) {
-		if remote.RoomID == b.Settings.Channel {
-			ts = remote.MessageID
+		if remote.Room == b.Settings.Channel && remote.Kind == "" {
+			ts = remote.Message
 			break
 		}
 	}

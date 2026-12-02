@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +24,7 @@ const (
 
 // generalLink is the options of the tests' links: the default room, both
 // ways, and every capability.
-var generalLink = LinkOptions{Rooms: map[string]LinkRoom{"general": {Remote: "#general"}}, Capabilities: CapEdits | CapReactions | CapMemberships | CapTyping}
+var generalLink = LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkBoth}}, Capabilities: CapEdits | CapDeletes | CapReactions | CapMemberships | CapTyping}
 
 // binding is a test extension, named name, that links to addresses.
 type binding struct {
@@ -189,49 +190,65 @@ func TestRemoteUsers(t *testing.T) {
 	irc, hooks := links[ircAddress], links[hooksAddress]
 	guest := dialTestClient(t, httpServer)
 
-	alice, err := irc.User(ctx, "Alice", RemoteUserOptions{Name: "Alice (IRC)", Avatar: "https://example.com/alice.png"})
+	alice, err := irc.User(ctx, RemoteUserKey{ID: "Alice"}, RemoteUserOptions{Name: "Alice (IRC)", Avatar: "https://example.com/alice.png"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if alice.UserID() != "Alice@irc.example:6697" {
 		t.Fatalf("user_id %q", alice.UserID())
 	}
-	again, err := irc.User(ctx, "Alice", RemoteUserOptions{Name: "Someone else"})
+	again, err := irc.User(ctx, RemoteUserKey{ID: "Alice"}, RemoteUserOptions{Name: "Someone else"})
 	if err != nil || again != alice {
 		t.Fatalf("again: %v, %v", again, err)
 	}
-	// user_ids are told apart ignoring case: alice is not Alice's, which
-	// the network may tell apart, nor anyone else's.
-	if _, err := irc.User(ctx, "ALICE", RemoteUserOptions{}); !errors.Is(err, ErrRemoteUserIDTaken) {
-		t.Fatalf("another case of Alice: %v", err)
+	// A user is its exact ID: ALICE is another user, which the network
+	// may tell apart, whose user_id is told apart from Alice's, ignoring
+	// case, with a suffix; and so are two IDs that map to one user_id.
+	for _, made := range [][2]string{
+		{"ALICE", "ALICE-2"}, {"foo[bar", "foo_bar"}, {"foo_bar", "foo_bar-2"}, {"foo|bar", "foo_bar-3"},
+		{"[ada]", "_ada_"}, {"-x.y", "_x.y"}, {"T1:U2", "T1:U2"}, {"zoë", "zo_"}, {strings.Repeat("x", 256), strings.Repeat("x", 256)},
+	} {
+		id, want := made[0], made[1]
+		a, err := irc.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{})
+		if err != nil || a.UserID() != want+"@irc.example:6697" {
+			t.Errorf("User(%q): %v, %v, want %s", id, a, err, want)
+			continue
+		}
+		if got, ok := irc.UserID(RemoteUserKey{ID: id}); !ok || got != a.UserID() {
+			t.Errorf("UserID(%q) = %q, %v", id, got, ok)
+		}
+	}
+	if long, err := irc.User(ctx, RemoteUserKey{ID: strings.Repeat("x", 255) + "["}, RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 255)+"_@irc.example:6697" {
+		t.Errorf("a long ID's user_id: %v, %v", long, err)
+	}
+	if long, err := irc.User(ctx, RemoteUserKey{ID: strings.Repeat("x", 255) + "]"}, RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 254)+"-2@irc.example:6697" {
+		t.Errorf("a long ID's user_id with a suffix: %v, %v", long, err)
+	}
+	if _, ok := irc.UserID(RemoteUserKey{ID: "nobody"}); ok {
+		t.Error("UserID of no user")
 	}
 	user, ok := hosts["other"].User(alice.UserID())
 	if !ok || user.Owner != "~ext:irc-bridge" || user.Bot || !user.Account || len(user.Roles) != 0 || user.Name != "Alice (IRC)" ||
-		user.Remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) {
+		!user.Remote.Equal(apron.Remote{Server: ircAddress, UserID: "Alice"}) {
 		t.Fatalf("user %+v", user)
 	}
-	if got := app.Stats().RemoteUsers; got != 1 {
+	if got := app.Stats().RemoteUsers; got != 12 {
 		t.Fatalf("Stats.RemoteUsers = %d", got)
 	}
-	// A link's address without a port gives user_ids without one; an ID
-	// on the network that is not the id is ext.remote.user_id, as given.
-	for _, bad := range []string{"a\nb", strings.Repeat("x", 257)} {
-		if _, err := hooks.User(ctx, "1234", RemoteUserOptions{RemoteID: bad}); err == nil {
-			t.Errorf("RemoteID %q taken", bad)
-		}
-	}
-	if numbered, err := hooks.User(ctx, "1234", RemoteUserOptions{RemoteID: "T1:#1234"}); err != nil || numbered.UserID() != "1234@hooks.example" {
+	// A link's address without a port gives user_ids without one;
+	// ext.remote.user_id is the exact ID.
+	if numbered, err := hooks.User(ctx, RemoteUserKey{ID: "T1:#1234"}, RemoteUserOptions{}); err != nil || numbered.UserID() != "T1:_1234@hooks.example" {
 		t.Fatalf("a hooks user: %v, %v", numbered, err)
 	}
-	if user, _ := hosts["other"].User("1234@hooks.example"); user.Remote != (apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
+	if user, _ := hosts["other"].User("T1:_1234@hooks.example"); !user.Remote.Equal(apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
 		t.Fatalf("a hooks user: %+v", user)
 	}
-	for _, id := range []string{"", "a@b", "a b", "-a", "[ada]", "é", "a\x00"} {
-		if _, err := irc.User(ctx, id, RemoteUserOptions{}); err == nil {
+	for _, id := range []string{"", "a\nb", "a\x00", "\xff", strings.Repeat("x", 257)} {
+		if _, err := irc.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{}); err == nil {
 			t.Errorf("User(%q) made a remote user", id)
 		}
 	}
-	if _, err := irc.User(ctx, "bob", RemoteUserOptions{Avatar: "http://example.com/bob.png"}); err == nil {
+	if _, err := irc.User(ctx, RemoteUserKey{ID: "bob"}, RemoteUserOptions{Avatar: "http://example.com/bob.png"}); err == nil {
 		t.Error("a remote user with an http avatar")
 	}
 
@@ -257,15 +274,15 @@ func TestRemoteUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := lastMessage(t, ctx, alice, "general")
-	if remote, _ := m.Ext.Remote(); m.MessageID != posted || remote != (apron.Remote{Server: ircAddress, UserID: "Alice", RoomID: "#chan", MessageID: "m1"}) {
+	if remote, _ := m.Ext.Remote(); m.MessageID != posted || !remote.Equal(apron.Remote{Server: ircAddress, UserID: "Alice", RoomID: "#chan", MessageID: "m1"}) {
 		t.Fatalf("the message %+v, ext %s", m, m.Ext["remote"])
 	}
-	if remote, _ := m.From.Ext.Remote(); remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || len(m.From.Ext) != 1 {
+	if remote, _ := m.From.Ext.Remote(); !remote.Equal(apron.Remote{Server: ircAddress, UserID: "Alice"}) || len(m.From.Ext) != 1 {
 		t.Fatalf("from %+v", m.From)
 	}
 	frame := guest.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "message" })
 	params := frame["params"].(map[string]any)
-	if remoteOfJSON(params["from"]) != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || remoteOfJSON(params).UserID != "Alice" {
+	if !remoteOfJSON(params["from"]).Equal(apron.Remote{Server: ircAddress, UserID: "Alice"}) || remoteOfJSON(params).UserID != "Alice" {
 		t.Fatalf("the guest was sent %#v", params)
 	}
 
@@ -283,14 +300,14 @@ func TestRemoteUsers(t *testing.T) {
 		return frame["method"] == "user" && changed["user_id"] == alice.UserID()
 	}
 	changed := guest.readUntil(t, isAlice)["params"].(map[string]any)["new"]
-	if remoteOfJSON(changed) != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || changed.(map[string]any)["name"] != "Alice" {
+	if !remoteOfJSON(changed).Equal(apron.Remote{Server: ircAddress, UserID: "Alice"}) || changed.(map[string]any)["name"] != "Alice" {
 		t.Fatalf("user new %#v", changed)
 	}
 	if err := alice.SetProfile(ctx, apron.MeParams{Name: apron.To("Alicia")}); err != nil {
 		t.Fatal(err)
 	}
 	changed = guest.readUntil(t, isAlice)["params"].(map[string]any)["new"]
-	if remoteOfJSON(changed) != (apron.Remote{Server: ircAddress, UserID: "Alice"}) || changed.(map[string]any)["name"] != "Alicia" {
+	if !remoteOfJSON(changed).Equal(apron.Remote{Server: ircAddress, UserID: "Alice"}) || changed.(map[string]any)["name"] != "Alicia" {
 		t.Fatalf("user new of a rename %#v", changed)
 	}
 	app.mu.RLock()
@@ -299,7 +316,7 @@ func TestRemoteUsers(t *testing.T) {
 	if _, ok := kept["remote"]; ok || string(kept["irc-bridge"]) != `{"nick":"Alice"}` {
 		t.Fatalf("kept ext %v", kept)
 	}
-	if remote, _ := current.Ext.Remote(); remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) {
+	if remote, _ := current.Ext.Remote(); !remote.Equal(apron.Remote{Server: ircAddress, UserID: "Alice"}) {
 		t.Fatalf("current object %+v", current)
 	}
 
@@ -337,18 +354,37 @@ func TestRemoteUsers(t *testing.T) {
 	if !ok || user.Owner != "~ext:irc-bridge" || user.Remote.UserID != "Alice" || user.Name != "Alicia" {
 		t.Fatalf("after a restart: %+v, %v", user, ok)
 	}
-	if got := app.Stats().RemoteUsers; got != 2 {
+	if got := app.Stats().RemoteUsers; got != 13 {
 		t.Fatalf("after a restart Stats.RemoteUsers = %d", got)
 	}
-	restored, err := links[ircAddress].User(ctx, "Alice", RemoteUserOptions{})
+	restored, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "Alice"}, RemoteUserOptions{})
 	if err != nil || restored.UserID() != alice.UserID() {
 		t.Fatalf("after a restart: %v, %v", restored, err)
+	}
+	// Each exact ID keeps its user_id, whatever order they come in.
+	for id, want := range map[string]string{"foo|bar": "foo_bar-3", "foo_bar": "foo_bar-2", "ALICE": "ALICE-2"} {
+		if a, err := links[ircAddress].User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{}); err != nil || a.UserID() != want+"@irc.example:6697" {
+			t.Errorf("after a restart, User(%q): %v, %v", id, a, err)
+		}
 	}
 	if _, err := restored.Post(ctx, "general", "still here"); err != nil {
 		t.Fatal(err)
 	}
-	if got := app.Stats().RemoteUsers; got != 2 {
+	if got := app.Stats().RemoteUsers; got != 13 {
 		t.Fatalf("Stats.RemoteUsers = %d once the user is found again", got)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another extension that links to the address later makes none of
+	// the remote users of the first: they are its link's.
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"other", []string{ircAddress}})
+	config.Store = memory
+	openServer(t, config, 10*time.Second)
+	if _, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "Alice"}, RemoteUserOptions{}); !errors.Is(err, ErrRemoteUserTaken) || !errors.Is(err, ErrMayNotAct) {
+		t.Fatalf("another extension's link made Alice: %v", err)
 	}
 }
 
@@ -363,7 +399,7 @@ func TestForgetRemoteUser(t *testing.T) {
 	config.Store = memory
 	app := openServer(t, config, 10*time.Second)
 	irc := links[ircAddress]
-	alice, err := irc.User(ctx, "alice", RemoteUserOptions{Name: "Alice"})
+	alice, err := irc.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +410,7 @@ func TestForgetRemoteUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := irc.Forget(ctx, "alice"); err != nil {
+	if err := irc.Forget(ctx, alice.UserID()); err != nil {
 		t.Fatal(err)
 	}
 	<-session.Done()
@@ -396,10 +432,13 @@ func TestForgetRemoteUser(t *testing.T) {
 		t.Fatalf("forgotten: cached %v, %+v, member %v, reserved %v, %+v", cached, u.User, member, reserved, app.Stats())
 	}
 	// Forgetting again, or what the link has no user for, does nothing.
-	if err := irc.Forget(ctx, "alice"); err != nil {
+	if err := irc.Forget(ctx, alice.UserID()); err != nil {
 		t.Fatal(err)
 	}
-	if err := irc.Forget(ctx, "nobody"); err != nil || app.Stats().RemoteUsers != 0 {
+	if userID, ok := irc.UserID(RemoteUserKey{ID: "alice"}); !ok || userID != alice.UserID() {
+		t.Fatalf("UserID of a forgotten user: %q, %v", userID, ok)
+	}
+	if err := irc.Forget(ctx, "nobody@irc.example:6697"); err != nil || app.Stats().RemoteUsers != 0 {
 		t.Fatalf("Forget of nobody: %v, %+v", err, app.Stats())
 	}
 
@@ -413,7 +452,7 @@ func TestForgetRemoteUser(t *testing.T) {
 	if user, ok := hosts["irc"].User(alice.UserID()); !ok || app.Stats().RemoteUsers != 0 || user.Name != "" {
 		t.Fatalf("after a restart: %+v, %v, %+v", user, ok, app.Stats())
 	}
-	back, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{Name: "Alice again"})
+	back, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice again"})
 	if err != nil || back.UserID() != alice.UserID() || app.Stats().RemoteUsers != 1 {
 		t.Fatalf("made again: %v, %v, %+v", back, err, app.Stats())
 	}
@@ -495,7 +534,7 @@ func TestDelegation(t *testing.T) {
 	irc, other := links[ircAddress], links[hooksAddress]
 	ada, adaID := passkeyAccount(t, httpServer)
 	guest := dialTestClient(t, httpServer)
-	carol, err := irc.User(ctx, "carol", RemoteUserOptions{})
+	carol, err := irc.User(ctx, RemoteUserKey{ID: "carol"}, RemoteUserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +622,7 @@ func TestDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := lastMessage(t, ctx, puppet, "general")
-	if remote, _ := m.Ext.Remote(); m.MessageID != posted || m.From.UserID != adaID || remote != (apron.Remote{Server: ircAddress, RoomID: "#chan", MessageID: "x1"}) || m.From.Ext != nil {
+	if remote, _ := m.Ext.Remote(); m.MessageID != posted || m.From.UserID != adaID || !remote.Equal(apron.Remote{Server: ircAddress, RoomID: "#chan", MessageID: "x1"}) || m.From.Ext != nil {
 		t.Fatalf("the copy: %+v, ext %s", m, m.Ext["remote"])
 	}
 	if _, err := puppet.Post(ctx, "general", "no ids"); err != nil {
@@ -604,7 +643,7 @@ func TestDelegation(t *testing.T) {
 	if err := puppet.Edit(ctx, posted, "from irc, edited", WithRemote(apron.Remote{At: 1700000000000})); err != nil {
 		t.Fatal(err)
 	}
-	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID != posted || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, RoomID: "#chan", MessageID: "x1", At: 1700000000000}) {
+	if m := lastMessage(t, ctx, puppet, "general"); m.MessageID != posted || !remoteOfExt(m.Ext).Equal(apron.Remote{Server: ircAddress, RoomID: "#chan", MessageID: "x1", At: 1700000000000}) {
 		t.Fatalf("the copy's edit: %+v, ext %s", m, m.Ext["remote"])
 	}
 	// The link opens no connection as Ada, which would be sent what she
@@ -773,7 +812,7 @@ func TestRemoteLiveTextIsMarked(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	config.PublicURL = "https://chat.example"
 	openServer(t, config, 10*time.Second)
-	carol, err := links[ircAddress].User(ctx, "carol", RemoteUserOptions{})
+	carol, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "carol"}, RemoteUserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -787,7 +826,7 @@ func TestRemoteLiveTextIsMarked(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if m := lastMessage(t, ctx, carol, "general"); m.MessageID != w.MessageID() || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, UserID: "carol"}) {
+	if m := lastMessage(t, ctx, carol, "general"); m.MessageID != w.MessageID() || !remoteOfExt(m.Ext).Equal(apron.Remote{Server: ircAddress, UserID: "carol"}) {
 		t.Fatalf("the live text's message: %+v, ext %s", m, m.Ext["remote"])
 	}
 }
@@ -805,7 +844,7 @@ func TestOwnedUsers(t *testing.T) {
 		return err
 	}})
 	app := openServer(t, config, 10*time.Second)
-	remote, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{})
+	remote, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +875,7 @@ func TestOwnedUsers(t *testing.T) {
 		remote.UserID(): {Owner: "~ext:irc-bridge", Remote: apron.Remote{Server: ircAddress, UserID: "alice"}},
 		carol.id:        {},
 	} {
-		if got, _ := hosts["other"].User(id); got.Owner != want.Owner || got.Bot != want.Bot || got.Remote != want.Remote || !got.Account {
+		if got, _ := hosts["other"].User(id); got.Owner != want.Owner || got.Bot != want.Bot || !got.Remote.Equal(want.Remote) || !got.Account {
 			t.Errorf("%s: %+v", id, got)
 		}
 	}
@@ -852,7 +891,7 @@ func TestStoredLinks(t *testing.T) {
 	config.Store = memory
 	config.Delegation = []string{"irc"}
 	app := openServer(t, config, 10*time.Second)
-	if _, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{Name: "Alice"}); err != nil {
+	if _, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice"}); err != nil {
 		t.Fatal(err)
 	}
 	app.mu.Lock()
@@ -901,7 +940,7 @@ func TestActorsShareOneConnection(t *testing.T) {
 	const remotes = 40
 	actors := make([]*Actor, remotes)
 	for i := range actors {
-		remote, err := irc.User(ctx, fmt.Sprintf("nick%d", i), RemoteUserOptions{})
+		remote, err := irc.User(ctx, RemoteUserKey{ID: fmt.Sprintf("nick%d", i)}, RemoteUserOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1015,7 +1054,7 @@ func TestActorPool(t *testing.T) {
 	app := openServer(t, config, 10*time.Second)
 	remote := func(id string) *Actor {
 		t.Helper()
-		a, err := link.User(ctx, id, RemoteUserOptions{})
+		a, err := link.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1141,11 +1180,11 @@ func TestRemoteUserBot(t *testing.T) {
 	config.Store = memory
 	app := openServer(t, config, 10*time.Second)
 	irc := links[ircAddress]
-	robot, err := irc.User(ctx, "robot", RemoteUserOptions{Name: "Robot", Bot: true})
+	robot, err := irc.User(ctx, RemoteUserKey{ID: "robot"}, RemoteUserOptions{Name: "Robot", Bot: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	person, err := irc.User(ctx, "person", RemoteUserOptions{})
+	person, err := irc.User(ctx, RemoteUserKey{ID: "person"}, RemoteUserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1166,5 +1205,295 @@ func TestRemoteUserBot(t *testing.T) {
 	openServer(t, config, 10*time.Second)
 	if u, _ := hosts["irc"].User(robot.UserID()); !slices.Equal(u.Roles, []string{RoleBot}) || u.Remote.UserID != "robot" {
 		t.Fatalf("after a restart: %+v", u)
+	}
+}
+
+// MoveLink re-homes a link's remote users, its grants, and its index
+// entries to the address its extension binds now: the users keep their
+// user_ids, and the new link acts as them, finds their messages, and
+// keeps them across a restart.
+func TestMoveLink(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayed, err := links[ircAddress].User(ctx, RemoteUserKey{Server: "wss://c.example/ws", ID: "x"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "hi", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.users.Get(alice.UserID()).Delegations = map[string]users.Delegation{ircAddress: {Principal: "~ext:irc", Rooms: []string{"general"}}}
+	app.users.Touch(alice.UserID())
+	app.mu.Unlock()
+	if err := hosts["irc"].MoveLink(ctx, ircAddress, "irc://irc.example"); err == nil {
+		t.Fatal("moved a link that is bound, to one that is not")
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	const moved = "irc://irc.example"
+	for _, when := range []string{"once moved", "after a restart"} {
+		hosts, links = map[string]*Host{}, map[string]*Link{}
+		config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+		config.Store = memory
+		app = openServer(t, config, 10*time.Second)
+		irc := links[moved]
+		if when == "once moved" {
+			if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := irc.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+		if err != nil || again.UserID() != alice.UserID() {
+			t.Fatalf("%s: alice is %v, %v", when, again, err)
+		}
+		if user, _ := hosts["irc"].User(alice.UserID()); !user.Remote.Equal(apron.Remote{Server: moved, UserID: "alice"}) {
+			t.Fatalf("%s: alice's remote %+v", when, user.Remote)
+		}
+		if userID, ok := irc.UserID(RemoteUserKey{Server: "wss://c.example/ws", ID: "x"}); !ok || userID != relayed.UserID() {
+			t.Fatalf("%s: the relayed user %q, %v", when, userID, ok)
+		}
+		if user, _ := hosts["irc"].User(relayed.UserID()); user.Remote.Via != moved {
+			t.Fatalf("%s: the relayed user's remote %+v", when, user.Remote)
+		}
+		if linked, ok := irc.Find("#general", "m1"); !ok || linked.MessageID != id {
+			t.Fatalf("%s: Find %+v, %v", when, linked, ok)
+		}
+		if got := irc.Remotes(id); len(got) != 1 || got[0].Message != "m1" {
+			t.Fatalf("%s: Remotes %+v", when, got)
+		}
+		app.mu.RLock()
+		_, grant := app.users.Get(alice.UserID()).Delegations[moved]
+		app.mu.RUnlock()
+		if !grant {
+			t.Fatalf("%s: the grant did not move", when)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// MoveLink moves the index's entry of a remote message copied into two
+// rooms to the later copy, which the index had, as a restart does.
+func TestMoveLinkCopies(t *testing.T) {
+	ctx := testContext(t)
+	const moved = "irc://irc.example"
+	for range 10 {
+		memory := store.NewMemory()
+		hosts, links := map[string]*Host{}, map[string]*Link{}
+		config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+		config.Store = memory
+		app, httpServer := newTestServer(t, config)
+		irc := links[ircAddress]
+		other := newRoomAs(t, dialTestClient(t, httpServer), "Other")
+		alice, err := irc.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := alice.Post(ctx, "general", "x", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil {
+			t.Fatal(err)
+		}
+		// #a is other's now: the network's message posted there is a copy.
+		options := generalLink
+		options.Rooms = []LinkRoom{{Room: "general", Remote: "#b", Direction: LinkBoth}, {Room: other, Remote: "#a", Direction: LinkBoth}}
+		if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+			t.Fatal(err)
+		}
+		copied, err := alice.Post(ctx, other, "x", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		hosts, links = map[string]*Host{}, map[string]*Link{}
+		config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+		config.Store = memory
+		app = openServer(t, config, 10*time.Second)
+		if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+			t.Fatal(err)
+		}
+		if linked, ok := links[moved].Find("#a", "1"); !ok || linked.MessageID != copied {
+			t.Fatalf("Find after MoveLink: %+v, %v; want %v", linked, ok, copied)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The address a link moved from is the link's own for good: what the
+// link wrote under it, and what is from its server under it, are not
+// sent back out to the link, once moved and after a restart.
+func TestMoveLinkAliases(t *testing.T) {
+	ctx := testContext(t)
+	const moved = "irc://irc.example"
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "from irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// relayed is a record of another link's act, of a user from the old
+	// address.
+	relayed := Event{Kind: EventMessage, Rooms: []string{"general"}, Link: hooksAddress, LinkRoom: "#hooks",
+		Record: []byte(`{"room_id":"general","message_id":"1","log_id":"1","ext":{"remote":{"server":"` + ircAddress + `","via":"` + hooksAddress + `","user_id":"bob"}}}`)}
+	for _, when := range []string{"once moved", "after a restart"} {
+		hosts, links = map[string]*Host{}, map[string]*Link{}
+		config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+		config.Store = memory
+		app = openServer(t, config, 10*time.Second)
+		irc := links[moved]
+		if when == "once moved" {
+			if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		app.mu.RLock()
+		record := app.rooms.Message(id.String()).Records()[0]
+		app.mu.RUnlock()
+		if e := eventOf(record); e.Link != ircAddress || len(irc.Outbound(e)) > 0 {
+			t.Fatalf("%s: the link's record under the old address, of link %q, goes out to %q", when, e.Link, irc.Outbound(e))
+		}
+		if got := irc.Outbound(relayed); len(got) > 0 {
+			t.Fatalf("%s: a record from the old address goes out to %q", when, got)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// MoveLink tells those who see a remote user moved of its ext.remote, and
+// a user relayed from the address moved to, through the address moved
+// from, is of that address without via.
+func TestMoveLinkUsers(t *testing.T) {
+	ctx := testContext(t)
+	const moved = "irc://irc.example"
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.Join(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	relayed, err := links[ircAddress].User(ctx, RemoteUserKey{Server: moved, ID: "y"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+	config.Store = memory
+	_, httpServer := newTestServer(t, config)
+	guest := dialTestClient(t, httpServer)
+	if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+		t.Fatal(err)
+	}
+	frame := guest.readUntil(t, func(frame map[string]any) bool {
+		params, _ := frame["params"].(map[string]any)
+		user, _ := params["new"].(map[string]any)
+		return frame["method"] == "user" && user["user_id"] == alice.UserID()
+	})
+	if remote := remoteOfJSON(frame["params"].(map[string]any)["new"]); !remote.Equal(apron.Remote{Server: moved, UserID: "alice"}) {
+		t.Fatalf("the user notification's remote %+v", remote)
+	}
+	if user, _ := hosts["irc"].User(relayed.UserID()); !user.Remote.Equal(apron.Remote{Server: moved, UserID: "y"}) {
+		t.Fatalf("the user relayed from the address moved to: %+v", user.Remote)
+	}
+	if userID, ok := links[moved].UserID(RemoteUserKey{ID: "y"}); !ok || userID != relayed.UserID() {
+		t.Fatalf("UserID of the user relayed from the address moved to: %q, %v", userID, ok)
+	}
+}
+
+// A remote user's entry by identity that names no user of it is found
+// again: UserID does not fail on it, and User makes no other user.
+func TestRemoteUserStaleEntry(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	app := openServer(t, linksConfig(hosts, links, binding{"irc", []string{ircAddress}}), 10*time.Second)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.remoteIDs[remoteKey{server: ircAddress, id: "ghost"}] = "ghost@irc.example:6697"
+	app.remoteIDs[remoteKey{server: ircAddress, id: "alice"}] = "gone@irc.example:6697"
+	app.mu.Unlock()
+	if userID, ok := irc.UserID(RemoteUserKey{ID: "ghost"}); ok || userID != "" {
+		t.Fatalf("UserID of a stale entry: %q, %v", userID, ok)
+	}
+	if userID, ok := irc.UserID(RemoteUserKey{ID: "alice"}); !ok || userID != alice.UserID() {
+		t.Fatalf("UserID of alice: %q, %v", userID, ok)
+	}
+	if again, err := irc.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{}); err != nil || again.UserID() != alice.UserID() {
+		t.Fatalf("alice again: %v, %v", again, err)
+	}
+}
+
+// A remote user's messages share its recorded object's ext while its
+// name and remote stay, rather than keep a copy each; a new name makes
+// another.
+func TestRemoteUserFromShared(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	app, _ := newTestServer(t, linksConfig(hosts, links, binding{"irc-bridge", []string{ircAddress}}))
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(text string) uintptr {
+		id, err := alice.Post(ctx, "general", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		from := app.rooms.Message(id.String()).From()
+		if _, ok := from.Ext.Remote(); !ok {
+			t.Fatalf("from %+v", from)
+		}
+		return reflect.ValueOf(from.Ext).Pointer()
+	}
+	first, second := post("one"), post("two")
+	if first != second {
+		t.Fatal("two messages of one remote user keep an ext each")
+	}
+	if err := alice.SetProfile(ctx, apron.MeParams{Name: apron.To("Alice B")}); err != nil {
+		t.Fatal(err)
+	}
+	if post("three") == first {
+		t.Fatal("a renamed remote user's message shares the ext of its old name")
 	}
 }

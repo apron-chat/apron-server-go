@@ -25,14 +25,14 @@ func (*outboxing) Name() string { return "outboxing" }
 
 func (o *outboxing) Init(r *aprond.Registrar) error {
 	var err error
-	o.link, err = r.Remote("https://chat.example", aprond.LinkOptions{Rooms: map[string]aprond.LinkRoom{"general": {Remote: "C1"}}})
+	o.link, err = r.Remote("https://chat.example", aprond.LinkOptions{Rooms: []aprond.LinkRoom{{Room: "general", Remote: "C1", Direction: aprond.LinkBoth}}})
 	o.host, o.outbox = r.Host, NewOutbox(r.Host, o.link, Limit{Every: 40 * time.Millisecond, Burst: 1})
 	return err
 }
 
 // Post sends each part once, records each, and sends no part again that
 // may have been sent before a restart; Send throttles, and waits as long
-// as the network asks.
+// as the network asks, or under Handle hands its event back for then.
 func TestOutbox(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -69,9 +69,9 @@ func TestOutbox(t *testing.T) {
 	}
 	var recorded []string
 	for _, remote := range o.link.Remotes(id) {
-		recorded = append(recorded, remote.RoomID+" "+remote.MessageID)
+		recorded = append(recorded, fmt.Sprintf("%s %s %d", remote.Room, remote.Message, remote.Part))
 	}
-	if fmt.Sprint(recorded) != "[C1 ts0 C1 ts1 C1 ts2]" {
+	if fmt.Sprint(recorded) != "[C1 ts0 0 C1 ts1 1 C1 ts2 2]" {
 		t.Fatalf("recorded %q", recorded)
 	}
 
@@ -119,6 +119,43 @@ func TestOutbox(t *testing.T) {
 	refused := errors.New("refused")
 	if err := o.outbox.Send(ctx, "C3", func(context.Context) error { return refused }); !errors.Is(err, refused) {
 		t.Fatalf("a refusal: %v", err)
+	}
+
+	// Under Handle, an event waits out of fn: for the limit before its
+	// first send, which it hands back, and after it in fn, so that what
+	// it sent is not sent again; for the network's wait, handed back.
+	var sends []string
+	handle := o.outbox.Handle(func(ctx context.Context, room string, _ aprond.Event) error {
+		for _, line := range []string{"one", "two"} {
+			if err := o.outbox.Send(ctx, room, func(context.Context) error {
+				sends = append(sends, line)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := handle(ctx, "C4", aprond.Event{}); err != nil || fmt.Sprint(sends) != "[one two]" {
+		t.Fatalf("sent %q: %v", sends, err)
+	}
+	if err := handle(ctx, "C4", aprond.Event{}); !errors.Is(err, errThrottled) || fmt.Sprint(sends) != "[one two]" {
+		t.Fatalf("throttled: sent %q: %v", sends, err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if err := handle(ctx, "C4", aprond.Event{}); err != nil || fmt.Sprint(sends) != "[one two one two]" {
+		t.Fatalf("sent %q: %v", sends, err)
+	}
+	ratelimited := errors.New("ratelimited")
+	tries = 0
+	err = o.outbox.Handle(func(ctx context.Context, room string, _ aprond.Event) error {
+		return o.outbox.Send(ctx, room, func(context.Context) error {
+			tries++
+			return RetryAfter(0, ratelimited)
+		})
+	})(ctx, "C5", aprond.Event{})
+	if !errors.Is(err, ratelimited) || tries != 1 {
+		t.Fatalf("Retry-After under Handle: %v, %d tries", err, tries)
 	}
 }
 

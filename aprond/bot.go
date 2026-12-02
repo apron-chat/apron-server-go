@@ -209,8 +209,10 @@ func (a *Actor) Call(ctx context.Context, method string, params any) (jsontext.V
 // link's Actor that names a remote message with an ID (WithRemote) that
 // the link's index has already (Link.Find) posts nothing: it returns the
 // message posted before, as the remote network's resends of a message,
-// and a bridge's after a crash, are the same message. One that another
-// user posted is refused.
+// and a bridge's after a crash, are the same message, also once it moved
+// out of the link's rooms; but for one in another of the link's rooms
+// than its remote room's, which the post copies (replayLocked). One that
+// another user posted is refused.
 func (a *Actor) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
 	return post(ctx, a.send, a.s, a.pool.host.name, roomID, text, options)
 }
@@ -768,20 +770,23 @@ func WithExt(value any) PostOption {
 
 // WithRemote names the message's original on the remote server, which a
 // link's Actor posts a copy of (ext:remote): its room there, such as an
-// IRC channel, and its ID there, if it has one. The server stamps them in
-// the message's ext.remote, with the link's server, which it sets itself,
-// so that no extension claims another server's messages: on a copy that
-// a person's account posts, beside no user_id, and on a remote user's
-// message, beside its user_id. Only a link's Actor writes them: the
+// IRC channel, and its ID there, if it has one, where it was copied from,
+// the link's remote server, also for a user it relays from another (whose
+// ext.remote has via). The server stamps them in the message's
+// ext.remote, with the server, and via, which it sets itself, so that no
+// extension claims another server's messages: on a copy that a person's
+// account posts, beside no user_id, and on a remote user's message,
+// beside its user_id. The link's index keys the message by the link, the
+// room, and the ID (Link.Find). Only a link's Actor writes them: the
 // server drops remote from everyone else's writes, and ignores
-// remote.Server and remote.UserID here.
+// remote.Server, Via, and UserID here.
 func WithRemote(remote apron.Remote) ReplyOption { return withRemote(remote) }
 
 type withRemote apron.Remote
 
 func (r withRemote) applyPost(p *postRequest) {
 	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID, At: r.At}
-	if remote == (apron.Remote{}) {
+	if remote.Equal(apron.Remote{}) {
 		return
 	}
 	p.params.Ext = p.params.Ext.With(apron.RemoteExt, remote)

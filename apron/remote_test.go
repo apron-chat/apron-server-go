@@ -1,6 +1,7 @@
 package apron_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -64,7 +65,7 @@ func TestRemoteUserID(t *testing.T) {
 // no Remote.
 func TestExtRemote(t *testing.T) {
 	ext := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000})
-	if got, ok := ext.Remote(); !ok || got != (apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000}) {
+	if got, ok := ext.Remote(); !ok || !got.Equal(apron.Remote{Server: "ircs://irc.example", RoomID: "#ops", MessageID: "x1", At: 1700000000000}) {
 		t.Fatalf("Remote() = %+v, %v", got, ok)
 	}
 	if string(ext[apron.RemoteExt]) != `{"server":"ircs://irc.example","room_id":"#ops","message_id":"x1","at":"1700000000000"}` {
@@ -74,5 +75,73 @@ func TestExtRemote(t *testing.T) {
 		if got, ok := ext.Remote(); ok {
 			t.Errorf("%v: Remote() = %+v", ext, got)
 		}
+	}
+}
+
+// A room's remote may have links alone, which RemoteLinks reads, and
+// Remote does not take for a user's or a message's origin; a remote user
+// relayed by a link has via.
+func TestRemoteLinksAndVia(t *testing.T) {
+	ext := apron.Ext{}.With(apron.RemoteExt, map[string]any{"links": []string{"https://slack.com", "irc://libera.chat"}})
+	if got := ext.RemoteLinks(); !slices.Equal(got, []string{"https://slack.com", "irc://libera.chat"}) {
+		t.Fatalf("RemoteLinks = %q", got)
+	}
+	if _, ok := ext.Remote(); ok {
+		t.Fatal("a room's links are a Remote")
+	}
+	if got := (apron.Ext{}).RemoteLinks(); got != nil {
+		t.Fatalf("RemoteLinks of none = %q", got)
+	}
+	relayed := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "irc://libera.chat", Via: "wss://a.example/ws", UserID: "alice"})
+	if string(relayed[apron.RemoteExt]) != `{"server":"irc://libera.chat","via":"wss://a.example/ws","user_id":"alice"}` {
+		t.Fatalf("encoded %s", relayed[apron.RemoteExt])
+	}
+	if remote, ok := relayed.Remote(); !ok || remote.Via != "wss://a.example/ws" {
+		t.Fatalf("Remote = %+v, %v", remote, ok)
+	}
+}
+
+// A room's Links encode as the server wrote them before Remote had the
+// field, links alone or after a mirror room's server and room_id, and a
+// decode and re-encode of the room's remote keeps them; Equal compares
+// them, in order.
+func TestRemoteRoomLinks(t *testing.T) {
+	shared := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Links: []string{"https://slack.com", "irc://libera.chat"}})
+	if string(shared[apron.RemoteExt]) != `{"links":["https://slack.com","irc://libera.chat"]}` {
+		t.Fatalf("encoded %s", shared[apron.RemoteExt])
+	}
+	if got := shared.RemoteLinks(); !slices.Equal(got, []string{"https://slack.com", "irc://libera.chat"}) {
+		t.Fatalf("RemoteLinks = %q", got)
+	}
+	if remote, ok := shared.Remote(); ok || !remote.Equal(apron.Remote{}) {
+		t.Fatalf("links alone are an origin: %+v, %v", remote, ok)
+	}
+
+	const raw = `{"server":"wss://a.example/ws","room_id":"R1","links":["wss://c.example/ws"]}`
+	mirror := apron.Ext{apron.RemoteExt: []byte(raw)}
+	remote, ok := mirror.Remote()
+	want := apron.Remote{Server: "wss://a.example/ws", RoomID: "R1", Links: []string{"wss://c.example/ws"}}
+	if !ok || !remote.Equal(want) {
+		t.Fatalf("Remote = %+v, %v", remote, ok)
+	}
+	if again := (apron.Ext{}).With(apron.RemoteExt, remote); string(again[apron.RemoteExt]) != raw {
+		t.Fatalf("re-encoded %s", again[apron.RemoteExt])
+	}
+	if got := mirror.RemoteLinks(); !slices.Equal(got, want.Links) {
+		t.Fatalf("RemoteLinks of a mirror room = %q", got)
+	}
+
+	for _, other := range []apron.Remote{
+		{Server: "wss://a.example/ws", RoomID: "R1"},
+		{Server: "wss://a.example/ws", RoomID: "R1", Links: []string{"wss://d.example/ws"}},
+		{Server: "wss://a.example/ws", RoomID: "R1", Links: []string{"wss://c.example/ws", "wss://d.example/ws"}},
+		{Server: "wss://a.example/ws", RoomID: "R2", Links: []string{"wss://c.example/ws"}},
+	} {
+		if want.Equal(other) || other.Equal(want) {
+			t.Errorf("%+v equals %+v", other, want)
+		}
+	}
+	if !(apron.Remote{Links: []string{}}).Equal(apron.Remote{}) {
+		t.Error("no links are not none")
 	}
 }

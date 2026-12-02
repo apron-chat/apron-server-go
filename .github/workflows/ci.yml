@@ -1,5 +1,10 @@
 name: CI
 
+# What every merge needs, in jobs that run at once, each within a few
+# minutes: about two in all. What takes longer, and checks what a merge
+# seldom changes, runs nightly, on demand, and on main (ci-slow.yml).
+# DEVELOPMENT.md says what runs where.
+
 on:
   # Branches with a pull request are covered by the pull_request run; pushing
   # to any branch as well ran every PR commit twice.
@@ -16,42 +21,143 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  # go vet and staticcheck, which build every test and benchmark, the slow
+  # ones too; and no large file or executable, in the tree or, for a pull
+  # request, in any of its commits.
+  lint:
     runs-on: ubuntu-latest
-    # The push interop tests wait out the 30-second idle timeout (§4.5).
-    timeout-minutes: 20
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # A pull request's commits, for the files they added.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - id: go
+        uses: ./.github/actions/go
+        with:
+          cache: lint
+      # The files at the PR's head: pull requests are squashed, so a file a commit
+      # added and a later one removed never reaches main (FILES_RANGE checks
+      # every commit's, for a branch that merges as it is).
+      - run: make check
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  # The Go tests under the race detector, in two shards of about a minute
+  # each: aprond, and every other package.
+  test:
+    name: test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: aprond
+            make: PKGS=./aprond
+          - shard: rest
+            make: SKIP_PKGS='.*/aprond'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The protocol's fixtures (shazow/apron), which some tests read; not
+      # the web client.
+      - run: git submodule update --init --depth 1 testdata/apron
+      - id: go
+        uses: ./.github/actions/go
+        with:
+          cache: race-${{ matrix.shard }}
+      - run: make test-race ${{ matrix.make }}
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  # The allocation budgets, without the race detector, and each Go benchmark
+  # once, its smallest case (-short), so that they keep building and running;
+  # PROFILING.md says how to measure with them.
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: go
+        uses: ./.github/actions/go
+        with:
+          cache: bench
+      - run: make test-budget bench-smoke
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  # The session fixtures over real WebSockets against the web client's
+  # ChatClient (test-wire), and the protocol's conformance checks, among them
+  # that a reader that falls behind gets every record or loses its
+  # connection, and the sign-ins on the passkey page, which its portal
+  # completes in Chromium.
+  protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       # The submodules hold the shared protocol fixtures from shazow/apron
-      # (testdata/apron) and the web client the browser tests run
-      # (.apron-web), each at its pinned commit.
+      # (testdata/apron) and the web client (.apron-web), each at its
+      # pinned commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           submodules: true
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - id: go
+        uses: ./.github/actions/go
         with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: |
-            .apron-web/package-lock.json
-            tests/interop/package-lock.json
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+          cache: server
+      - uses: ./.github/actions/web
+      - run: make test-wire test-conformance
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          go-version-file: go.mod
-      - run: make install
-      - run: make check test build
-      # Each Go benchmark once, so that they keep building and running; PROFILING.md says how to measure with them.
-      - run: make bench-smoke
-      # Both Chromium builds: the headless shell for most tests and the
-      # conformance checks' passkey portal, and full Chromium (channel:
-      # 'chromium') for push.spec.ts, as the shell denies notifications.
-      - run: npx playwright install --with-deps chromium
-        working-directory: tests/interop
-      # The protocol's conformance checks, among them that a reader that falls behind gets every record or loses its
-      # connection, and the sign-ins on the passkey page, which its portal completes in Chromium.
-      - run: make test-conformance
-      - run: make test-interop
-      - run: make test-perf
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+
+  # The browser tests of the web client against the server, in two halves
+  # of about a minute each (make test-interop-fast): the desktop project,
+  # without the tests tagged @slow, which check how the client shows what it
+  # is sent. Those, the push project, which waits out real idle timeouts,
+  # and the phone layouts run in ci-slow.yml.
+  interop:
+    name: interop (${{ matrix.half }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - half: chat
+            specs: chat.spec.ts
+          - half: reference, passkeys
+            specs: reference.spec.ts webauthn.spec.ts passkey-page.spec.ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: true
+      - id: go
+        uses: ./.github/actions/go
+        with:
+          cache: server
+      - uses: ./.github/actions/web
+      - run: make test-interop-fast SPECS="$SPECS"
+        env:
+          SPECS: ${{ matrix.specs }}
 
   # What a pull request changes in the module's public Go API
   # (go-whatchanged): a comment, updated on every push, and the job

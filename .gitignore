@@ -13,3 +13,20 @@ test-results/
 devenv.local.nix
 devenv.local.yaml
 
+
+# Binaries `go build` writes into an example's own directory
+/examples/aproncli/aproncli
+/examples/assistant/assistant
+/examples/federation/federation
+/examples/irc-bridge/irc-bridge
+/examples/minimal/minimal
+/examples/moderation/moderation
+/examples/notify/notify
+/examples/ops/ops
+/examples/private/private
+/examples/remote-bot/remote-bot
+/examples/search/search
+/examples/slack-bridge/slack-bridge
+/examples/sso/sso
+/examples/tail/tail
+/examples/webhook-bridge/webhook-bridge

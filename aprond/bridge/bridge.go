@@ -17,6 +17,12 @@
 // that names the ID at its end, such as OAuth's (Begin, Complete), or one
 // the bridge made itself (Confirm); and asks for the grant only after it,
 // so that no grant waits on a proof that never comes.
+//
+// The IDs it takes are the network's exact IDs of its users, as
+// aprond.Link.User takes them, and only those the network authenticates:
+// an IRC account, which its owner signs in to, and never a bare nick,
+// which anyone may take once its holder leaves, and so would be taken
+// with the claim of the person who held it, and their grant.
 package bridge
 
 import (
@@ -50,6 +56,18 @@ const (
 // theirs, kept in the extension's store (aprond.Host.Store), and the
 // proofs under way, kept there too, so that a restart loses none. Claims
 // is safe for concurrent use.
+//
+// A remote ID is the user's exact ID on the link's own network, as
+// aprond.Link.User takes it (aprond.RemoteUserKey.ID, with no Server),
+// and one the network authenticates, such as an IRC account,
+// Slack's team and user IDs, or a webhook network's user that its secret
+// vouches for: a claim gives the person all that the ID says there from
+// then on, so an ID that anyone can take, such as an IRC nick of no
+// account, is never claimed, as whoever takes it later would post as the
+// person. The bridge decides which IDs are so; Claims takes what it is
+// given. A user the link relays from another server
+// (aprond.RemoteUserKey.Server) is no remote ID: no one claims it, and
+// no claim acts as it.
 type Claims struct {
 	host *aprond.Host
 	link *aprond.Link
@@ -76,9 +94,9 @@ func New(host *aprond.Host, link *aprond.Link) *Claims {
 }
 
 // key is the store key of the link's entry of kind prefix for id: a
-// remote ID as the bridge gives it, case and all, the id of its remote
-// user (aprond.Link.User), which a bridge to a network that tells IDs
-// apart ignoring case, such as IRC, folds itself.
+// remote ID as the bridge gives it, case and all, the exact ID of its
+// remote user (aprond.Link.User), which a bridge to a network that tells
+// IDs apart ignoring case, such as IRC's accounts, folds itself.
 func (c *Claims) key(prefix, id string) string {
 	return prefix + c.link.Address() + " " + id
 }
@@ -239,8 +257,10 @@ func (c *Claims) Release(ctx context.Context, remoteID, userID string) error {
 
 // Actor is whom to post what remoteID says on the remote network as: the
 // person who proved it theirs, while they let the link act as them, or
-// else remoteID's remote user (aprond.Link.User), made with options if it
-// is new, and person is set when it is the person.
+// else remoteID's remote user (aprond.Link.User), of the link's own
+// network, made with options if it is new, and person is set when it is
+// the person. A user the link relays from another server is never a
+// claim's: the bridge makes it with aprond.Link.User and its server.
 func (c *Claims) Actor(ctx context.Context, remoteID string, options aprond.RemoteUserOptions) (actor *aprond.Actor, person bool, err error) {
 	if owner, ok := c.Owner(remoteID); ok && c.link.Delegated(owner) {
 		if actor, err := c.link.Actor(ctx, owner); err == nil {
@@ -248,6 +268,6 @@ func (c *Claims) Actor(ctx context.Context, remoteID string, options aprond.Remo
 		}
 		// Revoked since: the remote user posts.
 	}
-	actor, err = c.link.User(ctx, remoteID, options)
+	actor, err = c.link.User(ctx, aprond.RemoteUserKey{ID: remoteID}, options)
 	return actor, false, err
 }

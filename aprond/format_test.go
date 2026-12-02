@@ -3,6 +3,7 @@ package aprond
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestStoreFormat(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFormatOf(t, st); got != `{"version":2}` {
+	if got := storedFormatOf(t, st); got != `{"version":3}` {
 		t.Fatalf("a new store's format is %q", got)
 	}
 
@@ -52,11 +53,11 @@ func TestStoreFormat(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFormatOf(t, old); got != `{"version":2}` {
+	if got := storedFormatOf(t, old); got != `{"version":3}` {
 		t.Fatalf("an unversioned store's format is %q once opened", got)
 	}
 
-	// A store of format 1 opens, and says format 2 once opened.
+	// A store of format 1 opens, and says format 3 once opened.
 	one := store.NewMemory()
 	_ = one.Apply(append(loadStoredLog(t), store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)}))
 	s, err = Open(Config{Store: one})
@@ -66,13 +67,13 @@ func TestStoreFormat(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFormatOf(t, one); got != `{"version":2}` {
+	if got := storedFormatOf(t, one); got != `{"version":3}` {
 		t.Fatalf("a format 1 store's format is %q once opened", got)
 	}
 
 	newer := store.NewMemory()
-	_ = newer.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":3}`)}})
-	if _, err := Open(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 3, newer than this aprond's 2") {
+	_ = newer.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":4}`)}})
+	if _, err := Open(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 4, newer than this aprond's 3") {
 		t.Fatalf("a newer store opened: %v", err)
 	}
 	broken := store.NewMemory()
@@ -98,7 +99,7 @@ func storedEntry(t *testing.T, st store.Store, kind, id string) string {
 // A store of format 1 names a bot's extension in bot, which the upgrade
 // to format 2 moves to owner, and stores with the new format: the bot is
 // its extension's owned bot once upgraded, and after a restart, which
-// reads format 2.
+// reads the current format.
 func TestStoreUpgradeOwners(t *testing.T) {
 	memory := store.NewMemory()
 	hosts := map[string]*Host{}
@@ -142,7 +143,68 @@ func TestStoreUpgradeOwners(t *testing.T) {
 		if got := storedEntry(t, memory, users.EntryKind, "helper-bot"); !strings.Contains(got, `"owner":"~ext:maker"`) || !strings.Contains(got, `"bot":true`) {
 			t.Fatalf("%s: stored %s", when, got)
 		}
-		if got := storedFormatOf(t, memory); got != `{"version":2}` {
+		if got := storedFormatOf(t, memory); got != `{"version":3}` {
+			t.Fatalf("%s: format %s", when, got)
+		}
+	}
+}
+
+// A store of format 2 keeps the message index's entries as [link, room,
+// message] triples, which the upgrade to format 3 makes objects, the
+// later triples of a remote room parts: Find and Remotes find them once
+// upgraded, and after a restart.
+func TestStoreUpgradeRemotes(t *testing.T) {
+	ctx := context.Background()
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app, err := Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "in parts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The message as format 2 kept it, sent in two parts, and posted from
+	// another remote room.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(storedEntry(t, memory, entryMessage, id.String())), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["remotes"] = [][3]string{{ircAddress, "#general", "p0"}, {ircAddress, "#other", "x"}, {ircAddress, "#general", "p1"}}
+	_ = memory.Apply([]store.Entry{
+		{Kind: entryMessage, ID: id.String(), Value: encodeJSON(fields)},
+		{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":2}`)},
+	})
+	want := []RemoteMessage{{Room: "#general", Message: "p0"}, {Room: "#other", Message: "x"}, {Room: "#general", Message: "p1", Part: 1}}
+	for _, when := range []string{"once upgraded", "after a restart"} {
+		app, err := Open(config)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		irc := links[ircAddress]
+		if got := irc.Remotes(id); !slices.Equal(got, want) {
+			t.Fatalf("%s: Remotes %+v", when, got)
+		}
+		if linked, ok := irc.Find("#general", "p1"); !ok || linked.MessageID != id || linked.Part != 1 {
+			t.Fatalf("%s: Find %+v, %v", when, linked, ok)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedEntry(t, memory, entryMessage, id.String()); !strings.Contains(got, `{"link":"`+ircAddress+`","room":"#general","message":"p1","part":1}`) {
+			t.Fatalf("%s: stored %s", when, got)
+		}
+		if got := storedFormatOf(t, memory); got != `{"version":3}` {
 			t.Fatalf("%s: format %s", when, got)
 		}
 	}

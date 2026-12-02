@@ -345,12 +345,32 @@ type Server struct {
 	// user_ids end with, which no two links share. They are made by
 	// extensions, during Init or later, and kept under s.mu.
 	links, linkHosts map[string]*Link
+	// sharedRooms are the addresses of the links whose rooms list each
+	// room, sorted, by its room_id (roomLinksLocked), and sharedVersion
+	// counts their changes, which the rooms' records with their links
+	// are kept for (roomViewOfLocked).
+	sharedRooms   map[string][]string
+	sharedVersion int64
+	// linkAliases are the addresses links moved from (Host.MoveLink), each
+	// to the address of the link it moved to, which the store keeps
+	// (linkAliasEntries); linkAliasesDirty is set while it has a change to
+	// write.
+	linkAliases      map[string]string
+	linkAliasesDirty bool
 	// sealers seal and open extensions' secrets (Config.SecretKeys,
 	// secrets.go), the first sealing; set at Open.
 	sealers []sealer
 	// remoteIndex is the links' message index, from a remote message to
 	// the message here (index.go); the messages keep the other direction.
 	remoteIndex map[rooms.RemoteID]*messageState
+	// remoteIDs are the remote users' user_ids by their identity, their
+	// server and exact ID there (Link.User).
+	remoteIDs map[remoteKey]string
+	// linkUsers are the remote users by the address of the link that
+	// relays them (users.Remote.Link), as each was when it was indexed
+	// last: those of an address may have moved since, which its readers
+	// check (leaveUnlinkedLocked).
+	linkUsers map[string]map[string]*userState
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).
@@ -436,6 +456,9 @@ func Open(config Config) (*Server, error) {
 	// Each record logged reaches the webhooks that wake for every record
 	// (§4.9.2), as it is logged, holding s.mu.
 	log.OnAppend = s.webhookRecordLocked
+	// Each record of a link's act names the remote room it was for
+	// (Event.LinkRoom).
+	log.LinkRoom = s.linkRoomLocked
 	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
 
 	s.extContext, s.extCancel = context.WithCancel(context.Background())

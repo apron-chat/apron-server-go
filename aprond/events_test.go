@@ -51,3 +51,19 @@ func TestDecodeMessageFields(t *testing.T) {
 		t.Fatal("a room record decoded as a message")
 	}
 }
+
+// A follower's place never goes back: FollowBy's read goroutine and its
+// partitions' each report the floor, and a report may arrive after a later
+// one, which a test's Settle would then wait on for good.
+func TestFollowerPlaceNeverBack(t *testing.T) {
+	var f followers
+	position := f.add("test", 5)
+	f.advance(position, 12)
+	f.advance(position, 9)
+	if position.at != 12 {
+		t.Fatalf("the place went back to %d, want 12", position.at)
+	}
+	if behind, _ := f.behind(12); behind != nil {
+		t.Fatalf("behind at 12: %+v", behind)
+	}
+}

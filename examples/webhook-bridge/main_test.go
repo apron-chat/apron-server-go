@@ -70,7 +70,7 @@ func TestBridge(t *testing.T) {
 	if status, _ := hook("wrong", hookMessage{User: "carol", Text: "hi"}); status != http.StatusUnauthorized {
 		t.Fatalf("a call with the wrong secret: %d", status)
 	}
-	for _, bad := range []any{"not an object", hookMessage{User: "carol"}, hookMessage{User: "a@b", Text: "hi"}, hookMessage{User: "a b", Text: "hi"}} {
+	for _, bad := range []any{"not an object", hookMessage{User: "carol"}, hookMessage{User: "a\nb", Text: "hi"}, hookMessage{User: strings.Repeat("x", 257), Text: "hi"}} {
 		if status, _ := hook("s3cret", bad); status != http.StatusBadRequest {
 			t.Fatalf("%v: %d", bad, status)
 		}
@@ -84,7 +84,7 @@ func TestBridge(t *testing.T) {
 	}
 	relayed := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello from the network" })
 	if remote, _ := relayed.Ext.Remote(); relayed.From.UserID != "carol@hooks.example" || relayed.From.Name != "Carol" ||
-		relayed.MessageID.String() != result["message_id"] || remote != (apron.Remote{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
+		relayed.MessageID.String() != result["message_id"] || !remote.Equal(apron.Remote{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
 
@@ -159,8 +159,10 @@ func TestBridge(t *testing.T) {
 	if owner, ok := b.claims.Owner("carol"); ok {
 		t.Fatalf("Carol proved carol's claim, for %s", owner)
 	}
-	if status, _ := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusConflict {
+	if status, posted := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusOK {
 		t.Fatalf("Carol posted: %d", status)
+	} else if m := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == posted["message_id"] }); m.From.UserID != "Carol-2@hooks.example" {
+		t.Fatalf("Carol posted as %+v", m.From)
 	}
 	if status, _ := hook("s3cret", hookMessage{User: "carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {
 		t.Fatalf("the code: %d", status)
@@ -178,7 +180,7 @@ func TestBridge(t *testing.T) {
 	}
 	hook("s3cret", hookMessage{User: "carol", Text: "as ada now", ID: "h3"})
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "as ada now" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || remote != (apron.Remote{Server: address, RoomID: "main", MessageID: "h3"}) {
+	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "main", MessageID: "h3"}) {
 		t.Fatalf("as ada: %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 

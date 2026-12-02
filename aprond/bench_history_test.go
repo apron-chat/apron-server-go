@@ -127,7 +127,7 @@ func BenchmarkLogRetained(b *testing.B) {
 		done += batch
 	}
 	b.StopTimer()
-	if err := bs.s.Sync(bs.ctx); err != nil {
+	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
 	runtime.GC()
@@ -173,7 +173,7 @@ func BenchmarkLogRetention(b *testing.B) {
 				}
 			}
 			b.StopTimer()
-			if err := bs.s.Sync(bs.ctx); err != nil {
+			if err := bs.sync(); err != nil {
 				b.Fatal(err)
 			}
 			runtime.GC()
@@ -199,9 +199,13 @@ func BenchmarkLogRetention(b *testing.B) {
 // it once, -benchtime=1x; budget=all is a single pass, as before passes
 // were bounded.
 func BenchmarkRetentionCatchUp(b *testing.B) {
-	const messages = 200_000
+	messages := 200_000
+	if testing.Short() {
+		// A pass of 1,000 records, 19 times over, still.
+		messages = 20_000
+	}
 	history := longHistory(b, messages)
-	for _, budget := range []int{1000, 5000, 10000, math.MaxInt} {
+	for _, budget := range sweep(1000, 5000, 10000, math.MaxInt) {
 		name := strconv.Itoa(budget)
 		if budget == math.MaxInt {
 			name = "all"
@@ -238,7 +242,7 @@ func BenchmarkRetentionCatchUp(b *testing.B) {
 					// What the server's sweep waits between passes.
 					time.Sleep(defaultPace.Pause)
 				}
-				if err := bs.s.Sync(bs.ctx); err != nil {
+				if err := bs.sync(); err != nil {
 					b.Fatal(err)
 				}
 			})

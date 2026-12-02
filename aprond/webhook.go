@@ -1018,8 +1018,10 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 		raw := s.callRecordLocked(record, users, bareReplies, u)
 		switch record.Kind {
 		case roomlog.KindRoom:
-			params.Rooms = append(params.Rooms, raw)
-			rooms[decodeRecord[apron.Room](record.Raw).RoomID] = true
+			// With the room's links of now (ext:remote), as history's.
+			roomID := decodeRecord[apron.Room](record.Raw).RoomID
+			params.Rooms = append(params.Rooms, s.withRoomLinksLocked(roomID, raw))
+			rooms[roomID] = true
 		case roomlog.KindMessage:
 			params.Messages = append(params.Messages, raw)
 			// matches has an entry for each message the call carries, with
@@ -1047,7 +1049,7 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 		if rooms[roomID] || r == nil || !r.VisibleTo(u) {
 			continue
 		}
-		params.Rooms = append(params.Rooms, encodeJSON(r.Record()))
+		params.Rooms = append(params.Rooms, s.withRoomLinksLocked(roomID, encodeJSON(r.Record())))
 	}
 	delete(users, u.id)
 	for _, id := range slices.Sorted(func(yield func(string) bool) {

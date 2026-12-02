@@ -1,0 +1,41 @@
+name: Web client and browsers
+description: >-
+  Node.js, the web client's and tests/interop's packages (npm ci, from npm's
+  cache), and Playwright's Chromium, cached for each Playwright version, with
+  the system libraries it needs.
+inputs:
+  browsers:
+    description: >-
+      shell, the headless shell alone, which the desktop and mobile projects
+      and the conformance checks' passkey portal use; or chromium, full
+      Chromium too, which the push project needs (channel 'chromium'), as the
+      shell denies notifications.
+    default: shell
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      with:
+        node-version-file: .node-version
+        cache: npm
+        cache-dependency-path: |
+          .apron-web/package-lock.json
+          tests/interop/package-lock.json
+    - shell: bash
+      run: |
+        npm --prefix .apron-web ci
+        npm --prefix tests/interop ci
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ inputs.browsers }}-${{ hashFiles('tests/interop/package-lock.json') }}
+    - shell: bash
+      working-directory: tests/interop
+      env:
+        BROWSERS: ${{ inputs.browsers }}
+      run: |
+        if [ "$BROWSERS" = shell ]; then
+          npx playwright install --with-deps --only-shell chromium
+        else
+          npx playwright install --with-deps chromium
+        fi

@@ -50,10 +50,11 @@
 //     requests get the same checks as a client's, and which can stream live
 //     text ([Actor.StreamAppend]);
 //   - for a bridge to another network, links ([Host.Remote]) to its
-//     address, such as ircs://irc.libera.chat:6697, in the rooms it
-//     bridges ([LinkOptions]), during Init or later, which make remote
-//     users ([Link.User]) that stand for the people there, such as
-//     alice@irc.libera.chat:6697, and act as the people here who grant
+//     address, its stable identity, such as irc://libera.chat, in the
+//     rooms it bridges ([LinkOptions]), during Init or later, which make
+//     remote users ([Link.User]) that stand for the people there, each
+//     known by its server and exact ID there ([RemoteUserKey]), such as
+//     alice@libera.chat, and act as the people here who grant
 //     the link (/delegate), which the operator allows too
 //     ([Config].Delegation): the extension only asks
 //     ([Link.RequestDelegation]); a bot, a remote user, and a person a
@@ -66,8 +67,10 @@
 //   - followers of the log ([Registrar.OnEvent], [Registrar.OnEventFrom],
 //     [Registrar.Follow], which keeps its place across restarts, and
 //     [Registrar.FollowBy], which keeps one for each partition, such as
-//     each room a link sends out, [Link.Outbound]), with [DecodeMessage]
-//     to read messages;
+//     each remote room a link sends out to, [Link.Outbound]), with
+//     [DecodeMessage] to read messages; a follower handed an event again
+//     may find it rewritten since, as a message's earlier records are by
+//     its deletion ([Event].Redacted);
 //   - external sign-in, such as OAuth or OpenID Connect, on the server's own
 //     OAuth authorization page ([Registrar.ExternalSignIn]);
 //   - an allowlist of who may sign in, with no guests, which signs out

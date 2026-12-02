@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -23,6 +22,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
+	"github.com/apron-chat/apron-server-go/store"
 )
 
 // Links to remote networks. A bridge to a network that does not speak
@@ -31,31 +31,34 @@ import (
 // (recipes/trusted_federation.md), with the draft extension ext:remote's
 // shapes:
 //
-//   - The extension binds a link to the remote server's address
-//     (Host.Remote), such as ircs://irc.libera.chat:6697, which no
-//     other link holds. The link is the principal that acts for that
+//   - The extension binds a link to the remote server's or network's
+//     address (Host.Remote), its stable identity, such as
+//     irc://libera.chat, which no other link holds. The link is the principal that acts for that
 //     server (delegation.go), on a pool of connections of its own
 //     (principal.go), signed in as the extension's system identity.
-//   - Each user of the remote network is a remote user here (Link.User):
-//     <id>@<host[:port]>, such as alice@irc.libera.chat:6697, owned by the
-//     link, which no one signs in as, and whose user_id is never anyone
-//     else's. Its user objects, current and recorded, and its messages
-//     carry ext.remote {server, user_id}, which the server sets.
+//   - Each user of the remote network is a remote user here (Link.User),
+//     known by its exact ID there, from which the server derives its
+//     user_id, <id>@<host[:port]>, such as alice@irc.libera.chat:6697,
+//     owned by the link, which no one signs in as, and whose user_id is
+//     never anyone else's. Its user objects, current and recorded, and
+//     its messages carry ext.remote {server, user_id}, which the server
+//     sets, user_id its exact ID.
 //   - A person here who granted the link (/delegate, account.delegate) is
 //     acted as by it (Link.Actor): what it writes as them is a copy of
 //     what they wrote on the remote network, with ext.remote {server,
 //     room_id, message_id}, and no user_id.
-//   - The link acts only in its rooms (LinkOptions.Rooms), each the way
-//     its direction says, and keeps an index of the remote messages it
-//     wrote or sent (index.go), which makes its writes safe to send
-//     again.
+//   - The link acts only in its rooms (LinkOptions.Rooms), each a room
+//     here bridged to a room on the network the way its direction says,
+//     and keeps an index of the remote messages it wrote or sent
+//     (index.go), which makes its writes safe to send again.
 //
 // remote is a key only the server writes (serverExtKeys): it drops it
 // from what every request writes, and stamps it on what a link writes,
 // taking only room_id, message_id, and at from the link's request
 // (remoteOf), so that no client, nor extension, claims to come from
 // another server. A bridge tells what came from its network by
-// Event.Link, which names the link whose act wrote a record, and by
+// Event.Link, which names the link whose act wrote a record, and
+// Event.LinkRoom, the remote room the act was for, and by
 // ext.remote.server, which no one else can write, and so relays nothing
 // back.
 //
@@ -79,8 +82,10 @@ type Link struct {
 	suffix string
 	acting *actingPool
 	// options are the link's scope, limit, and capabilities, guarded by
-	// s.mu; posts is its limit on new messages, nil for none.
+	// s.mu, and rooms its rooms by room_id; posts is its limit on new
+	// messages, nil for none.
 	options LinkOptions
+	rooms   map[string]LinkRoom
 	posts   *rate.Limiter
 	// typing is the link's feed of typing (OnTyping), nil until it has
 	// one; revoked its feed of revocations (OnRevoke), likewise.
@@ -91,9 +96,10 @@ type Link struct {
 // LinkOptions are a link's scope, its limit, and what its remote network
 // takes of what happens here (Host.Remote).
 type LinkOptions struct {
-	// Rooms are the rooms the link may act in, by room_id, each with its
-	// room on the remote network and the direction the link bridges it,
-	// threads of each included but private ones, which not every member
+	// Rooms are the rooms the link may act in, each a room here, by
+	// room_id, with its room on the remote network and the direction the
+	// link bridges it, threads of each included but private ones, which
+	// not every member
 	// of the room sees, and their threads. Its remote users, and the
 	// people who granted it, act as the link only there: a request of
 	// theirs in a room they see outside them is denied, with the error
@@ -106,7 +112,15 @@ type LinkOptions struct {
 	// made it. No rooms is no room. A room that a later Host.Remote leaves
 	// out, or every room once the link unbinds, the link's remote users
 	// leave, with its threads.
-	Rooms map[string]LinkRoom
+	//
+	// A room here is bridged to one remote room, and a remote room to one
+	// room here: Host.Remote refuses two of the same room, or of the same
+	// remote room. Bridging a room here to several remote rooms may come
+	// later, as LinkRooms that share a Room, which this shape holds
+	// already. A remote room is bridged into one room here for each link,
+	// for good, as Find, Linked, and Record assume: a remote message is
+	// one message here.
+	Rooms []LinkRoom
 	// MessagesPerMinute bounds the new messages the link posts, as any of
 	// its remote users and the people who granted it, together, a burst
 	// of it refilled evenly over a minute, beyond each user's own limit
@@ -119,42 +133,53 @@ type LinkOptions struct {
 	Capabilities Capabilities
 }
 
-// LinkRoom is a room a link may act in (LinkOptions.Rooms): Remote is its
-// room on the remote network, such as an IRC channel, and Direction the
-// way the link bridges it.
+// LinkRoom is a room a link may act in (LinkOptions.Rooms): Room is its
+// room_id here, Remote its room on the remote network, such as an IRC
+// channel, which is what the server tells the link's writes there apart
+// by (Event.LinkRoom), and names the room it sends out to
+// (Link.Outbound), and Direction the way the link bridges them.
 type LinkRoom struct {
-	Remote    string
-	Direction Direction
+	Room, Remote string
+	Direction    Direction
 }
 
-// Direction is the way a link bridges a room (LinkRoom).
+// Direction is the way a link bridges a room (LinkRoom). Its zero value
+// is no direction, which Host.Remote refuses, so that a room listed
+// without one is not taken to be bridged both ways.
 type Direction uint8
 
 const (
-	// LinkBoth bridges the room both ways, LinkIn and LinkOut.
-	LinkBoth Direction = iota
 	// LinkIn brings the remote room in: the link writes here what is
 	// said there, posting, editing, deleting, reacting, typing, joining,
 	// and leaving as its remote users and the people who granted it.
-	LinkIn
+	LinkIn Direction = 1 << iota
 	// LinkOut sends the room out: the link reads it, as the people who
 	// granted it (History), records what it sent there (Link.Record), and
 	// the server sends it the room's records (Outbound) and typing.
 	LinkOut
+	// LinkBoth bridges the room both ways, LinkIn and LinkOut.
+	LinkBoth = LinkIn | LinkOut
 )
 
 // covers reports whether d allows what want does.
-func (d Direction) covers(want Direction) bool { return d == LinkBoth || d == want }
+func (d Direction) covers(want Direction) bool { return d&want == want }
 
 // Capabilities are what a link's remote network shows of what happens
 // here beyond new messages (LinkOptions.Capabilities): the server sends
 // the link nothing it cannot show, so a bridge to a network without
-// edits, such as IRC, is not handed edits to drop.
-type Capabilities uint8
+// deletions, such as IRC, is not handed deletions to drop. An EventKind
+// that comes later goes out only to a link that declares the bit it
+// comes with.
+type Capabilities uint32
 
 const (
-	// CapEdits: the network shows edits and deletions of messages.
+	// CapEdits: the network shows edits of messages, or the bridge shows
+	// them its own way, such as IRC's line of the new text
+	// (bridge.EditSuffix).
 	CapEdits Capabilities = 1 << iota
+	// CapDeletes: the network shows deletions of messages, and moves of
+	// messages out of the link's rooms, which are deletions there.
+	CapDeletes
 	// CapReactions: the network shows reactions.
 	CapReactions
 	// CapMemberships: the network shows joins and leaves.
@@ -163,10 +188,22 @@ const (
 	CapTyping
 )
 
-// Remote binds the extension to the remote server at address, such as
-// ircs://irc.libera.chat:6697 for an IRC network, or
-// https://hooks.example for a network of webhooks, with options, and
-// returns the link that writes for it. The address is normalized
+// Remote binds the extension to the remote server or network at address,
+// such as irc://libera.chat for an IRC network, https://slack.com for
+// Slack, or https://hooks.example for a network of webhooks, with
+// options, and returns the link that writes for it.
+//
+// The address is the network's stable identity, not where the bridge
+// connects to it: it is what ext.remote.server holds on everything the
+// link writes, and its host ends the user_ids of the network's users
+// here, for good. By convention it names the network, without a port,
+// and the server the bridge dials, such as ircs://irc.libera.chat:6697,
+// is configured apart, so that a bridge that dials another server, or
+// port, of the same network keeps its users and its index. One that
+// must change it moves what the server keeps for the old one
+// (MoveLink).
+//
+// The address is normalized
 // (apron.NormalizeAddress): its scheme and host lowercased, its port and
 // path kept as written. An extension may bind several, during Init or
 // later, such as when an admin shares a room with a network; binding an
@@ -176,7 +213,9 @@ const (
 // for one whose host and port a mention cannot end with
 // (apron.RemoteUserID); for one whose host and port another link holds,
 // this extension's or another's, as their remote users' user_ids would be
-// one; and for a room in options that does not exist.
+// one; and for a room in options that does not exist, has no remote room
+// or no direction, or whose room or remote room another of them names
+// too.
 //
 // Links are not stored: an extension binds its links again at each start,
 // those it made at run time too, from what it keeps (Host.Store). What
@@ -193,19 +232,31 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		return nil, err
 	}
 	_, suffix, _ := strings.Cut(probe, "@")
-	options.Rooms = maps.Clone(options.Rooms)
+	options.Rooms = slices.Clone(options.Rooms)
+	rooms := make(map[string]LinkRoom, len(options.Rooms))
+	remotes := make(map[string]bool, len(options.Rooms))
+	for _, room := range options.Rooms {
+		switch {
+		case room.Remote == "":
+			return nil, fmt.Errorf("apron: the link's room %q has no remote room", room.Room)
+		case room.Direction == 0 || room.Direction&^LinkBoth != 0:
+			return nil, fmt.Errorf("apron: the link's room %q has no direction (LinkIn, LinkOut, or LinkBoth): %d", room.Room, room.Direction)
+		case rooms[room.Room] != (LinkRoom{}):
+			return nil, fmt.Errorf("apron: the link lists room %q twice; a room is bridged to one remote room", room.Room)
+		case remotes[room.Remote]:
+			return nil, fmt.Errorf("apron: the link lists remote room %q twice; a remote room is bridged to one room", room.Remote)
+		}
+		rooms[room.Room], remotes[room.Remote] = room, true
+	}
 	s := h.s
 	s.mu.Lock()
 	defer s.unlock()
 	if s.closed {
 		return nil, ErrServerClosed
 	}
-	for id, room := range options.Rooms {
-		if s.rooms.Get(id) == nil {
-			return nil, fmt.Errorf("apron: the link's room %q does not exist", id)
-		}
-		if room.Direction > LinkOut {
-			return nil, fmt.Errorf("apron: the link's room %q has no direction %d", id, room.Direction)
+	for _, room := range options.Rooms {
+		if s.rooms.Get(room.Room) == nil {
+			return nil, fmt.Errorf("apron: the link's room %q does not exist", room.Room)
 		}
 	}
 	l := s.links[normalized]
@@ -229,13 +280,361 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			s.announceFramesLocked(everyView)
 		}
 	}
-	l.options = options
+	// The rooms whose links changed, those l had or has now but not both,
+	// are announced with their links now.
+	changed := make(map[string]bool)
+	for id := range l.rooms {
+		if _, ok := rooms[id]; !ok {
+			changed[id] = true
+		}
+	}
+	for id := range rooms {
+		if _, ok := l.rooms[id]; !ok {
+			changed[id] = true
+		}
+	}
+	l.options, l.rooms = options, rooms
+	s.shareLocked(l, changed)
+	s.announceSharedLocked(changed)
 	l.posts = nil
 	if limit := options.MessagesPerMinute; limit > 0 {
 		l.posts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
 	}
 	s.leaveUnlinkedLocked(l)
 	return l, nil
+}
+
+// MoveLink re-homes what the server keeps for the link at the address
+// from to the link at to, which the extension binds now (Remote), such as
+// once a bridge names its network by a stable address, irc://libera.chat,
+// rather than the server it dialed, ircs://irc.libera.chat:6697: the
+// remote users the extension's link at from made, of its server or
+// relayed by it, are the link at to's, of its server or relayed by it;
+// the grants and asks of people to the link at from, which the
+// extension's link held, are to the link at to; and the message index's
+// entries of the link at from are the link at to's. It returns once that
+// is stored. A remote user keeps its user_id, which is never another's,
+// and those who see it are told of its ext.remote now (a user
+// notification); one the link at from relayed from to is to's own, without
+// via. What was written before keeps its ext.remote, as history, and its
+// Event.Link: from is to's alias for good, which the store keeps, so that
+// what the link wrote under from, and what is from its server under from,
+// is its own, which Outbound does not send back out to it, as a bridge
+// reading the log again after the move would otherwise do (an alias
+// that a link is bound to again is that link's while it is). Links are
+// bound again at each start, so an extension moves a link once, at the
+// start that first binds its new address, and keeps that it did. It moves
+// only what the server keeps: what the extension keeps itself by the
+// link's address, in its store (Host.Store), such as package bridge's
+// claims (bridge.Claims) and its Outbox's sends under way, stays under
+// the old address, for the extension to move, or to let go of.
+//
+// It is refused for an address that is no address, for a to that the
+// extension does not link to, for a from that a link is bound to now,
+// and when the link at to has a remote user, a grant, or an index entry
+// already of what it would take from the link at from: the move leaves
+// everything as it was then.
+func (h *Host) MoveLink(ctx context.Context, from, to string) error {
+	from, err := apron.NormalizeAddress(from)
+	if err != nil {
+		return err
+	}
+	to, err = apron.NormalizeAddress(to)
+	if err != nil {
+		return err
+	}
+	s := h.s
+	s.mu.Lock()
+	if err := s.moveLinkLocked(h, from, to); err != nil {
+		s.unlock()
+		return err
+	}
+	f := s.newFenceLocked()
+	s.unlock()
+	return f.Wait(ctx)
+}
+
+// moveLinkLocked is MoveLink: it checks the whole move first, then makes
+// it.
+func (s *Server) moveLinkLocked(h *Host, from, to string) error {
+	l := s.links[to]
+	switch {
+	case s.closed:
+		return ErrServerClosed
+	case from == to:
+		return nil
+	case l == nil || l.host != h:
+		return fmt.Errorf("apron: extension %s does not link to %s", h.name, to)
+	case s.links[from] != nil:
+		return fmt.Errorf("apron: a link to %s is bound; its extension moves nothing of it", from)
+	}
+	principal := l.acting.principal.id()
+	// The remote users, by their identity at to.
+	var moved []*userState
+	for _, id := range s.users.IDs() {
+		u := s.users.Get(id)
+		if !u.IsRemote() || !u.OwnedBy(principal) || u.Remote.Link() != from {
+			continue
+		}
+		server := u.Remote.Server
+		if server == from {
+			server = to
+		}
+		if other, ok := s.remoteIDs[remoteKey{server: server, id: u.Remote.UserID}]; ok && other != u.id {
+			return fmt.Errorf("apron: the link to %s has the remote user %s of %s already", to, other, u.id)
+		}
+		moved = append(moved, u)
+	}
+	for _, id := range s.users.IDs() {
+		u := s.users.Get(id)
+		if d, ok := u.Delegations[from]; ok && d.Principal == principal {
+			if _, ok := u.Delegations[to]; ok {
+				return fmt.Errorf("apron: %s granted the link to %s already", u.id, to)
+			}
+		}
+	}
+	for key := range s.remoteIndex {
+		if key.Link == from {
+			if _, ok := s.remoteIndex[rooms.RemoteID{Link: to, Room: key.Room, Message: key.Message}]; ok {
+				return fmt.Errorf("apron: the link to %s has the remote message %s of %s already", to, key.Message, key.Room)
+			}
+		}
+	}
+
+	// Each is told to those who see it, with its ext.remote now: of to,
+	// or relayed by it, and without via when it is of to.
+	for _, u := range moved {
+		before := u.views()
+		delete(s.remoteIDs, remoteKey{server: u.Remote.Server, id: u.Remote.UserID})
+		switch u.Remote.Server {
+		case from:
+			u.Remote.Server = to
+		case to:
+			u.Remote.Via = ""
+		default:
+			u.Remote.Via = to
+		}
+		s.indexRemoteUserLocked(u)
+		s.users.Touch(u.id)
+		u.shownFrame = shownFrame{}
+		s.notifyProfileLocked(u, nil, before)
+	}
+	for _, id := range s.users.IDs() {
+		u := s.users.Get(id)
+		changed := false
+		if d, ok := u.Delegations[from]; ok && d.Principal == principal {
+			delete(u.Delegations, from)
+			u.Delegations[to] = d
+			changed = true
+		}
+		if ask, ok := u.Asks[from]; ok && ask.Principal == principal {
+			delete(u.Asks, from)
+			if _, waits := u.Asks[to]; !waits {
+				u.Asks[to] = ask
+			}
+			changed = true
+		}
+		if changed {
+			s.users.Touch(u.id)
+		}
+	}
+	// A remote message copied into two rooms maps to the later copy, as
+	// it did, and as a restart has it (restoreIndexLocked), whichever
+	// order the messages come in.
+	// from is to's from now on, and so is every address that was from's.
+	if s.linkAliases == nil {
+		s.linkAliases = make(map[string]string)
+	}
+	for old, target := range s.linkAliases {
+		if target == from {
+			s.linkAliases[old] = to
+		}
+	}
+	s.linkAliases[from] = to
+	delete(s.linkAliases, to)
+	s.linkAliasesDirty = true
+	for _, m := range s.rooms.Messages() {
+		if s.rooms.Relink(m.Message, from, to) {
+			for _, id := range m.Remotes() {
+				if id.Link != to {
+					continue
+				}
+				old := rooms.RemoteID{Link: from, Room: id.Room, Message: id.Message}
+				if s.remoteIndex[old] == m {
+					delete(s.remoteIndex, old)
+				}
+				if other := s.remoteIndex[id.RemoteID]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
+					s.remoteIndex[id.RemoteID] = m
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Moved links. The address a link moved from (Host.MoveLink) is the
+// link's alias for good, which the store keeps: what the link wrote under
+// it (Event.Link), and what is from its server, or came through it, under
+// it (ext.remote's server and via), is the link's own, which Outbound
+// does not send back out to it, as those records keep the old address,
+// as history. An alias that a link is bound to again is that link's
+// while it is bound.
+
+// linkAliasesID is the meta entry of the links' aliases.
+const linkAliasesID = "links"
+
+// storedLinks is what the meta entry of the links keeps: the aliases,
+// each address a link moved from to the address it moved to.
+type storedLinks struct {
+	Moved map[string]string `json:"moved"`
+}
+
+// linkAliasEntries is the meta entry of the links' aliases, if it
+// changed since it was last written.
+func (s *Server) linkAliasEntries() []store.Entry {
+	if !s.linkAliasesDirty {
+		return nil
+	}
+	s.linkAliasesDirty = false
+	return []store.Entry{{Kind: entryMeta, ID: linkAliasesID, Value: encodeJSON(storedLinks{Moved: s.linkAliases})}}
+}
+
+// restoreLinkAliasesLocked restores the links' aliases from their meta
+// entry, if any.
+func (s *Server) restoreLinkAliasesLocked(raw jsontext.Value) error {
+	if raw == nil {
+		return nil
+	}
+	var stored storedLinks
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return fmt.Errorf("stored %s %q: %w", entryMeta, linkAliasesID, err)
+	}
+	s.linkAliases = stored.Moved
+	return nil
+}
+
+// ownLocked reports whether the address is the link's own: its address,
+// or one it moved from that no link is bound to now.
+func (l *Link) ownLocked(address string) bool {
+	s := l.host.s
+	return address == l.address || address != "" && s.linkAliases[address] == l.address && s.links[address] == nil
+}
+
+// Shared rooms. The server marks a room that links share, either way
+// (LinkOptions.Rooms, any Direction), and its threads but private ones,
+// which no link acts in (Link.roomLocked), with ext.remote.links, the
+// links' addresses, on every room record it sends, room_list's,
+// room_update's, history's, and a webhook's full call's, as the
+// ext:remote draft has it, so that clients show "Shared with" their
+// hosts, rather than reading it from the room's members: a bridge's link
+// is no member. A room a link only brings in is shared too, such as a
+// federation owner's room that the link to its mirror writes in. It is
+// the server's, from its links, as only the server writes remote: a
+// logged room record, in history or a webhook's call, carries the links
+// of now, not those of when it was logged. A binding that changes which
+// links share a room announces the room again, and its threads, to those
+// who see them (room_update updated).
+
+// roomLinksLocked are the addresses of the links that share the room
+// roomID, or the room it is a thread of, sorted, none for most: those
+// that list it or a room above it, up to a private one, as roomLocked
+// has it. They are shared, and not to be changed.
+func (s *Server) roomLinksLocked(roomID string) []string {
+	if len(s.sharedRooms) == 0 {
+		return nil
+	}
+	var links []string
+	merged := false
+	for r := s.rooms.Get(roomID); r != nil; r = r.Parent() {
+		if more := s.sharedRooms[r.ID()]; len(more) > 0 {
+			if links != nil {
+				links, merged = append(slices.Clip(links), more...), true
+			} else {
+				links = more
+			}
+		}
+		if r.Private() {
+			break
+		}
+	}
+	if merged {
+		slices.Sort(links)
+		links = slices.Compact(links)
+	}
+	return links
+}
+
+// shareLocked keeps sharedRooms as the link l's rooms are now, for the
+// rooms of changed: those l lists now and did not, or did and does not.
+func (s *Server) shareLocked(l *Link, changed map[string]bool) {
+	if len(changed) == 0 {
+		return
+	}
+	if s.sharedRooms == nil {
+		s.sharedRooms = make(map[string][]string)
+	}
+	for id := range changed {
+		links := slices.Clone(s.sharedRooms[id])
+		i, found := slices.BinarySearch(links, l.address)
+		_, lists := l.rooms[id]
+		switch {
+		case lists && !found:
+			links = slices.Insert(links, i, l.address)
+		case !lists && found:
+			links = slices.Delete(links, i, i+1)
+		}
+		if len(links) == 0 {
+			delete(s.sharedRooms, id)
+		} else {
+			s.sharedRooms[id] = links
+		}
+	}
+	s.sharedVersion++
+}
+
+// withRoomLinksLocked is the encoded room record raw of the room roomID
+// with the room's ext.remote.links of now, when links share it, and as
+// it is otherwise, without decoding it: a logged record, as history and
+// a webhook's call send it.
+func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext.Value {
+	links := s.roomLinksLocked(roomID)
+	if len(links) == 0 {
+		return raw
+	}
+	var room map[string]jsontext.Value
+	if json.Unmarshal(raw, &room) != nil {
+		return raw
+	}
+	var ext extObject
+	if value, ok := room["ext"]; ok && json.Unmarshal(value, &ext) != nil {
+		return raw
+	}
+	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, apron.Remote{Links: links}))
+	return encodeJSON(room)
+}
+
+// announceSharedLocked announces the rooms of ids again, sorted, with
+// their threads but private ones, once each: those whose links changed.
+func (s *Server) announceSharedLocked(ids map[string]bool) {
+	seen := make(map[*roomState]bool)
+	var announce func(r *roomState)
+	announce = func(r *roomState) {
+		if seen[r] {
+			return
+		}
+		seen[r] = true
+		s.announceRoomLocked(r, nil)
+		for _, thread := range r.Children() {
+			if !thread.Private() {
+				announce(thread)
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if r := s.rooms.Get(id); r != nil {
+			announce(r)
+		}
+	}
 }
 
 // leaveUnlinkedLocked makes the remote users of l leave the rooms that
@@ -249,31 +648,45 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 // its remote users out of the rooms it no longer has. A link its
 // extension does not bind again keeps their memberships until it does.
 func (s *Server) leaveUnlinkedLocked(l *Link) {
-	keep := func(r *roomState) bool {
-		if _, ok := l.roomLocked(r); ok {
-			return true
-		}
-		for id := range l.options.Rooms {
-			for above := s.rooms.Get(id); above != nil; above = above.Parent() {
-				if above == r {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	principal := l.acting.principal.id()
-	for _, u := range s.users.All() {
-		if !u.IsRemote() || u.Forgotten || u.Remote.Server != l.address || !u.OwnedBy(principal) {
+	users := s.linkUsers[l.address]
+	for id, u := range users {
+		if u.retired || !u.IsRemote() || u.Remote.Link() != l.address {
+			delete(users, id) // retired, or moved away since
 			continue
 		}
-		rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
-			return cmp.Compare(a.Log().Created(), b.Log().Created())
-		})
-		for _, r := range rooms {
-			if r.Member(u.id) != nil && !keep(r) {
-				s.leaveLocked(u, r)
+		if u.Forgotten || !u.OwnedBy(principal) || len(u.joined) == 0 {
+			continue
+		}
+		s.leaveRoomsLocked(u, l.keepsLocked)
+	}
+}
+
+// keepsLocked reports whether the link's remote users stay in r: one of
+// the link's rooms (roomLocked), or a room above one.
+func (l *Link) keepsLocked(r *roomState) bool {
+	if _, ok := l.roomLocked(r); ok {
+		return true
+	}
+	for id := range l.rooms {
+		for above := l.host.s.rooms.Get(id); above != nil; above = above.Parent() {
+			if above == r {
+				return true
 			}
+		}
+	}
+	return false
+}
+
+// leaveRoomsLocked makes u leave each room it is a member of that keep
+// does not keep, oldest first.
+func (s *Server) leaveRoomsLocked(u *userState, keep func(r *roomState) bool) {
+	rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
+		return cmp.Compare(a.Log().Created(), b.Log().Created())
+	})
+	for _, r := range rooms {
+		if r.Member(u.id) != nil && !keep(r) {
+			s.leaveLocked(u, r)
 		}
 	}
 }
@@ -284,7 +697,7 @@ func (l *Link) Options() LinkOptions {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	options := l.options
-	options.Rooms = maps.Clone(options.Rooms)
+	options.Rooms = slices.Clone(options.Rooms)
 	return options
 }
 
@@ -295,7 +708,7 @@ func (l *Link) Options() LinkOptions {
 // remote network.
 func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
 	for ; r != nil; r = r.Parent() {
-		if room, ok := l.options.Rooms[r.ID()]; ok {
+		if room, ok := l.rooms[r.ID()]; ok {
 			return room, true
 		}
 		if r.Private() {
@@ -303,6 +716,13 @@ func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
 		}
 	}
 	return LinkRoom{}, false
+}
+
+// outRoomLocked is the link's room that the room roomID is, or is a
+// thread of, when the link sends it out, and whether it does.
+func (l *Link) outRoomLocked(roomID string) (LinkRoom, bool) {
+	room, ok := l.roomLocked(l.host.s.rooms.Get(roomID))
+	return room, ok && room.Direction.covers(LinkOut)
 }
 
 // mayActLocked reports whether the link acts in the room roomID, or its
@@ -316,18 +736,27 @@ func (l *Link) mayActLocked(roomID string, want Direction) bool {
 // server holds on what the link writes.
 func (l *Link) Address() string { return l.address }
 
+// RemoteUserKey is who a remote user is (Link.User, Link.UserID): the
+// server or network it is from, and its exact ID there, together. Two
+// keys of one ID and two servers are two users.
+type RemoteUserKey struct {
+	// Server is the address of the server or network the user is from,
+	// when it is not the link's: a user the link's remote server relays
+	// from another, such as a user of an IRC network that a remote Apron
+	// server bridges, which the link mirrors. "" is the link's own, as is
+	// its address. A server that another link of this server's links to
+	// is refused: its users are that link's.
+	Server string
+	// ID is the user's exact ID on Server, as Link.User says.
+	ID string
+}
+
 // RemoteUserOptions describe a remote user when it is made.
 type RemoteUserOptions struct {
 	// Name and Avatar are the user's display name and avatar when it is
 	// made: an https: URL or a small data:image URL (§4.8.6), or "" for
 	// none. Later changes go through its Actor's SetProfile.
 	Name, Avatar string
-	// RemoteID is the user's ID on the remote network, as the network
-	// spells it, which its ext.remote.user_id holds, when it is not the
-	// id that Link.User takes, which a user_id here holds: such as Slack's
-	// T0123:U0456 of the id T0123-U0456, or an IRC nick with [ or |. It
-	// is at most 256 bytes, without control characters; "" is id.
-	RemoteID string
 	// Bot is set for a user the network marks as a bot, such as a Slack
 	// user with is_bot or a Discord bot: it holds the role bot (§3.3.4),
 	// as the recipe lets a server give one, so that clients show it as
@@ -335,42 +764,188 @@ type RemoteUserOptions struct {
 	Bot bool
 }
 
-// maxRemoteIDBytes bounds RemoteUserOptions.RemoteID.
+// maxRemoteIDBytes bounds a remote user's exact ID (Link.User), and the
+// part of its user_id before the @.
 const maxRemoteIDBytes = 256
 
-// ErrRemoteUserIDTaken is the error of Link.User with an id whose
-// user_id is someone else's, or was, ignoring case: another link's or
-// extension's user, a person's, or a remote user of the link's own made
-// with another case of the id, such as Alice for alice. user_ids are told
-// apart ignoring case, so that no one passes for another (§3.3).
-var ErrRemoteUserIDTaken = errors.New("apron: the remote user's user_id is someone else's, ignoring case")
+// maxRemoteSuffix bounds the suffix that tells a remote user's user_id
+// apart from those of other exact IDs that map to the same one (Link.User).
+const maxRemoteSuffix = 10000
 
-// User returns the Actor of the link's remote user with the ID id, such
-// as an IRC nick: a user that stands for a user of the remote server, so
-// that what they say there is posted here as theirs. The first call with
-// an id makes the user, with options, and returns once it is stored;
-// later calls, at this start or a later one, return the same user, and
-// ignore options. One that Forget retired is made again, with options.
+// ErrRemoteUserTaken is the error of Link.User for a remote user that
+// another link, or another extension's, made, or took over: it belongs to
+// that link, which alone writes as it, as ext:remote says, such as when
+// two links bridge one network; and for a user relayed from a server that
+// another link of this server's links to. It is ErrMayNotAct.
+var ErrRemoteUserTaken = fmt.Errorf("%w: the remote user belongs to another link", ErrMayNotAct)
+
+// remoteKey is a remote user's identity, by which the server finds it
+// (Server.remoteIDs): the address of its server, and its exact ID there.
+type remoteKey struct {
+	server, id string
+}
+
+// checkRemoteID refuses an exact ID that is no remote user's (Link.User).
+func checkRemoteID(id string) error {
+	if id == "" || len(id) > maxRemoteIDBytes || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
+		return fmt.Errorf("apron: a remote user's ID is 1 to %d bytes of UTF-8, without control characters", maxRemoteIDBytes)
+	}
+	return nil
+}
+
+// remoteLocal is the part before the @ of the user_id of a remote user
+// whose exact ID is id, before any suffix: id, case and all, with each
+// character Appendix A.3 does not let an ID hold as _, a first character
+// that may not start one too, such as IRC's [ ] \ ` ^ { | }, or a
+// letter beyond ASCII.
+func remoteLocal(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		ok := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_'
+		if !ok && b.Len() > 0 {
+			ok = r == '.' || r == '+' || r == ':' || r == '-'
+		}
+		if ok {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// indexRemoteUserLocked adds the remote user u to the server's map of
+// remote users by identity (Server.remoteIDs). The first user of an
+// identity stays, as a store from before exact IDs could have two.
+func (s *Server) indexRemoteUserLocked(u *userState) {
+	key := remoteKey{server: u.Remote.Server, id: u.Remote.UserID}
+	if s.remoteIDs == nil {
+		s.remoteIDs = make(map[remoteKey]string)
+	}
+	if _, ok := s.remoteIDs[key]; !ok {
+		s.remoteIDs[key] = u.id
+	}
+	s.indexLinkUserLocked(u)
+}
+
+// indexLinkUserLocked adds the remote user u to the users of the link
+// that relays it now (Server.linkUsers).
+func (s *Server) indexLinkUserLocked(u *userState) {
+	address := u.Remote.Link()
+	if s.linkUsers == nil {
+		s.linkUsers = make(map[string]map[string]*userState)
+	}
+	if s.linkUsers[address] == nil {
+		s.linkUsers[address] = make(map[string]*userState)
+	}
+	s.linkUsers[address][u.id] = u
+}
+
+// remoteUserLocked is the remote user of the identity key
+// (Server.remoteIDs), nil for none. An entry that names no user of that
+// identity is stale: the user is found again among the users, the first
+// by user_id, as a start indexes them, and with repair, which needs s.mu
+// held for writing, the entry names it from then on, or goes.
+func (s *Server) remoteUserLocked(key remoteKey, repair bool) *userState {
+	userID, ok := s.remoteIDs[key]
+	if !ok {
+		return nil
+	}
+	of := func(u *userState) bool {
+		return u != nil && u.IsRemote() && u.Remote.Server == key.server && u.Remote.UserID == key.id
+	}
+	if u := s.users.Get(userID); of(u) {
+		return u
+	}
+	var found *userState
+	for _, id := range s.users.IDs() {
+		if u := s.users.Get(id); of(u) {
+			found = u
+			break
+		}
+	}
+	switch {
+	case !repair:
+	case found != nil:
+		s.remoteIDs[key] = found.id
+	default:
+		delete(s.remoteIDs, key)
+	}
+	return found
+}
+
+// newRemoteUserIDLocked claims the user_id of a new remote user of the
+// exact ID id on the server at address: remoteLocal of id, @, and the
+// host of address with its port, if any; and when that is taken,
+// ignoring case, by a user of another exact ID or anyone else, the first
+// of it with -2, -3, and so on that is not.
+func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
+	local := remoteLocal(id)
+	for n := 1; n <= maxRemoteSuffix; n++ {
+		candidate := local
+		if n > 1 {
+			suffix := fmt.Sprintf("-%d", n)
+			candidate = local[:min(len(local), maxRemoteIDBytes-len(suffix))] + suffix
+		}
+		userID, err := apron.RemoteUserID(candidate, address)
+		if err != nil {
+			return "", err
+		}
+		if s.users.Get(userID) == nil && s.ids.ClaimGranted(userID, s.roomNamedLocked) {
+			return userID, nil
+		}
+	}
+	return "", fmt.Errorf("apron: %d remote users' IDs map to the user_id of %q", maxRemoteSuffix, id)
+}
+
+// User returns the Actor of the link's remote user key: a user that
+// stands for a user of the remote server, so that what they say there is
+// posted here as theirs. The first call with a key makes the user, with
+// options, and returns once it is stored; later calls, at this start or a
+// later one, return the same user, and ignore options. One that Forget
+// retired is made again, with options.
 //
-// Its user_id is id exactly as given, @, and the host of the link's
-// address with its port, if any, such as Alice@irc.libera.chat:6697
-// (ext:remote, apron.RemoteUserID): its case is kept, as a user_id's is,
-// so that a mirror maps carol@a.example back to the remote server's
-// carol. Its ext.remote.user_id is options.RemoteID, the user's ID on the
-// remote network, or id when that is "": what a bridge, or a mirror, maps
-// back to the network. id is letters, digits, _, ., +, :, and -, starting
-// with a letter, a digit, or _, which a mention holds (Appendix A.3); a
-// bridge maps the network's IDs to that, such as an IRC nick's [ or | to
-// _, and keeps that mapping stable, as the user is found by id alone.
+// key.ID is the user's exact ID on the remote network, such as an IRC
+// account, or a Slack workspace's and user's IDs, T0123:U0456: the
+// network's own, opaque, at most 256 bytes of UTF-8, without control
+// characters, compared exactly, case and all, so that the network's
+// users are told apart as the network tells them. A bridge names a user
+// by an ID the network authenticates, such as an IRC account rather than
+// a nick, which anyone may take, so that no one becomes another here by
+// taking their name there; and folds an ID that the network compares
+// ignoring case itself. ext.remote.user_id holds it.
 //
+// The server derives the user's user_id from key.ID, as ext:remote says:
+// the ID, its case kept, with each character a mention does not hold
+// (Appendix A.3) as _, @, and the host of the link's address with its
+// port, if any, such as alice@irc.libera.chat (apron.RemoteUserID).
 // user_ids are told apart ignoring case, so that no one passes for
-// another: once Alice is made, alice is refused (ErrRemoteUserIDTaken),
-// not taken for Alice, as the remote network may tell them apart. A
-// bridge to a network that does not, such as IRC's nicks, folds its IDs
-// itself, to the case it first saw, say.
+// another: when that user_id is taken, ignoring case, by a user of
+// another exact ID, such as IRC's foo[bar for foo_bar, or Alice for
+// alice, or by anyone else, it adds -2, -3, and so on, the first that is
+// free, such as foo_bar-2@irc.libera.chat. The same key maps to the same
+// user_id for good, across restarts, as the user keeps it (UserID).
 //
-// A remote user is owned by the link (User.Owner, User.Remote), and is
-// its alone: no other link or extension gets its Actor. It is an
+// A link may relay users of other servers than its own, which its remote
+// server relays (RemoteUserKey.Server), such as a remote Apron server's
+// users that are bridged there from an IRC network: such a user's
+// user_id ends with the host of the server it is from, where it is from,
+// not the link that writes for it, and its ext.remote has that server,
+// with via the link's address.
+//
+// A remote user is owned by the link that made it (User.Owner,
+// User.Remote), and is its alone: no other link or extension gets its
+// Actor, and User of another link for its key, such as a second path to
+// the same network, is refused (ErrRemoteUserTaken). Two exceptions make
+// the direct path win, as ext:remote says. A link relays no user of a
+// server that another link here links to (ErrRemoteUserTaken), so that a
+// remote Apron server cannot take the users of a network this server
+// bridges itself. And the link to a server takes over a user of it that
+// another link relayed before, such as before the link was bound: the
+// user keeps its user_id, and is the link's from then on, without via
+// (a user notification tells those who see it), leaving the rooms that
+// are not the link's; the other link's User and Actor of it are refused
+// after that. It is an
 // ordinary member otherwise, which joins rooms, posts, reacts, and
 // changes its profile under the same rules and limits as anyone, but it
 // is no bot, holds no role but those Config.Roles grants its user_id, and
@@ -378,19 +953,16 @@ var ErrRemoteUserIDTaken = errors.New("apron: the remote user's user_id is someo
 // it and nobody signs in as it, by any scheme or token, and its user_id
 // is never assigned to anyone else. It shows offline, as its link acts
 // as it, and is not it. Its user objects, current and recorded, and its
-// messages carry ext.remote with the link's server and its id there,
-// which the server sets. It joins no room until it joins one.
-func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (*Actor, error) {
-	userID, err := apron.RemoteUserID(id, l.address)
-	if err != nil {
+// messages carry ext.remote with its server and ID, which the server
+// sets. It joins no room until it joins one.
+func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOptions) (*Actor, error) {
+	id := key.ID
+	if err := checkRemoteID(id); err != nil {
 		return nil, err
 	}
-	remoteID := options.RemoteID
-	switch {
-	case remoteID == "":
-		remoteID = id
-	case len(remoteID) > maxRemoteIDBytes || !utf8.ValidString(remoteID) || strings.ContainsFunc(remoteID, unicode.IsControl):
-		return nil, fmt.Errorf("apron: a remote user's RemoteID is at most %d bytes of UTF-8, without control characters", maxRemoteIDBytes)
+	origin, err := l.origin(key)
+	if err != nil {
+		return nil, err
 	}
 	if options.Avatar != "" && !validAvatar(options.Avatar) {
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
@@ -402,36 +974,109 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		s.unlock()
 		return nil, ErrServerClosed
 	}
-	u := s.users.Get(userID)
-	switch {
-	case u != nil && u.OwnedBy(owner) && u.Remote.Server == l.address && !u.Forgotten:
+	if other := s.links[origin]; origin != l.address && other != nil {
 		s.unlock()
-		return l.acting.actor(userID), nil
-	case u != nil && u.OwnedBy(owner) && u.Remote.Server == l.address:
+		return nil, fmt.Errorf("%w: this server links to %s itself, which extension %s holds", ErrRemoteUserTaken, origin, other.host.name)
+	}
+	u := s.remoteUserLocked(remoteKey{server: origin, id: id}, true)
+	takeOver := u != nil && !l.ownsLocked(u) && origin == l.address && u.Remote.Via != ""
+	switch {
+	case u != nil && !l.ownsLocked(u) && !takeOver:
+		s.unlock()
+		return nil, fmt.Errorf("%w: %s is %s's", ErrRemoteUserTaken, u.id, u.Owner)
+	case takeOver:
+		s.takeOverRemoteLocked(l, u)
+		if u.Forgotten {
+			u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
+			u.Remote.Bot = options.Bot
+			s.remoteUsers++
+		}
+		s.grantRolesLocked(u)
+	case u != nil && !u.Forgotten:
+		s.unlock()
+		return l.acting.actor(u.id), nil
+	case u != nil:
 		// Forgotten: the same remote user, which the link makes again.
 		u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
-		u.Remote.UserID, u.Remote.Bot = remoteID, options.Bot
+		u.Remote.Bot = options.Bot
 		s.grantRolesLocked(u)
-		s.users.Touch(userID)
-	case u != nil:
-		s.unlock()
-		return nil, fmt.Errorf("%w: %q is not this link's remote user", ErrRemoteUserIDTaken, userID)
-	case !s.ids.ClaimGranted(userID, s.roomNamedLocked):
-		s.unlock()
-		return nil, fmt.Errorf("%w: %q, or another case of it, was used", ErrRemoteUserIDTaken, userID)
+		s.users.Touch(u.id)
+		s.remoteUsers++
 	default:
+		userID, err := s.newRemoteUserIDLocked(id, origin)
+		if err != nil {
+			s.unlock()
+			return nil, err
+		}
 		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: owner})
-		u.Remote = users.Remote{Server: l.address, UserID: remoteID, Bot: options.Bot}
+		u.Remote = users.Remote{Server: origin, UserID: id, Bot: options.Bot}
+		if origin != l.address {
+			u.Remote.Via = l.address
+		}
 		u.Avatar = options.Avatar
+		s.indexRemoteUserLocked(u)
 		s.grantRolesLocked(u)
+		s.remoteUsers++
 	}
-	s.remoteUsers++
+	userID := u.id
 	f := s.newFenceLocked()
 	s.unlock()
 	if err := f.Wait(ctx); err != nil {
 		return nil, err
 	}
 	return l.acting.actor(userID), nil
+}
+
+// takeOverRemoteLocked makes u, a remote user of l's server that another
+// link relays (Link.User), l's: its owner is l's principal, and its via
+// goes, while its user_id stays. The other link's Actor of it is refused
+// from then on, and it leaves the rooms that are not l's, as l's remote
+// users do (leaveUnlinkedLocked); those who see it are told of its
+// ext.remote.
+func (s *Server) takeOverRemoteLocked(l *Link, u *userState) {
+	if other := s.links[u.Remote.Via]; other != nil {
+		other.acting.forget(u.id)
+	}
+	before := u.views()
+	u.Owner, u.Remote.Via = l.acting.principal.id(), ""
+	s.indexLinkUserLocked(u)
+	u.shownFrame = shownFrame{}
+	s.users.Touch(u.id)
+	s.notifyProfileLocked(u, nil, before)
+	if !u.Forgotten {
+		s.leaveRoomsLocked(u, l.keepsLocked)
+	}
+}
+
+// ownsLocked reports whether u is one of the link's remote users.
+func (l *Link) ownsLocked(u *userState) bool {
+	return u.IsRemote() && u.OwnedBy(l.acting.principal.id()) && u.Remote.Link() == l.address
+}
+
+// origin is the address of the server of the remote user key, normalized:
+// the link's own for none.
+func (l *Link) origin(key RemoteUserKey) (string, error) {
+	if key.Server == "" {
+		return l.address, nil
+	}
+	return apron.NormalizeAddress(key.Server)
+}
+
+// UserID returns the user_id of the link's remote user key (User), and
+// reports whether the link made one, forgotten since or not.
+func (l *Link) UserID(key RemoteUserKey) (string, bool) {
+	origin, err := l.origin(key)
+	if err != nil {
+		return "", false
+	}
+	s := l.host.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u := s.remoteUserLocked(remoteKey{server: origin, id: key.ID}, false)
+	if u == nil {
+		return "", false
+	}
+	return u.id, l.ownsLocked(u)
 }
 
 // Actor returns the Actor of the user userID, which the link acts as:
@@ -481,22 +1126,18 @@ func (l *Link) Delegated(userID string) bool {
 	return err == nil && d.grant == grantDelegated
 }
 
-// Forget retires the link's remote user with the ID id, exactly as User
-// took it, such as one gone
-// from the remote network: it leaves every room, logging each leave, its
-// profile and its sessions go, its Actor is refused, and Stats no longer
-// counts it. Its user_id stays its own, never anyone else's, as
-// ext:remote says, and its records keep it; User makes it again. Forget
-// returns once that is stored, and does nothing for an id the link has
-// no user for.
-func (l *Link) Forget(ctx context.Context, id string) error {
-	userID, err := apron.RemoteUserID(id, l.address)
-	if err != nil {
-		return err
-	}
+// Forget retires the link's remote user userID, such as one gone from
+// the remote network, whose user_id UserID, or its Actor, gives: it
+// leaves every room, logging each leave, its profile and its sessions go,
+// its Actor is refused, and Stats no longer counts it. Its user_id stays
+// its own, never anyone else's, as ext:remote says, and its records keep
+// it; User makes it again, with the same user_id. Forget returns once
+// that is stored, and does nothing for a user_id that is no remote user
+// of the link's.
+func (l *Link) Forget(ctx context.Context, userID string) error {
 	s := l.host.s
 	s.mu.Lock()
-	if u := s.users.Get(userID); u != nil && u.OwnedBy(l.acting.principal.id()) && u.Remote.Server == l.address && !u.Forgotten {
+	if u := s.users.Get(userID); u != nil && l.ownsLocked(u) && !u.Forgotten {
 		s.forgetRemoteLocked(u)
 		l.acting.forget(userID)
 	}
@@ -626,7 +1267,7 @@ func (s *Server) grantedLocked(l *Link, u *userState) bool {
 	if !ok || d.Principal != l.acting.principal.id() {
 		return false
 	}
-	for id := range l.options.Rooms {
+	for id := range l.rooms {
 		if !slices.Contains(d.Rooms, id) {
 			return false
 		}
@@ -685,12 +1326,12 @@ func (s *Server) deliverAsksLocked(c *client) {
 // the server's notices use.
 func (s *Server) delegationScopeLocked(l *Link) string {
 	var rooms []string
-	for _, id := range slices.Sorted(maps.Keys(l.options.Rooms)) {
+	for _, id := range slices.Sorted(maps.Keys(l.rooms)) {
 		name := "`" + id + "`"
 		if r := s.rooms.Get(id); r != nil && r.Record().Title != "" {
 			name = r.Record().Title + " (`" + id + "`)"
 		}
-		switch l.options.Rooms[id].Direction {
+		switch l.rooms[id].Direction {
 		case LinkIn:
 			name += ", where it only writes"
 		case LinkOut:
@@ -771,7 +1412,7 @@ func (s *Server) grantDelegationLocked(c *client, l *Link) {
 	if u.Delegations == nil {
 		u.Delegations = make(map[string]users.Delegation)
 	}
-	u.Delegations[l.address] = users.Delegation{Principal: l.acting.principal.id(), At: time.Now().UnixMilli(), Rooms: slices.Sorted(maps.Keys(l.options.Rooms))}
+	u.Delegations[l.address] = users.Delegation{Principal: l.acting.principal.id(), At: time.Now().UnixMilli(), Rooms: slices.Sorted(maps.Keys(l.rooms))}
 	delete(u.Asks, l.address)
 	s.users.Touch(u.id)
 	c.fenceLocked()
@@ -1027,7 +1668,7 @@ func (u *userState) remote() apron.Remote {
 	if !u.IsRemote() {
 		return apron.Remote{}
 	}
-	return apron.Remote{Server: u.Remote.Server, UserID: u.Remote.UserID}
+	return apron.Remote{Server: u.Remote.Server, Via: u.Remote.Via, UserID: u.Remote.UserID}
 }
 
 // userExt is the ext of u's current user objects: its own, but remote,
@@ -1127,18 +1768,30 @@ func namedRemote(c *client, write extObject) (apron.Remote, rooms.RemoteID) {
 	return named, rooms.RemoteID{Link: link, Room: named.RoomID, Message: named.MessageID}
 }
 
-// replayLocked answers a new post as u of the remote message key that
-// the link's index has already: with the message posted before, its
-// author's, or else the error that refuses it. It returns 0 for a post
-// that is no resend.
-func (s *Server) replayLocked(u *userState, key rooms.RemoteID, replacing bool) (apron.LogID, *Error) {
+// replayLocked answers a new post as u in the room roomID of the remote
+// message key that the link's index has already: with the message posted
+// before, its author's, or else the error that refuses it. It returns 0
+// for a post that is no resend: of a remote message the index does not
+// have, or has in another of the link's rooms, which is not the room of
+// key's remote room, such as once the link bridges that remote room to
+// another room here, which the post copies the message to, and which the
+// index maps to the post from then on (Link.Find). A message in a room
+// that is none of the link's, such as one moved out of them since, or in
+// the room of key's remote room, is the one the network sends again.
+func (s *Server) replayLocked(u *userState, roomID string, key rooms.RemoteID, replacing bool) (apron.LogID, *Error) {
 	if replacing || key == (rooms.RemoteID{}) {
 		return 0, nil
 	}
 	m := s.remoteMessageLocked(key)
-	switch {
-	case m == nil:
+	if m == nil {
 		return 0, nil
+	}
+	if l := s.links[key.Link]; l != nil && m.RoomID() != roomID {
+		if room, ok := l.roomLocked(s.rooms.Get(m.RoomID())); ok && room.Remote != key.Room {
+			return 0, nil
+		}
+	}
+	switch {
 	case m.Owner() != u.id:
 		return 0, Denied(fmt.Sprintf("The remote message %s of %s was posted here by another user", key.Message, key.Room))
 	}
@@ -1445,6 +2098,23 @@ func (l *Link) OnTyping(fn func(ctx context.Context, t Typing)) {
 	})
 }
 
+// linkRoomLocked is the room on the remote network of the link at
+// address that its act writing a record of the rooms rooms was for
+// (Event.LinkRoom): the Remote of the link's room the record is of, the
+// room a message is in now first, for a move, or "" for none.
+func (s *Server) linkRoomLocked(address string, rooms []string) string {
+	l := s.links[address]
+	if l == nil {
+		return ""
+	}
+	for i := len(rooms) - 1; i >= 0; i-- {
+		if room, ok := l.roomLocked(s.rooms.Get(rooms[i])); ok {
+			return room.Remote
+		}
+	}
+	return ""
+}
+
 // relayTypingLocked queues typing by the act d in the room r for the
 // links that take it: those that send r out, declare CapTyping, and
 // have OnTyping, but d's own.
@@ -1460,61 +2130,122 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 	}
 }
 
-// Outbound is the room of the link's that the event e goes out to the
-// remote network from, as a bridge sends it there, or "" for one the
-// link does not send: it is a record of a room the link does not send
-// out (LinkOptions.Rooms, LinkOut), or one the link's own act wrote
-// (Event.Link), which came from the network, or one of a kind the
-// network does not show (LinkOptions.Capabilities): an edit or a
-// deletion without CapEdits, reactions without CapReactions, a join or a
-// leave without CapMemberships, and a room's record. It is FollowBy's
-// partition for a bridge, which so sends each room in order, and holds
-// up no room for another's:
+// Outbound is the rooms on the remote network that the event e goes out
+// to, as a bridge sends it there, none for one the link does not send:
+// it is a record of a room the link does not send out
+// (LinkOptions.Rooms, LinkOut), or one the link's own act wrote for the
+// remote room it would go out to (Event.Link, Event.LinkRoom), which
+// came from there, or one that is from the link's remote server, or came
+// through it (ext.remote's server or via): a message, or reactions, that
+// another link's act wrote so, such as a remote Apron server's link
+// relaying the network's users, so that two servers that bridge one
+// network, and share a room, do not loop, and a join or a leave of the
+// link's remote users, whoever wrote it; or one of a kind the network
+// does not show (LinkOptions.Capabilities): an edit without CapEdits, a
+// deletion without CapDeletes, reactions without CapReactions, a join or
+// a leave without CapMemberships, and a room's record; or a message's
+// record that a later deletion redacted (Event.Redacted), which the
+// deletion's own event follows. It is FollowBy's
+// partition for a bridge, which so sends each remote room its events in
+// order, and holds up no remote room for another's, and is handed the
+// remote room with each event:
 //
 //	r.FollowBy(link.Outbound, b.send)
 //
-// A record of a thread is the thread's, and a move the room the message
-// moved to. A move out of the link's rooms, to a room it does not send
-// out, goes out from the room the message left, as an edit does (it
-// needs CapEdits): the message is gone from there, and the bridge
-// deletes its copies on the network (Remotes), as it does a deletion's.
-// It tells one by the message's room_id (DecodeMessage), which is not
-// the room Outbound names, nor a thread of it: Moved reports it.
-func (l *Link) Outbound(e Event) string {
-	roomID, _ := l.outbound(e)
-	return roomID
+// A record of a thread is the thread's room's, and a move goes out to the
+// remote room of the room the message moved to, where it is new, which
+// needs no capability; and to that of the room it left, when that is
+// another of the link's rooms, as a deletion does (it needs CapDeletes):
+// the message is gone from there, and the bridge deletes its copies on
+// the network there (Remotes), as it does a deletion's. A move between
+// two of the link's rooms goes out to both. A bridge tells the remote
+// room the message left by Moved, as the message's room_id
+// (DecodeMessage) is the room it moved to.
+func (l *Link) Outbound(e Event) []string {
+	var remotes []string
+	for _, out := range l.outbound(e) {
+		remotes = append(remotes, out.remote)
+	}
+	return remotes
 }
 
-// Moved reports whether the event e, which Outbound sends from a room,
-// is a move of a message out of the link's rooms: the bridge deletes the
-// message's copies on the network, as it does a deletion's.
-func (l *Link) Moved(e Event) bool {
-	roomID, left := l.outbound(e)
-	return roomID != "" && left
+// Moved reports whether the event e, which Outbound sends out to the
+// remote room remote, moves a message out of the link's room of remote:
+// the bridge deletes the message's copies there, as it does a deletion's.
+// It is false for an event Outbound sends nowhere, such as a Redacted one.
+func (l *Link) Moved(e Event, remote string) bool {
+	for _, out := range l.outbound(e) {
+		if out.remote == remote {
+			return out.left
+		}
+	}
+	return false
 }
 
-// outbound is Outbound, and whether the event is a move out of the
-// link's rooms, which goes out from the room the message left.
-func (l *Link) outbound(e Event) (roomID string, left bool) {
-	if e.Link == l.address || len(e.Rooms) == 0 {
-		return "", false
+// outRoom is a remote room an event goes out to (Link.outbound), and
+// whether it is the one of the room a message moved out of.
+type outRoom struct {
+	remote string
+	left   bool
+}
+
+// recordOrigin is the ext of a record's message or user, of which
+// Outbound reads where it is from (ext.remote's server and via).
+type recordOrigin struct {
+	Remote struct {
+		Server string `json:"server"`
+		Via    string `json:"via"`
+	} `json:"remote"`
+}
+
+// outbound is the remote rooms that Outbound names, each with whether the
+// event moves a message out of its room: that of the room it is of, or a
+// message moved to, and that of the room a message moved out of.
+func (l *Link) outbound(e Event) []outRoom {
+	if len(e.Rooms) == 0 || e.Redacted {
+		return nil
+	}
+	s := l.host.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	// Most events are of rooms the link does not send out, which need no
+	// decoding to tell: an event goes out only to a room of its own.
+	if !slices.ContainsFunc(e.Rooms, func(id string) bool {
+		_, ok := l.outRoomLocked(id)
+		return ok
+	}) {
+		return nil
 	}
 	roomID, want := e.Rooms[len(e.Rooms)-1], Capabilities(0)
 	var from string
+	// mine reports whether what a record carries is from the link's own
+	// remote server, or came through it, under its address or one it
+	// moved from: never sent back to it, so that two servers that bridge
+	// one network, and share a room, do not loop.
+	mine := func(o recordOrigin) bool {
+		return l.ownLocked(o.Remote.Server) || l.ownLocked(o.Remote.Via)
+	}
+	// relayed reports whether a record of a message, or of reactions,
+	// that some link's act wrote is from the link's own remote server
+	// (mine): the rule is for what links write alone, as a message keeps
+	// its ext.remote through the edits and moves of anyone here, such as
+	// a person's own edit of what the link's Actor posted as them, which
+	// goes out.
+	relayed := func(o recordOrigin) bool {
+		return e.Link != "" && mine(o)
+	}
 	switch e.Kind {
 	case EventMessage:
 		var m struct {
-			RoomID    string `json:"room_id"`
-			PrevLogID string `json:"prev_log_id"`
-			Deleted   bool   `json:"deleted"`
+			RoomID    string       `json:"room_id"`
+			PrevLogID string       `json:"prev_log_id"`
+			Deleted   bool         `json:"deleted"`
+			Ext       recordOrigin `json:"ext"`
 		}
-		if json.Unmarshal(e.Record, &m) != nil {
-			return "", false
+		if json.Unmarshal(e.Record, &m) != nil || relayed(m.Ext) {
+			return nil
 		}
 		roomID = m.RoomID
-		if m.PrevLogID != "" || m.Deleted {
-			want = CapEdits
-		}
 		// A move's record is in both rooms' logs: the other is the room
 		// it left.
 		for _, id := range e.Rooms {
@@ -1522,23 +2253,77 @@ func (l *Link) outbound(e Event) (roomID string, left bool) {
 				from = id
 			}
 		}
+		switch {
+		case m.Deleted:
+			want = CapDeletes
+		case m.PrevLogID != "" && from == "":
+			want = CapEdits
+		}
 	case EventReactions:
+		var r struct {
+			Reactions []struct {
+				From struct {
+					Ext recordOrigin `json:"ext"`
+				} `json:"from"`
+			} `json:"reactions"`
+		}
+		if json.Unmarshal(e.Record, &r) != nil {
+			return nil
+		}
+		// Reaction sets go out unless every one is from the link's server.
+		ours := true
+		for _, set := range r.Reactions {
+			ours = ours && relayed(set.From.Ext)
+		}
+		if ours {
+			return nil
+		}
 		want = CapReactions
 	case EventMembership:
+		var m struct {
+			Members []struct {
+				User struct {
+					Ext recordOrigin `json:"ext"`
+				} `json:"user"`
+			} `json:"members"`
+		}
+		if json.Unmarshal(e.Record, &m) != nil {
+			return nil
+		}
+		// A membership is of the remote user it names, whoever wrote it,
+		// such as the leaves of Forget: it never goes back to its network.
+		ours := true
+		for _, member := range m.Members {
+			ours = ours && mine(member.User.Ext)
+		}
+		if ours {
+			return nil
+		}
 		want = CapMemberships
 	default:
-		return "", false
+		return nil
 	}
-	s := l.host.s
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	switch {
-	case l.options.Capabilities&want != want:
-		return "", false
-	case l.mayActLocked(roomID, LinkOut):
-		return roomID, false
-	case from != "" && l.mayActLocked(from, LinkOut):
-		return from, true
+	// echo reports whether the record came from the remote room it would
+	// go out to: the link's own act wrote it there, under its address or
+	// one it moved from, or in a room the server knows no remote room of,
+	// which it does not send out either.
+	echo := func(room LinkRoom) bool {
+		return l.ownLocked(e.Link) && (e.LinkRoom == "" || e.LinkRoom == room.Remote)
 	}
-	return "", false
+	if l.options.Capabilities&want != want {
+		return nil
+	}
+	var out []outRoom
+	to, in := l.outRoomLocked(roomID)
+	if in && !echo(to) {
+		out = append(out, outRoom{remote: to.Remote})
+	}
+	// The room a message left, when it is another remote room's: a move
+	// by the link's own act for either room came from the network, which
+	// moved it there itself.
+	if left, ok := l.outRoomLocked(from); ok && from != "" && l.options.Capabilities&CapDeletes != 0 &&
+		!(in && left.Remote == to.Remote) && !echo(left) && !(in && echo(to)) {
+		out = append(out, outRoom{remote: left.Remote, left: true})
+	}
+	return out
 }

@@ -521,12 +521,15 @@ func BenchmarkFanoutSlowConsumer(b *testing.B) {
 				sink.Wait(target)
 			}
 			b.StopTimer()
+			// The stalled connections are dropped together: a second for
+			// them all.
 			dropped := 0
+			deadline := time.Now().Add(time.Second)
 			for _, t := range stall {
 				select {
 				case <-t.Closed():
 					dropped++
-				case <-time.After(time.Second):
+				case <-time.After(time.Until(deadline)):
 				}
 			}
 			if b.N > 200 && dropped != stalled {

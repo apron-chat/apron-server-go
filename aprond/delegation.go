@@ -168,7 +168,7 @@ func (s *Server) mayActAsLocked(p principal, u *userState) (delegation, error) {
 		return delegation{}, fmt.Errorf("%w: no such user", ErrMayNotAct)
 	case u.OwnedBy(p.id()) && u.Bot && p.server == "":
 		return delegation{principal: p, grant: grantSelf}, nil
-	case u.OwnedBy(p.id()) && u.IsRemote() && u.Remote.Server == p.server:
+	case u.OwnedBy(p.id()) && u.IsRemote() && u.Remote.Link() == p.server:
 		return delegation{principal: p, grant: grantOwner}, nil
 	case u.Owned():
 		return delegation{}, fmt.Errorf("%w: %s is %s's", ErrMayNotAct, u.id, u.Owner)

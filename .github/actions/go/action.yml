@@ -1,0 +1,39 @@
+name: Go
+description: >-
+  Go at go.mod's version, with the build, module, and staticcheck caches of
+  the latest run on main of the jobs that share the cache's name, so that a
+  job builds only what changed since. A job saves them back on main alone (actions/cache/save
+  with this action's key and path), as a pull request's own would serve only
+  itself.
+inputs:
+  cache:
+    description: The caches' name, one for each kind of build, such as race or bench.
+    required: true
+outputs:
+  key:
+    description: The key to save the caches under.
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  path:
+    description: The caches' paths, to save them.
+    value: |
+      ~/.cache/go-build
+      ~/.cache/staticcheck
+      ~/go/pkg/mod
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/.cache/staticcheck
+          ~/go/pkg/mod
+        key: go-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('go.sum') }}-
+          go-${{ runner.os }}-${{ inputs.cache }}-

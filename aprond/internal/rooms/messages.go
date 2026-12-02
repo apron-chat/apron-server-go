@@ -1,6 +1,7 @@
 package rooms
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -8,6 +9,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -33,15 +35,28 @@ type Message struct {
 	records []*roomlog.Record
 	// remotes are the IDs the message has on remote networks, in the
 	// order they were added (AddRemote); nil for most.
-	remotes []RemoteID
+	remotes []Remote
 }
 
 // RemoteID is an ID of a message on a remote network, which one of the
 // server's links keeps (aprond's message index): the link's address, the
-// room there, and the message there. A message posted from the network,
-// or sent there, has one, or several, such as one sent in parts.
+// room there, and the message there, which together are the index's
+// key. A message posted from the network, or sent there, has one, or
+// several (Remote), such as one sent in parts.
 type RemoteID struct {
 	Link, Room, Message string
+}
+
+// Remote is an entry of the message index: the remote ID, and what of
+// the message it is the ID of. Part is the part's place, from 0, in a
+// message sent or posted in parts, 0 for one of one part; Kind is ""
+// for the message, or a part of it, and otherwise says what else of it
+// the ID is of, such as an edit's, on a network that gives an edit an
+// ID of its own, or an attachment's.
+type Remote struct {
+	RemoteID
+	Part int
+	Kind string
 }
 
 // MessageHolder is the type of the values a Table keeps for messages: a
@@ -87,7 +102,8 @@ func (t *Table[U, M]) Messages() iter.Seq2[string, M] { return maps.All(t.messag
 // ID is the message's message_id.
 func (m *Message) ID() string { return m.id }
 
-// From is the author of every snapshot of the message.
+// From is the author of every snapshot of the message. Its ext is shared
+// with the author's other messages, and is not to be changed.
 func (m *Message) From() roomlog.Author { return m.from }
 
 // Owner is the user_id of the user who may edit the message.
@@ -120,15 +136,31 @@ func (m *Message) Arrival(id string) int64 {
 	return 0
 }
 
-// Remotes are the message's IDs on remote networks (RemoteID), which the
+// Remotes are the message's IDs on remote networks (Remote), which the
 // caller does not modify.
-func (m *Message) Remotes() []RemoteID { return m.remotes }
+func (m *Message) Remotes() []Remote { return m.remotes }
 
 // AddRemote gives m the ID id on a remote network, which stays its own
 // for as long as m is kept, its deletion included.
-func (t *Table[U, M]) AddRemote(m *Message, id RemoteID) {
+func (t *Table[U, M]) AddRemote(m *Message, id Remote) {
 	m.remotes = append(m.remotes, id)
 	t.dirtyMessages[m.id] = m
+}
+
+// Relink gives each entry of m of the link from to the link to, in its
+// place, and reports whether m had one.
+func (t *Table[U, M]) Relink(m *Message, from, to string) bool {
+	changed := false
+	for i := range m.remotes {
+		if m.remotes[i].Link == from {
+			m.remotes[i].Link = to
+			changed = true
+		}
+	}
+	if changed {
+		t.dirtyMessages[m.id] = m
+	}
+	return changed
 }
 
 // Emojis is the reaction set of the user id, which the caller does not
@@ -239,12 +271,13 @@ func (t *Table[U, M]) Snapshot(m *Message, snapshot *roomlog.Message, logID int6
 }
 
 // Redact rewrites every snapshot of a deleted message into a tombstone at
-// its original log_id (§4.4). At an equal log_id a tombstone wins (§2.3),
-// so a client that kept one of them as it was replaces it with the
-// redacted one it reads later.
+// its original log_id (§4.4), each but the last, the deletion's own,
+// Redacted. At an equal log_id a tombstone wins (§2.3), so a client that
+// kept one of them as it was replaces it with the redacted one it reads
+// later.
 func (t *Table[U, M]) Redact(m *Message) {
-	for _, record := range m.records {
-		t.log.Redact(record)
+	for i, record := range m.records {
+		t.log.Redact(record, i < len(m.records)-1)
 	}
 }
 
@@ -261,8 +294,18 @@ type storedMessage struct {
 	RoomID    string                    `json:"room_id"`
 	Reactions map[string]storedReaction `json:"reactions,omitzero"`
 	Records   []int64                   `json:"records"`
-	// Remotes are [link, room, message] triples (RemoteID).
-	Remotes [][3]string `json:"remotes,omitzero"`
+	Remotes   []storedRemote            `json:"remotes,omitzero"`
+}
+
+// storedRemote is an entry of the message index (Remote) as the store
+// keeps it. A store before format 3 kept [link, room, message] triples,
+// which aprond's upgrade turns into these.
+type storedRemote struct {
+	Link    string `json:"link"`
+	Room    string `json:"room"`
+	Message string `json:"message"`
+	Part    int    `json:"part,omitzero"`
+	Kind    string `json:"kind,omitzero"`
 }
 
 type storedReaction struct {
@@ -277,7 +320,7 @@ func MessageEntry(m *Message) store.Entry {
 		s.Records = append(s.Records, record.ID)
 	}
 	for _, id := range m.remotes {
-		s.Remotes = append(s.Remotes, [3]string{id.Link, id.Room, id.Message})
+		s.Remotes = append(s.Remotes, storedRemote{Link: id.Link, Room: id.Room, Message: id.Message, Part: id.Part, Kind: id.Kind})
 	}
 	if len(m.reactions) > 0 {
 		s.Reactions = make(map[string]storedReaction, len(m.reactions))
@@ -298,16 +341,45 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 	if err != nil {
 		return err
 	}
+	authors := make(authors)
 	for id, raw := range entries {
 		m, err := restoreMessage(id, raw, records, reactions[id])
 		if err != nil {
 			return err
 		}
 		if m != nil {
+			m.from = authors.intern(m.from)
 			t.messages[id] = t.hold(m)
 		}
 	}
 	return nil
+}
+
+// authors interns the authors of restored messages, so that the messages
+// of one author share its strings and ext, as those of a live author do,
+// rather than keep a copy each: by the author's fields, its ext's
+// included.
+type authors map[string]roomlog.Author
+
+func (a authors) intern(from roomlog.Author) roomlog.Author {
+	if from.Unknown != nil {
+		return from
+	}
+	var key strings.Builder
+	key.WriteString(from.UserID)
+	key.WriteByte(0)
+	key.WriteString(from.Name)
+	for _, name := range slices.Sorted(maps.Keys(from.Ext)) {
+		key.WriteByte(0)
+		key.WriteString(name)
+		key.WriteByte(0)
+		key.Write(from.Ext[name])
+	}
+	if kept, ok := a[key.String()]; ok {
+		return kept
+	}
+	a[key.String()] = from
+	return from
 }
 
 // restoreMessage rebuilds the message named id from its store entry, with
@@ -321,7 +393,7 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 	m := newMessage(id, s.From, s.Owner)
 	m.logID, m.room = s.LogID, s.RoomID
 	for _, id := range s.Remotes {
-		m.remotes = append(m.remotes, RemoteID{Link: id[0], Room: id[1], Message: id[2]})
+		m.remotes = append(m.remotes, Remote{RemoteID: RemoteID{Link: id.Link, Room: id.Room, Message: id.Message}, Part: id.Part, Kind: id.Kind})
 	}
 	for _, set := range s.Reactions {
 		m.react(roomlog.Reaction{From: set.From, Emojis: set.Emojis})
@@ -349,8 +421,21 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 	if len(m.records) == 0 {
 		return nil, nil
 	}
+	// A deleted message's records before its deletion are the ones it
+	// redacted (Redact), which the store does not mark: a message of one
+	// record, as most are, or whose last is no tombstone, has none.
+	if n := len(m.records); n > 1 && bytes.Contains(m.records[n-1].Raw, deletedKey) {
+		if last := roomlog.DecodeMessage(m.records[n-1].Raw); last != nil && last.Deleted {
+			for _, record := range m.records[:n-1] {
+				record.Redacted = true
+			}
+		}
+	}
 	return m, nil
 }
+
+// deletedKey is in the encoded snapshot of a deleted message.
+var deletedKey = []byte(`"deleted":true`)
 
 // loggedReactions is a reactions record of a message: its log_id, and the
 // sets it logged.

@@ -298,12 +298,50 @@ make test
 ```
 
 `make check` runs `go vet` and staticcheck (a `tool` of `go.mod`,
-configured by `staticcheck.conf`); `make vuln` runs govulncheck, which
-reports the known vulnerabilities that the code reaches.
+configured by `staticcheck.conf`), and `make check-files`, which fails on a
+tracked file over 1 MiB (unless `scripts/large-files.txt` lists it) or a
+compiled executable (ELF, Mach-O, or PE), such as a binary `go build` left in
+an example's directory; `FILES_RANGE=origin/main..HEAD` also checks every file
+the range's commits added. `make vuln` runs govulncheck, which reports the
+known vulnerabilities that the code reaches.
 
 `make bench`, `make bench-compare`, and `make profile` run the Go benchmarks,
 compare them with another commit, and profile them; [PROFILING.md](PROFILING.md)
-says how to measure with them. CI runs each benchmark once (`make bench-smoke`).
+says how to measure with them. CI runs each benchmark once, its smallest case
+(`make bench-smoke`).
+
+`make test-go` runs the Go tests under the race detector (`make test-race`;
+`PKGS` and `SKIP_PKGS` pick packages) and the allocation budgets without it
+(`make test-budget`). A test that hangs fails after `GO_TIMEOUT` (5m) with
+every goroutine's stack. Tests that only measure at scale, such as
+`examples/federation`'s `TestScale...`, build only with the `slow` tag:
+`make test-slow` runs every test with them (`go test -tags slow`). Put a test
+behind the tag only when it is slow and every merge need not run it, its
+coverage being another test's too; make a slow test faster first, with a
+shorter wait, fewer iterations, or a fake clock (`testing/synctest`, as
+`aproncli`'s `TestMessageRetryAfter` does).
+
+### What CI runs
+
+Every pull request and push to main (`.github/workflows/ci.yml`), in jobs
+that run at once, about two minutes in all:
+
+| Job | Runs |
+|---|---|
+| `lint` | `make check`, and `make check-files` over the pull request's commits |
+| `test (aprond)`, `test (rest)` | `make test-race`, aprond's package, and every other |
+| `bench` | `make test-budget bench-smoke` |
+| `protocol` | `make test-wire test-conformance` |
+| `interop (chat)`, `interop (reference, passkeys)` | `make test-interop-fast`, in two halves |
+| `api` | A pull request's changes to the public Go API |
+
+Nightly, on demand (Actions → CI (slow) → Run workflow), and on each push to
+main (`.github/workflows/ci-slow.yml`): `make test-slow`; every browser test
+(`make test-interop`), with the web client's own (`@slow`), the push project,
+and the phone layouts, and `make test-perf`; and, nightly and on demand only,
+every case of every benchmark once (`make bench-sweep`). A pull request that
+changes `.apron-web` or `tests/interop` runs the browser tests there too.
+Run any of them locally with the same make target.
 
 `make test` runs the Go tests and the session fixtures over real loopback
 WebSockets against the web client's `ChatClient`. Run the latter alone with
@@ -330,6 +368,10 @@ Then, from the repository root:
 ```sh
 make test-interop
 ```
+
+`make test-interop-fast` runs what every merge does: the desktop project,
+less the tests tagged `@slow`, which check what the web client does on its
+own (`SPECS=chat.spec.ts` picks spec files).
 
 The browser tests start their own server and frontend. Stop existing processes
 on ports 8080 and 5173 before running them. On Linux, Playwright may also need

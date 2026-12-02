@@ -25,6 +25,11 @@ import {
 	waitForMessage
 } from './test-helpers';
 
+// The tests tagged @slow check how the web client shows what it is sent,
+// such as in its tab title, its jump bar, and its emoji picker: the requests
+// they make, the others make too. Every merge runs the rest (make
+// test-interop-fast); the whole suite runs nightly, on demand, and on a pull
+// request that changes the web client or these tests (ci-slow.yml).
 test.describe('chat protocol interoperability', () => {
 	test('previews thread descriptions, falls back to the latest message, and edits shared thread titles', async ({ browser }) => {
 		const owner = await browser.newContext();
@@ -128,7 +133,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('keeps line breaks in plain-format bodies, their thread description and card, and a reply quote', async ({ page }) => {
+	test('keeps line breaks in plain-format bodies, their thread description and card, and a reply quote', { tag: '@slow' }, async ({ page }) => {
 		await openChat(page);
 		const token = `plain-${Date.now()}`;
 		const text = `${token} first line\nsecond   line\n\nfourth *not emphasis*`;
@@ -219,7 +224,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('shows the jump prompt only when the latest timeline item is outside the viewport', async ({ page }) => {
+	test('shows the jump prompt only when the latest timeline item is outside the viewport', { tag: '@slow' }, async ({ page }) => {
 		await page.setViewportSize({ width: 900, height: 700 });
 		await openChat(page);
 		const token = `jump-${Date.now()}`;
@@ -426,7 +431,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('shows who joined as a quiet line, and no line for a join and leave with nothing between', async ({ browser }) => {
+	test('shows who joined as a quiet line, and no line for a join and leave with nothing between', { tag: '@slow' }, async ({ browser }) => {
 		const contexts = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext(), browser.newContext()]);
 		const [watcher, joiner, churner, reader] = await Promise.all(contexts.map((context) => context.newPage()));
 		try {
@@ -858,7 +863,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('counts unread arrivals in the tab title until you read them', async ({ browser }) => {
+	test('counts unread arrivals in the tab title until you read them', { tag: '@slow' }, async ({ browser }) => {
 		const writer = await browser.newContext();
 		const reader = await browser.newContext();
 		try {
@@ -888,7 +893,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('chimes and flashes the tab title for a mention while the window is in the background', async ({ browser }) => {
+	test('chimes and flashes the tab title for a mention while the window is in the background', { tag: '@slow' }, async ({ browser }) => {
 		const writer = await browser.newContext();
 		const named = await browser.newContext();
 		try {
@@ -932,7 +937,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('badges a thread in the sidebar when you are mentioned in it elsewhere', async ({ browser }) => {
+	test('badges a thread in the sidebar when you are mentioned in it elsewhere', { tag: '@slow' }, async ({ browser }) => {
 		const writer = await browser.newContext();
 		const named = await browser.newContext();
 		try {
@@ -964,7 +969,7 @@ test.describe('chat protocol interoperability', () => {
 		}
 	});
 
-	test('turns the jump bar rust when a mention lands above the fold', async ({ browser }) => {
+	test('turns the jump bar rust when a mention lands above the fold', { tag: '@slow' }, async ({ browser }) => {
 		const writer = await browser.newContext();
 		const named = await browser.newContext();
 		try {
@@ -1069,7 +1074,7 @@ test.describe('chat protocol interoperability', () => {
 });
 
 test.describe('full emoji picker', () => {
-	test('inserts an emoji at the composer caret, keeps mention chips, and sends it', async ({ page }) => {
+	test('inserts an emoji at the composer caret, keeps mention chips, and sends it', { tag: '@slow' }, async ({ page }) => {
 		const offsite = recordOffsiteRequests(page);
 		await openChat(page);
 		const me = await userIdOf(page);
@@ -1126,7 +1131,7 @@ test.describe('full emoji picker', () => {
 		expect(offsite).toEqual([]);
 	});
 
-	test('reacts with any emoji through the full picker, and toggles it back', async ({ page }) => {
+	test('reacts with any emoji through the full picker, and toggles it back', { tag: '@slow' }, async ({ page }) => {
 		const offsite = recordOffsiteRequests(page);
 		await openChat(page);
 		const token = `emoji-react-${Date.now()}`;

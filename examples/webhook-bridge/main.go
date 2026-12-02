@@ -12,11 +12,11 @@
 //     A message sent again, with the same id, is posted once. With
 //     "edited": true, it edits the message of its id, and with "deleted":
 //     true, deletes it; one of an id the bridge does not know is refused,
-//     never posted as new. A user is as the network names it, case and
-//     all, carol@hooks.example's ext.remote.user_id carol: user_ids here
-//     are told apart ignoring case, so once carol posts, Carol is refused
-//     (409), not taken for carol (aprond.Link.User), as the network may
-//     tell them apart.
+//     never posted as new. A user is as the network names it, exactly,
+//     which the shared secret vouches for: carol is carol@hooks.example,
+//     whose ext.remote.user_id is carol, and Carol, another user to the
+//     network, is Carol-2@hooks.example, as user_ids here are told apart
+//     ignoring case (aprond.Link.User).
 //   - Each message posted, edited, or deleted in the room, but what came
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
@@ -51,6 +51,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
@@ -100,8 +102,8 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// The link acts in the room alone, which it bridges both ways, with
 	// its edits and deletions.
 	link, err := r.Remote(b.Settings.Address, aprond.LinkOptions{
-		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel}},
-		Capabilities: aprond.CapEdits,
+		Rooms:        []aprond.LinkRoom{{Room: b.Settings.Room, Remote: b.Settings.Channel, Direction: aprond.LinkBoth}},
+		Capabilities: aprond.CapEdits | aprond.CapDeletes,
 	})
 	if err != nil {
 		return err
@@ -119,7 +121,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 			{Name: "hook unclaim", Usage: "/hook unclaim <user>", Help: "post what <user> sends on the network as its remote user again", Run: b.unclaim},
 		},
 	})
-	r.FollowBy(link.Outbound, b.outbound)
+	r.FollowBy(link.Outbound, b.outbox.Handle(b.outbound))
 	return nil
 }
 
@@ -128,7 +130,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 // them.
 func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]any, error) {
 	user := call.Args
-	if _, err := apron.RemoteUserID(user, b.link.Address()); err != nil {
+	if !validUser(user) {
 		return nil, call.UsageError("")
 	}
 	code, err := b.claims.Start(call.User.ID, call.Room.ID, user)
@@ -164,10 +166,9 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(body, &m)
 	}
-	_, idErr := apron.RemoteUserID(m.User, b.link.Address())
 	switch {
-	case err != nil, idErr != nil, strings.TrimSpace(m.Text) == "" && !m.Deleted, (m.Edited || m.Deleted) && m.ID == "":
-		http.Error(w, "send {user, name, text, id}, with a user an Apron mention holds", http.StatusBadRequest)
+	case err != nil, !validUser(m.User), strings.TrimSpace(m.Text) == "" && !m.Deleted, (m.Edited || m.Deleted) && m.ID == "":
+		http.Error(w, "send {user, name, text, id}, with a user of at most 256 bytes", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
@@ -192,10 +193,6 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}))
 	}
-	if errors.Is(err, aprond.ErrRemoteUserIDTaken) {
-		http.Error(w, "another case of this user's name is someone else's here", http.StatusConflict)
-		return
-	}
 	if err != nil {
 		b.host.Logger().Error("posting from the network", "user", m.User, "error", err)
 		http.Error(w, "not posted", http.StatusServiceUnavailable)
@@ -203,6 +200,13 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.MarshalWrite(w, map[string]string{"message_id": messageID.String()})
+}
+
+// validUser reports whether user is a network's user ID that a remote
+// user takes (aprond.Link.User): at most 256 bytes of UTF-8, without
+// control characters.
+func validUser(user string) bool {
+	return user != "" && len(user) <= 256 && utf8.ValidString(user) && !strings.ContainsFunc(user, unicode.IsControl)
 }
 
 // change edits or deletes the message of m's id as actor, the user who
@@ -232,28 +236,29 @@ func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Ac
 }
 
 // outbound POSTs a message posted, edited, or deleted in the room to the
-// network, which the link's Outbound picked: not one from the network,
-// which the bridge's link wrote (Event.Link). A message moved out of the
-// room is gone from it, and is sent as deleted. A new message is sent
-// once, through the outbox, which records the network's ID of it; a
-// failed call fails the event, which FollowBy sends again later.
-func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
+// network's channel, which the link's Outbound picked, and names: not one
+// from the network, which the bridge's link wrote (Event.Link). A message
+// moved out of the room is gone from it, and is sent as deleted. A new
+// message is sent once, through the outbox, which records the network's
+// ID of it; a failed call fails the event, which FollowBy sends again
+// later.
+func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
 	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
-	deleted := m.Deleted || b.link.Moved(e)
+	deleted := m.Deleted || b.link.Moved(e, channel)
 	out := hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !deleted, Deleted: deleted}
 	if deleted {
 		out.Text = ""
 	}
 	if m.PrevLogID != 0 {
-		return b.outbox.Send(ctx, b.Settings.Channel, func(ctx context.Context) error {
+		return b.outbox.Send(ctx, channel, func(ctx context.Context) error {
 			_, err := b.call(ctx, out)
 			return err
 		})
 	}
-	return b.outbox.Post(ctx, b.Settings.Channel, m.MessageID, []string{m.Body.Text}, func(ctx context.Context, _ int, _ string) (string, error) {
+	return b.outbox.Post(ctx, channel, m.MessageID, []string{m.Body.Text}, func(ctx context.Context, _ int, _ string) (string, error) {
 		return b.call(ctx, out)
 	})
 }

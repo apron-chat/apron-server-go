@@ -64,7 +64,7 @@ func BenchmarkEventFollowers(b *testing.B) {
 			for range b.N {
 				poster.call(b, "message", params)
 			}
-			if err := bs.s.settle(bs.ctx); err != nil {
+			if err := bs.settle(); err != nil {
 				b.Fatal(err)
 			}
 			b.StopTimer()

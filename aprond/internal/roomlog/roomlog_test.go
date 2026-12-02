@@ -94,10 +94,10 @@ func TestRedact(t *testing.T) {
 		"message_id": "5", "log_id": "5", "room_id": "a", "from": Author{UserID: "ada", Name: "Ada"},
 		"body": map[string]any{"text": "oops"}, "ext": map[string]any{"x": 1}, "reply_to": map[string]any{"message_id": "3"},
 	})
-	l.Redact(r)
+	l.Redact(r, true)
 	const want = `{"deleted":true,"from":{"name":"Ada","user_id":"ada"},"log_id":"5","message_id":"5","reply_to":{"message_id":"3"},"room_id":"a"}`
-	if string(r.Raw) != want {
-		t.Fatalf("redacted %s, want %s", r.Raw, want)
+	if string(r.Raw) != want || !r.Redacted {
+		t.Fatalf("redacted %s, %v, want %s", r.Raw, r.Redacted, want)
 	}
 	if len(l.Entries()) != 1 {
 		t.Fatal("a redaction is not stored")
@@ -109,10 +109,10 @@ func TestRedact(t *testing.T) {
 		"message_id": "6", "log_id": "6", "room_id": "a", "from": map[string]any{"user_id": "ada@irc.x", "ext": map[string]any{"remote": map[string]any{"server": "irc://x", "user_id": "ada"}}},
 		"body": map[string]any{"text": "oops"}, "ext": map[string]any{"x": 1, "remote": map[string]any{"server": "irc://x", "message_id": "9"}},
 	})
-	l.Redact(r)
+	l.Redact(r, false)
 	const dropped = `{"deleted":true,"from":{"ext":{"remote":{"server":"irc://x","user_id":"ada"}},"user_id":"ada@irc.x"},"log_id":"6","message_id":"6","room_id":"a"}`
-	if string(r.Raw) != dropped {
-		t.Fatalf("redacted %s, want %s", r.Raw, dropped)
+	if string(r.Raw) != dropped || r.Redacted {
+		t.Fatalf("redacted %s, %v, want %s", r.Raw, r.Redacted, dropped)
 	}
 }
 
