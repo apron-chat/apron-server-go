@@ -1408,11 +1408,21 @@ func TestCatchUpPastActionLimit(t *testing.T) {
 // rest, and reads them from the log again once A is back. Each reaches A
 // once, in Bob's order.
 func TestOutboundBacklog(t *testing.T) {
+	const n = 1100
 	c := setUpChaos(t)
+	// A's own limit on the link's posts (600 a minute, which TestMirrorFlood
+	// checks) would pace the catch-up past its burst at 10 a second, for most
+	// of a minute: lifted, the test waits only for what it checks.
+	c.owner.mu.Lock()
+	c.owner.Settings.LinkMessagesPerMinute = 100 * n
+	p := c.owner.peers[mirrorAddress]
+	c.owner.mu.Unlock()
+	if err := c.owner.bind(p); err != nil {
+		t.Fatal(err)
+	}
 	c.relay.set(func(r *relay) { r.down = true })
 	c.relay.cut()
 	c.disconnected()
-	const n = 1100
 	for i := range n {
 		if _, err := c.bob.Post(c.mirrorRoom, fmt.Sprintf("bob %d", i)); err != nil {
 			t.Fatal(err)

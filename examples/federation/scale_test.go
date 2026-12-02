@@ -1,8 +1,9 @@
+//go:build slow
+
 package main
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -21,16 +22,10 @@ import (
 // history retention discards), what the owner pays for S mirrors of one room, and what
 // catching up costs after an outage. Every server runs in this process,
 // over loopback WebSockets, so times are of the whole system, not one
-// server, and CPU is the process's. They are slow, and run only with
-// FED_SCALE=1:
+// server, and CPU is the process's. They are slow, and build only with
+// the slow tag (make test-slow):
 //
-//	FED_SCALE=1 go test ./examples/federation -run 'TestScale' -v
-
-func scaleOnly(t *testing.T) {
-	if os.Getenv("FED_SCALE") == "" {
-		t.Skip("set FED_SCALE=1")
-	}
-}
+//	go test -tags slow ./examples/federation -run 'TestScale' -v
 
 func cpuNow() time.Duration {
 	var ru syscall.Rusage
@@ -145,7 +140,6 @@ func scaleWorld(t *testing.T, configure func(*aprond.Config)) (*chaos, *counting
 // each record it applied; then runs B's history retention down to 50
 // records, and counts again: the per-message keys go with the messages.
 func TestScaleMirrorState(t *testing.T) {
-	scaleOnly(t)
 	for _, m := range []int{200, 800} {
 		t.Run(fmt.Sprintf("M=%d", m), func(t *testing.T) {
 			c, counting := scaleWorld(t, func(config *aprond.Config) { config.HistoryRecords = 50 })
@@ -303,7 +297,6 @@ func newFanWorld(t *testing.T, s int) *fanWorld {
 // time and the CPU (of every server here) per message, and Carol's own
 // latency for a post on A.
 func TestScaleFanout(t *testing.T) {
-	scaleOnly(t)
 	const n = 300
 	for _, s := range []int{1, 2, 4, 8} {
 		t.Run(fmt.Sprintf("S=%d", s), func(t *testing.T) {
@@ -351,7 +344,6 @@ func TestScaleFanout(t *testing.T) {
 // time until its cursor is at A's latest record, and B's store writes,
 // per shared record.
 func TestScaleCatchUp(t *testing.T) {
-	scaleOnly(t)
 	for _, shape := range []struct{ k, r, u int }{{300, 1, 0}, {1200, 1, 0}, {1200, 4, 0}, {1200, 1, 3000}} {
 		t.Run(fmt.Sprintf("K=%d/R=%d/U=%d", shape.k, shape.r, shape.u), func(t *testing.T) {
 			c, counting := scaleWorld(t, nil)
