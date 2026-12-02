@@ -298,7 +298,7 @@ func (s *Server) leaveUnlinkedLocked(l *Link) {
 	}
 	principal := l.acting.principal.id()
 	for _, u := range s.users.All() {
-		if !u.IsRemote() || u.Forgotten || u.Remote.Server != l.address || !u.OwnedBy(principal) {
+		if !u.IsRemote() || u.Forgotten || u.Remote.Link() != l.address || !u.OwnedBy(principal) {
 			continue
 		}
 		rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
@@ -368,6 +368,13 @@ type RemoteUserOptions struct {
 	// as the recipe lets a server give one, so that clients show it as
 	// one. It is not the extension's bot, which Registrar.Bot makes.
 	Bot bool
+	// Server is the address of the server or network the user is from,
+	// when it is not the link's: a user the link's remote server relays
+	// from another, such as a user of an IRC network that a remote Apron
+	// server bridges, which the link mirrors. "" is the link's own.
+	// Unlike the rest of the options, it is part of who the user is, and
+	// is never ignored (Link.User).
+	Server string
 }
 
 // maxRemoteIDBytes bounds a remote user's exact ID (Link.User), and the
@@ -485,9 +492,18 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // free, such as foo_bar-2@irc.libera.chat. The same id maps to the same
 // user_id for good, across restarts, as the user keeps it (UserID).
 //
-// A remote user is owned by the link (User.Owner, User.Remote), and is
-// its alone: no other link or extension gets its Actor, and User of
-// another link for its identity is refused (ErrRemoteUserTaken). It is an
+// A link may relay users of other servers than its own, which its remote
+// server relays (RemoteUserOptions.Server), such as a remote Apron
+// server's users that are bridged there from an IRC network: such a
+// user's user_id ends with the host of the server it is from, where it
+// is from, not the link that writes for it, and its ext.remote has that
+// server, with via the link's address. A user is its server and its
+// exact ID together.
+//
+// A remote user is owned by the link that made it (User.Owner,
+// User.Remote), and is its alone: no other link or extension gets its
+// Actor, and User of another link for its identity, such as a second path
+// to the same network, is refused (ErrRemoteUserTaken). It is an
 // ordinary member otherwise, which joins rooms, posts, reacts, and
 // changes its profile under the same rules and limits as anyone, but it
 // is no bot, holds no role but those Config.Roles grants its user_id, and
@@ -501,6 +517,14 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 	if err := checkRemoteID(id); err != nil {
 		return nil, err
 	}
+	origin := l.address
+	if options.Server != "" {
+		normalized, err := apron.NormalizeAddress(options.Server)
+		if err != nil {
+			return nil, err
+		}
+		origin = normalized
+	}
 	if options.Avatar != "" && !validAvatar(options.Avatar) {
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
 	}
@@ -511,7 +535,7 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		s.unlock()
 		return nil, ErrServerClosed
 	}
-	key := remoteKey{server: l.address, id: id}
+	key := remoteKey{server: origin, id: id}
 	var u *userState
 	if userID, ok := s.remoteIDs[key]; ok {
 		u = s.users.Get(userID)
@@ -530,13 +554,16 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		s.grantRolesLocked(u)
 		s.users.Touch(u.id)
 	default:
-		userID, err := s.newRemoteUserIDLocked(id, l.address)
+		userID, err := s.newRemoteUserIDLocked(id, origin)
 		if err != nil {
 			s.unlock()
 			return nil, err
 		}
 		u = s.newAccountLocked(newAccount{userID: userID, name: options.Name, owner: owner})
-		u.Remote = users.Remote{Server: l.address, UserID: id, Bot: options.Bot}
+		u.Remote = users.Remote{Server: origin, UserID: id, Bot: options.Bot}
+		if origin != l.address {
+			u.Remote.Via = l.address
+		}
 		u.Avatar = options.Avatar
 		s.indexRemoteUserLocked(u)
 		s.grantRolesLocked(u)
@@ -553,17 +580,26 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 
 // ownsLocked reports whether u is one of the link's remote users.
 func (l *Link) ownsLocked(u *userState) bool {
-	return u.IsRemote() && u.OwnedBy(l.acting.principal.id()) && u.Remote.Server == l.address
+	return u.IsRemote() && u.OwnedBy(l.acting.principal.id()) && u.Remote.Link() == l.address
 }
 
 // UserID returns the user_id of the link's remote user with the exact ID
 // id (User), and reports whether the link made one, forgotten since or
-// not.
-func (l *Link) UserID(id string) (string, bool) {
+// not: of the link's own server, or of server, for a user it relays
+// from there (RemoteUserOptions.Server), which is otherwise "".
+func (l *Link) UserID(id, server string) (string, bool) {
+	origin := l.address
+	if server != "" {
+		normalized, err := apron.NormalizeAddress(server)
+		if err != nil {
+			return "", false
+		}
+		origin = normalized
+	}
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	userID, ok := s.remoteIDs[remoteKey{server: l.address, id: id}]
+	userID, ok := s.remoteIDs[remoteKey{server: origin, id: id}]
 	if !ok {
 		return "", false
 	}
@@ -1159,7 +1195,7 @@ func (u *userState) remote() apron.Remote {
 	if !u.IsRemote() {
 		return apron.Remote{}
 	}
-	return apron.Remote{Server: u.Remote.Server, UserID: u.Remote.UserID}
+	return apron.Remote{Server: u.Remote.Server, Via: u.Remote.Via, UserID: u.Remote.UserID}
 }
 
 // userExt is the ext of u's current user objects: its own, but remote,
@@ -1653,6 +1689,15 @@ func (l *Link) Moved(e Event) bool {
 	return remote != "" && left
 }
 
+// recordOrigin is the ext of a record's message or user, of which
+// Outbound reads where it is from (ext.remote's server and via).
+type recordOrigin struct {
+	Remote struct {
+		Server string `json:"server"`
+		Via    string `json:"via"`
+	} `json:"remote"`
+}
+
 // outbound is the remote room that Outbound names, if any, and whether
 // the event is a move out of the link's rooms, which goes out to the
 // remote room of the room the message left.
@@ -1662,14 +1707,21 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 	}
 	roomID, want := e.Rooms[len(e.Rooms)-1], Capabilities(0)
 	var from string
+	// mine reports whether what a record carries is from the link's own
+	// remote server, or came through it: never sent back to it, so that
+	// two servers that bridge one network, and share a room, do not loop.
+	mine := func(o recordOrigin) bool {
+		return o.Remote.Server == l.address || o.Remote.Via == l.address
+	}
 	switch e.Kind {
 	case EventMessage:
 		var m struct {
-			RoomID    string `json:"room_id"`
-			PrevLogID string `json:"prev_log_id"`
-			Deleted   bool   `json:"deleted"`
+			RoomID    string       `json:"room_id"`
+			PrevLogID string       `json:"prev_log_id"`
+			Deleted   bool         `json:"deleted"`
+			Ext       recordOrigin `json:"ext"`
 		}
-		if json.Unmarshal(e.Record, &m) != nil {
+		if json.Unmarshal(e.Record, &m) != nil || mine(m.Ext) {
 			return "", false
 		}
 		roomID = m.RoomID
@@ -1687,8 +1739,43 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			want = CapEdits
 		}
 	case EventReactions:
+		var r struct {
+			Reactions []struct {
+				From struct {
+					Ext recordOrigin `json:"ext"`
+				} `json:"from"`
+			} `json:"reactions"`
+		}
+		if json.Unmarshal(e.Record, &r) != nil {
+			return "", false
+		}
+		// Reaction sets go out unless every one is from the link's server.
+		ours := true
+		for _, set := range r.Reactions {
+			ours = ours && mine(set.From.Ext)
+		}
+		if ours {
+			return "", false
+		}
 		want = CapReactions
 	case EventMembership:
+		var m struct {
+			Members []struct {
+				User struct {
+					Ext recordOrigin `json:"ext"`
+				} `json:"user"`
+			} `json:"members"`
+		}
+		if json.Unmarshal(e.Record, &m) != nil {
+			return "", false
+		}
+		ours := true
+		for _, member := range m.Members {
+			ours = ours && mine(member.User.Ext)
+		}
+		if ours {
+			return "", false
+		}
 		want = CapMemberships
 	default:
 		return "", false

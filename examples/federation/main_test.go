@@ -41,11 +41,11 @@ type world struct {
 	invite string
 }
 
-func serveOwner(t *testing.T) (*aprondtest.Server, *Federation) {
+func serveOwner(t *testing.T, others ...aprond.Extension) (*aprondtest.Server, *Federation) {
 	f := &Federation{}
 	f.Settings.Self = ownerAddress
 	f.Settings.Mirrors = []string{mirrorAddress}
-	return aprondtest.Serve(t, aprond.DefaultConfig(), f), f
+	return aprondtest.Serve(t, aprond.DefaultConfig(), append([]aprond.Extension{f}, others...)...), f
 }
 
 func serveMirror(t *testing.T, memory *store.Memory, ownerURL string) (*aprondtest.Server, *Federation) {
@@ -59,10 +59,10 @@ func serveMirror(t *testing.T, memory *store.Memory, ownerURL string) (*aprondte
 }
 
 // setUp sets up the world: Carol shares a room of A's with B, and Dave
-// connects a room of B's to it, which Bob joins.
-func setUp(t *testing.T) *world {
+// connects a room of B's to it, which Bob joins. A runs the others too.
+func setUp(t *testing.T, others ...aprond.Extension) *world {
 	w := &world{t: t, memory: store.NewMemory()}
-	w.a, w.owner = serveOwner(t)
+	w.a, w.owner = serveOwner(t, others...)
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
 	var err error
 	if w.ownerRoom, err = w.carol.CreateRoom("Ops", false); err != nil {
@@ -658,4 +658,64 @@ func TestReconnect(t *testing.T) {
 	if got := summary(messages(t, w.carol, w.ownerRoom)); !slices.Equal(got, want) {
 		t.Fatalf("A's room: %q, want %q", got, want)
 	}
+}
+
+// bridgeExtension keeps its Host, to bind a link at run time, as a
+// bridge on A, such as to an IRC network, does.
+type bridgeExtension struct{ host *aprond.Host }
+
+func (*bridgeExtension) Name() string { return "irc-bridge" }
+func (b *bridgeExtension) Init(r *aprond.Registrar) error {
+	b.host = r.Host
+	return nil
+}
+
+// A user that A bridges from a third server, such as an IRC network, is
+// on B a remote user of B's link to A, relayed from that server: its
+// user_id ends with that server's host, and its ext.remote names that
+// server, with via A, as its copies do.
+func TestThirdServerUsers(t *testing.T) {
+	ctx := t.Context()
+	irc := &bridgeExtension{}
+	w := setUp(t, irc)
+	const network = "ircs://irc.example"
+	link, err := irc.host.Remote(network, aprond.LinkOptions{Rooms: []aprond.LinkRoom{{Room: w.ownerRoom, Remote: "#ops", Direction: aprond.LinkIn}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := link.User(ctx, "alice", aprond.RemoteUserOptions{Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onA, err := alice.Post(ctx, w.ownerRoom, "from irc", aprond.WithRemote(apron.Remote{RoomID: "#ops", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "from irc" })
+	remote, _ := copied.Ext.Remote()
+	if want := (apron.Remote{Server: network, Via: ownerAddress, UserID: "alice", RoomID: w.ownerRoom, MessageID: onA.String(), At: onA}); remote != want {
+		t.Fatalf("the copy's remote %+v, want %+v", remote, want)
+	}
+	if from, _ := copied.From.Ext.Remote(); copied.From.UserID != "alice@irc.example" || copied.From.Name != "Alice" ||
+		from != (apron.Remote{Server: network, Via: ownerAddress, UserID: "alice"}) {
+		t.Fatalf("the copy's from %+v", copied.From)
+	}
+	// Its reactions, and its name, are mirrored as anyone's of A's.
+	hello, err := w.carol.Post(w.ownerRoom, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.React(ctx, hello, "👍", true); err != nil {
+		t.Fatal(err)
+	}
+	reactionsOf(t, w.bob, func(r apron.Reactions) bool {
+		return len(r.Reactions) == 1 && r.Reactions[0].From.UserID == "alice@irc.example"
+	})
+	if err := alice.SetProfile(ctx, apron.MeParams{Name: apron.To("Alicia")}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the relayed user's name follows", func() bool {
+		u, ok := w.mirror.host.User("alice@irc.example")
+		return ok && u.Name == "Alicia"
+	})
 }

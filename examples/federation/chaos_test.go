@@ -1038,7 +1038,8 @@ const thirdAddress = "wss://c.example/ws"
 // both; Bob's (B) and Erin's (C) reach A, as bob@b.example and
 // erin@c.example, and C's own "bob" is bob@c.example on A, not B's Bob.
 // Each mirror recognizes only its own users' records as its own; the
-// other mirror's users are not copied (README gap 10).
+// other mirror's users are relayed users of its link to A, of the other
+// mirror's server, bob@c.example on B and bob@b.example on C.
 func TestTwoMirrors(t *testing.T) {
 	c := setUpChaos(t)
 	// A trusts C too, from its next start.
@@ -1096,13 +1097,13 @@ func TestTwoMirrors(t *testing.T) {
 	}
 	onB := summary(messages(t, c.bob, c.mirrorRoom))
 	slices.Sort(onB)
-	wantB := []string{"bob: from bob of b", "carol@a.example: carol to all", "carol@a.example: last"}
+	wantB := []string{"bob: from bob of b", "bob@c.example: from bob of c", "carol@a.example: carol to all", "carol@a.example: last", "erin@c.example: from erin of c"}
 	if !slices.Equal(onB, wantB) {
 		t.Fatalf("B's room: %q, want %q", onB, wantB)
 	}
 	onC := summary(messages(t, erin, cRoom))
 	slices.Sort(onC)
-	wantC := []string{"bob: from bob of c", "carol@a.example: carol to all", "carol@a.example: last", "erin: from erin of c"}
+	wantC := []string{"bob: from bob of c", "bob@b.example: from bob of b", "carol@a.example: carol to all", "carol@a.example: last", "erin: from erin of c"}
 	if !slices.Equal(onC, wantC) {
 		t.Fatalf("C's room: %q, want %q", onC, wantC)
 	}
@@ -1508,7 +1509,7 @@ func TestMisbehavingMirror(t *testing.T) {
 		c.owner.mu.Lock()
 		link := c.owner.peers[mirrorAddress].link
 		c.owner.mu.Unlock()
-		if userID, _ := link.UserID("Bob"); userID != "Bob-2@b.example" {
+		if userID, _ := link.UserID("Bob", ""); userID != "Bob-2@b.example" {
 			t.Errorf("user_id Bob is %q here", userID)
 		}
 		for _, m := range messages(t, c.carol, c.ownerRoom) {

@@ -213,7 +213,7 @@ func TestRemoteUsers(t *testing.T) {
 			t.Errorf("User(%q): %v, %v, want %s", id, a, err, want)
 			continue
 		}
-		if got, ok := irc.UserID(id); !ok || got != a.UserID() {
+		if got, ok := irc.UserID(id, ""); !ok || got != a.UserID() {
 			t.Errorf("UserID(%q) = %q, %v", id, got, ok)
 		}
 	}
@@ -223,7 +223,7 @@ func TestRemoteUsers(t *testing.T) {
 	if long, err := irc.User(ctx, strings.Repeat("x", 255)+"]", RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 254)+"-2@irc.example:6697" {
 		t.Errorf("a long ID's user_id with a suffix: %v, %v", long, err)
 	}
-	if _, ok := irc.UserID("nobody"); ok {
+	if _, ok := irc.UserID("nobody", ""); ok {
 		t.Error("UserID of no user")
 	}
 	user, ok := hosts["other"].User(alice.UserID())
@@ -434,7 +434,7 @@ func TestForgetRemoteUser(t *testing.T) {
 	if err := irc.Forget(ctx, alice.UserID()); err != nil {
 		t.Fatal(err)
 	}
-	if userID, ok := irc.UserID("alice"); !ok || userID != alice.UserID() {
+	if userID, ok := irc.UserID("alice", ""); !ok || userID != alice.UserID() {
 		t.Fatalf("UserID of a forgotten user: %q, %v", userID, ok)
 	}
 	if err := irc.Forget(ctx, "nobody@irc.example:6697"); err != nil || app.Stats().RemoteUsers != 0 {

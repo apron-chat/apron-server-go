@@ -44,7 +44,10 @@ import (
 // Version 3 keeps each entry of the links' message index as an object,
 // {link, room, message, part, kind}, part and kind omitted when zero
 // (rooms.Remote), where version 2 kept a [link, room, message] triple,
-// which a server of version 2 would fail to read.
+// which a server of version 2 would fail to read; and a remote user that
+// a link relays from another server has via, the link's address, beside
+// server, its own server's (users.Remote), which a server of version 2
+// would take for a user of a link to that server.
 const storeFormat = 3
 
 // entryFormat is the meta entry that says a store's format.

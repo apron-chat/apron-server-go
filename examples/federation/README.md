@@ -84,6 +84,14 @@ the other rooms' records, read again, change nothing.
   again posts nothing (the index). Edits and deletions find the copy with
   `Link.Find` and `Edit` or `Delete` it as its author (`Link.Actor`);
   replies map through the index;
+- a message of a user A relays from a third server, such as a user of an
+  IRC network A bridges, whose `ext.remote` names that server: the same,
+  as a relayed user of B's link to A (`Link.User(ctx, "alice", {Name,
+  Server: "ircs://irc.example"})`), `alice@irc.example`, whose user
+  objects and copies carry `ext.remote {server: "ircs://irc.example", via:
+  "wss://a.example/ws", user_id: "alice"}` (`TestThirdServerUsers`); one
+  that B's own link to that network made already is another link's
+  (`ErrRemoteUserTaken`), and is not mirrored;
 - a record of B's own user, `bob@b.example` on A (`ext.remote.server` is
   B's address): B already has that message (below), whose ID the owner's
   record carries in `ext.remote.message_id`, so B only `Link.Record`s
@@ -282,13 +290,16 @@ is this extension.
     extension that a user's name changed: the prototype sends the name with
     each act, so a rename reaches the owner with the next write
     (`TestRename`). `Registrar.OnProfile`, or `user` records in `Follow`.
-11. **Users of third servers, both ways** (core, M). `Link.User` refuses
-    an ID with `@`, so records of the owner's remote users from elsewhere
-    (another mirror, an IRC network the owner bridges) are skipped on B,
-    and B's remote users of its other links (IRC, Slack) who write in the
-    mirror room are not sent to A. Needs remote users made through a
-    trusted relay, such as `RemoteUserOptions.Server`, with
-    `ext.remote.server` of the third server.
+11. **Users of third servers, B to A** (example, S). A's users of third
+    servers (another mirror, an IRC network A bridges) are relayed users
+    on B (`RemoteUserOptions.Server`, `ext.remote.via`); a user of A's
+    whose user object names no server, only a user_id of another host, is
+    still skipped. B's remote users of its other links (IRC, Slack) who
+    write in the mirror room are not sent to A yet: `federation.act` would
+    carry their server and exact ID, which A makes relayed users of its
+    link to B, refusing its own address as their server; B would then
+    know the owner's records of them by `via` being its own address, as
+    it knows its own users' by `server`.
 12. **Mentions, replies across rooms, and links in text** (toolkit, M).
     Mentions are dropped both ways; `@id` and `apron:` links in text are
     not rewritten. The toolkit needs a Markdown scanner that skips code

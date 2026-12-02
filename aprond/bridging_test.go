@@ -1346,9 +1346,11 @@ func TestFindConcurrent(t *testing.T) {
 // A link's rooms map one room here to one remote room: two of the same
 // room, or of the same remote room, are refused, as are rooms without a
 // remote room or a direction. A record of the link's act names the remote
-// room it was for (Event.LinkRoom), which Outbound sends it back to
-// alone: once its room here goes out to another remote room, it goes out
-// there. A resend in another room here is no resend, but a copy there.
+// room it was for (Event.LinkRoom), which Outbound does not send it back
+// to: once its room here goes out to another remote room, it goes out
+// there, unless it is from the link's network (ext.remote), which goes
+// back to none. A resend in another room here is no resend, but a copy
+// there.
 func TestLinkRooms(t *testing.T) {
 	ctx := testContext(t)
 	hosts, links := map[string]*Host{}, map[string]*Link{}
@@ -1418,13 +1420,26 @@ func TestLinkRooms(t *testing.T) {
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
-	if got := irc.Outbound(e); !slices.Equal(got, []string{"#b"}) {
-		t.Fatalf("the post from #a goes out to %q, once general is #b's", got)
+	// alice's post is from the link's network (ext.remote.server), which
+	// none of its rooms is sent; a record of the link's act that does not
+	// say so, such as its edit of a person's message, goes to another
+	// remote room than its own.
+	if got := irc.Outbound(e); len(got) > 0 {
+		t.Fatalf("the post from the network goes out to %q", got)
+	}
+	plain := Event{Kind: EventMessage, Rooms: []string{"general"}, Record: []byte(`{"room_id":"general","message_id":"1","log_id":"2","prev_log_id":"1"}`),
+		Link: ircAddress, LinkRoom: "#a"}
+	if got := irc.Outbound(plain); !slices.Equal(got, []string{"#b"}) {
+		t.Fatalf("the edit from #a goes out to %q, once general is #b's", got)
+	}
+	plain.LinkRoom = "#b"
+	if got := irc.Outbound(plain); len(got) > 0 {
+		t.Fatalf("the edit from #b goes back out to %q", got)
 	}
 	// An older record of the link's, which names no remote room, is not
 	// sent out.
-	e.LinkRoom = ""
-	if len(irc.Outbound(e)) > 0 {
+	plain.LinkRoom = ""
+	if len(irc.Outbound(plain)) > 0 {
 		t.Fatal("a record of the link's of no remote room goes out")
 	}
 
@@ -1440,5 +1455,128 @@ func TestLinkRooms(t *testing.T) {
 	}
 	if again, err := alice.Post(ctx, other, "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != copied {
 		t.Fatalf("the resend in the other room: %v, %v", again, err)
+	}
+}
+
+// A link relays users of other servers than its own: such a user's
+// user_id ends with its own server's host, and its ext.remote names that
+// server, with via the link. It belongs to the link that made it: another
+// link, even one to its own server, makes none of it. A link is sent
+// nothing from its own server, or that came through it.
+func TestRelayedUsers(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.Store = memory
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app := openServer(t, config, 10*time.Second)
+	irc, hooks := links[ircAddress], links[hooksAddress]
+	const third = "wss://c.example/ws"
+
+	x, err := hooks.User(ctx, "x", RemoteUserOptions{Name: "X", Server: "WSS://C.example/ws"})
+	if err != nil || x.UserID() != "x@c.example" {
+		t.Fatalf("a relayed user: %v, %v", x, err)
+	}
+	if user, _ := hosts["hooks"].User(x.UserID()); user.Remote != (apron.Remote{Server: third, Via: hooksAddress, UserID: "x"}) || user.Owner != "~ext:hooks" {
+		t.Fatalf("the relayed user %+v", user)
+	}
+	if userID, ok := hooks.UserID("x", third); !ok || userID != x.UserID() {
+		t.Fatalf("UserID of the relayed user: %q, %v", userID, ok)
+	}
+	if _, ok := hooks.UserID("x", ""); ok {
+		t.Fatal("the relayed user is a user of the link's own server")
+	}
+	if again, err := hooks.User(ctx, "x", RemoteUserOptions{Server: third}); err != nil || again != x {
+		t.Fatalf("the relayed user again: %v, %v", again, err)
+	}
+	// A user of a server another link links to, relayed by this one,
+	// belongs to this one; and one the other made, to the other.
+	bob, err := hooks.User(ctx, "bob", RemoteUserOptions{Server: ircAddress})
+	if err != nil || bob.UserID() != "bob@irc.example:6697" {
+		t.Fatalf("a relayed user of the other link's server: %v, %v", bob, err)
+	}
+	if _, err := irc.User(ctx, "bob", RemoteUserOptions{}); !errors.Is(err, ErrRemoteUserTaken) {
+		t.Fatalf("the other link made the relayed user: %v", err)
+	}
+	if _, err := irc.Actor(ctx, bob.UserID()); !errors.Is(err, ErrMayNotAct) {
+		t.Fatalf("the other link acts as the relayed user: %v", err)
+	}
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooks.User(ctx, "alice", RemoteUserOptions{Server: ircAddress}); !errors.Is(err, ErrRemoteUserTaken) {
+		t.Fatalf("relayed another link's user: %v", err)
+	}
+
+	// Each posts, its message stamped with where it is from.
+	for _, post := range []struct {
+		actor *Actor
+		text  string
+	}{{x, "from c"}, {bob, "from irc, via hooks"}, {alice, "from irc"}} {
+		if _, err := post.actor.Post(ctx, "general", post.text, WithRemote(apron.Remote{RoomID: "#general", MessageID: post.text})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := lastMessage(t, ctx, alice, "general")
+	if remote, _ := m.Ext.Remote(); remote.Via != "" || remote.Server != ircAddress {
+		t.Fatalf("alice's message %s", m.Ext["remote"])
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	sent := map[string][]string{}
+	for _, e := range events {
+		m, ok := DecodeMessage(e)
+		if !ok {
+			continue
+		}
+		if m.Body.Text == "from c" {
+			if remote, _ := m.Ext.Remote(); remote != (apron.Remote{Server: third, Via: hooksAddress, UserID: "x", RoomID: "#general", MessageID: "from c"}) {
+				t.Errorf("the relayed user's message %s", m.Ext["remote"])
+			}
+		}
+		for _, l := range []*Link{irc, hooks} {
+			if len(l.Outbound(e)) > 0 {
+				sent[l.Address()] = append(sent[l.Address()], m.Body.Text)
+			}
+		}
+	}
+	eventsMu.Unlock()
+	// IRC is sent c's user's message, but neither of its own network's;
+	// hooks is sent alice's, but none of its own.
+	if want := []string{"from c"}; !slices.Equal(sent[ircAddress], want) {
+		t.Errorf("sent to irc %q, want %q", sent[ircAddress], want)
+	}
+	if want := []string{"from irc"}; !slices.Equal(sent[hooksAddress], want) {
+		t.Errorf("sent to hooks %q, want %q", sent[hooksAddress], want)
+	}
+
+	if err := hooks.Forget(ctx, x.UserID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	config.Store = memory
+	openServer(t, config, 10*time.Second)
+	if again, err := links[hooksAddress].User(ctx, "x", RemoteUserOptions{Server: third}); err != nil || again.UserID() != "x@c.example" {
+		t.Fatalf("the relayed user after a restart: %v, %v", again, err)
+	}
+	if _, err := links[ircAddress].User(ctx, "bob", RemoteUserOptions{}); !errors.Is(err, ErrRemoteUserTaken) {
+		t.Fatalf("after a restart, the other link made the relayed user: %v", err)
 	}
 }

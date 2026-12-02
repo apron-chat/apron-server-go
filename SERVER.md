@@ -402,7 +402,10 @@ are not zero, where format 2 kept a `[link, room, message]` triple,
 which a server of format 2 would fail to read. The upgrade from format 2
 makes each triple an object, and takes a triple after the first of its
 link and remote room in a message for the next part, as a message sent
-in parts recorded them. A server from before format versions does not
+in parts recorded them. Format 3 also has a remote user's `via`, the
+address of the link that relays it from its server (`remote` `{"server",
+"via", "user_id"}`), which a server of format 2 would take for a user of
+a link to that server. A server from before format versions does not
 read the version, so open a store of format 2 or 3 with none of those. aprond opens a store of its format, or of
 an older one,
 which it upgrades as it loads, a step for each version, and refuses one of
@@ -2913,7 +2916,11 @@ asks to delegate. A link's options are:
   out to (one at most, while a room goes out to one), or none for one of a
   room it does not send out, of a kind its network does not show, or that
   its own act wrote for the remote room it would go out to, which came
-  from there. The server records, with each record of a link's act, the
+  from there, or that is from the link's own remote server, or came
+  through it: a message, or the users of a reactions or membership
+  record, whose `ext.remote` has the link's address as `server` or
+  `via`, so that two servers that bridge one network, and share a room,
+  do not loop. The server records, with each record of a link's act, the
   remote room the act was for (`Event.LinkRoom`, the `Remote` of the
   link's room it is in, as the link's rooms were when it was written),
   so that what came from one remote room is not sent back there, but
@@ -2980,7 +2987,7 @@ taken, ignoring case, by a user of another exact ID, such as IRC's
 server adds `-2`, `-3`, and so on, the first that is free, such as
 `foo_bar-2@libera.chat`. The same `id` keeps its `user_id` for good, as
 the user keeps it, whatever order IDs come in after a restart.
-`Link.UserID(id)` returns the `user_id` of a remote user the link made.
+`Link.UserID(id, server)` returns the `user_id` of a remote user the link made.
 A remote user belongs to the link that made it, which alone writes as
 it: another link's `User` for it is refused (`ErrRemoteUserTaken`, which
 is `ErrMayNotAct`), such as an extension that binds the address after
@@ -3015,13 +3022,26 @@ same `user_id`.
 (a message's `from`, a membership's `user`, a `user` notification's
 `new`, also when only its name changed, a member list's), and each of its
 messages, carries `ext.remote`, `{"server": <the link's address>,
-"user_id": <id>}`. What a link writes as a person who granted it is a
+"user_id": <id>}`. `server` is where the user is from: a link may relay
+users of another server than its own, which its remote server relays
+from there (`RemoteUserOptions.Server`), such as a remote Apron server's
+users that it bridges from an IRC network, whose `user_id` ends with the
+host of the server they are from, not the link's, and whose `ext.remote`
+has that server, with `via`, the link's address (`{"server":
+"ircs://irc.libera.chat", "via": "wss://a.example/ws", "user_id":
+"alice"}`). A user is its server and its exact ID together, and belongs
+to the link that made it: another link's `User` for it, such as a second
+path to the same network, is refused (`ErrRemoteUserTaken`). What a link
+writes as a person who granted it is a
 copy of what they wrote on the remote network, and carries the copy's
 form, `{"server", "room_id", "message_id"}`, without `user_id`: its author
 is in `from`. The extension names the remote room and message with
 `WithRemote(apron.Remote{RoomID, MessageID, At})`, which a remote user's
-message carries beside its `user_id` too; the server sets `server` and
-`user_id` itself, so that no extension claims another server's messages.
+message carries beside its `user_id` too: the room and the message where
+it was copied from, on `via` when it is set, else on `server`, which the
+index keys by the link, the remote room, and the remote message; the
+server sets `server`, `via`, and `user_id` itself, so that no extension
+claims another server's messages.
 `message_id` is opaque, a network's ID, such as Slack's `ts` or an IRCv3
 `msgid`, never read as a time: `at` is the time the network says its
 original was posted, in log_id form (§2.1, Unix milliseconds as a

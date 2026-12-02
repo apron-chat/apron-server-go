@@ -125,12 +125,24 @@ func New(name string, now time.Time) User {
 }
 
 // Remote is a remote user's origin (ext:remote): the address of its
-// server, normalized, and its ID there; and Bot, set when the network
-// marks it as a bot, which gives it the role bot.
+// server, normalized, and its exact ID there; Via, the address of the
+// link that relays it from there, for a user of another server than the
+// link's, "" otherwise; and Bot, set when the network marks it as a bot,
+// which gives it the role bot.
 type Remote struct {
 	Server string `json:"server"`
+	Via    string `json:"via,omitzero"`
 	UserID string `json:"user_id"`
 	Bot    bool   `json:"bot,omitzero"`
+}
+
+// Link is the address of the link that writes as the remote user: Via,
+// for a relayed one, else Server.
+func (r Remote) Link() string {
+	if r.Via != "" {
+		return r.Via
+	}
+	return r.Server
 }
 
 // Delegation is an account's grant to a link to act as it: the principal

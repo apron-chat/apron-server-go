@@ -18,31 +18,40 @@ import (
 const RemoteExt = "remote"
 
 // Remote is the object under RemoteExt in a user's, a message's, or a
-// room's ext (the recipe's Remote class). Server is always set; the other
-// fields say what the object is:
+// room's ext (the recipe's Remote class). Server is where the user, or
+// the original, is from, however many servers it passed through; Via, the
+// link that wrote it here, when that is not Server. The other fields say
+// what the object is:
 //
 //   - a remote user's user objects and messages carry Server and UserID,
-//     the user's ID on the remote server;
+//     the user's exact ID on Server, and Via for a user relayed from
+//     Server by another server's link;
 //   - a copy of a message on the remote server carries Server, RoomID,
 //     and MessageID, and no UserID: the origin of its author is in its
 //     from;
 //   - a link's user object carries Server alone, and a mirror room Server
 //     and RoomID.
 //
-// The IDs are the remote server's, and refer to nothing on this one.
-// Clients read a user's or a message's origin from it, never from the
-// form of a user_id.
+// RoomID and MessageID are those where it was copied from: on Via when
+// it is set, else on Server. The IDs are the remote servers', and refer
+// to nothing on this one. Clients read a user's or a message's origin
+// from it, never from the form of a user_id.
 type Remote struct {
 	// Server is the remote server's address (§1), normalized
 	// (NormalizeAddress).
 	Server string `json:"server"`
-	// UserID is the user's ID on the remote server; absent on a link and
-	// on a copy.
+	// Via is the address of the link that wrote it here, normalized, when
+	// it is not Server: such as a mirror's link to the server that bridges
+	// Server's network.
+	Via string `json:"via,omitempty"`
+	// UserID is the user's exact ID on Server; absent on a link and on a
+	// copy.
 	UserID string `json:"user_id,omitempty"`
-	// RoomID is, on a copy or a mirror room, its room on the remote
-	// server.
+	// RoomID is, on a copy or a mirror room, its room on the server it
+	// was copied from: Via when set, else Server.
 	RoomID string `json:"room_id,omitempty"`
-	// MessageID is, on a copy, its ID on the remote server. It is a
+	// MessageID is, on a copy, its ID on the server it was copied from,
+	// Via when set, else Server. It is a
 	// string, as the remote server's IDs need not be Apron's, and opaque:
 	// a client never reads a time, or an order, from it, as a network's
 	// IDs need not be times, such as an IRCv3 msgid. At is the time.
