@@ -129,10 +129,13 @@ jobs:
           key: ${{ steps.go.outputs.key }}
 
   # The browser tests of the web client against the server, in two halves
-  # of about a minute each (make test-interop-fast): the desktop project,
+  # of under a minute each (make test-interop-fast): the desktop project,
   # without the tests tagged @slow, which check how the client shows what it
   # is sent. Those, the push project, which waits out real idle timeouts,
-  # and the phone layouts run in ci-slow.yml.
+  # and the phone layouts run in ci-slow.yml, on Vite's dev server. Here the
+  # tests load the web client's production build (APRON_WEB_BUILD), cached
+  # for each commit of .apron-web, and take about half as long as on the dev
+  # server, which compiles each module as a page asks for it.
   interop:
     name: interop (${{ matrix.half }})
     runs-on: ubuntu-latest
@@ -155,9 +158,12 @@ jobs:
         with:
           cache: server
       - uses: ./.github/actions/web
+        with:
+          build: true
       - run: make test-interop-fast SPECS="$SPECS"
         env:
           SPECS: ${{ matrix.specs }}
+          APRON_WEB_BUILD: 1
 
   # What a pull request changes in the module's public Go API
   # (go-whatchanged): a comment, updated on every push, and the job

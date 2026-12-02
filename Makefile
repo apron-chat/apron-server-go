@@ -125,7 +125,8 @@ test-interop:
 
 # The browser tests every merge runs: the desktop project, without the tests tagged @slow, which check how the web
 # client shows what it is sent; the push and mobile projects run in test-interop alone. SPECS names spec files, all by
-# default, as CI splits them in two.
+# default, as CI splits them in two. CI serves the web client's production build: make build-web, then run with
+# APRON_WEB_BUILD=1 (tests/interop/README.md).
 SPECS ?=
 test-interop-fast:
 	npm --prefix tests/interop run test:fast -- $(SPECS)
