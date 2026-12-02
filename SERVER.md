@@ -3394,13 +3394,17 @@ has the parts the examples share.
    anyone can write the one, and the person's copies have the other.
    Delete the copies of a message deleted, or moved out of the room,
    in the remote room the event is handed with (`Link.Moved(e,
-   remoteRoom)`). Send through a `bridge.Outbox`:
+   remoteRoom)`). Send through a `bridge.Outbox`, with
+   `r.FollowBy(link.Outbound, outbox.Handle(send))`:
    - it keeps each remote room's limit (`Limit{Every, Burst}`, such as
-     Slack's message a second, or an IRC server's flood limit), and waits
-     as long as a refusal's `Retry-After` says (`bridge.RetryAfter`),
-     holding up the room's later sends; nothing is dropped, as a send
-     that fails fails its event, which `FollowBy` hands again, and a room
-     that waits holds its events in the log, not in memory;
+     Slack's message a second, or an IRC server's flood limit), and sends
+     again as late as a refusal's `Retry-After` says
+     (`bridge.RetryAfter`), holding up the room's later sends: under
+     `Handle`, the event is handed back to `FollowBy` for then
+     (`aprond.RetryEventAfter`), so that a room that waits holds no
+     goroutine, and its events stay in the log, not in memory; nothing
+     is dropped, as a send that fails fails its event, which `FollowBy`
+     hands again;
    - it sends a new message once (`Outbox.Post`): `FollowBy` hands an
      event at least once, so `Post` records each part as it is sent, and
      keeps an intent in the store before each send, which tells a

@@ -252,7 +252,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// A grant that ends ends the claim it was asked for, and the Slack
 	// token connected under it: a new grant takes a new sign-in.
 	link.OnRevoke(b.revoked)
-	r.FollowBy(link.Outbound, b.outbound)
+	r.FollowBy(link.Outbound, b.outbox.Handle(b.outbound))
 	r.Go(b.work)
 	r.Go(b.reconcile)
 	return nil

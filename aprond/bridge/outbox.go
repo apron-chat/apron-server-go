@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -23,11 +24,13 @@ import (
 //
 //   - Each remote room has a throttle, the network's limit on what is
 //     sent there (Limit), and a send the network refuses for now, such
-//     as Slack's HTTP 429, waits as long as its Retry-After says
-//     (RetryAfter), and is sent again, holding up the room's later ones.
+//     as Slack's HTTP 429, is sent again as late as its Retry-After says
+//     (RetryAfter), holding up the room's later ones. Under Outbox.Handle,
+//     the event is handed back to FollowBy to be handed again then
+//     (aprond.RetryEventAfter), so that a room that waits holds no
+//     goroutine, and its events stay in the log, not in memory.
 //     Nothing is dropped: a send that fails otherwise fails its event,
-//     which FollowBy hands again later, and a room that waits holds its
-//     events in the log, not in memory (FollowBy's bound).
+//     which FollowBy hands again later.
 //   - A new message is sent once (Post): the bridge records each part's
 //     ID on the network as it is sent (aprond.Link.Record), which a
 //     resend finds, and an intent before it, in the store, which a
@@ -48,8 +51,8 @@ type Limit struct {
 
 // RetryAfter wraps err, of a send that the network refused for now and
 // said to send again after d, such as an HTTP 429 with Retry-After:
-// Outbox.Send waits d, holding up the room's later sends, and sends it
-// again.
+// Outbox.Send sends it again once d has passed, holding up the room's
+// later sends.
 func RetryAfter(d time.Duration, err error) error { return &retryAfter{d: d, err: err} }
 
 type retryAfter struct {
@@ -66,6 +69,9 @@ const (
 	maxRetryAfter = 10 * time.Minute
 	minRetryAfter = time.Second
 )
+
+// errThrottled is why an event waits for its room's limit (Handle).
+var errThrottled = errors.New("bridge: the room's limit on sends")
 
 // Outbox sends a link's records to its network: each remote room in turn,
 // throttled, and each new message once. An Outbox is safe for concurrent
@@ -100,30 +106,92 @@ func (o *Outbox) throttle(remoteRoom string) *rate.Limiter {
 	return l
 }
 
+// handling is what Handle keeps of the event it handles, in its
+// context: whether anything of it was sent yet.
+type handling struct{ sent atomic.Bool }
+
+type handlingKey struct{}
+
+// Handle wraps fn, a FollowBy function that sends what it is handed
+// through the outbox (Send, Post), so that a send that must wait hands
+// its event back to FollowBy to be handed again later
+// (aprond.RetryEventAfter), rather than waiting in fn: one that the
+// network refuses for now (RetryAfter), and, while nothing of the event
+// is sent yet, one that the room's limit holds. Once a send of the event
+// went out, the next waits for the limit in fn, so that the event is not
+// handed again for the limit alone, and what it sent is not sent again,
+// such as the earlier lines of a message that IRC takes a line at a
+// time. An event handed again is sent again from its start, as fn does
+// it, which is how Send's are sent: what is the same sent twice; Post
+// sends no part twice. Outside Handle, Send and Post wait in fn, as
+// long as the limit or the network says.
+//
+//	r.FollowBy(link.Outbound, outbox.Handle(b.send))
+func (o *Outbox) Handle(fn func(ctx context.Context, remoteRoom string, e aprond.Event) error) func(ctx context.Context, remoteRoom string, e aprond.Event) error {
+	return func(ctx context.Context, remoteRoom string, e aprond.Event) error {
+		return fn(context.WithValue(ctx, handlingKey{}, &handling{}), remoteRoom, e)
+	}
+}
+
+// take takes a send of the remote room's limit: at once, or else, under
+// Handle while nothing of the event is sent, it hands the event back
+// for when the limit allows it, and otherwise waits for it.
+func (o *Outbox) take(ctx context.Context, remoteRoom string) error {
+	throttle := o.throttle(remoteRoom)
+	if h, ok := ctx.Value(handlingKey{}).(*handling); ok && !h.sent.Load() {
+		r := throttle.Reserve()
+		if d := r.Delay(); d > 0 {
+			r.Cancel()
+			return aprond.RetryEventAfter(d, errThrottled)
+		}
+		return nil
+	}
+	return throttle.Wait(ctx)
+}
+
 // Send calls send, which sends something to the remote room, once the
 // room's limit allows it, and again after the wait a RetryAfter error of
 // its asks for, until it succeeds, fails otherwise, which Send returns,
-// or ctx is done. It waits meanwhile, as the bridge's other sends to the
-// room do, which is how a room the network slows holds up its events,
-// not memory.
+// or ctx is done. Under Handle, it returns aprond.RetryEventAfter for its
+// event to be handed again when the network says, or the limit allows
+// (Handle); otherwise it waits meanwhile, as the bridge's other sends to
+// the room do.
 func (o *Outbox) Send(ctx context.Context, remoteRoom string, send func(ctx context.Context) error) error {
-	throttle := o.throttle(remoteRoom)
 	for {
-		if err := throttle.Wait(ctx); err != nil {
+		if err := o.take(ctx, remoteRoom); err != nil {
 			return err
 		}
-		err := send(ctx)
-		later, ok := errors.AsType[*retryAfter](err)
-		if !ok {
+		if wait, err := o.sendOnce(ctx, remoteRoom, send); wait == 0 || err != nil {
 			return err
 		}
-		wait := min(max(later.d, minRetryAfter), maxRetryAfter)
-		o.host.Logger().Warn("the network asks to send again later", "room", remoteRoom, "retry_in", wait, "error", later.err)
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return ctx.Err()
+	}
+}
+
+// sendOnce calls send, after the room's limit allowed it, and notes
+// under Handle that something of the event went out. When the network
+// refuses it for now (RetryAfter), it returns the wait, after it waited
+// it, or, under Handle, with the error that hands the event back for
+// then.
+func (o *Outbox) sendOnce(ctx context.Context, remoteRoom string, send func(ctx context.Context) error) (time.Duration, error) {
+	h, handled := ctx.Value(handlingKey{}).(*handling)
+	err := send(ctx)
+	later, ok := errors.AsType[*retryAfter](err)
+	if !ok {
+		if err == nil && handled {
+			h.sent.Store(true)
 		}
+		return 0, err
+	}
+	wait := min(max(later.d, minRetryAfter), maxRetryAfter)
+	o.host.Logger().Warn("the network asks to send again later", "room", remoteRoom, "retry_in", wait, "error", later.err)
+	if handled {
+		return wait, aprond.RetryEventAfter(wait, later.err)
+	}
+	select {
+	case <-time.After(wait):
+		return wait, nil
+	case <-ctx.Done():
+		return wait, ctx.Err()
 	}
 }
 
@@ -135,8 +203,8 @@ func (o *Outbox) Send(ctx context.Context, remoteRoom string, send func(ctx cont
 // only the parts not recorded. Before each send, Post keeps an intent in the store,
 // which it lets go of once the part is recorded: one found from before a
 // restart is of a part that may have been sent, which is not sent again,
-// nor the parts after it, and is logged. Each send goes through Send,
-// with its limit and waits.
+// nor the parts after it, and is logged. Each send keeps the room's
+// limit and the network's waits, as Send's do.
 func (o *Outbox) Post(ctx context.Context, remoteRoom string, id apron.LogID, parts []string, send func(ctx context.Context, i int, part string) (remoteID string, err error)) error {
 	sent := 0
 	for _, remote := range o.link.Remotes(id) {
@@ -153,24 +221,35 @@ func (o *Outbox) Post(ctx context.Context, remoteRoom string, id apron.LogID, pa
 				"message_id", id.String(), "part", i, "room", remoteRoom)
 			return kv.Delete(intent)
 		}
-		if err := kv.Put(intent, remoteRoom); err != nil {
-			return err
-		}
-		if err := o.host.Sync(ctx); err != nil {
-			return err
-		}
 		var remoteID string
-		err := o.Send(ctx, remoteRoom, func(ctx context.Context) error {
-			var err error
-			remoteID, err = send(ctx, i, parts[i])
-			return err
-		})
-		if err != nil {
-			// Not sent: the event's next try sends it.
-			if deleted := kv.Delete(intent); deleted != nil {
-				return errors.Join(err, deleted)
+		for {
+			// The limit first, so that a part that waits for it keeps no
+			// intent meanwhile.
+			if err := o.take(ctx, remoteRoom); err != nil {
+				return err
 			}
-			return err
+			if err := kv.Put(intent, remoteRoom); err != nil {
+				return err
+			}
+			if err := o.host.Sync(ctx); err != nil {
+				return err
+			}
+			wait, err := o.sendOnce(ctx, remoteRoom, func(ctx context.Context) error {
+				var err error
+				remoteID, err = send(ctx, i, parts[i])
+				return err
+			})
+			if err != nil || wait != 0 {
+				// Not sent: the next try sends it.
+				if deleted := kv.Delete(intent); deleted != nil {
+					return errors.Join(err, deleted)
+				}
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			break
 		}
 		if err := o.link.Record(ctx, id, aprond.RemoteMessage{Room: remoteRoom, Message: remoteID, Part: i}); err != nil {
 			return err // the intent stays: sent, not recorded

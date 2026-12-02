@@ -180,8 +180,10 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// FollowBy keeps the bridge's place in the log, so what was posted
 	// while the bridge was down is relayed once it is back, and the
 	// link's Outbound sends it only the room's new messages, but those
-	// its own link wrote, which came from IRC.
-	r.FollowBy(link.Outbound, b.outbound)
+	// its own link wrote, which came from IRC. A message that waits for
+	// the flood limit before its first line waits out of the handler,
+	// for FollowBy to hand it again (Outbox.Handle).
+	r.FollowBy(link.Outbound, b.outbox.Handle(b.outbound))
 	r.Go(b.connectLoop)
 	return nil
 }

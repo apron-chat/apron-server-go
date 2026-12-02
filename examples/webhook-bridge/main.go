@@ -121,7 +121,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 			{Name: "hook unclaim", Usage: "/hook unclaim <user>", Help: "post what <user> sends on the network as its remote user again", Run: b.unclaim},
 		},
 	})
-	r.FollowBy(link.Outbound, b.outbound)
+	r.FollowBy(link.Outbound, b.outbox.Handle(b.outbound))
 	return nil
 }
 
