@@ -50,10 +50,10 @@
 //     requests get the same checks as a client's, and which can stream live
 //     text ([Actor.StreamAppend]);
 //   - for a bridge to another network, links ([Host.Remote]) to its
-//     address, such as ircs://irc.libera.chat:6697, in the rooms it
-//     bridges ([LinkOptions]), during Init or later, which make remote
-//     users ([Link.User]) that stand for the people there, such as
-//     alice@irc.libera.chat:6697, and act as the people here who grant
+//     address, its stable identity, such as irc://libera.chat, in the
+//     rooms it bridges ([LinkOptions]), during Init or later, which make
+//     remote users ([Link.User]) that stand for the people there, such as
+//     alice@libera.chat, and act as the people here who grant
 //     the link (/delegate), which the operator allows too
 //     ([Config].Delegation): the extension only asks
 //     ([Link.RequestDelegation]); a bot, a remote user, and a person a

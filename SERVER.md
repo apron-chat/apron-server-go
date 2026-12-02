@@ -2851,9 +2851,10 @@ rest of the server does:
 An extension acts as users through an `Actor`: its bot (`Registrar.Bot`,
 whose `Bot` is an `Actor` with service tokens besides), and, through its
 links, the remote users a link makes and the people who grant the link.
-A **link** binds the extension to a remote server's address
-(`Host.Remote`), such as `ircs://irc.libera.chat:6697` for an IRC
-network or `https://hooks.example` for a network of webhooks: it is the
+A **link** binds the extension to a remote server's or network's address
+(`Host.Remote`), such as `irc://libera.chat` for an IRC network,
+`https://slack.com` for Slack, or `https://hooks.example` for a network
+of webhooks: it is the
 trusted federation recipe's link (`recipes/trusted_federation.md`), for a
 network that does not speak Apron, with the draft extension `ext:remote`'s
 shapes, and the extension in the place of a link's account. Three things
@@ -2865,7 +2866,22 @@ one path its requests take.
 extension's `*Link` to the address, normalized as `ext:remote` normalizes
 addresses (`apron.NormalizeAddress`): the scheme and the host lowercased,
 the port and the path kept as written, a default port too (so write
-addresses without one). It is refused for an address with user
+addresses without one). The address is the network's stable identity,
+not where the bridge connects: `ext.remote.server` holds it on all the
+link writes, and its host ends the `user_id`s of the network's users
+here, for good. By convention it names the network, without a port, such
+as `irc://libera.chat`, and the server the bridge dials, such as
+`irc.libera.chat:6697` with TLS, is configured apart (the IRC bridge's
+`--irc-bridge.network` and `--irc-bridge.server`), so that dialing
+another server or port of the network keeps its users and its index. An
+extension that must change a link's address moves what the server keeps
+for the old one to the new, once, at the start that first binds it:
+`Host.MoveLink(ctx, from, to)` re-homes the old link's remote users (their
+`ext.remote.server`, or `via` for those it relays; their `user_id`s stay),
+the people's grants and asks to it, and its message index entries, and
+refuses when the new link has one of them already, or the old address is
+bound. What was written before keeps its `ext.remote`, as history. It is
+refused for an address with user
 information (`@`), a query, a fragment, or whitespace, or without a host,
 for one whose host and port another link holds, this extension's or
 another's, as their remote users' `user_id`s would be one, and for a room
@@ -3257,13 +3273,16 @@ the rest is the bridge's, and package [`aprond/bridge`](aprond/bridge)
 has the parts the examples share.
 
 1. **Link to the network.** In `Init`, `Host.Remote` the network's
-   address, with the rooms it bridges and what the network shows:
-   `ircs://<server>:<port>` for IRC, the network's own URL for webhooks,
-   and `https://slack.com` for a Slack app, one link for the app whatever
-   its workspaces, with `CapEdits | CapDeletes | CapReactions`. The address is what
-   `ext.remote.server` holds on everything the bridge posts, and its host
-   and port end the `user_id`s of the network's users here. A bridge that
-   links rooms at run time binds them again at each start, from its store.
+   address, its stable identity, without a port by convention, with the
+   rooms it bridges and what the network shows: `irc://<network>` for
+   IRC, such as `irc://libera.chat`, whatever server the bridge dials
+   (configured apart), the network's own URL for webhooks, and
+   `https://slack.com` for a Slack app, one link for the app whatever its
+   workspaces, with `CapEdits | CapDeletes | CapReactions`. The address
+   is what `ext.remote.server` holds on everything the bridge posts, and
+   its host ends the `user_id`s of the network's users here, for good
+   (`Host.MoveLink` moves them, should it change). A bridge that links
+   rooms at run time binds them again at each start, from its store.
 2. **Post the network's users as remote users.** For each message from
    the network, `Link.User` the sender's exact ID, one the network
    authenticates, and post as it, with `WithRemote(apron.Remote{RoomID:

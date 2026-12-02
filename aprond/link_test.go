@@ -1206,3 +1206,80 @@ func TestRemoteUserBot(t *testing.T) {
 		t.Fatalf("after a restart: %+v", u)
 	}
 }
+
+// MoveLink re-homes a link's remote users, its grants, and its index
+// entries to the address its extension binds now: the users keep their
+// user_ids, and the new link acts as them, finds their messages, and
+// keeps them across a restart.
+func TestMoveLink(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	alice, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayed, err := links[ircAddress].User(ctx, "x", RemoteUserOptions{Server: "wss://c.example/ws"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "hi", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.users.Get(alice.UserID()).Delegations = map[string]users.Delegation{ircAddress: {Principal: "~ext:irc", Rooms: []string{"general"}}}
+	app.users.Touch(alice.UserID())
+	app.mu.Unlock()
+	if err := hosts["irc"].MoveLink(ctx, ircAddress, "irc://irc.example"); err == nil {
+		t.Fatal("moved a link that is bound, to one that is not")
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	const moved = "irc://irc.example"
+	for _, when := range []string{"once moved", "after a restart"} {
+		hosts, links = map[string]*Host{}, map[string]*Link{}
+		config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+		config.Store = memory
+		app = openServer(t, config, 10*time.Second)
+		irc := links[moved]
+		if when == "once moved" {
+			if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := irc.User(ctx, "alice", RemoteUserOptions{})
+		if err != nil || again.UserID() != alice.UserID() {
+			t.Fatalf("%s: alice is %v, %v", when, again, err)
+		}
+		if user, _ := hosts["irc"].User(alice.UserID()); user.Remote != (apron.Remote{Server: moved, UserID: "alice"}) {
+			t.Fatalf("%s: alice's remote %+v", when, user.Remote)
+		}
+		if userID, ok := irc.UserID("x", "wss://c.example/ws"); !ok || userID != relayed.UserID() {
+			t.Fatalf("%s: the relayed user %q, %v", when, userID, ok)
+		}
+		if user, _ := hosts["irc"].User(relayed.UserID()); user.Remote.Via != moved {
+			t.Fatalf("%s: the relayed user's remote %+v", when, user.Remote)
+		}
+		if linked, ok := irc.Find("#general", "m1"); !ok || linked.MessageID != id {
+			t.Fatalf("%s: Find %+v, %v", when, linked, ok)
+		}
+		if got := irc.Remotes(id); len(got) != 1 || got[0].Message != "m1" {
+			t.Fatalf("%s: Remotes %+v", when, got)
+		}
+		app.mu.RLock()
+		_, grant := app.users.Get(alice.UserID()).Delegations[moved]
+		app.mu.RUnlock()
+		if !grant {
+			t.Fatalf("%s: the grant did not move", when)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -73,6 +73,7 @@ func newIRCServer(t *testing.T, relay bool) *ircServer {
 // of.
 func bridgeTo(irc *ircServer) *Bridge {
 	b := &Bridge{}
+	b.Settings.Network = "irc://irc.test"
 	b.Settings.Server, b.Settings.Plaintext, b.Settings.Nick = irc.addr, true, "bridge"
 	b.Settings.Channel, b.Settings.Every = "#apron", time.Millisecond
 	return b
@@ -87,7 +88,8 @@ func TestBridge(t *testing.T) {
 	config.Delegation = []string{"irc-bridge"}
 	server := aprondtest.Serve(t, config, b)
 	ada := server.Member("ada")
-	address, host := "irc://"+irc.addr, irc.addr
+	// The network's address names it, apart from the server dialed.
+	address, host := "irc://irc.test", "irc.test"
 
 	// What is posted while the bridge is not in the channel is relayed
 	// once it is.
@@ -234,7 +236,7 @@ func TestBridge(t *testing.T) {
 	if _, err := ada.Post("general", "see you", aprond.ReplyTo(relayed.MessageID)); err != nil {
 		t.Fatal(err)
 	}
-	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> > A\u200blice (127.0.0.1): hello from irc")
+	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> > A\u200blice (irc.test): hello from irc")
 	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> see you")
 	long := strings.Repeat("word ", 100)
 	if _, err := ada.Post("general", long); err != nil {
@@ -264,7 +266,13 @@ func TestBridge(t *testing.T) {
 func TestRelayMsg(t *testing.T) {
 	irc := newIRCServer(t, true)
 	b := bridgeTo(irc)
+	// Without --irc-bridge.network, the network is named by the host of
+	// the server dialed.
+	b.Settings.Network = ""
 	server := aprondtest.Serve(t, aprond.DefaultConfig(), b)
+	if b.link.Address() != "irc://127.0.0.1" {
+		t.Fatalf("the network's address %q", b.link.Address())
+	}
 	ada := server.Member("ada")
 	close(irc.start)
 	<-irc.joined

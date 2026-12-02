@@ -30,9 +30,9 @@ import (
 // (recipes/trusted_federation.md), with the draft extension ext:remote's
 // shapes:
 //
-//   - The extension binds a link to the remote server's address
-//     (Host.Remote), such as ircs://irc.libera.chat:6697, which no
-//     other link holds. The link is the principal that acts for that
+//   - The extension binds a link to the remote server's or network's
+//     address (Host.Remote), its stable identity, such as
+//     irc://libera.chat, which no other link holds. The link is the principal that acts for that
 //     server (delegation.go), on a pool of connections of its own
 //     (principal.go), signed in as the extension's system identity.
 //   - Each user of the remote network is a remote user here (Link.User),
@@ -183,10 +183,22 @@ const (
 	CapTyping
 )
 
-// Remote binds the extension to the remote server at address, such as
-// ircs://irc.libera.chat:6697 for an IRC network, or
-// https://hooks.example for a network of webhooks, with options, and
-// returns the link that writes for it. The address is normalized
+// Remote binds the extension to the remote server or network at address,
+// such as irc://libera.chat for an IRC network, https://slack.com for
+// Slack, or https://hooks.example for a network of webhooks, with
+// options, and returns the link that writes for it.
+//
+// The address is the network's stable identity, not where the bridge
+// connects to it: it is what ext.remote.server holds on everything the
+// link writes, and its host ends the user_ids of the network's users
+// here, for good. By convention it names the network, without a port,
+// and the server the bridge dials, such as ircs://irc.libera.chat:6697,
+// is configured apart, so that a bridge that dials another server, or
+// port, of the same network keeps its users and its index. One that
+// must change it moves what the server keeps for the old one
+// (MoveLink).
+//
+// The address is normalized
 // (apron.NormalizeAddress): its scheme and host lowercased, its port and
 // path kept as written. An extension may bind several, during Init or
 // later, such as when an admin shares a room with a network; binding an
@@ -285,6 +297,137 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 	}
 	s.leaveUnlinkedLocked(l)
 	return l, nil
+}
+
+// MoveLink re-homes what the server keeps for the link at the address
+// from to the link at to, which the extension binds now (Remote), such as
+// once a bridge names its network by a stable address, irc://libera.chat,
+// rather than the server it dialed, ircs://irc.libera.chat:6697: the
+// remote users the extension's link at from made, of its server or
+// relayed by it, are the link at to's, of its server or relayed by it;
+// the grants and asks of people to the link at from, which the
+// extension's link held, are to the link at to; and the message index's
+// entries of the link at from are the link at to's. It returns once that
+// is stored. A remote user keeps its user_id, which is never another's,
+// and what was written before keeps its ext.remote, as history. Links are
+// bound again at each start, so an extension moves a link once, at the
+// start that first binds its new address, and keeps that it did.
+//
+// It is refused for an address that is no address, for a to that the
+// extension does not link to, for a from that a link is bound to now,
+// and when the link at to has a remote user, a grant, or an index entry
+// already of what it would take from the link at from: the move leaves
+// everything as it was then.
+func (h *Host) MoveLink(ctx context.Context, from, to string) error {
+	from, err := apron.NormalizeAddress(from)
+	if err != nil {
+		return err
+	}
+	to, err = apron.NormalizeAddress(to)
+	if err != nil {
+		return err
+	}
+	s := h.s
+	s.mu.Lock()
+	if err := s.moveLinkLocked(h, from, to); err != nil {
+		s.unlock()
+		return err
+	}
+	f := s.newFenceLocked()
+	s.unlock()
+	return f.Wait(ctx)
+}
+
+// moveLinkLocked is MoveLink: it checks the whole move first, then makes
+// it.
+func (s *Server) moveLinkLocked(h *Host, from, to string) error {
+	l := s.links[to]
+	switch {
+	case s.closed:
+		return ErrServerClosed
+	case from == to:
+		return nil
+	case l == nil || l.host != h:
+		return fmt.Errorf("apron: extension %s does not link to %s", h.name, to)
+	case s.links[from] != nil:
+		return fmt.Errorf("apron: a link to %s is bound; its extension moves nothing of it", from)
+	}
+	principal := l.acting.principal.id()
+	// The remote users, by their identity at to.
+	var moved []*userState
+	for _, id := range s.users.IDs() {
+		u := s.users.Get(id)
+		if !u.IsRemote() || !u.OwnedBy(principal) || u.Remote.Link() != from {
+			continue
+		}
+		server := u.Remote.Server
+		if server == from {
+			server = to
+		}
+		if other, ok := s.remoteIDs[remoteKey{server: server, id: u.Remote.UserID}]; ok && other != u.id {
+			return fmt.Errorf("apron: the link to %s has the remote user %s of %s already", to, other, u.id)
+		}
+		moved = append(moved, u)
+	}
+	for _, id := range s.users.IDs() {
+		u := s.users.Get(id)
+		if d, ok := u.Delegations[from]; ok && d.Principal == principal {
+			if _, ok := u.Delegations[to]; ok {
+				return fmt.Errorf("apron: %s granted the link to %s already", u.id, to)
+			}
+		}
+	}
+	for key := range s.remoteIndex {
+		if key.Link == from {
+			if _, ok := s.remoteIndex[rooms.RemoteID{Link: to, Room: key.Room, Message: key.Message}]; ok {
+				return fmt.Errorf("apron: the link to %s has the remote message %s of %s already", to, key.Message, key.Room)
+			}
+		}
+	}
+
+	for _, u := range moved {
+		delete(s.remoteIDs, remoteKey{server: u.Remote.Server, id: u.Remote.UserID})
+		if u.Remote.Server == from {
+			u.Remote.Server = to
+		} else {
+			u.Remote.Via = to
+		}
+		s.indexRemoteUserLocked(u)
+		s.users.Touch(u.id)
+	}
+	for _, id := range s.users.IDs() {
+		u := s.users.Get(id)
+		changed := false
+		if d, ok := u.Delegations[from]; ok && d.Principal == principal {
+			delete(u.Delegations, from)
+			u.Delegations[to] = d
+			changed = true
+		}
+		if ask, ok := u.Asks[from]; ok && ask.Principal == principal {
+			delete(u.Asks, from)
+			if _, waits := u.Asks[to]; !waits {
+				u.Asks[to] = ask
+			}
+			changed = true
+		}
+		if changed {
+			s.users.Touch(u.id)
+		}
+	}
+	for _, m := range s.rooms.Messages() {
+		if s.rooms.Relink(m.Message, from, to) {
+			for _, id := range m.Remotes() {
+				if id.Link == to {
+					old := rooms.RemoteID{Link: from, Room: id.Room, Message: id.Message}
+					if s.remoteIndex[old] == m {
+						delete(s.remoteIndex, old)
+					}
+					s.remoteIndex[id.RemoteID] = m
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Shared rooms. The server marks a room that a link sends out (LinkOut)

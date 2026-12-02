@@ -21,6 +21,12 @@
 // (Identities.Unhighlight). The bridge reconnects, waiting longer each
 // time, until the server refuses it (Reconnect).
 //
+// The network is named by its address, --irc-bridge.network, such as
+// irc://libera.chat, which its users' user_ids end with here for good,
+// and the bridge connects to the server --irc-bridge.server names, such
+// as irc.libera.chat:6697, which may change without changing who anyone
+// is here.
+//
 // A user here is who they are on IRC, not what they are called: a nick
 // is anyone's to take once its holder leaves, so the bridge names a
 // remote user by the account the speaker is signed in to, which IRCv3's
@@ -45,7 +51,8 @@
 // account's unclaim revokes the link's grant; their own /undelegate does
 // too.
 //
-//	go run ./examples/irc-bridge --irc-bridge.server irc.libera.chat:6697 \
+//	go run ./examples/irc-bridge --irc-bridge.network irc://libera.chat \
+//	  --irc-bridge.server irc.libera.chat:6697 \
 //	  --irc-bridge.channel '#my-project' --irc-bridge.nick apron-bridge \
 //	  --delegation irc-bridge
 package main
@@ -72,7 +79,10 @@ func main() { aproncmd.Main(&Bridge{}) }
 // Bridge relays between a room and an IRC channel.
 type Bridge struct {
 	Settings struct {
-		Server    string `long:"server" description:"The IRC server, as host:port"`
+		// Network names the network here, for good; Server is where the
+		// bridge connects to it, which may change.
+		Network   string `long:"network" description:"The IRC network's address, which names it here for good, such as irc://libera.chat (default: irc:// and the host of --irc-bridge.server)"`
+		Server    string `long:"server" description:"The IRC server to connect to, as host:port"`
 		Plaintext bool   `long:"plaintext" description:"Connect without TLS"`
 		Nick      string `long:"nick" default:"apron-bridge" description:"The bridge's nick"`
 		Channel   string `long:"channel" description:"The IRC channel, such as #my-project"`
@@ -106,18 +116,24 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	if b.Settings.Server == "" || !strings.HasPrefix(b.Settings.Channel, "#") {
 		return errors.New("set --irc-bridge.server and --irc-bridge.channel")
 	}
-	// The network's address, which its remote users' user_ids end with,
-	// and ext.remote.server names.
-	scheme := "ircs://"
-	if b.Settings.Plaintext {
-		scheme = "irc://"
+	// The network's address, its stable identity, which its remote
+	// users' user_ids end with, and ext.remote.server names: the network,
+	// without a port, not the server the bridge dials, so that dialing
+	// another server of it, or another port, keeps its users here.
+	network := b.Settings.Network
+	if network == "" {
+		host, _, err := net.SplitHostPort(b.Settings.Server)
+		if err != nil {
+			return errors.New("--irc-bridge.server is host:port")
+		}
+		network = "irc://" + host
 	}
 	// The link acts in the room alone, which it bridges both ways. IRC
 	// shows no reactions, typing, or deletions, so the server sends it
 	// none; it has no edits either, but the bridge sends one as a line of
 	// its own (EditSuffix), so it takes them, which no longer brings
 	// deletions with them (CapDeletes).
-	link, err := r.Remote(scheme+b.Settings.Server, aprond.LinkOptions{
+	link, err := r.Remote(network, aprond.LinkOptions{
 		Rooms:        []aprond.LinkRoom{{Room: b.Settings.Room, Remote: b.Settings.Channel, Direction: aprond.LinkBoth}},
 		Capabilities: aprond.CapEdits,
 	})

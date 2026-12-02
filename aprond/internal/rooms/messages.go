@@ -144,6 +144,22 @@ func (t *Table[U, M]) AddRemote(m *Message, id Remote) {
 	t.dirtyMessages[m.id] = m
 }
 
+// Relink gives each entry of m of the link from to the link to, in its
+// place, and reports whether m had one.
+func (t *Table[U, M]) Relink(m *Message, from, to string) bool {
+	changed := false
+	for i := range m.remotes {
+		if m.remotes[i].Link == from {
+			m.remotes[i].Link = to
+			changed = true
+		}
+	}
+	if changed {
+		t.dirtyMessages[m.id] = m
+	}
+	return changed
+}
+
 // Emojis is the reaction set of the user id, which the caller does not
 // modify.
 func (m *Message) Emojis(id string) []string { return m.reactions[id].Emojis }
