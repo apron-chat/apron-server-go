@@ -316,6 +316,15 @@ func (b backend) RoomList(ctx context.Context, wc *server.Conn, p apron.RoomList
 
 func (b backend) RoomSet(ctx context.Context, wc *server.Conn, p apron.RoomSetParams, reply server.Reply[apron.RoomSetResult]) error {
 	return b.serve(ctx, wc, reply.Request(), "room_set", func(c *client) *Error {
+		if room := cmp.Or(p.RoomID, p.ParentRoomID); room != "" {
+			if result, taken, err := b.s.takeOver(c, reply.Request().ID, &Write{Method: "room_set", Rooms: []string{room}, Room: p}, 0); taken {
+				if err != nil {
+					return err
+				}
+				_ = reply.Send(apron.RoomSetResult{RoomID: result.RoomID})
+				return nil
+			}
+		}
 		if c.delegation.link() != "" {
 			if err := b.s.linkRoomSetRefusal(&p); err != nil {
 				return err
@@ -358,7 +367,16 @@ func (b backend) Activity(ctx context.Context, wc *server.Conn, p apron.Activity
 // Reactions (§4.7).
 
 func (b backend) Reactions(ctx context.Context, wc *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
-	return b.serveIn(ctx, wc, reply.Request(), "reactions", nil, p.MessageID, func(c *client) *Error { return b.s.react(c, p, reply) })
+	return b.serveIn(ctx, wc, reply.Request(), "reactions", nil, p.MessageID, func(c *client) *Error {
+		if _, taken, err := b.s.takeOver(c, reply.Request().ID, &Write{Method: "reactions", Reactions: p}, p.MessageID); taken {
+			if err != nil {
+				return err
+			}
+			_ = reply.Send(apron.OK{})
+			return nil
+		}
+		return b.s.react(c, p, reply)
+	})
 }
 
 // Messages (§3.5, §4.4) and commands (§4.1).
@@ -371,7 +389,17 @@ func (b backend) Message(ctx context.Context, wc *server.Conn, p apron.MessagePa
 // Edit saves an existing message: an edit, a move, or a deletion, as
 // saveMessage handles new ones.
 func (b backend) Edit(ctx context.Context, wc *server.Conn, p apron.EditParams, reply server.Reply[apron.MessageResult]) error {
-	return b.serveIn(ctx, wc, reply.Request(), "message", []string{cmp.Or(p.RoomID, defaultRoomID)}, p.MessageID, func(c *client) *Error { return b.s.saveMessage(c, p, reply) })
+	return b.serveIn(ctx, wc, reply.Request(), "message", []string{cmp.Or(p.RoomID, defaultRoomID)}, p.MessageID, func(c *client) *Error {
+		w := &Write{Method: "message", Rooms: []string{cmp.Or(p.RoomID, defaultRoomID)}, Message: p}
+		if result, taken, err := b.s.takeOver(c, reply.Request().ID, w, p.MessageID); taken {
+			if err != nil {
+				return err
+			}
+			_ = reply.Send(apron.MessageResult{MessageID: result.MessageID})
+			return nil
+		}
+		return b.s.saveMessage(c, p, reply)
+	})
 }
 
 // Command runs a command, which replies with its typed Reply.
