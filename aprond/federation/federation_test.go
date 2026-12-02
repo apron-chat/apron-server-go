@@ -2,6 +2,10 @@ package federation
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -744,4 +748,65 @@ func TestSecondShare(t *testing.T) {
 	}
 	first, _ := w.carol.Post(w.ownerRoom, "the first goes on")
 	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == first.String() })
+}
+
+// A mirror with a linger closes its connection once it has nothing to do,
+// and the owner's webhook call wakes it for the owner's next record; its
+// users' writes wake it too.
+func TestMirrorSleepsAndWakes(t *testing.T) {
+	// B's address is a listener of the test's, which passes the owner's
+	// webhook calls on to B: a link's webhook is on its server's host.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfB := "ws://" + listener.Addr().String() + "/ws"
+	w := &world{t: t, storeB: store.NewMemory()}
+	w.a, w.fa = serve(t, addressA, nil)
+	w.carol = w.a.Member("carol", aprond.RoleAdmin)
+	w.ownerRoom, _ = w.carol.CreateRoom("Ops", false)
+	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
+	f.Settings.Self, f.Settings.Linger = selfB, 300*time.Millisecond
+	f.Settings.Dial = []string{addressA + "=" + w.a.WebSocketURL()}
+	config := aprond.DefaultConfig()
+	config.Store = w.storeB
+	w.b, w.fb = aprondtest.Serve(t, config, f), f
+	target, _ := url.Parse(w.b.URL)
+	proxy := &http.Server{Handler: httputil.NewSingleHostReverseProxy(target)}
+	go proxy.Serve(listener)
+	t.Cleanup(func() { _ = proxy.Close() })
+	w.dave = w.b.Member("dave", aprond.RoleAdmin)
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+selfB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	notices, err = w.dave.Command("general", "/remote connect "+invite)
+	if err != nil || !strings.HasPrefix(notices[0], "Connected") {
+		t.Fatalf("/remote connect: %q, %v", notices, err)
+	}
+	w.mirrorRoom = regexp.MustCompile("room `([^`]+)`").FindStringSubmatch(notices[0])[1]
+	m := w.mirror()
+	asleep := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.conn == nil && m.endpointID != ""
+	}
+	eventually(t, "the mirror sleeps", asleep)
+	hooks := w.fa.host.Webhooks("link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-"))
+	if len(hooks) != 1 || hooks[0].State != "on" {
+		t.Fatalf("the link's webhook on A: %+v", hooks)
+	}
+	id, _ := w.carol.Post(w.ownerRoom, "wake up")
+	find(t, w.dave, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+	eventually(t, "the mirror sleeps again", asleep)
+	w.bob = w.b.Member("bob")
+	if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": "bob"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror sleeps once more", asleep)
+	if _, err := w.bob.Post(w.mirrorRoom, "from B while it slept"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.carol, w.ownerRoom, withText("from B while it slept"))
 }
