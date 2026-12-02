@@ -366,6 +366,11 @@ type Server struct {
 	// remoteIDs are the remote users' user_ids by their identity, their
 	// server and exact ID there (Link.User).
 	remoteIDs map[remoteKey]string
+	// linkUsers are the remote users by the address of the link that
+	// relays them (users.Remote.Link), as each was when it was indexed
+	// last: those of an address may have moved since, which its readers
+	// check (leaveUnlinkedLocked).
+	linkUsers map[string]map[string]*userState
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).

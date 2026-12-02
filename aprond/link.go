@@ -652,8 +652,13 @@ func (s *Server) announceSharedLocked(ids map[string]bool) {
 // extension does not bind again keeps their memberships until it does.
 func (s *Server) leaveUnlinkedLocked(l *Link) {
 	principal := l.acting.principal.id()
-	for _, u := range s.users.All() {
-		if !u.IsRemote() || u.Forgotten || u.Remote.Link() != l.address || !u.OwnedBy(principal) {
+	users := s.linkUsers[l.address]
+	for id, u := range users {
+		if u.retired || !u.IsRemote() || u.Remote.Link() != l.address {
+			delete(users, id) // retired, or moved away since
+			continue
+		}
+		if u.Forgotten || !u.OwnedBy(principal) || len(u.joined) == 0 {
 			continue
 		}
 		s.leaveRoomsLocked(u, l.keepsLocked)
@@ -816,6 +821,20 @@ func (s *Server) indexRemoteUserLocked(u *userState) {
 	if _, ok := s.remoteIDs[key]; !ok {
 		s.remoteIDs[key] = u.id
 	}
+	s.indexLinkUserLocked(u)
+}
+
+// indexLinkUserLocked adds the remote user u to the users of the link
+// that relays it now (Server.linkUsers).
+func (s *Server) indexLinkUserLocked(u *userState) {
+	address := u.Remote.Link()
+	if s.linkUsers == nil {
+		s.linkUsers = make(map[string]map[string]*userState)
+	}
+	if s.linkUsers[address] == nil {
+		s.linkUsers[address] = make(map[string]*userState)
+	}
+	s.linkUsers[address][u.id] = u
 }
 
 // remoteUserLocked is the remote user of the identity key
@@ -1022,6 +1041,7 @@ func (s *Server) takeOverRemoteLocked(l *Link, u *userState) {
 	}
 	before := u.views()
 	u.Owner, u.Remote.Via = l.acting.principal.id(), ""
+	s.indexLinkUserLocked(u)
 	u.shownFrame = shownFrame{}
 	s.users.Touch(u.id)
 	s.notifyProfileLocked(u, nil, before)
