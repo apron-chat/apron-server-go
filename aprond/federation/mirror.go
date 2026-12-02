@@ -81,6 +81,10 @@ type mirror struct {
 
 	// profileMu is held while a name is sent (sendProfile).
 	profileMu sync.Mutex
+	// threadMu is held while a mirror thread is made (makeThread), which
+	// /remote connect's listing of the threads and the owner's records of
+	// them, on the mirror's connection, may both ask for at once.
+	threadMu sync.Mutex
 
 	mu sync.Mutex
 	// conn is the connection to the owner, nil while there is none, and
@@ -383,6 +387,9 @@ func (m *mirror) seedThreads(ctx context.Context, conn *client.Conn, s *share) {
 // their remote users. It returns the thread's share, nil when it is
 // mirrored already.
 func (m *mirror) makeThread(ctx context.Context, record apron.Room, parent *share, start apron.LogID, members []apron.CurrentUser, users map[string]apron.User) (*share, error) {
+	// One at a time, so that a thread gets one mirror thread.
+	m.threadMu.Lock()
+	defer m.threadMu.Unlock()
 	m.f.mu.Lock()
 	if _, ok := m.shares[record.RoomID]; ok {
 		m.f.mu.Unlock()

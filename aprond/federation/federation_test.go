@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,7 +51,16 @@ func serve(t *testing.T, address string, memory *store.Memory, dial ...string) (
 // serveWith is serve with the server's config changed by configure, if
 // not nil.
 func serveWith(t *testing.T, address string, memory *store.Memory, configure func(*aprond.Config), dial ...string) (*aprondtest.Server, *Federation) {
+	return serveTuned(t, address, memory, configure, nil, dial...)
+}
+
+// serveTuned is serveWith with the Federation changed by tune, if not nil,
+// before the server starts.
+func serveTuned(t *testing.T, address string, memory *store.Memory, configure func(*aprond.Config), tune func(*Federation), dial ...string) (*aprondtest.Server, *Federation) {
 	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
+	if tune != nil {
+		tune(f)
+	}
 	f.Settings.Self = address
 	f.Settings.Linger = aprond.None
 	f.Settings.Dial = dial
@@ -518,6 +528,67 @@ func TestExistingThreads(t *testing.T) {
 	mirrorThread := w.mirrorThread(thread.RoomID)
 	id, _ := w.carol.Post(thread.RoomID, "in the early thread")
 	find(t, w.dave, mirrorThread, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+}
+
+// A thread that exists when a second room is shared, while the mirror's
+// connection runs already, so that the owner's records of the link's
+// joins reach it as /remote connect lists the threads: one mirror
+// thread, which the thread's messages reach (a Cloudflare owner's
+// records raced the listing, and made a second one, which got none).
+func TestExistingThreadsWhileConnected(t *testing.T) {
+	for range 5 {
+		w := setUp(t, false)
+		room, _ := w.carol.CreateRoom("Second", false)
+		var thread apron.RoomSetResult
+		if err := w.carol.Call("room_set", map[string]any{"parent_room_id": room, "title": "Early", "private": false}, &thread); err != nil {
+			t.Fatal(err)
+		}
+		w.share(room)
+		mirrorThread := w.mirrorThread(thread.RoomID)
+		id, _ := w.carol.Post(thread.RoomID, "in the early thread")
+		find(t, w.dave, mirrorThread, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+		w.b.Settle()
+		n := 0
+		w.fb.mu.Lock()
+		for _, s := range w.fb.rooms {
+			if s.OwnerRoom == thread.RoomID {
+				n++
+			}
+		}
+		w.fb.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("%d mirror threads of the thread", n)
+		}
+	}
+}
+
+// makeThread, asked for one thread at once by /remote connect and by the
+// owner's records, makes one mirror thread.
+func TestMakeThreadOnce(t *testing.T) {
+	w := setUp(t, false)
+	m := w.mirror()
+	parent, _ := m.share(w.ownerRoom)
+	record := apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: "At once"}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	n := 0
+	w.fb.mu.Lock()
+	for _, s := range w.fb.rooms {
+		if s.OwnerRoom == record.RoomID {
+			n++
+		}
+	}
+	w.fb.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d mirror threads of one thread", n)
+	}
 }
 
 // A mirror's admin who deletes a copy hides it for the mirror's users:
