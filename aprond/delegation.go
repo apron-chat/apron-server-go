@@ -78,6 +78,10 @@ const (
 	// grantDelegated is a link acting as a person's account, which the
 	// person, and the operator, let it.
 	grantDelegated
+	// grantHosted is a link acting as a person, a guest, or a bot, in the
+	// rooms it mirrors (LinkRoom.Hosted), where the remote server is the
+	// authority, to apply what it says of their writes there.
+	grantHosted
 )
 
 // delegation is how a connection, or a request, acts as its user: the
@@ -116,7 +120,7 @@ func (d delegation) present() bool { return !d.delegated() }
 // and status (`me`, `status`): an owner keeps its remote users', such as
 // a name in step with the remote network's, but a person's are theirs to
 // change.
-func (d delegation) changesProfile() bool { return d.grant != grantDelegated }
+func (d delegation) changesProfile() bool { return d.grant == grantSelf || d.grant == grantOwner }
 
 // dedupScope is the deduplication scope (server.Conn.SetDedupScope) of a
 // connection that acts by the delegation: one of the principal's own, as
@@ -170,13 +174,25 @@ func (s *Server) mayActAsLocked(p principal, u *userState) (delegation, error) {
 		return delegation{principal: p, grant: grantSelf}, nil
 	case u.OwnedBy(p.id()) && u.IsRemote() && u.Remote.Link() == p.server:
 		return delegation{principal: p, grant: grantOwner}, nil
-	case u.Owned():
+	case u.Owned() && !(u.Bot && u.Link == "" && s.hostsLocked(p.server)):
 		return delegation{}, fmt.Errorf("%w: %s is %s's", ErrMayNotAct, u.id, u.Owner)
 	}
-	if err := s.delegatedLocked(p, u); err != nil {
-		return delegation{}, err
+	err := s.delegatedLocked(p, u)
+	switch {
+	case err == nil:
+		return delegation{principal: p, grant: grantDelegated}, nil
+	case s.hostsLocked(p.server):
+		// In the rooms it mirrors, the link acts as anyone (inScopeLocked).
+		return delegation{principal: p, grant: grantHosted}, nil
 	}
-	return delegation{principal: p, grant: grantDelegated}, nil
+	return delegation{}, err
+}
+
+// hostsLocked reports whether the link at address mirrors a room
+// (LinkRoom.Hosted), in which it acts as anyone.
+func (s *Server) hostsLocked(address string) bool {
+	l := s.links[address]
+	return address != "" && l != nil && l.hostsLocked()
 }
 
 // delegationsLocked reports whether the operator lets the extension named

@@ -141,6 +141,14 @@ type LinkOptions struct {
 type LinkRoom struct {
 	Room, Remote string
 	Direction    Direction
+	// Hosted marks a room here that mirrors its remote room, which the
+	// remote server hosts and is the authority for, as trusted
+	// federation's mirror room or thread is: the link acts there as
+	// anyone who writes in it, without a grant (Link.Actor), to apply what
+	// the remote server says of their writes, and the room's records
+	// carry ext.remote with the link's server and the remote room
+	// (room_id). It goes with LinkIn.
+	Hosted bool
 }
 
 // Direction is the way a link bridges a room (LinkRoom). Its zero value
@@ -302,7 +310,18 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			}
 		}
 	}
+	for id, room := range l.rooms {
+		if rooms[id] != room {
+			changed[id] = true
+		}
+	}
+	for id, room := range rooms {
+		if l.rooms[id] != room {
+			changed[id] = true
+		}
+	}
 	l.options, l.rooms = options, rooms
+	s.hostLocked(l)
 	s.shareLocked(l, changed)
 	s.announceSharedLocked(changed)
 	l.posts = nil
@@ -544,6 +563,16 @@ func (l *Link) ownLocked(address string) bool {
 // links share a room announces the room again, and its threads, to those
 // who see them (room_update updated).
 
+// roomRemoteLocked is the ext.remote of the room roomID's records: the
+// links that share it (roomLinksLocked), and, for a room that mirrors one
+// a link's server hosts (LinkRoom.Hosted), that server and room; zero for
+// most rooms.
+func (s *Server) roomRemoteLocked(roomID string) apron.Remote {
+	remote := s.hostedRooms[roomID]
+	remote.Links = s.roomLinksLocked(roomID)
+	return remote
+}
+
 // roomLinksLocked are the addresses of the links that share the room
 // roomID, or the room it is a thread of, sorted, none for most: those
 // that list it or a room above it, up to a private one, as roomLocked
@@ -601,13 +630,45 @@ func (s *Server) shareLocked(l *Link, changed map[string]bool) {
 	s.sharedVersion++
 }
 
+// hostLocked keeps hostedRooms as the link l's rooms are now: each of its
+// hosted rooms mirrors its remote room on l's server, and a room it hosted
+// before, and no longer does, mirrors nothing.
+func (s *Server) hostLocked(l *Link) {
+	for id, remote := range s.hostedRooms {
+		if remote.Server == l.address {
+			if room, ok := l.rooms[id]; !ok || !room.Hosted {
+				delete(s.hostedRooms, id)
+			}
+		}
+	}
+	for id, room := range l.rooms {
+		if room.Hosted {
+			if s.hostedRooms == nil {
+				s.hostedRooms = make(map[string]apron.Remote)
+			}
+			s.hostedRooms[id] = apron.Remote{Server: l.address, RoomID: room.Remote}
+		}
+	}
+	s.sharedVersion++
+}
+
+// hostsLocked reports whether the link hosts a room (LinkRoom.Hosted).
+func (l *Link) hostsLocked() bool {
+	for _, room := range l.rooms {
+		if room.Hosted {
+			return true
+		}
+	}
+	return false
+}
+
 // withRoomLinksLocked is the encoded room record raw of the room roomID
 // with the room's ext.remote.links of now, when links share it, and as
 // it is otherwise, without decoding it: a logged record, as history and
 // a webhook's call send it.
 func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext.Value {
-	links := s.roomLinksLocked(roomID)
-	if len(links) == 0 {
+	remote := s.roomRemoteLocked(roomID)
+	if remote.Equal(apron.Remote{}) {
 		return raw
 	}
 	var room map[string]jsontext.Value
@@ -618,7 +679,7 @@ func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext
 	if value, ok := room["ext"]; ok && json.Unmarshal(value, &ext) != nil {
 		return raw
 	}
-	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, apron.Remote{Links: links}))
+	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, remote))
 	return encodeJSON(room)
 }
 
@@ -1987,7 +2048,12 @@ func (s *Server) inScopeLocked(d delegation, u *userState, roomID string, want D
 	case !room.Direction.covers(want):
 		return Denied(fmt.Sprintf("The link does not bridge room %q that way", roomID))
 	}
-	if d.grant == grantDelegated {
+	switch {
+	case room.Hosted:
+		// The link acts as anyone in a room it mirrors.
+	case d.grant == grantHosted:
+		return Denied(fmt.Sprintf("The link acts as people only in the rooms it mirrors, and not in %q", roomID))
+	case d.grant == grantDelegated:
 		granted := u.Delegations[l.address].Rooms
 		for ; r != nil && !slices.Contains(granted, r.ID()); r = r.Parent() {
 		}

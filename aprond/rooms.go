@@ -97,11 +97,11 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
 	room := r.CachedRecord(roomOf)
-	if links := s.roomLinksLocked(r.ID()); len(links) > 0 {
+	if remote := s.roomRemoteLocked(r.ID()); !remote.Equal(apron.Remote{}) {
 		// With copies the cached record's ext, which is shared, once for
 		// the record and the links' bindings.
 		room = r.CachedShared(s.sharedVersion, roomOf, func(room apron.Room) apron.Room {
-			room.Ext = room.Ext.With(apron.RemoteExt, apron.Remote{Links: links})
+			room.Ext = room.Ext.With(apron.RemoteExt, remote)
 			return room
 		})
 	}
