@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
@@ -38,38 +38,204 @@ func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall) (map[
 	if p == nil || p.bot == nil {
 		return nil, aprond.InvalidParams(address + " is no mirror this server trusts (--federation.mirror)")
 	}
+	if f.mirrorOf(call.Room.ID) != nil {
+		return nil, aprond.InvalidParams("This room mirrors another server's room: it cannot be shared")
+	}
 	room := call.Room.ID
+	// An invite to a mirror that has no link token yet carries a token,
+	// which only lets it connect: it then exchanges it for the link token
+	// (federation.token), with which it connects to every later invite's
+	// room, so those carry none. The token comes first, so that a refusal
+	// (a bot holds at most 10) changes nothing.
+	f.mu.Lock()
+	linked := p.linkToken != ""
+	f.mu.Unlock()
+	var token aprond.ServiceToken
+	if !linked {
+		token, err = p.bot.IssueToken(ctx, aprond.ServiceTokenOptions{Name: "invite of " + address, Lifetime: inviteLifetime})
+		if err != nil {
+			return nil, aprond.Denied("No invite: " + err.Error() + " (invites " + hostOf(address) + " has not used yet expire in a week)")
+		}
+	}
+	if err := f.share(ctx, p, room); err != nil {
+		if token.ID != "" {
+			_, _ = p.bot.RevokeToken(context.WithoutCancel(ctx), token.ID)
+		}
+		return nil, err
+	}
+	invite := "https://link.apron.chat/#server=" + escape(f.self) + "&room=" + escape(room)
+	if token.Token != "" {
+		invite += "&token=" + escape(token.Token)
+	}
+	if token.Token == "" {
+		call.Notice("To mirror this room on " + hostOf(address) + ", an admin there runs `/federation connect` with this invite: `" + invite + "`")
+		return map[string]any{"invite": invite}, nil
+	}
+	call.Notice("To mirror this room on " + hostOf(address) + ", an admin there runs `/federation connect` with this invite, which signs in as this server's link. Keep it secret: `" + invite + "`")
+	return map[string]any{"invite": invite}, nil
+}
+
+// share shares the room with the mirror of p: the link acts as the
+// mirror's users there, and the bot, the link account, joins it.
+func (f *Federation) share(ctx context.Context, p *peer, room string) error {
 	f.mu.Lock()
 	if !slices.Contains(p.ownerRooms, room) {
 		p.ownerRooms = append(p.ownerRooms, room)
 	}
 	rooms := slices.Clone(p.ownerRooms)
 	f.mu.Unlock()
-	if err := f.host.Store().Put(ownerKey(address), rooms); err != nil {
-		return nil, err
+	if err := f.host.Store().Put(ownerKey(p.address), rooms); err != nil {
+		return err
 	}
 	if err := f.bind(p); err != nil {
-		return nil, err
+		return err
 	}
 	if err := f.host.SetScope(ctx, p.bot.UserID(), aprond.RoomScope{Rooms: rooms}); err != nil {
-		return nil, err
+		return err
 	}
 	if err := p.bot.Join(ctx, room); err != nil {
 		// A private room takes a member's room_join with the bot's
-		// user_id: aprond gives an extension no way to add its bot.
+		// user_id: aprond gives an extension no way to add its bot. The
+		// room stays in the bot's scope, so that a member can add it.
 		if bot, _ := f.host.User(p.bot.UserID()); !f.host.Visible(bot, room) {
-			return nil, aprond.Denied("This room is private: add @" + bot.ID + " to it first, then invite again")
+			return aprond.Denied("This room is private: add @" + bot.ID + " to it first, then invite again")
 		}
 	}
-	// Each invite carries a new token; the earlier ones keep working
-	// until they expire, for invites still on their way.
-	token, err := p.bot.IssueToken(ctx, aprond.ServiceTokenOptions{Name: "federation with " + address, Lifetime: 365 * 24 * time.Hour})
+	return nil
+}
+
+// unshare stops sharing the room with the mirror of p, if it does: the
+// link no longer acts there, its remote users leave the room (not as
+// removals), and the bot leaves it, which tells the mirror, whose room
+// then stays, with its copies. It reports whether the room was shared.
+func (f *Federation) unshare(ctx context.Context, p *peer, room string) bool {
+	f.mu.Lock()
+	i := slices.Index(p.ownerRooms, room)
+	if i >= 0 {
+		p.ownerRooms = slices.Delete(p.ownerRooms, i, i+1)
+	}
+	rooms := slices.Clone(p.ownerRooms)
+	f.mu.Unlock()
+	if i < 0 {
+		return false
+	}
+	logger := f.host.Logger()
+	if err := f.host.Store().Put(ownerKey(p.address), rooms); err != nil {
+		logger.Warn("unsharing a room", "room", room, "error", err)
+	}
+	if err := f.bind(p); err != nil {
+		logger.Warn("unsharing a room", "room", room, "error", err)
+	}
+	if err := f.host.SetScope(ctx, p.bot.UserID(), aprond.RoomScope{Rooms: rooms}); err != nil {
+		logger.Warn("unsharing a room", "room", room, "error", err)
+	}
+	if bot, _ := f.host.User(p.bot.UserID()); f.host.Visible(bot, room) {
+		_, _ = p.bot.Call(ctx, "room_leave", apron.RoomLeaveParams{RoomID: room})
+	}
+	return true
+}
+
+// unshareCommand is /federation unshare: in a room this server shares, it
+// stops sharing it with every mirror; in a mirror room, it stops mirroring
+// it.
+func (f *Federation) unshareCommand(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
+	room := call.Room.ID
+	if m := f.mirrorOf(room); m != nil {
+		return nil, m.unshare(ctx, room)
+	}
+	f.mu.Lock()
+	peers := make([]*peer, 0, len(f.peers))
+	for _, p := range f.peers {
+		if p.bot != nil {
+			peers = append(peers, p)
+		}
+	}
+	f.mu.Unlock()
+	var stopped []string
+	for _, p := range peers {
+		if f.unshare(ctx, p, room) {
+			stopped = append(stopped, hostOf(p.address))
+		}
+	}
+	if len(stopped) == 0 {
+		return nil, aprond.InvalidParams("This room is neither shared nor a mirror room")
+	}
+	call.Notice("This room is no longer shared with " + strings.Join(stopped, ", ") + ".")
+	return nil, nil
+}
+
+// followLinks unshares a room when its link account leaves it, or is
+// removed from it, which is how the recipe's owner admin stops sharing it.
+func (f *Federation) followLinks(ctx context.Context, e aprond.Event) error {
+	if e.Kind != aprond.EventMembership {
+		return nil
+	}
+	var record apron.Membership
+	if err := json.Unmarshal(e.Record, &record); err != nil {
+		return aprond.SkipEvent(err)
+	}
+	for _, member := range record.Members {
+		if member.Joined {
+			continue
+		}
+		f.mu.Lock()
+		var p *peer
+		for _, candidate := range f.peers {
+			if candidate.bot != nil && candidate.bot.UserID() == member.User.UserID {
+				p = candidate
+			}
+		}
+		f.mu.Unlock()
+		if p != nil && f.unshare(ctx, p, record.RoomID) {
+			f.host.Logger().Info("the link left a shared room: no longer shared", "room", record.RoomID, "mirror", p.address)
+		}
+	}
+	return nil
+}
+
+// linkPeer is the peer whose link account the user is, nil for none.
+func (f *Federation) linkPeer(userID string) *peer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.peers {
+		if p.bot != nil && p.bot.UserID() == userID {
+			return p
+		}
+	}
+	return nil
+}
+
+// token is federation.token, which only a mirror's bot may call: it
+// returns the mirror's link token, which replaces the one before it (that
+// keeps signing in for linkOverlap more), so that the bot holds one link
+// token, besides the invites still on their way.
+func (f *Federation) token(ctx context.Context, call *aprond.MethodCall) (any, error) {
+	p := f.linkPeer(call.User.ID)
+	if p == nil {
+		return nil, aprond.Denied("Only a federation link has a link token")
+	}
+	f.mu.Lock()
+	previous := p.linkToken
+	f.mu.Unlock()
+	options := aprond.ServiceTokenOptions{Name: "federation with " + p.address, Lifetime: linkLifetime}
+	var token aprond.ServiceToken
+	var err error
+	if previous != "" {
+		token, err = p.bot.RotateToken(ctx, previous, linkOverlap, options)
+	}
+	if previous == "" || err != nil {
+		token, err = p.bot.IssueToken(ctx, options)
+	}
 	if err != nil {
 		return nil, err
 	}
-	invite := "https://link.apron.chat/#server=" + escape(f.self) + "&room=" + escape(room) + "&token=" + escape(token.Token)
-	call.Notice("To mirror this room on " + hostOf(address) + ", an admin there runs `/federation connect` with this invite, which signs in as this server's link. Keep it secret: `" + invite + "`")
-	return map[string]any{"invite": invite}, nil
+	if err := f.host.Store().Put(ownerTokenKey(p.address), token.ID); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	p.linkToken = token.ID
+	f.mu.Unlock()
+	return map[string]any{"token": token.Token, "expires": token.Expires}, nil
 }
 
 // escape escapes an Appendix A.4 link's value: :, /, and the unreserved
@@ -103,14 +269,7 @@ var actMethods = []string{"message", "reactions", "me"}
 // ext.remote.message_id, posts nothing new) all hold as for any bridged
 // network. Its result, or error, is the request's.
 func (f *Federation) act(ctx context.Context, call *aprond.MethodCall) (any, error) {
-	f.mu.Lock()
-	var p *peer
-	for _, candidate := range f.peers {
-		if candidate.bot != nil && candidate.bot.UserID() == call.User.ID {
-			p = candidate
-		}
-	}
-	f.mu.Unlock()
+	p := f.linkPeer(call.User.ID)
 	if p == nil {
 		return nil, aprond.Denied("Only a federation link acts as a mirror's users")
 	}

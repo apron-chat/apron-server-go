@@ -20,15 +20,21 @@
 //     remote users are the mirror's users, such as bob@b.example. An
 //     admin's /federation invite wss://b.example/ws in a room shares it:
 //     the bot joins it, and the admin gets an invite, an Appendix A.4 link
-//     with the room and a service token of the bot's.
+//     with the room and, for a mirror with no link token yet, a token of
+//     the bot's, which the mirror exchanges for the link token
+//     (federation.token). /federation unshare in the room, or removing
+//     the bot from it, stops sharing it.
 //
 //   - The mirror (B): an admin's /federation connect <invite>, in a room of
-//     B's, makes it the mirror room. B signs in to A as the bot, reads the
-//     room's history from where it stopped, then live, and writes each
-//     record into the mirror room as a remote user of its link to A's
-//     address, such as carol@a.example. Its own users' writes in the
-//     mirror room go to A, through the method federation.act on the bot's
-//     connection, which A carries out as their remote user there.
+//     B's, makes it the mirror room. B signs in to A as the bot, reads A's
+//     log, every shared room as one, from where it stopped, then live, and
+//     writes each record into the mirror room as a remote user of its link
+//     to A's address, such as carol@a.example. Its own users' writes in
+//     the mirror room go to A, through the method federation.act on the
+//     bot's connection, which A carries out as their remote user there.
+//     The mirror room stops when A stops sharing the room, when A's room
+//     becomes private and the mirror room is public, or on /federation
+//     unshare in it.
 //
 // The owner, then the mirror:
 //
@@ -73,6 +79,9 @@ type Federation struct {
 	mu sync.Mutex
 	// peers are the other servers, by their normalized address.
 	peers map[string]*peer
+	// bindMu serializes binding links, so that a binding never undoes a
+	// later one with the rooms it read before it.
+	bindMu sync.Mutex
 }
 
 // peer is another server: a mirror of this one's rooms (owner role), an
@@ -86,6 +95,9 @@ type peer struct {
 	// server it shares with the mirror. Guarded by Federation.mu.
 	bot        *aprond.Bot
 	ownerRooms []string
+	// linkToken is the ID of the bot's one link token, which the mirror
+	// signs in with once it has exchanged its invite's (federation.token).
+	linkToken string
 
 	// Mirror role, nil when this server mirrors none of the peer's rooms.
 	mirror *mirror
@@ -122,6 +134,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 		}
 		p := f.peer(normalized)
 		_, _ = r.Store().Get(ownerKey(normalized), &p.ownerRooms)
+		_, _ = r.Store().Get(ownerTokenKey(normalized), &p.linkToken)
 		p.bot, err = r.Bot(botID(normalized), aprond.BotOptions{
 			Name:  "Link to " + hostOf(normalized),
 			Scope: &aprond.RoomScope{Rooms: p.ownerRooms},
@@ -151,6 +164,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 		}
 	}
 	r.Method("federation.act", f.act)
+	r.Method("federation.token", f.token)
 	r.Command(aprond.Command{
 		Name: "federation", Group: aprond.GroupAdmin,
 		Available: func(u aprond.User, _ aprond.Room) bool { return u.HasRole(aprond.RoleAdmin) },
@@ -159,9 +173,11 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 				Help: "share this room with the server at <address>, which mirrors it", Run: f.invite},
 			{Name: "federation connect", Usage: "/federation connect <invite>", Uses: []string{aprond.FieldRoom}, Requires: []string{aprond.FieldRoom},
 				Help: "mirror the room an invite of another server shares in this room", Run: f.connect},
+			{Name: "federation unshare", Usage: "/federation unshare", Uses: []string{aprond.FieldRoom}, Requires: []string{aprond.FieldRoom},
+				Help: "stop sharing this room (owner) or mirroring it (mirror)", Run: f.unshareCommand},
 		},
 	})
-	r.FollowBy(f.outboundRoom, f.outbound)
+	r.FollowBy(f.partition, f.follow)
 	return nil
 }
 
@@ -182,6 +198,8 @@ func (f *Federation) peer(address string) *peer {
 // and the mirror rooms, where the owner's records are written, and from
 // which this server's users' writes go out (LinkBoth).
 func (f *Federation) bind(p *peer) error {
+	f.bindMu.Lock()
+	defer f.bindMu.Unlock()
 	f.mu.Lock()
 	options := aprond.LinkOptions{Rooms: make(map[string]aprond.LinkRoom)}
 	for _, room := range p.ownerRooms {
@@ -249,8 +267,23 @@ const (
 
 func ownerKey(address string) string { return ownerPrefix + address }
 
+// ownerTokenKey(address) holds the ID of the link token of the mirror at
+// address.
+func ownerTokenKey(address string) string { return ownerPrefix + "token " + address }
+
 // waitFor bounds how long an outbound write waits for the owner's
 // connection before its event is handed again later.
 const waitFor = 10 * time.Second
+
+// An invite's token only lets the mirror connect: right after, the mirror
+// exchanges it for the link token (federation.token), of which the owner
+// keeps one for each mirror, rotated when the mirror asks again, after
+// half its lifetime. So a bot's tokens stay few (at most 10 are valid).
+const (
+	inviteLifetime = 7 * 24 * time.Hour
+	linkLifetime   = 365 * 24 * time.Hour
+	// linkOverlap is how long a rotated link token keeps signing in.
+	linkOverlap = time.Hour
+)
 
 var errNoConnection = errors.New("federation: not connected to the owner")

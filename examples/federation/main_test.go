@@ -361,7 +361,7 @@ func TestMirrorToOwner(t *testing.T) {
 
 // TestMirrorRestart: the mirror catches up from its cursor after a
 // restart, with what the owner's room had meanwhile, and posts nothing
-// twice, also when it reads the room again from the share's start, as
+// twice, also when it reads the log again from the share's start, as
 // after a crash that lost its cursor but not what it wrote (the index).
 func TestMirrorRestart(t *testing.T) {
 	w := setUp(t)
@@ -390,12 +390,8 @@ func TestMirrorRestart(t *testing.T) {
 	// The cursor goes back to the share's start, as if the mirror had
 	// crashed before keeping it, and B stops.
 	m := w.mirrorOf()
-	w.mirror.mu.Lock()
-	s := m.shares[w.ownerRoom]
-	s.Cursor = s.Start
-	stored := *s
-	w.mirror.mu.Unlock()
-	if err := w.mirror.host.Store().Put(m.key("room", w.ownerRoom), stored); err != nil {
+	s, _ := m.share(w.ownerRoom)
+	if err := w.mirror.host.Store().Put(m.key("cursor"), s.Start); err != nil {
 		t.Fatal(err)
 	}
 	bobToken := w.bob.Token
@@ -420,10 +416,7 @@ func TestMirrorRestart(t *testing.T) {
 	}
 	latest := top.LatestLogID
 	m = w.mirrorOf()
-	eventually(t, "the mirror catches up", func() bool {
-		s, _ := m.share(w.ownerRoom)
-		return s.Cursor >= latest
-	})
+	eventually(t, "the mirror catches up", func() bool { return m.position() >= latest })
 	want := append(slices.Clone(before), "carol@a.example: while b was down")
 	if got := summary(messages(t, w.bob, w.mirrorRoom)); !slices.Equal(got, want) {
 		t.Fatalf("after the restart, B's room:\n%q\nwant\n%q", got, want)
@@ -596,8 +589,10 @@ func TestRemovedOnOwner(t *testing.T) {
 	defer cancel()
 	if _, err := w.bob.Conn.Expect(ctx, func(f aprontest.Frame) bool {
 		var m apron.Message
+		// The notice says so for the owner's error data
+		// {"ext": {"remote": "removed"}}, not only its message.
 		return f.Method == "message" && json.Unmarshal(f.Params, &m) == nil && m.From.UserID == "~private" &&
-			strings.Contains(m.Body.Text, "Not sent to a.example") && strings.Contains(m.Body.Text, "removed")
+			m.Body.Text == "Not sent to a.example: you were removed from this room there."
 	}); err != nil {
 		t.Fatalf("no notice: %v", err)
 	}
@@ -626,32 +621,41 @@ func TestRename(t *testing.T) {
 	}
 }
 
-// TestReconnect: the connection to the owner ends; what the owner's room
-// has meanwhile is read with history once the mirror connects again,
-// each record once, and Bob's write waits for the connection.
+// TestReconnect: the connection to the owner ends, and stays down for a
+// while; what the owner's room has meanwhile is read with history once the
+// mirror connects again, each record once, and Bob's write waits for the
+// connection. B's room then has Bob's message first, which B committed
+// first, and A's has Carol's first: the order differs, as the mirror's
+// writes are committed here before the owner's (README, the mirror's
+// writes).
 func TestReconnect(t *testing.T) {
 	w := setUp(t)
-	m := w.mirrorOf()
-	m.connMu.Lock()
-	conn := m.conn
-	m.connMu.Unlock()
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
+	w.down()
 	if _, err := w.carol.Post(w.ownerRoom, "while the link was down"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.bob.Post(w.mirrorRoom, "bob while the link was down"); err != nil {
 		t.Fatal(err)
 	}
+	// Down: neither has reached the other.
+	time.Sleep(200 * time.Millisecond)
+	if got := summary(messages(t, w.bob, w.mirrorRoom)); !slices.Equal(got, []string{"bob: bob while the link was down"}) {
+		t.Fatalf("B's room while down: %q", got)
+	}
+	if got := summary(messages(t, w.carol, w.ownerRoom)); slices.Contains(got, "bob@b.example: bob while the link was down") {
+		t.Fatalf("A's room while down: %q", got)
+	}
+	w.up()
 	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "while the link was down" })
 	w.carol.Message(func(m apron.Message) bool { return m.Body.Text == "bob while the link was down" })
 	w.a.Settle()
 	w.b.Settle()
 	want := []string{"bob: bob while the link was down", "carol@a.example: while the link was down"}
-	got := summary(messages(t, w.bob, w.mirrorRoom))
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Fatalf("B's room: %q", got)
+	if got := summary(messages(t, w.bob, w.mirrorRoom)); !slices.Equal(got, want) {
+		t.Fatalf("B's room: %q, want %q", got, want)
+	}
+	want = []string{"carol: before the share", "carol: while the link was down", "bob@b.example: bob while the link was down"}
+	if got := summary(messages(t, w.carol, w.ownerRoom)); !slices.Equal(got, want) {
+		t.Fatalf("A's room: %q, want %q", got, want)
 	}
 }
