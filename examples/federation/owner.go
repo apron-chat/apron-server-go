@@ -306,19 +306,18 @@ func (f *Federation) act(ctx context.Context, call *aprond.MethodCall) (any, err
 	if len(params.UserID) > maxUserIDBytes {
 		return nil, aprond.InvalidParams("A mirror's user_id is at most 64 bytes")
 	}
-	userID, err := apron.RemoteUserID(params.UserID, p.address)
-	if err != nil {
+	if _, err := apron.RemoteUserID(params.UserID, p.address); err != nil {
 		return nil, aprond.InvalidParams(err.Error())
 	}
 	// Each remote user is an account kept for good: a mirror makes a
 	// bounded number a minute.
-	if _, ok := f.host.User(userID); !ok && !p.newUser() {
+	if _, ok := p.link.UserID(params.UserID); !ok && !p.newUser() {
 		return nil, aprond.RetryAfter("Too many new users of "+hostOf(p.address)+" at once", time.Minute)
 	}
 	actor, err := p.link.User(ctx, params.UserID, aprond.RemoteUserOptions{Name: params.Name})
 	switch {
-	case errors.Is(err, aprond.ErrRemoteUserIDTaken):
-		return nil, aprond.Denied("The user_id " + params.UserID + " of " + p.address + " is someone else's here")
+	case errors.Is(err, aprond.ErrRemoteUserTaken):
+		return nil, aprond.Denied("The user " + params.UserID + " of " + p.address + " is another link's here")
 	case err != nil:
 		return nil, unavailable(ctx, err)
 	}

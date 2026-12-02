@@ -70,7 +70,7 @@ func TestBridge(t *testing.T) {
 	if status, _ := hook("wrong", hookMessage{User: "carol", Text: "hi"}); status != http.StatusUnauthorized {
 		t.Fatalf("a call with the wrong secret: %d", status)
 	}
-	for _, bad := range []any{"not an object", hookMessage{User: "carol"}, hookMessage{User: "a@b", Text: "hi"}, hookMessage{User: "a b", Text: "hi"}} {
+	for _, bad := range []any{"not an object", hookMessage{User: "carol"}, hookMessage{User: "a\nb", Text: "hi"}, hookMessage{User: strings.Repeat("x", 257), Text: "hi"}} {
 		if status, _ := hook("s3cret", bad); status != http.StatusBadRequest {
 			t.Fatalf("%v: %d", bad, status)
 		}
@@ -159,8 +159,10 @@ func TestBridge(t *testing.T) {
 	if owner, ok := b.claims.Owner("carol"); ok {
 		t.Fatalf("Carol proved carol's claim, for %s", owner)
 	}
-	if status, _ := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusConflict {
+	if status, posted := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusOK {
 		t.Fatalf("Carol posted: %d", status)
+	} else if m := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == posted["message_id"] }); m.From.UserID != "Carol-2@hooks.example" {
+		t.Fatalf("Carol posted as %+v", m.From)
 	}
 	if status, _ := hook("s3cret", hookMessage{User: "carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {
 		t.Fatalf("the code: %d", status)

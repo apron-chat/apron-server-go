@@ -200,33 +200,49 @@ func TestRemoteUsers(t *testing.T) {
 	if err != nil || again != alice {
 		t.Fatalf("again: %v, %v", again, err)
 	}
-	// user_ids are told apart ignoring case: alice is not Alice's, which
-	// the network may tell apart, nor anyone else's.
-	if _, err := irc.User(ctx, "ALICE", RemoteUserOptions{}); !errors.Is(err, ErrRemoteUserIDTaken) {
-		t.Fatalf("another case of Alice: %v", err)
+	// A user is its exact ID: ALICE is another user, which the network
+	// may tell apart, whose user_id is told apart from Alice's, ignoring
+	// case, with a suffix; and so are two IDs that map to one user_id.
+	for _, made := range [][2]string{
+		{"ALICE", "ALICE-2"}, {"foo[bar", "foo_bar"}, {"foo_bar", "foo_bar-2"}, {"foo|bar", "foo_bar-3"},
+		{"[ada]", "_ada_"}, {"-x.y", "_x.y"}, {"T1:U2", "T1:U2"}, {"zoë", "zo_"}, {strings.Repeat("x", 256), strings.Repeat("x", 256)},
+	} {
+		id, want := made[0], made[1]
+		a, err := irc.User(ctx, id, RemoteUserOptions{})
+		if err != nil || a.UserID() != want+"@irc.example:6697" {
+			t.Errorf("User(%q): %v, %v, want %s", id, a, err, want)
+			continue
+		}
+		if got, ok := irc.UserID(id); !ok || got != a.UserID() {
+			t.Errorf("UserID(%q) = %q, %v", id, got, ok)
+		}
+	}
+	if long, err := irc.User(ctx, strings.Repeat("x", 255)+"[", RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 255)+"_@irc.example:6697" {
+		t.Errorf("a long ID's user_id: %v, %v", long, err)
+	}
+	if long, err := irc.User(ctx, strings.Repeat("x", 255)+"]", RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 254)+"-2@irc.example:6697" {
+		t.Errorf("a long ID's user_id with a suffix: %v, %v", long, err)
+	}
+	if _, ok := irc.UserID("nobody"); ok {
+		t.Error("UserID of no user")
 	}
 	user, ok := hosts["other"].User(alice.UserID())
 	if !ok || user.Owner != "~ext:irc-bridge" || user.Bot || !user.Account || len(user.Roles) != 0 || user.Name != "Alice (IRC)" ||
 		user.Remote != (apron.Remote{Server: ircAddress, UserID: "Alice"}) {
 		t.Fatalf("user %+v", user)
 	}
-	if got := app.Stats().RemoteUsers; got != 1 {
+	if got := app.Stats().RemoteUsers; got != 12 {
 		t.Fatalf("Stats.RemoteUsers = %d", got)
 	}
-	// A link's address without a port gives user_ids without one; an ID
-	// on the network that is not the id is ext.remote.user_id, as given.
-	for _, bad := range []string{"a\nb", strings.Repeat("x", 257)} {
-		if _, err := hooks.User(ctx, "1234", RemoteUserOptions{RemoteID: bad}); err == nil {
-			t.Errorf("RemoteID %q taken", bad)
-		}
-	}
-	if numbered, err := hooks.User(ctx, "1234", RemoteUserOptions{RemoteID: "T1:#1234"}); err != nil || numbered.UserID() != "1234@hooks.example" {
+	// A link's address without a port gives user_ids without one;
+	// ext.remote.user_id is the exact ID.
+	if numbered, err := hooks.User(ctx, "T1:#1234", RemoteUserOptions{}); err != nil || numbered.UserID() != "T1:_1234@hooks.example" {
 		t.Fatalf("a hooks user: %v, %v", numbered, err)
 	}
-	if user, _ := hosts["other"].User("1234@hooks.example"); user.Remote != (apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
+	if user, _ := hosts["other"].User("T1:_1234@hooks.example"); user.Remote != (apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
 		t.Fatalf("a hooks user: %+v", user)
 	}
-	for _, id := range []string{"", "a@b", "a b", "-a", "[ada]", "é", "a\x00"} {
+	for _, id := range []string{"", "a\nb", "a\x00", "\xff", strings.Repeat("x", 257)} {
 		if _, err := irc.User(ctx, id, RemoteUserOptions{}); err == nil {
 			t.Errorf("User(%q) made a remote user", id)
 		}
@@ -337,18 +353,37 @@ func TestRemoteUsers(t *testing.T) {
 	if !ok || user.Owner != "~ext:irc-bridge" || user.Remote.UserID != "Alice" || user.Name != "Alicia" {
 		t.Fatalf("after a restart: %+v, %v", user, ok)
 	}
-	if got := app.Stats().RemoteUsers; got != 2 {
+	if got := app.Stats().RemoteUsers; got != 13 {
 		t.Fatalf("after a restart Stats.RemoteUsers = %d", got)
 	}
 	restored, err := links[ircAddress].User(ctx, "Alice", RemoteUserOptions{})
 	if err != nil || restored.UserID() != alice.UserID() {
 		t.Fatalf("after a restart: %v, %v", restored, err)
 	}
+	// Each exact ID keeps its user_id, whatever order they come in.
+	for id, want := range map[string]string{"foo|bar": "foo_bar-3", "foo_bar": "foo_bar-2", "ALICE": "ALICE-2"} {
+		if a, err := links[ircAddress].User(ctx, id, RemoteUserOptions{}); err != nil || a.UserID() != want+"@irc.example:6697" {
+			t.Errorf("after a restart, User(%q): %v, %v", id, a, err)
+		}
+	}
 	if _, err := restored.Post(ctx, "general", "still here"); err != nil {
 		t.Fatal(err)
 	}
-	if got := app.Stats().RemoteUsers; got != 2 {
+	if got := app.Stats().RemoteUsers; got != 13 {
 		t.Fatalf("Stats.RemoteUsers = %d once the user is found again", got)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another extension that links to the address later makes none of
+	// the remote users of the first: they are its link's.
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"other", []string{ircAddress}})
+	config.Store = memory
+	openServer(t, config, 10*time.Second)
+	if _, err := links[ircAddress].User(ctx, "Alice", RemoteUserOptions{}); !errors.Is(err, ErrRemoteUserTaken) || !errors.Is(err, ErrMayNotAct) {
+		t.Fatalf("another extension's link made Alice: %v", err)
 	}
 }
 
@@ -374,7 +409,7 @@ func TestForgetRemoteUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := irc.Forget(ctx, "alice"); err != nil {
+	if err := irc.Forget(ctx, alice.UserID()); err != nil {
 		t.Fatal(err)
 	}
 	<-session.Done()
@@ -396,10 +431,13 @@ func TestForgetRemoteUser(t *testing.T) {
 		t.Fatalf("forgotten: cached %v, %+v, member %v, reserved %v, %+v", cached, u.User, member, reserved, app.Stats())
 	}
 	// Forgetting again, or what the link has no user for, does nothing.
-	if err := irc.Forget(ctx, "alice"); err != nil {
+	if err := irc.Forget(ctx, alice.UserID()); err != nil {
 		t.Fatal(err)
 	}
-	if err := irc.Forget(ctx, "nobody"); err != nil || app.Stats().RemoteUsers != 0 {
+	if userID, ok := irc.UserID("alice"); !ok || userID != alice.UserID() {
+		t.Fatalf("UserID of a forgotten user: %q, %v", userID, ok)
+	}
+	if err := irc.Forget(ctx, "nobody@irc.example:6697"); err != nil || app.Stats().RemoteUsers != 0 {
 		t.Fatalf("Forget of nobody: %v, %+v", err, app.Stats())
 	}
 

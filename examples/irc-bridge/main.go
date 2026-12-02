@@ -1,14 +1,13 @@
 // Command irc-bridge is an Apron server whose room is bridged to an IRC
 // channel, both ways, as a link to the IRC network (aprond.Link): each
-// nick that speaks in the channel posts here as a remote user of the
-// network, such as Alice@irc.libera.chat:6697, whose messages, like the
-// rest of what the bridge posts, carry ext.remote with the network's
-// address and the channel, which only the server writes (SERVER.md,
-// "Bridging a network"); messages people post here are sent to the
-// channel, unless they came from it, which the server tells the bridge
-// (aprond.Link.Outbound). The bridge keeps the log_id of the last
-// message it relayed, so it relays what was posted while it was down
-// once it is back.
+// user who speaks in the channel posts here as a remote user of the
+// network, whose messages, like the rest of what the bridge posts, carry
+// ext.remote with the network's address and the channel, which only the
+// server writes (SERVER.md, "Bridging a network"); messages people post
+// here are sent to the channel, unless they came from it, which the
+// server tells the bridge (aprond.Link.Outbound). The bridge keeps the
+// log_id of the last message it relayed, so it relays what was posted
+// while it was down once it is back.
 //
 // IRC is a network of lines, and the bridge sends it lines
 // (aprond/bridge): within the server's flood limit (Outbox, --burst,
@@ -22,28 +21,29 @@
 // (Identities.Unhighlight). The bridge reconnects, waiting longer each
 // time, until the server refuses it (Reconnect).
 //
-// IRC tells nicks apart ignoring case, by its casemapping, rfc1459 by
-// default, in which [ ] \ ~ are { } | ^ in another case: Alice and alice
-// are one person there. A user_id here keeps its case, and is refused in
-// another case of one taken (aprond.Link.User), so the bridge folds nicks
-// itself: it keeps the nick it first saw of each, in its store, and maps
-// the later ones to it (canonical), so that Alice, then alice, posts as
-// one remote user, Alice@irc.libera.chat:6697, whose ext.remote.user_id
-// is Alice. Nicks that differ only in characters a user_id does not hold,
-// which are _ here, such as [ and ], are one remote user too.
+// A user here is who they are on IRC, not what they are called: a nick
+// is anyone's to take once its holder leaves, so the bridge names a
+// remote user by the account the speaker is signed in to, which IRCv3's
+// account-tag gives with each line, where the server has it: alice's
+// account is alice@libera.chat here, whatever nick she speaks as, which
+// is her name. One who is signed in to no account, or on a server
+// without account-tag, is a remote user of their nick, ~bob as its exact
+// ID (aprond.Link.User), _bob@libera.chat, which no account's is, and
+// which no one here can claim. IRC compares accounts and nicks ignoring
+// case, by its casemapping, rfc1459 by default, in which [ ] \ ~ are
+// { } | ^ in another case, so the bridge folds them (fold) before they
+// are IDs here: Alice and alice are one account.
 //
-// Someone here who is also on IRC claims their nick with /irc claim
-// <nick>, which gives them a code to say in the channel as that nick:
-// once the bridge sees it, the nick is theirs, and the server asks them
-// to let the bridge's link act as them (/delegate), so that what they
-// say on IRC shows here as theirs, a copy of the IRC message, not as the
-// nick's remote user. The operator lets the bridge ask with --delegation
-// irc-bridge. The code is the simplest proof that they speak as the
-// nick; a real bridge would ask the network instead, such as NickServ for
-// the account the nick is identified to (WHOIS 330), or IRCv3's
-// account-tag (bridge.Claims.Confirm). /irc unclaim <nick> gives the nick
-// back to its remote user, and their last nick's unclaim revokes the
-// link's grant; their own /undelegate does too.
+// Someone here who has an account on the network claims it with /irc
+// claim <account>, which gives them a code to say in the channel while
+// signed in to the account: once the bridge sees it, the account is
+// theirs, and the server asks them to let the bridge's link act as them
+// (/delegate), so that what they say on IRC shows here as theirs, a copy
+// of the IRC message, not as the account's remote user. The operator
+// lets the bridge ask with --delegation irc-bridge. /irc unclaim
+// <account> gives the account back to its remote user, and their last
+// account's unclaim revokes the link's grant; their own /undelegate does
+// too.
 //
 //	go run ./examples/irc-bridge --irc-bridge.server irc.libera.chat:6697 \
 //	  --irc-bridge.channel '#my-project' --irc-bridge.nick apron-bridge \
@@ -149,38 +149,39 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-// claim gives the code to say on IRC as the nick, which proves it is the
-// person's; only then does the server ask them to let the bridge act as
-// them.
+// claim gives the code to say on IRC while signed in to the account,
+// which proves it is the person's; only then does the server ask them to
+// let the bridge act as them. Only an account is claimed, never a nick,
+// which anyone may take (bridge.Claims).
 func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]any, error) {
-	nick := call.Args
-	if nick == "" || strings.ContainsAny(nick, " !@") {
+	account := call.Args
+	if !validAccount(account) {
 		return nil, call.UsageError("")
 	}
-	first, err := b.canonical(nick)
+	code, err := b.claims.Start(call.User.ID, call.Room.ID, fold(account))
 	if err != nil {
 		return nil, err
 	}
-	code, err := b.claims.Start(call.User.ID, call.Room.ID, remoteID(first))
-	if err != nil {
-		return nil, err
-	}
-	call.Notice("To prove that **" + nick + "** is you, say `!apron " + code + "` in " + b.Settings.Channel +
-		" as " + nick + " within ten minutes. The server then asks you to let the bridge post what you say there as you.")
+	call.Notice("To prove that the IRC account **" + account + "** is you, say `!apron " + code + "` in " + b.Settings.Channel +
+		" while signed in to it, within ten minutes. The server then asks you to let the bridge post what you say there as you.")
 	return nil, nil
 }
 
-// unclaim gives a nick the person claimed back to its remote user, and
-// revokes the link's grant once they claim no nick.
+// unclaim gives an account the person claimed back to its remote user,
+// and revokes the link's grant once they claim no account.
 func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
-	first, err := b.canonical(call.Args)
-	if err == nil {
-		err = b.claims.Release(ctx, remoteID(first), call.User.ID)
-	}
+	err := b.claims.Release(ctx, fold(call.Args), call.User.ID)
 	if errors.Is(err, bridge.ErrNotClaimed) {
 		return nil, aprond.InvalidParams("You have not claimed " + call.Args)
 	}
 	return nil, err
+}
+
+// validAccount reports whether account may be an IRC account's name, as
+// the services' names are nicks: not empty, without a space, !, @, or a
+// leading ~, which the bridge's IDs of nicks start with, and short.
+func validAccount(account string) bool {
+	return account != "" && len(account) <= 64 && !strings.ContainsAny(account, " !@*") && !strings.HasPrefix(account, "~")
 }
 
 // outbound sends a message posted or edited in the room to the channel,
@@ -273,15 +274,20 @@ func (b *Bridge) remember(id apron.LogID, text string) {
 const recentMessages = 256
 
 // inbound posts what nick said in the channel, a copy of the IRC message
-// from the channel: as the person who claimed the nick, while they let
-// the link act as them, or else as the nick's remote user, which its
-// first post joins to the room.
-func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
-	first, err := b.canonical(nick)
-	if err != nil {
-		return err
+// from the channel: as the person who claimed the account the speaker is
+// signed in to, while they let the link act as them, or else as the
+// account's remote user, named as the nick; and as the nick's remote user
+// when the speaker is signed in to none, account "". A remote user's first
+// post joins it to the room.
+func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error {
+	options := aprond.RemoteUserOptions{Name: nick}
+	var actor *aprond.Actor
+	var err error
+	if account != "" {
+		actor, _, err = b.claims.Actor(ctx, fold(account), options)
+	} else {
+		actor, err = b.link.User(ctx, nickID(nick), options)
 	}
-	actor, _, err := b.claims.Actor(ctx, remoteID(first), aprond.RemoteUserOptions{Name: first, RemoteID: first})
 	if err != nil {
 		return err
 	}
@@ -291,54 +297,46 @@ func (b *Bridge) inbound(ctx context.Context, nick, text string) error {
 	return err
 }
 
-// remoteID is a nick as a remote user's ID, in its case, with each
-// character a remote user's ID has not (aprond.Link.User), such as IRC's
-// [ ] \ ` ^ { | }, as _, and a leading - too, at most 64 bytes of it.
-func remoteID(nick string) string {
-	id := []byte(nick)
-	id = id[:min(len(id), 64)]
-	for i, c := range id {
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || (c == '-' || c == '.') && i > 0) {
-			id[i] = '_'
+// fold is an account or a nick in IRC's lower case, by rfc1459's
+// casemapping, the default, in which [ ] \ ~ are { } | ^ in another case:
+// what IRC tells apart, an exact ID tells apart (aprond.Link.User).
+func fold(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case 'A' <= r && r <= 'Z':
+			return r + 'a' - 'A'
+		case r == '[':
+			return '{'
+		case r == ']':
+			return '}'
+		case r == '\\':
+			return '|'
+		case r == '~':
+			return '^'
 		}
-	}
-	return string(id)
+		return r
+	}, name)
 }
 
-// nickPrefix starts the store keys of the nicks the bridge saw, each
-// nickPrefix and the nick's remoteID lowercased, whose value is the nick
-// it first saw of those.
-const nickPrefix = "nick "
+// nickID is the exact ID of the remote user of a nick signed in to no
+// account: ~ and the nick, folded, which no account's ID is, as an
+// account's name holds no ~, and which no one claims (claim).
+func nickID(nick string) string { return "~" + fold(nick) }
 
-// canonical is the nick the bridge first saw of those that are one with
-// nick: the same on IRC, ignoring case by rfc1459's casemapping, or the
-// same as a remote user's ID, ignoring case, whose user_ids are told
-// apart ignoring case. It keeps nick as the first, if it saw none.
-func (b *Bridge) canonical(nick string) (string, error) {
-	key := nickPrefix + strings.ToLower(remoteID(nick))
-	kv := b.host.Store()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var first string
-	if ok, err := kv.Get(key, &first); err != nil || ok {
-		return first, err
-	}
-	return nick, kv.Put(key, nick)
-}
-
-// prove proves the claim of nick whose code text says, and reports
-// whether text was one, which is not relayed.
-func (b *Bridge) prove(ctx context.Context, nick, text string) bool {
+// prove proves the claim of the account whose code text says, and
+// reports whether text was one, which is not relayed. A code said by a
+// nick signed in to no account proves nothing.
+func (b *Bridge) prove(ctx context.Context, nick, account, text string) bool {
 	code, ok := strings.CutPrefix(text, "!apron ")
 	if !ok {
 		return false
 	}
-	first, err := b.canonical(nick)
-	if err == nil {
-		_, _, err = b.claims.Prove(ctx, remoteID(first), code)
+	if account == "" {
+		b.host.Logger().Info("a code said by a nick signed in to no account proves nothing", "nick", nick)
+		return true
 	}
-	if err != nil {
-		b.host.Logger().Warn("asking to act as the person who proved a nick", "nick", nick, "error", err)
+	if _, _, err := b.claims.Prove(ctx, fold(account), code); err != nil {
+		b.host.Logger().Warn("asking to act as the person who proved an account", "account", account, "error", err)
 	}
 	return true
 }
@@ -374,14 +372,17 @@ func (b *Bridge) session(ctx context.Context) error {
 	}()
 
 	// IRCv3's draft/relaymsg, if the server has it, relays a line as a
-	// nick of the bridge's choosing, ada/apron, rather than its own.
+	// nick of the bridge's choosing, ada/apron, rather than its own; and
+	// account-tag tags each line with the account its speaker is signed
+	// in to, which names the speaker here.
 	nick := b.Settings.Nick
 	conn.send("CAP", "LS", "302")
 	conn.send("NICK", nick)
 	conn.send("USER", nick, "0", "*", "Apron bridge")
 	lines := bufio.NewScanner(raw)
+	var offered []string
 	for lines.Scan() {
-		prefix, command, params := parseLine(lines.Text())
+		tags, prefix, command, params := parseLine(lines.Text())
 		switch command {
 		case "CAP":
 			if len(params) < 3 {
@@ -389,13 +390,27 @@ func (b *Bridge) session(ctx context.Context) error {
 			}
 			switch params[1] {
 			case "LS":
-				if offered := capabilities(params[len(params)-1]); params[2] != "*" && slices.Contains(offered, "draft/relaymsg="+relaySeparator) {
-					conn.send("CAP", "REQ", "draft/relaymsg")
-				} else if params[2] != "*" {
+				// A multiline LS ends with a line without *.
+				offered = append(offered, capabilities(params[len(params)-1])...)
+				if params[2] == "*" {
+					continue
+				}
+				var want []string
+				if slices.Contains(offered, "draft/relaymsg="+relaySeparator) {
+					want = append(want, "draft/relaymsg")
+				}
+				if slices.Contains(offered, "account-tag") {
+					want = append(want, "account-tag")
+				}
+				if len(want) > 0 {
+					conn.send("CAP", "REQ", strings.Join(want, " "))
+				} else {
 					conn.send("CAP", "END")
 				}
 			case "ACK":
-				conn.relay = slices.Contains(capabilities(params[2]), "draft/relaymsg")
+				acked := capabilities(params[len(params)-1])
+				conn.relay = slices.Contains(acked, "draft/relaymsg")
+				conn.accounts = slices.Contains(acked, "account-tag")
 				conn.send("CAP", "END")
 			case "NAK":
 				conn.send("CAP", "END")
@@ -422,13 +437,19 @@ func (b *Bridge) session(ctx context.Context) error {
 				if strings.HasSuffix(from, relaySeparator+nickChars(b.Settings.Label)) {
 					continue // relayed by the bridge, from here
 				}
-				if b.prove(ctx, from, text) {
+				// The account the speaker is signed in to, which only a
+				// server with account-tag says, and * for none.
+				account := ""
+				if conn.accounts && tags["account"] != "*" {
+					account = tags["account"]
+				}
+				if b.prove(ctx, from, account, text) {
 					continue
 				}
 				if action, ok := strings.CutPrefix(text, "\x01ACTION "); ok {
 					text = "_" + strings.TrimSuffix(action, "\x01") + "_"
 				}
-				if err := b.inbound(ctx, from, text); err != nil {
+				if err := b.inbound(ctx, from, account, text); err != nil {
 					b.host.Logger().Error("posting from IRC", "nick", from, "error", err)
 				}
 			}
@@ -438,11 +459,13 @@ func (b *Bridge) session(ctx context.Context) error {
 }
 
 // ircConn writes IRC lines, one at a time; relay is set once the server
-// lets it use draft/relaymsg.
+// lets it use draft/relaymsg, and accounts once its lines carry
+// account-tag.
 type ircConn struct {
-	mu    sync.Mutex
-	conn  net.Conn
-	relay bool
+	mu       sync.Mutex
+	conn     net.Conn
+	relay    bool
+	accounts bool
 }
 
 // relaySeparator is what a nick RELAYMSG relays as holds, between the
@@ -486,22 +509,36 @@ func (c *ircConn) send(command string, params ...string) error {
 	return err
 }
 
-// parseLine splits an IRC line into its prefix, command, and params, the
-// trailing one included.
-func parseLine(line string) (prefix, command string, params []string) {
+// parseLine splits an IRC line into its IRCv3 tags, its prefix,
+// command, and params, the trailing one included.
+func parseLine(line string) (tags map[string]string, prefix, command string, params []string) {
+	if rest, ok := strings.CutPrefix(line, "@"); ok {
+		var raw string
+		raw, line, _ = strings.Cut(rest, " ")
+		tags = make(map[string]string)
+		for tag := range strings.SplitSeq(raw, ";") {
+			key, value, _ := strings.Cut(tag, "=")
+			tags[key] = unescapeTag(value)
+		}
+	}
 	if rest, ok := strings.CutPrefix(line, ":"); ok {
 		prefix, line, _ = strings.Cut(rest, " ")
 	}
 	line, trailing, hasTrailing := strings.Cut(line, " :")
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
-		return prefix, "", nil
+		return tags, prefix, "", nil
 	}
 	command, params = fields[0], fields[1:]
 	if hasTrailing {
 		params = append(params, trailing)
 	}
-	return prefix, command, params
+	return tags, prefix, command, params
+}
+
+// unescapeTag is an IRCv3 tag's value as written, unescaped.
+func unescapeTag(value string) string {
+	return strings.NewReplacer(`\:`, ";", `\s`, " ", `\\`, `\`, `\r`, "\r", `\n`, "\n").Replace(value)
 }
 
 func nickOf(prefix string) string {

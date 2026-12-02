@@ -7,10 +7,10 @@
 //     request's signature with the app's signing secret, keeps the event
 //     in the store, and answers at once, well within Slack's three
 //     seconds; the bridge then posts it here, in order. Each Slack user
-//     posts as a remote user of the link, whose ID is their workspace and
-//     theirs, T0123:U0456, which ext.remote.user_id keeps
-//     (aprond.RemoteUserOptions.RemoteID), and whose user_id here is
-//     T0123-U0456@slack.com, in Slack's case, with their name and avatar
+//     posts as a remote user of the link, whose exact ID is their
+//     workspace's and theirs, T0123:U0456 (aprond.Link.User), which
+//     ext.remote.user_id keeps, and whose user_id here the server
+//     derives from it, T0123:U0456@slack.com, with their name and avatar
 //     from users.info. A thread's reply replies here to the thread's
 //     first message; an edit that changes no text, such as Slack's for a
 //     link's preview, is none (bridge.Unchanged); and an event Slack sends
@@ -138,7 +138,7 @@ import (
 func main() { aproncmd.Main(&Bridge{}) }
 
 // address is the link's: one for the Slack app, whatever its workspace,
-// which ends its remote users' user_ids, such as T0123-U0456@slack.com.
+// which ends its remote users' user_ids, such as T0123:U0456@slack.com.
 const address = "https://slack.com"
 
 // maxText bounds the text of each part of a message the bridge posts,
@@ -549,7 +549,7 @@ func (b *Bridge) actor(ctx context.Context, team, user string) (*aprond.Actor, e
 	if err != nil {
 		return nil, err
 	}
-	actor, person, err := b.claims.Actor(ctx, remoteID(team, user), aprond.RemoteUserOptions{Name: profile.name, Avatar: profile.avatar, RemoteID: slackID(team, user), Bot: profile.bot})
+	actor, person, err := b.claims.Actor(ctx, remoteID(team, user), aprond.RemoteUserOptions{Name: profile.name, Avatar: profile.avatar, Bot: profile.bot})
 	if err != nil || person || !changed {
 		return actor, err
 	}
@@ -560,19 +560,12 @@ func (b *Bridge) actor(ctx context.Context, team, user string) (*aprond.Actor, e
 	return actor, nil
 }
 
-// remoteID is the id of the link's remote user of the Slack user user of
-// the workspace team, which its user_id holds, and claims and tokens
-// are of: T0123-U0456, in Slack's case, as an ID is unique only in its
-// workspace, and with a dash, as : in a user_id reads as a port's.
-func remoteID(team, user string) string { return team + "-" + user }
-
-// slackID is the ID of the Slack user user of the workspace team, as
-// Slack writes it, T0123:U0456, which ext.remote.user_id holds: what
-// remoteID is of.
-func slackID(team, user string) string { return team + ":" + user }
-
-// slackIDOf is the Slack ID of a remoteID.
-func slackIDOf(id string) string { return strings.Replace(id, "-", ":", 1) }
+// remoteID is the exact ID of the Slack user user of the workspace team,
+// as the link's remote user takes it (aprond.Link.User), which
+// ext.remote.user_id holds, and claims and tokens are of: T0123:U0456,
+// as an ID is unique only in its workspace. The server derives the
+// user's user_id from it, T0123:U0456@slack.com.
+func remoteID(team, user string) string { return team + ":" + user }
 
 // user is the Slack user's name and avatar, from users.info, which the
 // bridge asks again ten minutes later, and whether they changed since it

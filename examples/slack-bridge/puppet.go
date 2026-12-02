@@ -558,14 +558,14 @@ func (b *Bridge) status(ctx context.Context, call *aprond.CommandCall) (map[stri
 	var lines []string
 	for _, id := range b.claims.IDs(userID) {
 		if b.link.Delegated(userID) {
-			lines = append(lines, "- You claimed the Slack user "+slackIDOf(id)+": what they say on Slack is posted here as you.")
+			lines = append(lines, "- You claimed the Slack user "+id+": what they say on Slack is posted here as you.")
 		} else {
-			lines = append(lines, "- You claimed the Slack user "+slackIDOf(id)+": once you run `/delegate "+address+"`, what they say on Slack is posted here as you.")
+			lines = append(lines, "- You claimed the Slack user "+id+": once you run `/delegate "+address+"`, what they say on Slack is posted here as you.")
 		}
 	}
 	tokens := b.tokensOf(userID)
 	for _, tok := range tokens {
-		lines = append(lines, "- Your Slack account "+slackID(tok.Team, tok.User)+" is connected: what you post in "+b.roomName()+" here appears on Slack as you. `/slack disconnect` undoes it.")
+		lines = append(lines, "- Your Slack account "+remoteID(tok.Team, tok.User)+" is connected: what you post in "+b.roomName()+" here appears on Slack as you. `/slack disconnect` undoes it.")
 	}
 	if len(tokens) == 0 {
 		lines = append(lines, "- No Slack account of yours is connected: what you post here goes to Slack as the app, with your name. `/slack connect` posts it as you.")

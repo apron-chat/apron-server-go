@@ -12,11 +12,11 @@
 //     A message sent again, with the same id, is posted once. With
 //     "edited": true, it edits the message of its id, and with "deleted":
 //     true, deletes it; one of an id the bridge does not know is refused,
-//     never posted as new. A user is as the network names it, case and
-//     all, carol@hooks.example's ext.remote.user_id carol: user_ids here
-//     are told apart ignoring case, so once carol posts, Carol is refused
-//     (409), not taken for carol (aprond.Link.User), as the network may
-//     tell them apart.
+//     never posted as new. A user is as the network names it, exactly,
+//     which the shared secret vouches for: carol is carol@hooks.example,
+//     whose ext.remote.user_id is carol, and Carol, another user to the
+//     network, is Carol-2@hooks.example, as user_ids here are told apart
+//     ignoring case (aprond.Link.User).
 //   - Each message posted, edited, or deleted in the room, but what came
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
@@ -51,6 +51,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
@@ -128,7 +130,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 // them.
 func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]any, error) {
 	user := call.Args
-	if _, err := apron.RemoteUserID(user, b.link.Address()); err != nil {
+	if !validUser(user) {
 		return nil, call.UsageError("")
 	}
 	code, err := b.claims.Start(call.User.ID, call.Room.ID, user)
@@ -164,10 +166,9 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(body, &m)
 	}
-	_, idErr := apron.RemoteUserID(m.User, b.link.Address())
 	switch {
-	case err != nil, idErr != nil, strings.TrimSpace(m.Text) == "" && !m.Deleted, (m.Edited || m.Deleted) && m.ID == "":
-		http.Error(w, "send {user, name, text, id}, with a user an Apron mention holds", http.StatusBadRequest)
+	case err != nil, !validUser(m.User), strings.TrimSpace(m.Text) == "" && !m.Deleted, (m.Edited || m.Deleted) && m.ID == "":
+		http.Error(w, "send {user, name, text, id}, with a user of at most 256 bytes", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
@@ -192,10 +193,6 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}))
 	}
-	if errors.Is(err, aprond.ErrRemoteUserIDTaken) {
-		http.Error(w, "another case of this user's name is someone else's here", http.StatusConflict)
-		return
-	}
 	if err != nil {
 		b.host.Logger().Error("posting from the network", "user", m.User, "error", err)
 		http.Error(w, "not posted", http.StatusServiceUnavailable)
@@ -203,6 +200,13 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.MarshalWrite(w, map[string]string{"message_id": messageID.String()})
+}
+
+// validUser reports whether user is a network's user ID that a remote
+// user takes (aprond.Link.User): at most 256 bytes of UTF-8, without
+// control characters.
+func validUser(user string) bool {
+	return user != "" && len(user) <= 256 && utf8.ValidString(user) && !strings.ContainsFunc(user, unicode.IsControl)
 }
 
 // change edits or deletes the message of m's id as actor, the user who

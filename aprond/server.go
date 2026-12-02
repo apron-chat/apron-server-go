@@ -351,6 +351,9 @@ type Server struct {
 	// remoteIndex is the links' message index, from a remote message to
 	// the message here (index.go); the messages keep the other direction.
 	remoteIndex map[rooms.RemoteID]*messageState
+	// remoteIDs are the remote users' user_ids by their identity, their
+	// server and exact ID there (Link.User).
+	remoteIDs map[remoteKey]string
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).

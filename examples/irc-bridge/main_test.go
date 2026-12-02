@@ -17,8 +17,9 @@ import (
 )
 
 // ircServer is a fake IRC server: it welcomes the bridge, offers
-// draft/relaymsg when relay is set, confirms its join once the test lets
-// it, says lines in the channel, and hands back what the bridge sends.
+// draft/relaymsg when relay is set, and account-tag, confirms its join
+// once the test lets it, says lines in the channel, and hands back what
+// the bridge sends.
 type ircServer struct {
 	addr          string
 	sent, say     chan string
@@ -43,11 +44,11 @@ func newIRCServer(t *testing.T, relay bool) *ircServer {
 			line := lines.Text()
 			switch {
 			case line == "CAP LS 302" && relay:
-				conn.Write([]byte(":irc.test CAP * LS * :multi-prefix\r\n:irc.test CAP * LS :draft/relaymsg=/ sasl\r\n"))
+				conn.Write([]byte(":irc.test CAP * LS * :multi-prefix account-tag\r\n:irc.test CAP * LS :draft/relaymsg=/ sasl\r\n"))
 			case line == "CAP LS 302":
-				conn.Write([]byte(":irc.test CAP * LS :multi-prefix sasl\r\n"))
-			case line == "CAP REQ draft/relaymsg":
-				conn.Write([]byte(":irc.test CAP * ACK :draft/relaymsg\r\n"))
+				conn.Write([]byte(":irc.test CAP * LS :multi-prefix account-tag sasl\r\n"))
+			case strings.HasPrefix(line, "CAP REQ "):
+				conn.Write([]byte(":irc.test CAP * ACK :" + strings.TrimPrefix(strings.TrimPrefix(line, "CAP REQ "), ":") + "\r\n"))
 			case line == "CAP END":
 				// Registration ends once the capabilities are agreed.
 				conn.Write([]byte(":irc.test 001 bridge :Welcome\r\n"))
@@ -97,20 +98,32 @@ func TestBridge(t *testing.T) {
 	<-joined
 	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> while you were out")
 
-	// A nick posts as its remote user, a copy of the line in the channel.
-	say <- ":Alice!a@test PRIVMSG #apron :hello from irc"
-	relayed := ada.Message(func(m apron.Message) bool { return m.From.UserID == "Alice@"+host })
+	// An account posts as its remote user, named as the nick it speaks
+	// as, a copy of the line in the channel; IRC compares accounts
+	// ignoring case, so its exact ID is folded.
+	say <- "@account=Alice :Alice!a@test PRIVMSG #apron :hello from irc"
+	relayed := ada.Message(func(m apron.Message) bool { return m.From.UserID == "alice@"+host })
 	if remote, _ := relayed.Ext.Remote(); relayed.Body.Text != "hello from irc" || relayed.From.Name != "Alice" ||
-		remote != (apron.Remote{Server: address, UserID: "Alice", RoomID: "#apron"}) {
+		remote != (apron.Remote{Server: address, UserID: "alice", RoomID: "#apron"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
-	if remote, _ := relayed.From.Ext.Remote(); remote != (apron.Remote{Server: address, UserID: "Alice"}) {
+	if remote, _ := relayed.From.Ext.Remote(); remote != (apron.Remote{Server: address, UserID: "alice"}) {
 		t.Fatalf("relayed from %+v", relayed.From)
 	}
-	// IRC tells nicks apart ignoring case: alice is Alice, as first seen.
-	say <- ":alice!a@test PRIVMSG #apron :hello again"
-	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello again" }); m.From.UserID != "Alice@"+host {
+	// The same account, under another nick, is the same user.
+	say <- "@time=2026-12-02T00:00:00.000Z;account=alice :ALICE_!a@test PRIVMSG #apron :hello again"
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello again" }); m.From.UserID != "alice@"+host {
 		t.Fatalf("alice posted as %+v", m.From)
+	}
+	// A nick signed in to no account is a user of its own, which no
+	// account is.
+	say <- "@account=* :Bob!b@test PRIVMSG #apron :no account"
+	say <- ":bob!b@test PRIVMSG #apron :still none"
+	for _, text := range []string{"no account", "still none"} {
+		m := ada.Message(func(m apron.Message) bool { return m.Body.Text == text })
+		if remote, _ := m.From.Ext.Remote(); m.From.UserID != "_bob@"+host || remote.UserID != "~bob" {
+			t.Fatalf("%q posted as %+v", text, m.From)
+		}
 	}
 	// What the remote user posted is not sent back to IRC; what Ada
 	// posts is, even when she writes the bridge's ext or a remote of the
@@ -129,10 +142,14 @@ func TestBridge(t *testing.T) {
 	}
 	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> not from irc")
 
-	// Ada claims her nick, and proves it on IRC: then the server asks her
-	// to let the bridge act as her, and once she does, what the nick
-	// says posts as her account.
-	notices, err := ada.Command("general", "/irc claim ada_irc")
+	// Ada claims her account, and proves it on IRC, signed in to it: then
+	// the server asks her to let the bridge act as her, and once she
+	// does, what the account says posts as her account. A nick is not
+	// claimed, nor does a nick signed in to no account prove a claim.
+	if _, err := ada.Command("general", "/irc claim ~bob"); err == nil {
+		t.Fatal("claimed a nick's user")
+	}
+	notices, err := ada.Command("general", "/irc claim Ada_IRC")
 	if err != nil || len(notices) != 1 {
 		t.Fatalf("/irc claim: %v, %v", notices, err)
 	}
@@ -140,34 +157,43 @@ func TestBridge(t *testing.T) {
 	if code == nil {
 		t.Fatalf("no code in %q", notices[0])
 	}
-	say <- ":ada_irc!a@test PRIVMSG #apron :posted before the proof"
+	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted before the proof"
 	early := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted before the proof" })
-	if early.From.UserID != "ada_irc@"+host {
+	if early.From.UserID != "ada_irc@"+host || early.From.Name != "ada" {
 		t.Fatalf("before the proof %+v", early)
 	}
 	say <- ":ada_irc!a@test PRIVMSG #apron :!apron " + code[1]
+	if owner, ok := b.claims.Owner("ada_irc"); ok {
+		t.Fatalf("a nick of no account proved the claim, for %s", owner)
+	}
+	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :!apron " + code[1]
 	if asked := expectNotice(t, ada, "/delegate "+address); !strings.Contains(asked, "ada_irc") {
 		t.Fatalf("the ask %q", asked)
 	}
-	say <- ":ada_irc!a@test PRIVMSG #apron :posted before the grant"
+	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted before the grant"
 	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted before the grant" }); m.From.UserID != "ada_irc@"+host {
 		t.Fatalf("before the grant %+v", m)
 	}
 	if _, err := ada.Command("general", "/delegate "+address); err != nil {
 		t.Fatal(err)
 	}
-	say <- ":ada_irc!a@test PRIVMSG #apron :posted as ada"
+	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted as ada"
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as ada" })
 	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || remote != (apron.Remote{Server: address, RoomID: "#apron"}) {
 		t.Fatalf("puppeted %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
+	// The nick she uses, without the account, is not her.
+	say <- ":ada!a@test PRIVMSG #apron :posted as a nick"
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as a nick" }); m.From.UserID != "_ada@"+host {
+		t.Fatalf("the nick posted as %+v", m)
+	}
 
-	// Once she revokes it, the nick posts as its remote user again; and
-	// once she grants it again and unclaims the nick, too.
+	// Once she revokes it, the account posts as its remote user again;
+	// and once she grants it again and unclaims the account, too.
 	if _, err := ada.Command("general", "/undelegate "+address); err != nil {
 		t.Fatal(err)
 	}
-	say <- ":ada_irc!a@test PRIVMSG #apron :posted once revoked"
+	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted once revoked"
 	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted once revoked" }); m.From.UserID != "ada_irc@"+host {
 		t.Fatalf("once revoked %+v", m)
 	}
@@ -178,9 +204,9 @@ func TestBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b.link.Delegated("ada") {
-		t.Fatal("the grant stays once Ada claims no nick")
+		t.Fatal("the grant stays once Ada claims no account")
 	}
-	say <- ":ada_irc!a@test PRIVMSG #apron :posted as a remote user"
+	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted as a remote user"
 	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as a remote user" }); m.From.UserID != "ada_irc@"+host {
 		t.Fatalf("after the unclaim %+v", m)
 	}
@@ -290,13 +316,13 @@ func expectSent(t *testing.T, sent chan string, want string) {
 	}
 }
 
-func TestRemoteID(t *testing.T) {
-	for nick, want := range map[string]string{"Alice": "Alice", "[Ada]": "_Ada_", "a.b-c": "a.b-c", "-x-": "_x-", "z|w`": "z_w_", "1st": "1st"} {
-		if got := remoteID(nick); got != want {
-			t.Errorf("remoteID(%q) = %q, want %q", nick, got, want)
+func TestFold(t *testing.T) {
+	for name, want := range map[string]string{"Alice": "alice", "[Ada]": "{ada}", `A\b~`: "a|b^", "z|w`": "z|w`"} {
+		if got := fold(name); got != want {
+			t.Errorf("fold(%q) = %q, want %q", name, got, want)
 		}
-		if _, err := apron.RemoteUserID(remoteID(nick), "ircs://irc.example:6697"); err != nil {
-			t.Errorf("remoteID(%q): %v", nick, err)
-		}
+	}
+	if nickID("Bob") != "~bob" {
+		t.Errorf("nickID(Bob) = %q", nickID("Bob"))
 	}
 }

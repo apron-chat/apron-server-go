@@ -77,7 +77,7 @@ the dial on, so that none is lost between the two, nor applied twice). A
 room shared while the session runs rewinds the read to that room's start:
 the other rooms' records, read again, change nothing.
 
-- a message of A's user: `Link.User(ctx, "carol", {Name, RemoteID})`, then
+- a message of A's user: `Link.User(ctx, "carol", {Name})`, then
   `Post` with `WithRemote{RoomID: <owner room>, MessageID: <A's id>, At}`
   (and `WithoutPush` during catch-up): `carol@a.example`'s copy carries
   `ext.remote {server, user_id, room_id, message_id, at}`. A post read

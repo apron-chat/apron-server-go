@@ -822,7 +822,7 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	case fromHere:
 		return m.recordOwn(ctx, s, msg, id)
 	case fromOwner:
-		actor, err := link.User(ctx, id, aprond.RemoteUserOptions{Name: msg.From.Name, RemoteID: id})
+		actor, err := link.User(ctx, id, aprond.RemoteUserOptions{Name: msg.From.Name})
 		if err != nil {
 			return err
 		}
@@ -957,7 +957,7 @@ func (m *mirror) applyReactions(ctx context.Context, r apron.Reactions) error {
 		if from != fromOwner {
 			continue
 		}
-		actor, err := link.User(ctx, id, aprond.RemoteUserOptions{Name: reaction.From.Name, RemoteID: id})
+		actor, err := link.User(ctx, id, aprond.RemoteUserOptions{Name: reaction.From.Name})
 		if err != nil {
 			return err
 		}
@@ -1011,8 +1011,8 @@ func (m *mirror) applyProfile(ctx context.Context, u apron.User) error {
 	if from != fromOwner || u.Name == "" {
 		return nil
 	}
-	userID, err := apron.RemoteUserID(id, m.p.address)
-	if err != nil {
+	userID, ok := m.p.link.UserID(id)
+	if !ok {
 		return nil
 	}
 	if here, ok := m.f.host.User(userID); !ok || here.Name == u.Name {

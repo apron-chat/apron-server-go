@@ -1500,8 +1500,16 @@ func TestMisbehavingMirror(t *testing.T) {
 		if _, err := act("bob", "message", post("as bob")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := act("Bob", "message", post("as Bob")); func() bool { code, _ := errCode(err); return code != apron.CodeDenied }() {
+		// Bob, which B, whose user_ids ignore case, would not have beside
+		// bob, is another user, whose user_id A tells apart with a suffix.
+		if _, err := act("Bob", "message", post("as Bob")); err != nil {
 			t.Errorf("user_id Bob, once bob is: %v", err)
+		}
+		c.owner.mu.Lock()
+		link := c.owner.peers[mirrorAddress].link
+		c.owner.mu.Unlock()
+		if userID, _ := link.UserID("Bob"); userID != "Bob-2@b.example" {
+			t.Errorf("user_id Bob is %q here", userID)
 		}
 		for _, m := range messages(t, c.carol, c.ownerRoom) {
 			if !strings.HasSuffix(m.From.UserID, "@b.example") && m.From.UserID != "carol" {
