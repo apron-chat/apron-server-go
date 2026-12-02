@@ -116,7 +116,10 @@ type client struct {
 	// as the user it names (principal.go); its delegation names its
 	// principal.
 	delegation delegation
-	principal  bool
+	// sending is the request of a link's account, as the remote user this
+	// client is, whose result is to be kept (sent.go).
+	sending   *sending
+	principal bool
 	// request is the context of the request being processed, which the
 	// extension code it runs gets: canceled when the connection closes. It
 	// is set by whoever processes the connection's frames, one at a time.
@@ -366,6 +369,13 @@ type Server struct {
 	// they mirror (apply.go), by the link's address, loaded as each is
 	// bound first.
 	grants map[string]grantSet
+	// sent are the results of the latest requests of the links' accounts
+	// as their remote users, kept past a restart (sent.go), by the link's
+	// address, loaded as each is bound first.
+	sent map[string]*sentRing
+	// lockedAs is the client whose request holds the lock (lockAs), until
+	// it is released (unlock).
+	lockedAs *client
 	// linkAliases are the addresses links moved from (Host.MoveLink), each
 	// to the address of the link it moved to, which the store keeps
 	// (linkAliasEntries); linkAliasesDirty is set while it has a change to

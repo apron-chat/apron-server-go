@@ -44,6 +44,12 @@ type world struct {
 // serve serves a federated server at address, which dials others as
 // dial says, with its state in memory.
 func serve(t *testing.T, address string, memory *store.Memory, dial ...string) (*aprondtest.Server, *Federation) {
+	return serveWith(t, address, memory, nil, dial...)
+}
+
+// serveWith is serve with the server's config changed by configure, if
+// not nil.
+func serveWith(t *testing.T, address string, memory *store.Memory, configure func(*aprond.Config), dial ...string) (*aprondtest.Server, *Federation) {
 	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
 	f.Settings.Self = address
 	f.Settings.Linger = aprond.None
@@ -51,6 +57,9 @@ func serve(t *testing.T, address string, memory *store.Memory, dial ...string) (
 	config := aprond.DefaultConfig()
 	if memory != nil {
 		config.Store = memory
+	}
+	if configure != nil {
+		configure(&config)
 	}
 	return aprondtest.Serve(t, config, f), f
 }

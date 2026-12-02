@@ -150,11 +150,28 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 			return err
 		}
 		if acting != nil {
+			// A resend of a write answered before a restart is answered
+			// so again (sent.go).
+			replayed, err := b.s.replaySent(c.user.Link, r)
+			if err != nil {
+				return err
+			}
+			if replayed {
+				return nil
+			}
 			if err := b.s.linkScope(acting, r); err != nil {
 				return err
 			}
+			if sentMethods[r.Method] {
+				acting.sending = &sending{link: c.user.Link, r: r}
+			}
 			if err := handle(acting); err != nil {
 				return err
+			}
+			if acting.sending != nil {
+				b.s.mu.Lock()
+				b.s.keepSentLocked(acting.sending)
+				b.s.unlock()
 			}
 			return nil
 		}

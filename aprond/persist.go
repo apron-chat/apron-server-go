@@ -84,6 +84,14 @@ const (
 // releases the lock.
 func (s *Server) unlock() {
 	s.log.Writer = ""
+	if c := s.lockedAs; c != nil {
+		// A link's request answered within the lock keeps its result in
+		// the batch of its changes (sent.go).
+		s.lockedAs = nil
+		if c.sending != nil {
+			s.keepSentLocked(c.sending)
+		}
+	}
 	s.flushLocked()
 	s.mu.Unlock()
 }
