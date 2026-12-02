@@ -2143,6 +2143,14 @@ func (l *Link) outbound(e Event) []outRoom {
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	// Most events are of rooms the link does not send out, which need no
+	// decoding to tell: an event goes out only to a room of its own.
+	if !slices.ContainsFunc(e.Rooms, func(id string) bool {
+		_, ok := l.outRoomLocked(id)
+		return ok
+	}) {
+		return nil
+	}
 	roomID, want := e.Rooms[len(e.Rooms)-1], Capabilities(0)
 	var from string
 	// mine reports whether what a record carries is from the link's own
