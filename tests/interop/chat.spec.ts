@@ -44,7 +44,7 @@ test.describe('chat protocol interoperability', () => {
 			const sourceA = await waitForMessage(pageA, `${token} first line`);
 			const sourceId = await sourceA.getAttribute('data-message-id');
 			await waitForMessage(pageB, `${token} first line`);
-			const threadId = await startThread(pageA, sourceA);
+			const threadId = await startThread(pageA, sourceA, { description: true });
 			// The thread is titled after the message's first line and described by
 			// its text, quoted (§4.2), shown at its top; the message stays in the
 			// room, and the composer replies to it.
@@ -162,7 +162,7 @@ test.describe('chat protocol interoperability', () => {
 		await expect(answer.getByTestId('reply-reference')).toContainText(`${token} first line`);
 		await expect(answer.getByTestId('reply-reference')).not.toContainText('second');
 		const messageId = await message.getAttribute('data-message-id');
-		const threadId = await startThread(page, page.locator(`article[data-message-id="${messageId}"]`));
+		const threadId = await startThread(page, page.locator(`article[data-message-id="${messageId}"]`), { description: true });
 		// A thread started from a plain message is described by its text,
 		// escaped as Markdown, so it reads as written.
 		const description = page.getByTestId('pane-description');

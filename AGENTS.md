@@ -1,0 +1,1 @@
+- When a change touches the web client's side (tests/interop, `make dev-web`/`make run`, or what a client sees), check apron-web for commits past the `.apron-web` pin and move the pin in the same PR (DEVELOPMENT.md).
