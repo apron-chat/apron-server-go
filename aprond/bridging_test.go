@@ -1717,3 +1717,36 @@ func TestOutboundOwnWrites(t *testing.T) {
 		t.Fatalf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A post of a remote message that the index has, of a message moved out
+// of the link's rooms since, is a resend, not a copy: the network sending
+// it again posts nothing, and the index keeps the message.
+func TestResendOfMovedMessage(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	_, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	ada, adaID := passkeyAccount(t, httpServer)
+	ada.reply(t, "room_join", map[string]any{"room_id": "general"})
+	runLine(t, ada, "/delegate "+ircAddress)
+	other := newRoomAs(t, ada, "Other")
+	puppet, err := irc.Actor(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := puppet.Post(ctx, "general", "said on irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada.reply(t, "message", map[string]any{"message_id": id.String(), "room_id": other, "body": map[string]any{"text": "said on irc"}})
+	again, err := puppet.Post(ctx, "general", "said on irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil || again != id {
+		t.Fatalf("the resend of the moved message: %v, %v; want %v", again, err, id)
+	}
+	if linked, ok := irc.Find("#general", "m1"); !ok || linked.MessageID != id || linked.RoomID != other {
+		t.Fatalf("Find: %+v, %v", linked, ok)
+	}
+}

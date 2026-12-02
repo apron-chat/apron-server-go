@@ -3114,11 +3114,14 @@ link sends out, such as the one a reply replies to, which a bridge quotes
 when its network has no copy of it. The
 entries are kept with their message, in its store entry, so they survive
 restarts and deletions, and history retention lets go of them with it. A
-post whose remote message the index has in the room it posts in posts
-nothing, and answers the message posted before (another user's is
-`denied`), so a network's resend, or a bridge's after a crash, is the
-same message; posted in another room here, it is a copy there, which the
-index maps the remote message to from then on. A bridge edits
+post whose remote message the index has posts nothing, and answers the
+message posted before (another user's is `denied`), so a network's
+resend, or a bridge's after a crash, is the same message, also once the
+message moved out of the link's rooms; posted in another room here while
+the message is in another of the link's rooms than the one of its remote
+room, such as once the link bridges that remote room to another room
+here, it is a copy there, which the index maps the remote message to from
+then on. A bridge edits
 (`Actor.Edit`), deletes (`Actor.Delete`), and reacts (`Actor.React`) by
 the message `Find` finds, as the author's rules allow, and drops one it
 does not find, never posting it as new. `remote` is a key

@@ -1517,20 +1517,29 @@ func namedRemote(c *client, write extObject) (apron.Remote, rooms.RemoteID) {
 }
 
 // replayLocked answers a new post as u in the room roomID of the remote
-// message key that the link's index has already in that room: with the
-// message posted before, its author's, or else the error that refuses it.
-// It returns 0 for a post that is no resend: of a remote message the
-// index does not have, or has in another room here, which the post
-// copies there too, and which the index maps to the post from then on
-// (Link.Find).
+// message key that the link's index has already: with the message posted
+// before, its author's, or else the error that refuses it. It returns 0
+// for a post that is no resend: of a remote message the index does not
+// have, or has in another of the link's rooms, which is not the room of
+// key's remote room, such as once the link bridges that remote room to
+// another room here, which the post copies the message to, and which the
+// index maps to the post from then on (Link.Find). A message in a room
+// that is none of the link's, such as one moved out of them since, or in
+// the room of key's remote room, is the one the network sends again.
 func (s *Server) replayLocked(u *userState, roomID string, key rooms.RemoteID, replacing bool) (apron.LogID, *Error) {
 	if replacing || key == (rooms.RemoteID{}) {
 		return 0, nil
 	}
 	m := s.remoteMessageLocked(key)
-	switch {
-	case m == nil || m.RoomID() != roomID:
+	if m == nil {
 		return 0, nil
+	}
+	if l := s.links[key.Link]; l != nil && m.RoomID() != roomID {
+		if room, ok := l.roomLocked(s.rooms.Get(m.RoomID())); ok && room.Remote != key.Room {
+			return 0, nil
+		}
+	}
+	switch {
 	case m.Owner() != u.id:
 		return 0, Denied(fmt.Sprintf("The remote message %s of %s was posted here by another user", key.Message, key.Room))
 	}

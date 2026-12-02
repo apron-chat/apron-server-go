@@ -209,8 +209,10 @@ func (a *Actor) Call(ctx context.Context, method string, params any) (jsontext.V
 // link's Actor that names a remote message with an ID (WithRemote) that
 // the link's index has already (Link.Find) posts nothing: it returns the
 // message posted before, as the remote network's resends of a message,
-// and a bridge's after a crash, are the same message. One that another
-// user posted is refused.
+// and a bridge's after a crash, are the same message, also once it moved
+// out of the link's rooms; but for one in another of the link's rooms
+// than its remote room's, which the post copies (replayLocked). One that
+// another user posted is refused.
 func (a *Actor) Post(ctx context.Context, roomID, text string, options ...PostOption) (apron.LogID, error) {
 	return post(ctx, a.send, a.s, a.pool.host.name, roomID, text, options)
 }
