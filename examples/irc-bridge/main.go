@@ -209,7 +209,7 @@ func validAccount(account string) bool {
 // again later.
 func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
-	if !ok || strings.HasPrefix(m.From.UserID, "~") || m.Deleted || b.link.Moved(e) {
+	if !ok || strings.HasPrefix(m.From.UserID, "~") || m.Deleted || b.link.Moved(e, channel) {
 		return nil
 	}
 	text := strings.TrimSpace(m.Body.Text)

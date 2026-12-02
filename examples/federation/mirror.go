@@ -1165,7 +1165,7 @@ func (m *mirror) sendMessage(ctx context.Context, s share, e aprond.Event) error
 	if msg.Body.Format != "" {
 		body["format"] = msg.Body.Format
 	}
-	deleted := msg.Deleted || m.p.link.Moved(e)
+	deleted := msg.Deleted || m.p.link.Moved(e, s.OwnerRoom)
 	if msg.PrevLogID == 0 && !deleted {
 		params := map[string]any{
 			"room_id": s.OwnerRoom,

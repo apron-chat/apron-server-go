@@ -2075,40 +2075,49 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 // relaying the network's users, so that two servers that bridge one
 // network, and share a room, do not loop, and a join or a leave of the
 // link's remote users, whoever wrote it; or one of a kind the network
-// does not show
-// (LinkOptions.Capabilities): an edit without CapEdits, a deletion
-// without CapDeletes, reactions without CapReactions, a join or a leave
-// without CapMemberships, and a room's record. A room here goes out to
-// one remote room today (LinkOptions.Rooms), so Outbound names one at
-// most. It is FollowBy's partition for a bridge, which so sends each
-// remote room its events in order, and holds up no remote room for
-// another's, and is handed the remote room with each event:
+// does not show (LinkOptions.Capabilities): an edit without CapEdits, a
+// deletion without CapDeletes, reactions without CapReactions, a join or
+// a leave without CapMemberships, and a room's record. It is FollowBy's
+// partition for a bridge, which so sends each remote room its events in
+// order, and holds up no remote room for another's, and is handed the
+// remote room with each event:
 //
 //	r.FollowBy(link.Outbound, b.send)
 //
-// A record of a thread is the thread's room's, and a move the room the
-// message moved to, where it is new, which needs no capability. A move
-// out of the link's rooms, to a room it does not send out, goes out to
-// the remote room of the room the message left, as a deletion does (it
-// needs CapDeletes): the message is gone from there, and the bridge
-// deletes its copies on the network (Remotes), as it does a deletion's.
-// It tells one by the message's room_id (DecodeMessage), which is not
-// the room here of the remote room Outbound names, nor a thread of it:
-// Moved reports it.
+// A record of a thread is the thread's room's, and a move goes out to the
+// remote room of the room the message moved to, where it is new, which
+// needs no capability; and to that of the room it left, when that is
+// another of the link's rooms, as a deletion does (it needs CapDeletes):
+// the message is gone from there, and the bridge deletes its copies on
+// the network there (Remotes), as it does a deletion's. A move between
+// two of the link's rooms goes out to both. A bridge tells the remote
+// room the message left by Moved, as the message's room_id
+// (DecodeMessage) is the room it moved to.
 func (l *Link) Outbound(e Event) []string {
-	remote, _ := l.outbound(e)
-	if remote == "" {
-		return nil
+	var remotes []string
+	for _, out := range l.outbound(e) {
+		remotes = append(remotes, out.remote)
 	}
-	return []string{remote}
+	return remotes
 }
 
-// Moved reports whether the event e, which Outbound sends out, is a move
-// of a message out of the link's rooms: the bridge deletes the message's
-// copies on the network, as it does a deletion's.
-func (l *Link) Moved(e Event) bool {
-	remote, left := l.outbound(e)
-	return remote != "" && left
+// Moved reports whether the event e, which Outbound sends out to the
+// remote room remote, moves a message out of the link's room of remote:
+// the bridge deletes the message's copies there, as it does a deletion's.
+func (l *Link) Moved(e Event, remote string) bool {
+	for _, out := range l.outbound(e) {
+		if out.remote == remote {
+			return out.left
+		}
+	}
+	return false
+}
+
+// outRoom is a remote room an event goes out to (Link.outbound), and
+// whether it is the one of the room a message moved out of.
+type outRoom struct {
+	remote string
+	left   bool
 }
 
 // recordOrigin is the ext of a record's message or user, of which
@@ -2120,12 +2129,12 @@ type recordOrigin struct {
 	} `json:"remote"`
 }
 
-// outbound is the remote room that Outbound names, if any, and whether
-// the event is a move out of the link's rooms, which goes out to the
-// remote room of the room the message left.
-func (l *Link) outbound(e Event) (remote string, left bool) {
+// outbound is the remote rooms that Outbound names, each with whether the
+// event moves a message out of its room: that of the room it is of, or a
+// message moved to, and that of the room a message moved out of.
+func (l *Link) outbound(e Event) []outRoom {
 	if len(e.Rooms) == 0 {
-		return "", false
+		return nil
 	}
 	s := l.host.s
 	s.mu.RLock()
@@ -2157,7 +2166,7 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			Ext       recordOrigin `json:"ext"`
 		}
 		if json.Unmarshal(e.Record, &m) != nil || relayed(m.Ext) {
-			return "", false
+			return nil
 		}
 		roomID = m.RoomID
 		// A move's record is in both rooms' logs: the other is the room
@@ -2182,7 +2191,7 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			} `json:"reactions"`
 		}
 		if json.Unmarshal(e.Record, &r) != nil {
-			return "", false
+			return nil
 		}
 		// Reaction sets go out unless every one is from the link's server.
 		ours := true
@@ -2190,7 +2199,7 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			ours = ours && relayed(set.From.Ext)
 		}
 		if ours {
-			return "", false
+			return nil
 		}
 		want = CapReactions
 	case EventMembership:
@@ -2202,7 +2211,7 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			} `json:"members"`
 		}
 		if json.Unmarshal(e.Record, &m) != nil {
-			return "", false
+			return nil
 		}
 		// A membership is of the remote user it names, whoever wrote it,
 		// such as the leaves of Forget: it never goes back to its network.
@@ -2211,11 +2220,11 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			ours = ours && mine(member.User.Ext)
 		}
 		if ours {
-			return "", false
+			return nil
 		}
 		want = CapMemberships
 	default:
-		return "", false
+		return nil
 	}
 	// echo reports whether the record came from the remote room it would
 	// go out to: the link's own act wrote it there, under its address or
@@ -2225,16 +2234,19 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 		return l.ownLocked(e.Link) && (e.LinkRoom == "" || e.LinkRoom == room.Remote)
 	}
 	if l.options.Capabilities&want != want {
-		return "", false
+		return nil
 	}
-	if room, ok := l.outRoomLocked(roomID); ok {
-		if echo(room) {
-			return "", false
-		}
-		return room.Remote, false
+	var out []outRoom
+	to, in := l.outRoomLocked(roomID)
+	if in && !echo(to) {
+		out = append(out, outRoom{remote: to.Remote})
 	}
-	if room, ok := l.outRoomLocked(from); ok && from != "" && l.options.Capabilities&CapDeletes != 0 && !echo(room) {
-		return room.Remote, true
+	// The room a message left, when it is another remote room's: a move
+	// by the link's own act for either room came from the network, which
+	// moved it there itself.
+	if left, ok := l.outRoomLocked(from); ok && from != "" && l.options.Capabilities&CapDeletes != 0 &&
+		!(in && left.Remote == to.Remote) && !echo(left) && !(in && echo(to)) {
+		out = append(out, outRoom{remote: left.Remote, left: true})
 	}
-	return "", false
+	return out
 }

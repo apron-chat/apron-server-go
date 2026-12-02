@@ -695,7 +695,7 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 		}
 	}
 	switch {
-	case m.Deleted || b.link.Moved(e):
+	case m.Deleted || b.link.Moved(e, channel):
 		for _, part := range parts {
 			if err := b.sendAs(ctx, m.From.UserID, "chat.delete", url.Values{"channel": {channel}, "ts": {part.Message}}, "message_not_found", "cant_delete_message"); err != nil {
 				return err

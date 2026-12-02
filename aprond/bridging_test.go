@@ -971,9 +971,10 @@ func TestReactIsAtomic(t *testing.T) {
 	}
 }
 
-// A move out of a link's rooms goes out from the room the message left,
-// as a move away (Moved), so that the bridge deletes its copies there; a
-// move in goes out from the room it moved to, as an edit.
+// A move out of a link's rooms goes out to the remote room of the room
+// the message left, as a move away (Moved), so that the bridge deletes
+// its copies there; a move in goes out to the room it moved to, as new;
+// and a move from one of the link's rooms to another goes out to both.
 func TestOutboundMoves(t *testing.T) {
 	ctx := testContext(t)
 	hosts, links := map[string]*Host{}, map[string]*Link{}
@@ -992,10 +993,17 @@ func TestOutboundMoves(t *testing.T) {
 	hooks := links[hooksAddress]
 	guest := dialTestClient(t, httpServer)
 	other := newRoomAs(t, guest, "Other")
+	shared := newRoomAs(t, guest, "Shared")
+	options := generalLink
+	options.Rooms = append(options.Rooms, LinkRoom{Room: shared, Remote: "#shared", Direction: LinkBoth})
+	if _, err := hosts["hooks"].Remote(hooksAddress, options); err != nil {
+		t.Fatal(err)
+	}
 	id := guest.reply(t, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "moving"}})["result"].(map[string]any)["message_id"].(string)
 	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": other, "body": map[string]any{"text": "moved out"}})
 	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": other, "body": map[string]any{"text": "edited elsewhere"}})
 	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": "general", "body": map[string]any{"text": "moved back"}})
+	guest.reply(t, "message", map[string]any{"message_id": id, "room_id": shared, "body": map[string]any{"text": "moved across"}})
 	if err := app.settle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1005,14 +1013,19 @@ func TestOutboundMoves(t *testing.T) {
 	for _, e := range events {
 		if rooms := hooks.Outbound(e); len(rooms) > 0 && e.Kind == EventMessage {
 			m, _ := DecodeMessage(e)
-			got = append(got, fmt.Sprintf("%s %s %v", strings.Join(rooms, ","), m.Body.Text, hooks.Moved(e)))
+			for _, room := range rooms {
+				got = append(got, fmt.Sprintf("%s %s %v", room, m.Body.Text, hooks.Moved(e, room)))
+			}
 		}
 	}
-	if want := []string{"#general moving false", "#general moved out true", "#general moved back false"}; !slices.Equal(got, want) {
+	// A move from one of the link's rooms to another is new in the one,
+	// and gone from the other.
+	want := []string{"#general moving false", "#general moved out true", "#general moved back false", "#shared moved across false", "#general moved across true"}
+	if !slices.Equal(got, want) {
 		t.Fatalf("sent %q, want %q", got, want)
 	}
 	// Message reads a message of a room the link sends out, and no other.
-	if m, ok := hooks.Message(logIDOf(id)); !ok || m.Body.Text != "moved back" || m.RoomID != "general" {
+	if m, ok := hooks.Message(logIDOf(id)); !ok || m.Body.Text != "moved across" || m.RoomID != shared {
 		t.Fatalf("Message = %+v, %v", m, ok)
 	}
 	elsewhere := guest.reply(t, "message", map[string]any{"room_id": other, "body": map[string]any{"text": "not sent"}})["result"].(map[string]any)["message_id"].(string)
@@ -1820,7 +1833,7 @@ func TestOutboundOwnWrites(t *testing.T) {
 		rooms := irc.Outbound(e)
 		switch m, ok := DecodeMessage(e); {
 		case ok:
-			got = append(got, fmt.Sprintf("%s %q %v", strings.Join(rooms, ","), m.Body.Text, irc.Moved(e)))
+			got = append(got, fmt.Sprintf("%s %q %v", strings.Join(rooms, ","), m.Body.Text, irc.Moved(e, "#general")))
 		case e.Kind == EventReactions:
 			got = append(got, fmt.Sprintf("%s reactions %s", strings.Join(rooms, ","), e.Link))
 		}

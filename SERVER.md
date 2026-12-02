@@ -2936,7 +2936,7 @@ asks to delegate. A link's options are:
   that a bridge that shows edits its own way, such as IRC's line of the
   new text, is not handed deletions it would drop. The server sends the
   link nothing else: `Link.Outbound(e)` is the remote rooms an event goes
-  out to (one at most, while a room goes out to one), or none for one of a
+  out to, or none for one of a
   room it does not send out, of a kind its network does not show, or that
   its own act wrote for the remote room it would go out to, which came
   from there, or that is from the link's own remote server, or came
@@ -2956,10 +2956,12 @@ asks to delegate. A link's options are:
   say, what came from the first goes out to it. A bridge follows the log
   with `r.FollowBy(link.Outbound, send)`, whose `send(ctx, remoteRoom,
   e)` is handed the remote room, so each remote room is sent its events
-  in order, and holds up no other. A message moved out of the link's
-  rooms goes out to the remote room of the room it left, as a move away
-  (`Link.Moved(e)`), so that the bridge deletes its copies there, as it
-  does a deletion's. `Link.OnTyping` gets the typing of its rooms that it
+  in order, and holds up no other. A message moved goes out to the
+  remote room of the room it moved to, where it is new, and, when it left
+  another of the link's rooms, with `CapDeletes`, to that room's remote
+  room too, as a move away (`Link.Moved(e, remoteRoom)`), so that the
+  bridge deletes its copies there, as it does a deletion's: a move
+  between two of the link's rooms goes out to both. `Link.OnTyping` gets the typing of its rooms that it
   sends out, but its own, with `CapTyping`; typing that falls behind is
   dropped.
 
@@ -3382,8 +3384,9 @@ has the parts the examples share.
    for the network's and drop it, nor make it send the network's back.
    Do not test the bridge's own key in `ext`, or the sender's `user_id`:
    anyone can write the one, and the person's copies have the other.
-   Delete the copies of a message deleted, or moved out of the room
-   (`Link.Moved`). Send through a `bridge.Outbox`:
+   Delete the copies of a message deleted, or moved out of the room,
+   in the remote room the event is handed with (`Link.Moved(e,
+   remoteRoom)`). Send through a `bridge.Outbox`:
    - it keeps each remote room's limit (`Limit{Every, Burst}`, such as
      Slack's message a second, or an IRC server's flood limit), and waits
      as long as a refusal's `Retry-After` says (`bridge.RetryAfter`),

@@ -247,7 +247,7 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
-	deleted := m.Deleted || b.link.Moved(e)
+	deleted := m.Deleted || b.link.Moved(e, channel)
 	out := hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !deleted, Deleted: deleted}
 	if deleted {
 		out.Text = ""
