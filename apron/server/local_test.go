@@ -519,3 +519,44 @@ func hasCode(err error, code int) bool {
 	e, ok := errors.AsType[*apron.Error](err)
 	return ok && e.Code == code
 }
+
+// BotDialer opens a Local connection for each dial, with its options and
+// the dial's frame handler in place of theirs; a dial whose context is
+// done opens none, and once the Server is shut down, a dial is
+// apron.ErrClosed, a nil Conn.
+func TestBotDialer(t *testing.T) {
+	b := &backend{}
+	s := wired(b, server.Config{})
+	theirs := func(apron.Frame) { t.Error("the options' OnFrame got a frame") }
+	dial := s.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}, Data: "echo's", OnFrame: theirs})
+	for range 2 {
+		frames := make(chan apron.Frame, 8)
+		conn, err := dial(wait(t), func(f apron.Frame) { frames <- f })
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, ok := conn.(*server.Local)
+		if !ok || conn.UserID() != "echo" || conn.Identity().Name != "Echo" || l.Conn().Data() != "echo's" {
+			t.Fatalf("dialed %T %+v", conn, conn.Identity())
+		}
+		if f := <-frames; !strings.HasPrefix(string(f), `{"method":"server"`) {
+			t.Fatalf("first frame: %s, want the server frame", f)
+		}
+		conn.Close()
+		<-conn.Done()
+	}
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if conn, err := dial(done, nil); conn != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("a dial whose context is done: %v, %v", conn, err)
+	}
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := dial(wait(t), nil); conn != nil || !errors.Is(err, apron.ErrClosed) {
+		t.Errorf("a dial after Shutdown: %v, %v", conn, err)
+	}
+	if n := len(b.disconnectedConns()); n != 2 {
+		t.Errorf("%d connections opened and ended, want 2", n)
+	}
+}

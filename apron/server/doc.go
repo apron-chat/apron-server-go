@@ -126,9 +126,7 @@
 //
 //	chat := &Chat{}
 //	chat.Server = server.New(chat, server.Config{Messages: chat, Profiles: chat})
-//	bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-//		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "echo"}, OnFrame: onFrame})
-//	}, bot.Options{OnMessage: echo})
+//	bot.Start(chat.Server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo"}}), bot.Options{OnMessage: echo})
 //	http.Handle("/ws", chat.Server)
 //
 // # Requests, replies, and ordering

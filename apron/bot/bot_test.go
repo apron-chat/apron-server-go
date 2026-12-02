@@ -105,17 +105,6 @@ func (c *chat) RoomList(context.Context, *server.Conn, apron.RoomListParams, ser
 	return apron.Unsupported("No rooms")
 }
 
-// *server.Local is the in-process bot.Conn.
-var _ bot.Conn = (*server.Local)(nil)
-
-// local dials Local connections on s with options, as a bot's.
-func local(s *server.Server, options server.LocalOptions) bot.Dialer {
-	return func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-		options.OnFrame = onFrame
-		return s.Local(options)
-	}
-}
-
 func timeout(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
@@ -128,7 +117,7 @@ func TestMentions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChat()
 		other := make(chan apron.Message, 8)
-		echo, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}, Data: "echo's"}), bot.Options{
+		echo, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}, Data: "echo's"}), bot.Options{
 			OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 				if !b.Mentioned(m) {
 					other <- m
@@ -178,7 +167,7 @@ func TestMentions(t *testing.T) {
 func TestRequests(t *testing.T) {
 	c := newChat()
 	ctx := timeout(t)
-	conn, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "helper"}}), bot.Options{})
+	conn, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "helper"}}), bot.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +205,7 @@ func TestReopen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChat()
 		ctx := timeout(t)
-		quiet, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "quiet"}}), bot.Options{})
+		quiet, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "quiet"}}), bot.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +220,7 @@ func TestReopen(t *testing.T) {
 		}
 
 		heard := make(chan string, 8)
-		listener, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "listener"}}), bot.Options{
+		listener, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "listener"}}), bot.Options{
 			OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) { heard <- m.Body.Text },
 		})
 		if err != nil {
@@ -284,7 +273,7 @@ func TestReopen(t *testing.T) {
 func TestCloseWhileReopening(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChat()
-		first := local(c.server, server.LocalOptions{User: apron.User{UserID: "stuck"}})
+		first := c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "stuck"}})
 		var dials atomic.Int32
 		redialed := make(chan error, 1)
 		dial := func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
@@ -351,7 +340,7 @@ func TestUserFromBackend(t *testing.T) {
 		}
 		heard := make(chan apron.Message, 8)
 		you := make(chan string, 8)
-		echo, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{
+		echo, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{
 			OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 				heard <- m
 				if b.Mentioned(m) {
@@ -410,7 +399,7 @@ func TestUserFromBackend(t *testing.T) {
 func TestAddressed(t *testing.T) {
 	c := newChat()
 	addressed := make(chan string, 8)
-	echo, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "echo_1", Name: "Echo"}}), bot.Options{
+	echo, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo_1", Name: "Echo"}}), bot.Options{
 		OnMessage: func(_ context.Context, b *bot.Bot, m apron.Message) {
 			if b.Addressed(m) {
 				addressed <- m.Body.Text
@@ -470,7 +459,7 @@ func TestAddresses(t *testing.T) {
 func TestRequestsFromHandler(t *testing.T) {
 	c := newChat()
 	done := make(chan error, 1)
-	echo, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "echo"}, Queue: 2}), bot.Options{
+	echo, err := bot.Start(c.server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo"}, Queue: 2}), bot.Options{
 		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 			for range 10 {
 				if _, err := b.History(ctx, apron.HistoryParams{Limit: 5}); err != nil {
