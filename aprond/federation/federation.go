@@ -85,8 +85,12 @@ type Federation struct {
 	rooms map[string]*share
 }
 
-// New returns the extension, with its settings' defaults.
-func New() *Federation { return &Federation{} }
+// New returns the extension, with its settings' defaults, which its
+// flags have too: a linger of 30 seconds, and 600 messages a minute from
+// each mirror. Set Settings.Self to turn it on.
+func New() *Federation {
+	return &Federation{Settings: Settings{Linger: 30 * time.Second, MirrorMessages: 600}}
+}
 
 func (*Federation) Name() string { return Name }
 
