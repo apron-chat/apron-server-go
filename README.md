@@ -21,9 +21,11 @@ go run ./cmd/aprond
 The server listens on `127.0.0.1:8080` with a WebSocket endpoint at `/ws`.
 Opening `http://localhost:8080/` in a browser redirects to
 `https://link.apron.chat/#server=ws://localhost:8080/ws`, where you pick an
-Apron app to open the server in. Point the
-[Apron web client](https://github.com/apron-chat/apron-web) at it, or build
-both and serve them together:
+Apron app to open the server in.
+
+To develop against the [Apron web client](https://github.com/apron-chat/apron-web),
+build the copy pinned in `.apron-web` and serve both together (see
+[DEVELOPMENT.md](DEVELOPMENT.md)):
 
 ```sh
 make install   # fetch the web client and its dependencies
