@@ -132,11 +132,15 @@ func (m *mirror) forward(ctx context.Context, w *aprond.Write, shares []share) (
 // awaitCopy waits until the copy of the owner's message is written here,
 // reading the owner's log again while it is not, until ctx is done.
 func (m *mirror) awaitCopy(ctx context.Context, conn *client.Conn, ownerRoom string, id apron.LogID) (aprond.Linked, bool) {
-	for {
+	for i := 0; ; i++ {
 		if linked, ok := m.findCopy(id, ownerRoom); ok {
 			return linked, true
 		}
-		m.wakeUp()
+		if i%25 == 0 {
+			// Such as a result that a resend got on a new connection,
+			// whose record came on the one before: read the log again.
+			m.wakeUp()
+		}
 		select {
 		case <-ctx.Done():
 			return aprond.Linked{}, false
@@ -147,11 +151,13 @@ func (m *mirror) awaitCopy(ctx context.Context, conn *client.Conn, ownerRoom str
 
 // awaitThread waits until the owner's thread has its mirror thread here.
 func (m *mirror) awaitThread(ctx context.Context, ownerRoom string) (share, bool) {
-	for {
+	for i := 0; ; i++ {
 		if s, ok := m.share(ownerRoom); ok {
 			return s, true
 		}
-		m.wakeUp()
+		if i%25 == 0 {
+			m.wakeUp()
+		}
 		select {
 		case <-ctx.Done():
 			return share{}, false
