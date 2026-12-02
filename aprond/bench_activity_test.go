@@ -29,7 +29,7 @@ func BenchmarkActivityReadStorm(b *testing.B) {
 			for range b.N/len(readers) + 2 {
 				ids = append(ids, stringField(poster.call(b, "message", map[string]any{"body": map[string]any{"text": "read me"}}), "message_id"))
 			}
-			if err := bs.s.Sync(bs.ctx); err != nil {
+			if err := bs.sync(); err != nil {
 				b.Fatal(err)
 			}
 			st.reset()
@@ -44,7 +44,7 @@ func BenchmarkActivityReadStorm(b *testing.B) {
 					r.call(b, "history", map[string]any{"room_id": defaultRoomID, "limit": 1})
 				}
 			}
-			if err := bs.s.Sync(bs.ctx); err != nil {
+			if err := bs.sync(); err != nil {
 				b.Fatal(err)
 			}
 			b.StopTimer()
@@ -147,7 +147,7 @@ func BenchmarkReactionStorm(b *testing.B) {
 	}
 	delivered := countFrames(`{"method":"reactions"`, recipients...)
 	emojis := [][]string{{"👍"}, {"👍", "🎉"}}
-	if err := bs.s.Sync(bs.ctx); err != nil {
+	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
 	st.reset()
@@ -161,7 +161,7 @@ func BenchmarkReactionStorm(b *testing.B) {
 		r.call(b, "reactions", map[string]any{"message_id": hot, "emojis": emojis[(i/n)%2]})
 	}
 	waitCount(b, delivered, int64(b.N)*n)
-	if err := bs.s.Sync(bs.ctx); err != nil {
+	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
 	b.StopTimer()

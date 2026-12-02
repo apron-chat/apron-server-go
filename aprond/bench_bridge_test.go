@@ -260,7 +260,7 @@ func BenchmarkBridgeInbound(b *testing.B) {
 					}
 				}
 				w.unlimitAll()
-				if err := w.bs.s.settle(ctx); err != nil {
+				if err := w.bs.settle(); err != nil {
 					b.Fatal(err)
 				}
 				w.st.reset()
@@ -281,7 +281,7 @@ func BenchmarkBridgeInbound(b *testing.B) {
 						b.Fatal(err)
 					}
 				}
-				if err := w.bs.s.settle(ctx); err != nil {
+				if err := w.bs.settle(); err != nil {
 					b.Fatal(err)
 				}
 				b.StopTimer()
@@ -308,20 +308,24 @@ func BenchmarkBridgeOutbound(b *testing.B) {
 			b.Run(fmt.Sprintf("stalled=%d/L=%d/R=%d", stalled, shape.links, shape.rooms), func(b *testing.B) {
 				x := &bridgeExt{follow: true, record: true}
 				w := newBridgeWorld(b, x, nil, shape.links, shape.rooms)
-				ctx := w.bs.ctx
 				var all []string
 				for _, rooms := range w.rooms {
 					all = append(all, rooms...)
 				}
 				// The admin made the rooms and is in each.
 				poster := w.admin
+				// What making the world logged is handled first: a partition
+				// held up on it would keep settle waiting.
+				if err := w.bs.settle(); err != nil {
+					b.Fatal(err)
+				}
 				if stalled > 0 {
 					p := linkAddress(0) + " #0"
 					x.stall.Store(&p)
 					// Its first event holds the partition, and the floor.
 					poster.call(b, "message", map[string]any{"room_id": w.rooms[0][0], "body": map[string]any{"text": "held"}})
 				}
-				if err := w.bs.s.Sync(ctx); err != nil {
+				if err := w.bs.sync(); err != nil {
 					b.Fatal(err)
 				}
 				waitHandled := func(want int64) {
@@ -331,11 +335,6 @@ func BenchmarkBridgeOutbound(b *testing.B) {
 							b.Fatalf("handled %d of %d", x.handled.Load(), want)
 						}
 						time.Sleep(100 * time.Microsecond)
-					}
-				}
-				if stalled == 0 {
-					if err := w.bs.s.settle(ctx); err != nil {
-						b.Fatal(err)
 					}
 				}
 				w.st.reset()
@@ -564,7 +563,7 @@ func BenchmarkBridgeRestore(b *testing.B) {
 					})
 				}
 				wg.Wait()
-				if err := w.bs.s.Sync(ctx); err != nil {
+				if err := w.bs.sync(); err != nil {
 					b.Fatal(err)
 				}
 				b.ReportMetric(float64(heapInUse()-before)/float64(m), "live-B/msg")
@@ -648,12 +647,18 @@ func benchmarkBacklog(b *testing.B, m, p int, retry bool) {
 		b.Skip("short")
 	}
 	x := &bridgeExt{follow: true, retry: retry}
-	x.stallAll.Store(true)
 	w := newBridgeWorld(b, x, nil, 1, p)
-	ctx := w.bs.ctx
-	if err := w.bs.s.settle(ctx); err != nil {
+	// Every partition is held up only once the follower has handled what
+	// making the world logged: a partition held up before, on one of
+	// those records, would keep settle waiting for good, as release is
+	// closed only after it.
+	if err := w.bs.settle(); err != nil {
 		b.Fatal(err)
 	}
+	x.stallAll.Store(true)
+	// What the follower handled of making the world: the drain waits for
+	// the M messages beyond it.
+	handled := x.handled.Load()
 	rooms := w.rooms[0]
 	base := heapInUse()
 	posted := time.Now()
@@ -680,9 +685,9 @@ func benchmarkBacklog(b *testing.B, m, p int, retry bool) {
 	x.stallAll.Store(false)
 	close(x.release)
 	deadline := time.Now().Add(5 * time.Minute)
-	for x.handled.Load() < int64(m) {
+	for x.handled.Load()-handled < int64(m) {
 		if time.Now().After(deadline) {
-			b.Fatalf("handled %d of %d", x.handled.Load(), m)
+			b.Fatalf("handled %d of %d", x.handled.Load()-handled, m)
 		}
 		time.Sleep(time.Millisecond)
 	}

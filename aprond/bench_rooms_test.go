@@ -179,7 +179,7 @@ func BenchmarkRoomJoinLeave(b *testing.B) {
 			}
 			bs.unlimit(churners...)
 			_ = poster
-			if err := bs.s.Sync(bs.ctx); err != nil {
+			if err := bs.sync(); err != nil {
 				b.Fatal(err)
 			}
 			st.reset()
@@ -194,7 +194,7 @@ func BenchmarkRoomJoinLeave(b *testing.B) {
 				}
 				c.call(b, method, map[string]any{"room_id": defaultRoomID})
 			}
-			if err := bs.s.Sync(bs.ctx); err != nil {
+			if err := bs.sync(); err != nil {
 				b.Fatal(err)
 			}
 			b.StopTimer()

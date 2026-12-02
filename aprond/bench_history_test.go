@@ -127,7 +127,7 @@ func BenchmarkLogRetained(b *testing.B) {
 		done += batch
 	}
 	b.StopTimer()
-	if err := bs.s.Sync(bs.ctx); err != nil {
+	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
 	runtime.GC()
@@ -173,7 +173,7 @@ func BenchmarkLogRetention(b *testing.B) {
 				}
 			}
 			b.StopTimer()
-			if err := bs.s.Sync(bs.ctx); err != nil {
+			if err := bs.sync(); err != nil {
 				b.Fatal(err)
 			}
 			runtime.GC()
@@ -238,7 +238,7 @@ func BenchmarkRetentionCatchUp(b *testing.B) {
 					// What the server's sweep waits between passes.
 					time.Sleep(defaultPace.Pause)
 				}
-				if err := bs.s.Sync(bs.ctx); err != nil {
+				if err := bs.sync(); err != nil {
 					b.Fatal(err)
 				}
 			})
