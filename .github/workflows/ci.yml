@@ -37,9 +37,10 @@ jobs:
         uses: ./.github/actions/go
         with:
           cache: lint
-      - run: make check FILES_RANGE="$RANGE"
-        env:
-          RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
+      # The files at the PR's head: pull requests are squashed, so a file a commit
+      # added and a later one removed never reaches main (FILES_RANGE checks
+      # every commit's, for a branch that merges as it is).
+      - run: make check
       - if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
