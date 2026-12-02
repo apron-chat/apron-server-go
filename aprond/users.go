@@ -49,9 +49,12 @@ type userState struct {
 	// grant it what they permit (hasRole); guests have none. They are
 	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
 	// not stored themselves. Its user objects show shownRoles: displayRoles,
-	// when the access policy shows roles of u besides (RoleShower), else
-	// roles.
+	// when its tier shows roles besides (Tier.Shows), else roles.
 	roles, displayRoles []string
+	// caps are what the user may do, from its tier and roles, once capsSet
+	// (refreshCapsLocked).
+	caps    capSet
+	capsSet bool
 	// view is the scope of the rooms the user may see: its own, Scope
 	// (scope.go), nil for no limit. Only viewChangedLocked changes it.
 	view *roomScope
@@ -270,9 +273,9 @@ func (u *userState) hasRole(role string) bool {
 }
 
 // shownRoles are the roles u's user objects carry (§3.3.4), labels for
-// display: those it holds, and those the access policy shows of it
-// besides (RoleShower), which say where it stands and grant nothing, as
-// refreshShownLocked last took them. Nothing may grant one of those
+// display: those it holds, and those its tier shows besides (Tier.Shows),
+// which say where it stands and grant nothing, as refreshShownLocked last
+// took them. Nothing may grant one of those
 // (Server.reservedLocked). The caller does not modify them.
 func (u *userState) shownRoles() []string {
 	if u.displayRoles != nil {
@@ -288,8 +291,7 @@ func normalizeRole(role string) string {
 }
 
 // reservedLocked reports a role nothing may grant, nor a store hold: one
-// the access policy only shows (RoleShower.ShowsRoles), none under
-// DefaultAccess. Open refuses Config.Roles and Invite
+// a tier shows (Tier.Shows), none under the default tiers. Open refuses Config.Roles and Invite
 // InvitationOptions.Roles with one; an identity's proof, such as an
 // external Identity's Roles, and a grant stored before the role was
 // reserved, grant the others (grantableRoles, grantRolesLocked). role is
@@ -585,17 +587,12 @@ func (s *Server) notifyProfileLocked(u *userState, except *client, before userVi
 }
 
 // rolesChangedLocked follows a change to the roles u holds
-// (grantRolesLocked): the change goes out as notifyProfileLocked sends it;
-// what u sees is applied again, as an access policy other than
-// DefaultAccess may decide it by u's roles (accessChangedLocked), which
-// announces every thread of u's rooms that it sees, since what it saw
-// before is not known; and without a role that lets it have webhooks, its
-// webhooks' call tokens no longer sign in (webhookRolesChangedLocked).
+// (grantRolesLocked), which took again what it may do: the change goes out
+// as notifyProfileLocked sends it; and without a role that lets it have
+// webhooks, its webhooks' call tokens no longer sign in
+// (webhookRolesChangedLocked).
 func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
 	s.notifyProfileLocked(u, except, before)
-	if !s.access.plain {
-		s.accessChangedLocked(u, nil)
-	}
 	s.webhookRolesChangedLocked(u)
 }
 
@@ -668,8 +665,8 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 		}
 		return invalidParams("avatar must be an https: URL or a data:image URL of at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)
 	}
-	if hasAvatar && avatar != "" && avatar != u.Avatar && !s.permitsLocked(u, CapAvatar, nil) {
-		return s.refusedLocked(u, CapAvatar, nil, avatarRefusal())
+	if hasAvatar && avatar != "" && avatar != u.Avatar && !s.permitsLocked(u, CapAvatar) {
+		return s.refusedLocked(u, avatarRefusal())
 	}
 	if hasStatus && !settableStatus(status) {
 		status = statusNone
@@ -739,8 +736,9 @@ func jsonEqual(a, b any) bool {
 // assignAccountIDLocked never hands out a granted user_id that was never
 // used, so nobody can claim one and inherit its role. A role nothing may
 // grant (reservedLocked) is not held, as one a store granted before it
-// was reserved. The roles the access policy shows of u are taken again
-// with them (refreshShownLocked), and a change of those is reported too.
+// was reserved. What u may do, and the roles its tier shows of it, are
+// taken again with them (refreshCapsLocked, refreshShownLocked), and a
+// change of those is reported too.
 func (s *Server) grantRolesLocked(u *userState) bool {
 	var roles []string
 	if u.Account() {
@@ -765,9 +763,11 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 		roles = slices.DeleteFunc(slices.Compact(roles), s.reservedLocked)
 	}
 	if slices.Equal(roles, u.roles) {
+		s.refreshCapsLocked(u)
 		return s.refreshShownLocked(u)
 	}
 	u.roles = roles
+	s.refreshCapsLocked(u)
 	s.refreshShownLocked(u)
 	return true
 }

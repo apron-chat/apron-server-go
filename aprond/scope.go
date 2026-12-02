@@ -23,10 +23,9 @@ import (
 // takes threads in.
 //
 // What a user sees as scopes go is its view (userState.view): its own
-// scope. The view is kept, and only viewChangedLocked computes it again and
-// applies what changed, so that every check above reads the same one. The
-// access policy (access.go) hides more beside it, and the server checks
-// both (visibleLocked).
+// scope, met with its tier's (access.go). The view is kept, and only
+// viewChangedLocked computes it again and applies what changed, so that
+// every check above reads the same one.
 
 // RoomScope limits an account to some rooms.
 type RoomScope struct {
@@ -110,28 +109,23 @@ func (s *Server) setScopeLocked(u *userState, scope *roomScope) {
 	s.viewChangedLocked(u)
 }
 
-// viewOfLocked is what u may see as scopes go: its own scope. The access
-// policy hides more beside it, room by room (visibleLocked).
-func (s *Server) viewOfLocked(u *userState) *roomScope {
-	return u.Scope
-}
-
 // viewChangedLocked computes u's view again (viewOfLocked), after a change
-// to its scope, and applies a change (seeAgainLocked), announcing the
-// threads of its rooms that its view did not take in before. It does
-// nothing when the view is the same.
-func (s *Server) viewChangedLocked(u *userState) {
+// to its scope or its tier, and applies a change (seeAgainLocked),
+// announcing the threads of its rooms that it did not see before. It does
+// nothing when the view is the same, and reports whether it changed.
+func (s *Server) viewChangedLocked(u *userState) bool {
 	before, view := u.view, s.viewOfLocked(u)
 	if view.Equal(before) {
-		return
+		return false
 	}
 	u.view = view
 	s.users.Touch(u.id)
-	s.seeAgainLocked(u, func(thread *roomState) bool { return !thread.InScope(before) })
+	s.seeAgainLocked(u, func(thread *roomState) bool { return !thread.VisibleWith(u, before) })
+	return true
 }
 
-// seeAgainLocked applies a change of what u sees (viewChangedLocked,
-// accessChangedLocked): u leaves the rooms and threads it no longer sees,
+// seeAgainLocked applies a change of what u sees (viewChangedLocked): u
+// leaves the rooms and threads it no longer sees,
 // threads first, which ends its writes into them; room_list lists in full
 // for a latest_log_id up to the change, which u's ViewChanged keeps
 // (listRooms); u's connections receive the threads of its rooms that it
@@ -187,19 +181,19 @@ func (s *Server) showThreadsLocked(u *userState, shown func(thread *roomState) b
 	}
 }
 
-// mayCreateRoomLocked refuses a user whose view is limited a top-level
-// room, and a thread its view does not take in; and a top-level room, or a
-// thread of parent, that the access policy does not let u make
-// (CapCreateRoom, CapCreateThread).
+// mayCreateRoomLocked refuses a top-level room, or a thread of parent,
+// that u's tier and roles do not let it make (CapCreateRoom,
+// CapCreateThread); and a user whose view lists its rooms a top-level
+// room, and a thread its view does not take in.
 func (s *Server) mayCreateRoomLocked(u *userState, parent *roomState) *Error {
-	if u.view != nil && (parent == nil || !u.view.Threads()) {
-		return &Error{Code: CodeDenied, Message: "This account is limited to some rooms, and may not start one"}
-	}
 	switch {
-	case parent == nil && !s.permitsLocked(u, CapCreateRoom, nil):
-		return s.refusedLocked(u, CapCreateRoom, nil, Denied("You may not start a room on this server"))
-	case parent != nil && !s.permitsLocked(u, CapCreateThread, parent):
-		return s.refusedLocked(u, CapCreateThread, parent, Denied(fmt.Sprintf("You may not start a thread in %s", parent.Title())))
+	case parent == nil && !s.permitsLocked(u, CapCreateRoom):
+		return s.refusedLocked(u, Denied("You may not start a room on this server"))
+	case parent != nil && !s.permitsLocked(u, CapCreateThread):
+		return s.refusedLocked(u, Denied(fmt.Sprintf("You may not start a thread in %s", parent.Title())))
+	}
+	if u.view.Lists() && (parent == nil || !u.view.Threads()) {
+		return &Error{Code: CodeDenied, Message: "This account is limited to some rooms, and may not start one"}
 	}
 	return nil
 }

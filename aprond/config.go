@@ -237,15 +237,22 @@ type Config struct {
 	// DisableGuests stops offering guest sign-in (§3.2), so only accounts
 	// sign in: by passkey, email, or an extension's external sign-in.
 	DisableGuests bool
-	// Access decides who may see which rooms, who may do what, and who may
-	// come in, beyond private rooms, scopes, DisableGuests, and an
-	// extension's allowlist, which it may only narrow (AccessPolicy); nil
-	// is DefaultAccess, which narrows nothing, and grants each user what
-	// its tier and roles do. A policy that is also an Extension, such as
-	// package lobby's, starts first of the extensions, without being listed
-	// in Extensions, so that it may register its commands and keep state
-	// (SERVER.md Access policy).
-	Access AccessPolicy
+	// Access decides who comes in, and with which tier, beyond
+	// DisableGuests and an extension's allowlist, which it may only narrow
+	// (Access.Admit); nil lets in everyone they let in, a guest with
+	// TierGuest and an account with TierMember. A policy that is also an
+	// Extension, such as package lobby's, starts first of the extensions,
+	// without being listed in Extensions, so that it may register its
+	// commands and keep state (SERVER.md Access policy).
+	Access Access
+	// Tiers define classes of users (Tier): what their users may do, which
+	// rooms they see, where they start, and which roles they are shown
+	// with. They are taken over DefaultTiers, so that a tier of the same
+	// name replaces the default's; a policy may define more (Access.Bind).
+	Tiers map[string]Tier
+	// RoleCapabilities are what each role adds to its holders' tier's
+	// capabilities, taken over DefaultRoles.
+	RoleCapabilities map[string][]Capability
 	// Title, Description, and Avatar show people which server this is
 	// (§3.1): a plain display name, CommonMark saying in a few words what
 	// the server is about, and a square icon URL that follows the rules
@@ -261,8 +268,8 @@ type Config struct {
 	// email:ada@example.com or external:github:583231, or by a bare user_id
 	// or email address, which names the account with that user_id, and with
 	// that address when it is one. Open refuses a holder that is none of
-	// these, and a role only the access policy shows (RoleShower), which
-	// nothing grants, such as lobby mode's waiting and welcomed. Roles are
+	// these, and a role only a tier shows (Tier.Shows), which nothing
+	// grants, such as lobby mode's waiting and welcomed. Roles are
 	// shown beside names; "admin" and "moderator" may also remove others
 	// from rooms (§4.2.2), and "admin" may replace and remove any custom
 	// emoji (ext:emoji) and set the server's title, description, and avatar

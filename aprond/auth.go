@@ -304,7 +304,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 	}
 	user := newUserState(s.assignGuestIDLocked(), normalizeName(name))
 	user.Tier = tier
-	s.refreshShownLocked(user)
+	s.accessLocked(user)
 	s.users.Add(user)
 	s.arrivedLocked(user)
 	// A new guest joins its home room, so their room list is not empty.
@@ -591,7 +591,7 @@ type newAccount struct {
 	owner string
 	bot   bool
 	// tier is the tier the access policy gave it when it admitted it
-	// (AccessPolicy.Admit), "" for none, as for an account a principal
+	// (Access.Admit), "" for the default, as for an account a principal
 	// owns, which no policy admits.
 	tier string
 }
@@ -637,6 +637,7 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 		s.setGrantLocked(u, invitationGrant, a.inv.Roles)
 	}
 	s.grantRolesLocked(u)
+	s.accessLocked(u)
 	if a.owner == "" {
 		s.arrivedLocked(u)
 	}

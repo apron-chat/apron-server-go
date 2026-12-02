@@ -312,9 +312,9 @@ type Form struct {
 	// it about the room a command runs in, to refuse the command as denied
 	// where it is not, and to list the form in /help; and
 	// ext:command_list about each room the user can see, the user's home
-	// room (Homer) first, until it reports one. So it may be called once for each room
-	// the user can see on every listing: keep it cheap and free of side
-	// effects. A user who can see no room may use no command; nil makes
+	// room (Tier.Home) first, until it reports one. So it may be called
+	// once for each room the user can see on every listing: keep it cheap
+	// and free of side effects. A user who can see no room may use no command; nil makes
 	// the form available to everyone else.
 	Available func(u User, r Room) bool
 	// Run runs the form. Its replies are notices (CommandCall.Notice,
@@ -351,7 +351,7 @@ const (
 // with what.
 type CommandCall struct {
 	// User ran the command in Room: the room the request names, or the
-	// user's home room (Homer) for one without room_id, which the user can
+	// user's home room (Tier.Home) for one without room_id, which the user can
 	// see.
 	User User
 	Room Room
@@ -879,8 +879,8 @@ type User struct {
 	Roles []string
 	// Account is false for a guest.
 	Account bool
-	// Tier is the tier the access policy stored with the user
-	// (AccessCore.SetTier, AccessPolicy.Admit), "" for none.
+	// Tier is the tier stored with the user (Access.Admit,
+	// AccessCore.SetTier), "" for the default, TierGuest or TierMember.
 	Tier string
 	// Owner is the ID of the principal that manages the user, "" for a
 	// person or a guest: ~ext:<name> for an extension's bot
@@ -997,19 +997,6 @@ func (h *Host) Public(roomID string) bool {
 	defer h.s.mu.RUnlock()
 	r := h.s.rooms.Get(roomID)
 	return r != nil && h.s.newcomerSeesLocked(r)
-}
-
-// newcomerSeesLocked reports whether a newcomer sees r: someone who signs
-// in as a guest, which the server lets anyone do (Config.DisableGuests,
-// Registrar.RestrictSignIn, AccessPolicy.Admit), and then sees a room that
-// is not restricted, and that the access policy shows someone who has not
-// signed in (AccessPolicy.Visible).
-func (s *Server) newcomerSeesLocked(r *roomState) bool {
-	if !s.guestsAllowedLocked() {
-		return false
-	}
-	everyone, _ := r.Audience()
-	return everyone && s.policyShowsLocked(nil, r)
 }
 
 // RoomNotice posts a ~room notice (Appendix A.1), logged, to the room's

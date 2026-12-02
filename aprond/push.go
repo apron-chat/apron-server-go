@@ -139,8 +139,8 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		// below, as the policy may change meanwhile.
 		s.mu.RLock()
 		var refusal *Error
-		if !s.permitsLocked(c.user, CapPush, nil) {
-			refusal = s.refusedLocked(c.user, CapPush, nil, Denied("You may not register for push on this server"))
+		if !s.permitsLocked(c.user, CapPush) {
+			refusal = s.refusedLocked(c.user, Denied("You may not register for push on this server"))
 		}
 		s.mu.RUnlock()
 		if refusal != nil {
@@ -210,8 +210,8 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		return connectionClosing()
 	}
 	u := c.user
-	if !s.permitsLocked(u, CapPush, nil) {
-		return s.refusedLocked(u, CapPush, nil, Denied("You may not register for push on this server"))
+	if !s.permitsLocked(u, CapPush) {
+		return s.refusedLocked(u, Denied("You may not register for push on this server"))
 	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)

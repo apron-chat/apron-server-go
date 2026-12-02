@@ -486,8 +486,8 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 	if len(body.Embeds) > 0 {
 		return apron.CommandResult{}, invalidParams("/embed-%s takes no embeds: it makes its own", kind)
 	}
-	if !s.permitsLocked(c.user, CapWrite, r) {
-		return apron.CommandResult{}, s.refusedLocked(c.user, CapWrite, r, writeRefusal(r))
+	if !s.permitsLocked(c.user, CapWrite) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, writeRefusal(r))
 	}
 	if replyTo != "" {
 		if target := s.visibleMessageLocked(c.user, replyTo); target != nil && s.revealsLocked(r, s.rooms.Get(target.RoomID())) {

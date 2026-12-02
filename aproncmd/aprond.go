@@ -266,9 +266,10 @@ func ServerConfig(options Options) (aprond.Config, error) {
 // serverConfig turns options into the server's configuration.
 // The caller closes config.Store unless it hands it to a server.
 // accessPolicy is the policy --access.mode names: nil for public, which
-// is aprond's DefaultAccess, and package lobby's for lobby and private,
-// which registers /welcome and /lobby itself (SERVER.md Access modes).
-func accessPolicy(options Options) (aprond.AccessPolicy, error) {
+// admits everyone with aprond's default tiers, and package lobby's for
+// lobby and private, which registers /welcome and /lobby itself (SERVER.md
+// Access modes).
+func accessPolicy(options Options) (aprond.Access, error) {
 	mode := lobby.Mode(options.Access.Mode)
 	switch {
 	case mode == "" || mode == "public":

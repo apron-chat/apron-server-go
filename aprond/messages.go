@@ -146,8 +146,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if destination == nil {
 		return invalidParams("Unknown room %q", roomID)
 	}
-	if !s.permitsLocked(u, CapWrite, destination) {
-		return s.refusedLocked(u, CapWrite, destination, writeRefusal(destination))
+	if !s.permitsLocked(u, CapWrite) {
+		return s.refusedLocked(u, writeRefusal(destination))
 	}
 	from := u.from()
 	var current *messageState
@@ -185,10 +185,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// and the message.
 		if source := s.rooms.Get(current.RoomID()); source != destination && s.revealsLocked(source, destination) {
 			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that fewer people can see"}
-		} else if err := s.moveRefusalLocked(u, source, destination); source != destination && err != nil {
-			return err
-		} else if source != destination && !s.permitsLocked(u, CapWrite, source) {
-			return s.refusedLocked(u, CapWrite, source, writeRefusal(source))
+		} else if source != destination && !s.permitsLocked(u, CapWrite) {
+			return s.refusedLocked(u, writeRefusal(source))
 		}
 		from = current.From()
 		// An edit that names a remote ID alone keeps the remote room the
@@ -459,8 +457,8 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)
 	}
-	if r := s.rooms.Get(m.RoomID()); !s.permitsLocked(u, CapWrite, r) {
-		return s.refusedLocked(u, CapWrite, r, writeRefusal(r))
+	if r := s.rooms.Get(m.RoomID()); !s.permitsLocked(u, CapWrite) {
+		return s.refusedLocked(u, writeRefusal(r))
 	}
 	if on, ok := reactDelta(c.request); ok && len(emojis) == 1 {
 		// Actor.React's change of one emoji, to the set stored now.

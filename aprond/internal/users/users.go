@@ -78,9 +78,8 @@ type User struct {
 	// Enrolled is what the invitation that made the account left with it,
 	// nil if none did.
 	Enrolled *invitations.Enrollment
-	// Tier is the user's class as the server's access policy reads it
-	// (aprond.AccessPolicy), "" for none, which the policy reads as its
-	// default; nothing but the policy interprets it.
+	// Tier is the name of the user's tier (aprond.Tier), "" for the
+	// default, a guest's or a member's.
 	Tier string
 	// Scope limits the rooms the account may see, nil for none.
 	// ViewChanged is the log_id last issued when what the user may see

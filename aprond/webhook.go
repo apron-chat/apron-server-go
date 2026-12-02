@@ -286,7 +286,7 @@ func (s *Server) mayRegisterWebhookLocked(c *client) bool {
 // policy lets (CapWebhooks), by default one with the role bot. One that no
 // longer may keeps its registrations, unused, for when it may again.
 func (s *Server) mayHaveWebhookLocked(u *userState) bool {
-	return u != nil && u.Account() && s.permitsLocked(u, CapWebhooks, nil)
+	return u != nil && u.Account() && s.permitsLocked(u, CapWebhooks)
 }
 
 // webhookAllowedLocked reports whether the server's policy lets p be
@@ -1750,7 +1750,7 @@ func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
 // mayWebhookLocked reports whether c may use /webhook: an admin, or an
 // account that may register a webhook, not over a call's token.
 func (s *Server) mayWebhookLocked(c *client, _ *roomState) bool {
-	return c.grant == nil && (s.permitsLocked(c.user, CapManageWebhooks, nil) || s.mayRegisterWebhookLocked(c))
+	return c.grant == nil && (s.permitsLocked(c.user, CapManageWebhooks) || s.mayRegisterWebhookLocked(c))
 }
 
 // webhookCommand is /webhook (bot.md's owner controls): it lists the
@@ -1775,8 +1775,8 @@ func (s *Server) webhookCommand(c *client, r *roomState, body *apron.Body, args,
 	if !s.mayWebhookLocked(c, r) {
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only a bot or an admin can see or change webhooks"}
 	}
-	if target != c.user && !s.permitsLocked(c.user, CapManageWebhooks, nil) {
-		return apron.CommandResult{}, s.refusedLocked(c.user, CapManageWebhooks, nil, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"})
+	if target != c.user && !s.permitsLocked(c.user, CapManageWebhooks) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"})
 	}
 	hooks := s.webhooksOfLocked(target.id)
 	switch action {

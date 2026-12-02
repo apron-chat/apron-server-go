@@ -469,9 +469,11 @@ func Open(config Config) (*Server, error) {
 	log.LinkRoom = s.linkRoomLocked
 	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue, UnreadDue: s.unreadDue})
 
-	// The policy decides what the restored users see, and which roles
-	// nothing may grant (reservedLocked).
-	s.setAccess(config.Access)
+	// The tiers decide what the restored users see, and which roles
+	// nothing may grant (reservedLocked); the policy may define more.
+	if err := s.setAccess(config); err != nil {
+		return fail(err)
+	}
 
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
 	for role, holders := range config.Roles {

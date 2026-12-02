@@ -183,14 +183,14 @@ func TestLobbyVisibility(t *testing.T) {
 	ada.drain(t)
 	ada.expectError(t, "room_join", map[string]any{"room_id": "general", "user_id": guest.userID}, aprond.CodeDenied)
 	ada.expectError(t, "room_join", map[string]any{"room_id": "general", "user_id": "wes"}, aprond.CodeDenied)
-	// Only admins and moderators edit the Lobby.
+	// A member edits the Lobby as any room it sees.
 	member, _ := s.emailSignUp(t, "mel@example.com", "mel", "lobby")
 	if err := s.access.Welcome(context.Background(), "mel"); err != nil {
 		t.Fatal(err)
 	}
 	member.drain(t)
-	if frame := member.call(t, "room_set", map[string]any{"room_id": "lobby", "title": "Mine"}); errorCode(frame) != aprond.CodeDenied || errorMessage(frame) != "Only admins and moderators can edit the Public Lobby" {
-		t.Fatalf("a member's edit of the Lobby: %#v", frame)
+	if _, result := member.request(t, "room_set", map[string]any{"room_id": "lobby", "title": "Mine"}); result["room_id"] != "lobby" {
+		t.Fatalf("a member's edit of the Lobby: %#v", result)
 	}
 	// Who shares the Lobby sees a waiting account's role.
 	ada.drain(t)

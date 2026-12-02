@@ -27,10 +27,11 @@ type frameView struct {
 	// signing in needs: not the default room's description, the custom
 	// emoji, or what extensions advertise.
 	revealed bool
-	// home is the room_id of the home room the access policy gives the
-	// connection's user, or someone who has not signed in (Homer), whose
-	// description is the frame's where it would be general's, when the two
-	// differ; "" otherwise, and always under a policy without one.
+	// home is the room_id of the home room of the connection's user's
+	// tier, or a new guest's for someone who has not signed in
+	// (Tier.Home), whose description is the frame's where it would be
+	// general's, when the two differ; "" otherwise, and always while no
+	// tier has a home.
 	home string
 }
 
@@ -38,7 +39,7 @@ type frameView struct {
 // baseURL, signed in as u, nil before it signs in.
 func (s *Server) frameViewLocked(baseURL string, u *userState) frameView {
 	view := frameView{baseURL: baseURL, revealed: u != nil || s.guestsAllowedLocked()}
-	if s.access.homer != nil {
+	if s.access.homes {
 		if home := s.homeLocked(u); home != nil && home.ID() != defaultRoomID {
 			theirs, _ := s.profileValueForLocked("description", home.ID())
 			general, _ := s.profileValueLocked("description")
@@ -242,7 +243,7 @@ func (s *Server) authSchemesLocked() []string {
 // stays in auth. With GuestFirstPasskeys a registration makes an account
 // only of a signed-in guest, so signup lists guest but not webauthn, which
 // tells clients to sign in as a guest first. A scheme the access policy
-// admits nobody new of (AccessPolicy.Admit), as one that takes in only
+// admits nobody new of (Access.Admit), as one that takes in only
 // the invited, is left out too: asked of someone the operator names when
 // an extension's allowlist names anyone, since a client of theirs may sign
 // up with it then.
@@ -252,10 +253,10 @@ func (s *Server) signupSchemesLocked(authSchemes []string) []string {
 		switch {
 		case scheme == "token", scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys):
 			return true
-		case scheme == "guest", s.access.plain:
+		case scheme == "guest", s.access.policy == nil:
 			return false
 		}
-		_, err := s.admitNewcomerLocked(Newcomer{Scheme: scheme, Named: s.allowlist != nil}, CodeDenied)
+		_, err := s.admitLockedBy(Entrant{Scheme: scheme, Named: s.allowlist != nil}, CodeDenied)
 		return err != nil
 	})
 }

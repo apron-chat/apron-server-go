@@ -87,10 +87,10 @@ func mayLocked(may func(s *Server, c *client, r *roomState) bool) func(context.C
 	}
 }
 
-// capabilityForm lets those whom the access policy lets do c, on the
-// server (AccessPolicy.May), use a command form.
+// capabilityForm lets those whose tier and roles let them do c use a
+// command form.
 func capabilityForm(c Capability) func(context.Context, *server.Conn, string) bool {
-	return mayLocked(func(s *Server, cl *client, _ *roomState) bool { return s.permitsLocked(cl.user, c, nil) })
+	return mayLocked(func(s *Server, cl *client, _ *roomState) bool { return s.permitsLocked(cl.user, c) })
 }
 
 // coreCommands lists the server's own commands in the order /help shows
@@ -184,7 +184,7 @@ func coreCommands() *serverCommands {
 						Uses: embeds, Requires: embeds,
 						// A connection not offered ext:emoji may not add one.
 						May: mayLocked(func(s *Server, c *client, _ *roomState) bool {
-							return clientsLoad(c.baseURL) && s.permitsLocked(c.user, CapEmoji, nil)
+							return clientsLoad(c.baseURL) && s.permitsLocked(c.user, CapEmoji)
 						}),
 					},
 					{
@@ -497,8 +497,8 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ s
 	if _, ok := soleUpload(body); !ok {
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")
 	}
-	if !s.permitsLocked(c.user, CapAvatar, nil) {
-		return apron.CommandResult{}, s.refusedLocked(c.user, CapAvatar, nil, avatarRefusal())
+	if !s.permitsLocked(c.user, CapAvatar) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, avatarRefusal())
 	}
 	if err := s.admitPostLocked(c.user); err != nil {
 		return apron.CommandResult{}, err

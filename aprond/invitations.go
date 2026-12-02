@@ -298,12 +298,12 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 }
 
 // invitedLocked is the tier of the account an invitation makes for an
-// identity, or the access policy's refusal of it (AccessPolicy.Admit),
-// which the allowlist does not refuse.
+// identity, or the access policy's refusal of it (Access.Admit), which the
+// allowlist does not refuse.
 func (s *Server) invitedLocked(id authn.Identity) (string, *Error) {
-	n := s.newcomerLocked(id, nil)
-	n.Invited = true
-	return s.admitNewcomerLocked(n, CodeDenied)
+	e := s.entrantLocked(id, nil)
+	e.Invited = true
+	return s.admitLockedBy(e, CodeDenied)
 }
 
 // enrollAccountLocked makes the account that the invitation of token makes

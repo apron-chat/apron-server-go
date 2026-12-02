@@ -13,10 +13,11 @@ import (
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-// Nothing crosses the Lobby's edge: a message moves neither out of the
-// Lobby and its threads nor into them, and a reply there quotes nothing
-// from outside, which would show restricted users what they may not see.
-// Within the Lobby, and replies from outside into it, are as before.
+// Nothing crosses the Lobby's edge that would show restricted users what
+// they may not see: a message does not move out of the Lobby and its
+// threads, and a reply there quotes nothing from outside. Within the
+// Lobby, replies from outside into it, and a move into it, which names no
+// room it came from to those in it, are as before.
 func TestLobbyEdge(t *testing.T) {
 	s := lobbyServer(t)
 	ada, _ := s.emailSignUp(t, "ada@example.com", "ada", "general")
@@ -26,11 +27,9 @@ func TestLobbyEdge(t *testing.T) {
 	inGeneral := post(t, ada, "general", "general")
 	ada.drain(t)
 	for name, params := range map[string]map[string]any{
-		"move out":           {"message_id": inLobby, "room_id": "general", "body": map[string]any{"text": "lobby"}},
-		"move in":            {"message_id": inGeneral, "room_id": "lobby", "body": map[string]any{"text": "general"}},
-		"move to its thread": {"message_id": inGeneral, "room_id": thread, "body": map[string]any{"text": "general"}},
-		"reply":              {"room_id": "lobby", "reply_to": map[string]any{"message_id": inGeneral}, "body": map[string]any{"text": "re"}},
-		"reply in thread":    {"room_id": thread, "reply_to": map[string]any{"message_id": inGeneral}, "body": map[string]any{"text": "re"}},
+		"move out":        {"message_id": inLobby, "room_id": "general", "body": map[string]any{"text": "lobby"}},
+		"reply":           {"room_id": "lobby", "reply_to": map[string]any{"message_id": inGeneral}, "body": map[string]any{"text": "re"}},
+		"reply in thread": {"room_id": thread, "reply_to": map[string]any{"message_id": inGeneral}, "body": map[string]any{"text": "re"}},
 	} {
 		if frame := ada.call(t, "message", params); errorCode(frame) != aprond.CodeDenied {
 			t.Errorf("%s = %#v", name, frame)
@@ -44,6 +43,15 @@ func TestLobbyEdge(t *testing.T) {
 	}
 	if _, result := ada.request(t, "message", map[string]any{"room_id": "general", "reply_to": map[string]any{"message_id": inLobby}, "body": map[string]any{"text": "re"}}); result["message_id"] == nil {
 		t.Fatalf("a reply in general to the Lobby: %#v", result)
+	}
+	before, result := ada.request(t, "message", map[string]any{"message_id": inGeneral, "room_id": thread, "body": map[string]any{"text": "general"}})
+	if result["message_id"] != inGeneral {
+		t.Fatalf("a move into the Lobby's thread: %#v", result)
+	}
+	for _, frame := range before {
+		if params := notificationParams(t, frame, "message"); params["room_id"] == thread && params["prev_room_id"] != nil {
+			t.Fatalf("the move into the Lobby names where it came from: %#v", params)
+		}
 	}
 }
 

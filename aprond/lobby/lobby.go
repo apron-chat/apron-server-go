@@ -1,26 +1,28 @@
 // Package lobby is the access policy of aprond's lobby and private modes
-// (SERVER.md, Access modes), an aprond.AccessPolicy that is an extension
-// too, for its commands. A server is public by default, where anyone may
-// sign in as a guest and see every room that is not private, and needs no
-// policy for it; in private mode nobody signs themselves up; in lobby mode
-// newcomers see one room, the Lobby, and its threads, until an admin or
-// moderator welcomes them in.
+// (SERVER.md, Access modes), an aprond.Access that is an extension too, for
+// its commands. A server is public by default, where anyone may sign in as
+// a guest and see every room that is not private, and needs no policy for
+// it; in private mode nobody signs themselves up; in lobby mode newcomers
+// see one room, the Lobby, and its threads, until an admin or moderator
+// welcomes them in.
 //
 //	access, err := lobby.New(lobby.Config{Mode: lobby.ModeLobby})
 //	...
 //	config.Access = access
 //	server, err := aprond.Open(config)
 //
-// In lobby mode the users limited to the Lobby, restricted users, are
-// guests, and waiting accounts: accounts that signed themselves up there,
-// whose tier is waiting (aprond.AccessCore.SetTier), which the store keeps.
-// A guest's welcome, the tier welcomed, lasts as long as the guest.
+// The policy is data the server holds: tiers (aprond.Tier) it defines as
+// the server opens. In lobby mode the users limited to the Lobby,
+// restricted users, are guests, whose tier lobby mode defines again
+// (aprond.TierGuest), welcomed guests (TierWelcomed), and waiting
+// accounts (TierWaiting): accounts that signed themselves up there, whose
+// tier the store keeps. A guest's welcome lasts as long as the guest.
 // Admins, moderators, and the users a principal owns, such as an
-// extension's bots, are never limited, so a server that starts in lobby
-// mode can grant its first admin with aprond.Config.Roles. Where a user
-// stands shows as a role beside its name (§3.3.4), waiting or welcomed,
-// which nothing may grant (aprond.RoleShower). Whether the Lobby is closed
-// to newcomers (/lobby) is kept in the extension's store.
+// extension's bots, are members, so a server that starts in lobby mode can
+// grant its first admin with aprond.Config.Roles. Where a user stands
+// shows as a role beside its name (§3.3.4), waiting or welcomed, which
+// nothing may grant (aprond.Tier.Shows). Whether the Lobby is closed to
+// newcomers (/lobby) is kept in the extension's store.
 package lobby
 
 import (
@@ -29,6 +31,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unicode"
 
@@ -52,17 +55,22 @@ const (
 	ModePrivate Mode = "private"
 )
 
+// general is the room_id of the server's default room, where members
+// start.
+const general = "general"
+
 // DefaultRoom is the Lobby's room_id unless Config.Room names another.
 const DefaultRoom = "lobby"
 
 // Title is the title of a Lobby the policy creates.
 const Title = "Public Lobby"
 
-// Where a user stands, its tier (aprond.AccessUser.Tier), which shows as a
-// role beside its name.
+// Where a user stands, its tier (aprond.User.Tier), which shows as a role
+// beside its name (aprond.Tier.Shows).
 const (
-	// TierWaiting is the tier of a guest in lobby mode, and of an account
-	// that signed itself up there, until someone welcomes it in.
+	// TierWaiting is the tier of an account that signed itself up in lobby
+	// mode, until someone welcomes it in. A guest waits in the guest tier
+	// (aprond.TierGuest), and shows nothing.
 	TierWaiting = "waiting"
 	// TierWelcomed is the tier of a guest that was welcomed, which becomes
 	// a member once it signs up.
@@ -83,10 +91,9 @@ type Config struct {
 // Access is the policy of a server in lobby or private mode, and the
 // extension "lobby", which adds its commands: /welcome, and /lobby in
 // lobby mode. aprond.Open adds it to the server's extensions, first,
-// when it is Config.Access. Its methods but Welcome, Waiting, and Open are
-// the server's, which calls them holding its lock.
+// when it is Config.Access. Its Admit is the server's, which calls it
+// holding its lock.
 type Access struct {
-	aprond.DefaultAccess
 	mode Mode
 	room string
 	// closed reports that the Lobby is closed to newcomers (/lobby), which
@@ -95,6 +102,10 @@ type Access struct {
 	closed atomic.Bool
 	core   *aprond.AccessCore
 	host   atomic.Pointer[aprond.Host]
+	// guests are the user_ids of the guests that arrived (Arrived), whom
+	// closing the Lobby lets go, and arrivals counts them.
+	guests   sync.Map
+	arrivals atomic.Int64
 }
 
 // New is the policy of config.
@@ -122,110 +133,56 @@ func (a *Access) Room() string { return a.room }
 // Name is the extension's name.
 func (*Access) Name() string { return "lobby" }
 
-// Bind keeps the server's handle on the policy.
-func (a *Access) Bind(core *aprond.AccessCore) { a.core = core }
+// Bind defines the policy's tiers (tiers).
+func (a *Access) Bind(core *aprond.AccessCore) {
+	a.core = core
+	for name, t := range a.tiers() {
+		// The server is not open yet: DefineTier only takes the tier.
+		if err := core.DefineTier(context.Background(), name, t); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// refusal is what a user limited to the Lobby is told of what it may not
+// do.
+const refusal = "In the " + Title + " you may not do that until an admin or moderator welcomes you in"
+
+// tiers are the policy's tiers. In lobby mode guests (aprond.TierGuest),
+// welcomed guests, and waiting accounts see the Lobby and its threads
+// alone, start there, and may write, and waiting accounts keep an avatar
+// and push registrations too; each shows where it stands, but a guest that
+// waits, which shows nothing, as every guest. In private mode a waiting
+// account left from lobby mode shows that it waits, and its home is the
+// Lobby, so the change of tier that lets it in, once the operator names
+// it, joins it to general; there are no guests.
+func (a *Access) tiers() map[string]aprond.Tier {
+	members := aprond.DefaultTiers()[aprond.TierMember]
+	if a.mode == ModePrivate {
+		return map[string]aprond.Tier{
+			TierWaiting:  {Capabilities: members.Capabilities, Home: a.room, Shows: []string{TierWaiting}},
+			TierWelcomed: {Capabilities: members.Capabilities, Shows: []string{TierWelcomed}},
+		}
+	}
+	limited := func(shows []string, capabilities ...aprond.Capability) aprond.Tier {
+		return aprond.Tier{
+			Capabilities: capabilities,
+			Rooms:        &aprond.RoomScope{Rooms: []string{a.room}, Threads: true},
+			Home:         a.room,
+			Shows:        shows,
+			Refusal:      refusal,
+		}
+	}
+	return map[string]aprond.Tier{
+		aprond.TierGuest: limited(nil, aprond.CapWrite),
+		TierWelcomed:     limited([]string{TierWelcomed}, aprond.CapWrite),
+		TierWaiting:      limited([]string{TierWaiting}, aprond.CapWrite, aprond.CapAvatar, aprond.CapPush),
+	}
+}
 
 // moderates reports an admin or a moderator.
-func moderates(u aprond.AccessUser) bool {
+func moderates(u *aprond.User) bool {
 	return u.HasRole(aprond.RoleAdmin) || u.HasRole(aprond.RoleModerator)
-}
-
-// restricted reports a user limited to the Lobby, in lobby mode: someone
-// who has not signed in, a guest, and a waiting account; never an admin,
-// a moderator, or a user a principal owns.
-func (a *Access) restricted(u aprond.AccessUser) bool {
-	switch {
-	case a.mode != ModeLobby:
-		return false
-	case !u.SignedIn():
-		return true
-	case u.Owner() != "" || moderates(u):
-		return false
-	}
-	return !u.Account() || u.Tier() == TierWaiting
-}
-
-// waitingAccount reports an account waiting to be welcomed in: one that
-// signed itself up in lobby mode, and is not an admin or moderator, or a
-// user a principal owns. In private mode it may not sign in.
-func waitingAccount(u aprond.AccessUser) bool {
-	return u.Account() && u.Tier() == TierWaiting && u.Owner() == "" && !moderates(u)
-}
-
-// inLobby reports whether r is the Lobby, or one of its threads at any
-// depth.
-func (a *Access) inLobby(r aprond.AccessRoom) bool {
-	for ; r.Valid(); r = r.Parent() {
-		if r.ID() == a.room {
-			return true
-		}
-	}
-	return false
-}
-
-// Visible limits restricted users to the Lobby and its threads.
-func (a *Access) Visible(u aprond.AccessUser, r aprond.AccessRoom) bool {
-	return !a.restricted(u) || a.inLobby(r)
-}
-
-// May lets restricted users write in what they see, and keep an avatar and
-// push registrations if they are accounts, but not start rooms or threads,
-// edit rooms, add others to rooms, or add or remove custom emoji; and only
-// admins and moderators edit the Lobby itself, which everyone sees.
-func (a *Access) May(u aprond.AccessUser, c aprond.Capability, r aprond.AccessRoom) bool {
-	if a.restricted(u) {
-		switch c {
-		case aprond.CapAvatar, aprond.CapPush:
-			// A guest in the Lobby lasts as long as its connection.
-			if !u.Account() {
-				return false
-			}
-		case aprond.CapEmoji, aprond.CapCreateRoom, aprond.CapCreateThread, aprond.CapEditRoom, aprond.CapAddMembers:
-			return false
-		}
-	} else if a.mode == ModeLobby && c == aprond.CapEditRoom && r.ID() == a.room && !moderates(u) {
-		return false
-	}
-	return a.DefaultAccess.May(u, c, r)
-}
-
-// Refusal says why May refuses.
-func (a *Access) Refusal(u aprond.AccessUser, c aprond.Capability, r aprond.AccessRoom) error {
-	if !a.restricted(u) {
-		if a.mode == ModeLobby && c == aprond.CapEditRoom && r.ID() == a.room {
-			return aprond.Denied("Only admins and moderators can edit the " + Title)
-		}
-		return nil
-	}
-	var what string
-	switch c {
-	case aprond.CapCreateRoom, aprond.CapCreateThread:
-		what = "start a room or a thread"
-	case aprond.CapEditRoom:
-		what = "edit rooms"
-	case aprond.CapAddMembers:
-		what = "add others to a room"
-	case aprond.CapEmoji, aprond.CapManageEmoji:
-		// Custom emoji show to everyone, past the Lobby.
-		what = "add or remove custom emoji"
-	case aprond.CapAvatar:
-		what = "set an avatar as a guest"
-	case aprond.CapPush:
-		what = "register for push as a guest"
-	default:
-		return nil
-	}
-	return aprond.Denied("In the " + Title + " you may not " + what + " until an admin or moderator welcomes you in")
-}
-
-// MayMove refuses a move across the Lobby's edge: restricted users see the
-// Lobby and no other room, so a move either way would show them the other
-// room's room_id, or take a message out of their sight.
-func (a *Access) MayMove(_ aprond.AccessUser, from, to aprond.AccessRoom) error {
-	if a.mode == ModeLobby && a.inLobby(from) != a.inLobby(to) {
-		return aprond.Denied("A message cannot move into or out of the " + Title)
-	}
-	return nil
 }
 
 // inviteOnly refuses, in private mode, someone an invitation, or the
@@ -234,82 +191,86 @@ func inviteOnly() *aprond.Error {
 	return aprond.Denied("This server is invite-only; ask for an invite link")
 }
 
-// Admit takes newcomers in. In lobby mode a guest waits, and so does an
-// account someone signs up for themselves, but an invitation's, one the
-// operator names, and a welcomed guest's, which are members; while the
-// Lobby is closed only an invitation makes an account. In private mode
-// there are no guests, and only an invitation, or the operator's word,
-// makes an account.
-func (a *Access) Admit(n aprond.Newcomer) (string, error) {
+// Admit takes newcomers in. In lobby mode a guest waits, in the guest
+// tier, and so does an account someone signs up for themselves, but an
+// invitation's, one the operator names, and a welcomed guest's, which are
+// members; while the Lobby is closed only an invitation makes an account.
+// In private mode there are no guests, and only an invitation, or the
+// operator's word, makes an account.
+//
+// An account that exists signs in as it is, but an admin or a moderator,
+// who is a member, and, in private mode, a waiting account, which signs in
+// as a member once the operator names it, and not before.
+func (a *Access) Admit(e aprond.Entrant) (string, error) {
+	if u := e.Account; u != nil {
+		switch {
+		case u.Tier != TierWaiting:
+			return "", nil
+		case moderates(u), a.mode == ModePrivate && e.Named:
+			return aprond.TierMember, nil
+		case a.mode == ModePrivate:
+			return "", inviteOnly()
+		}
+		return "", nil
+	}
 	if a.mode == ModePrivate {
 		switch {
-		case n.Guest:
+		case e.Guest:
 			return "", &aprond.Error{Code: aprond.CodeUnsupported, Message: "This server has no guests; sign in with an account"}
-		case n.Invited, n.Named:
+		case e.Invited, e.Named:
 			return "", nil
 		}
 		return "", inviteOnly()
 	}
 	switch {
-	case a.closed.Load() && n.Guest:
+	case a.closed.Load() && e.Guest:
 		return "", &aprond.Error{Code: aprond.CodeUnsupported, Message: "The " + Title + " is closed; sign in with an account"}
-	case a.closed.Load() && !n.Invited:
+	case a.closed.Load() && !e.Invited:
 		return "", aprond.Denied("The " + Title + " is closed; ask for an invite link")
-	case n.Guest:
-		return TierWaiting, nil
-	case n.Invited, n.Named, n.From.Tier() == TierWelcomed:
+	case e.Guest, e.Invited, e.Named, e.From != nil && e.From.Tier == TierWelcomed:
 		return "", nil
 	}
 	return TierWaiting, nil
 }
 
-// SignIn lets every account sign in as it is, but, in private mode, a
-// waiting account, which signs in as a member once the operator names it,
-// and not before.
-func (a *Access) SignIn(u aprond.AccessUser) (string, error) {
-	if a.mode == ModePrivate && waitingAccount(u) {
-		if u.Named() {
-			return "", nil
-		}
-		return u.Tier(), inviteOnly()
+// Arrived keeps each guest, whom closing the Lobby lets go (setClosed),
+// and lets go one that arrives as it closes.
+func (a *Access) Arrived(_ context.Context, u aprond.User) {
+	if u.Account {
+		return
 	}
-	return u.Tier(), nil
+	a.guests.Store(u.ID, struct{}{})
+	if a.closed.Load() {
+		a.letGo(u.ID)
+	}
+	if a.arrivals.Add(1)%256 == 0 {
+		// Forget the guests that are gone.
+		host := a.host.Load()
+		a.guests.Range(func(id, _ any) bool {
+			if _, ok := host.User(id.(string)); !ok {
+				a.guests.Delete(id)
+			}
+			return true
+		})
+	}
 }
 
-// Home is the Lobby for restricted users, where they start, and where a
-// request without room_id goes, and whose description their server frame
-// carries; and for a waiting account in private mode, which once welcomed
-// starts in general.
-func (a *Access) Home(u aprond.AccessUser) string {
-	if a.restricted(u) || a.mode == ModePrivate && waitingAccount(u) {
-		return a.room
+// letGo sends the guest id, unless another call did, a notice that the
+// Lobby closed and then closedError, which closes its connections.
+func (a *Access) letGo(id string) {
+	if _, ok := a.guests.LoadAndDelete(id); !ok {
+		return
 	}
-	return ""
-}
-
-// ShowsRoles are the roles of where a user stands, which nothing may
-// grant.
-func (*Access) ShowsRoles() []string { return []string{TierWaiting, TierWelcomed} }
-
-// ShownRoles shows, in lobby mode, waiting on a waiting account, and
-// welcomed on a welcomed guest; a guest that waits shows nothing, as every
-// guest.
-func (a *Access) ShownRoles(u aprond.AccessUser) []string {
-	switch {
-	case !a.restricted(u):
-	case u.Account():
-		return []string{TierWaiting}
-	case u.Tier() == TierWelcomed:
-		return []string{TierWelcomed}
-	}
-	return nil
+	host := a.host.Load()
+	host.Notice(id, a.room, "The "+Title+" is closed")
+	host.Disconnect(id, closedError)
 }
 
 // Init adds the policy's commands, and in lobby mode creates the Lobby, or
-// adopts the room with its room_id, and joins it each waiting account that
-// is not in it, so that one is never in no room, as when the Lobby's
-// room_id changed between restarts, or it left the Lobby while the server
-// was public.
+// adopts the room with its room_id. The server joins each waiting account
+// that is not in it there as it starts, the home of its tier, so that one
+// is never in no room, as when the Lobby's room_id changed between
+// restarts, or it left the Lobby while the server was public.
 func (a *Access) Init(r *aprond.Registrar) error {
 	host := r.Host
 	a.host.Store(host)
@@ -329,17 +290,6 @@ func (a *Access) Init(r *aprond.Registrar) error {
 	}
 	if room.Restricted || room.ParentID != "" {
 		return fmt.Errorf("the lobby room %q is a private room or a thread, which cannot be the Lobby; name another with --access.lobby-room", room.ID)
-	}
-	var roomless []string
-	a.core.Users(func(u aprond.AccessUser) {
-		if waitingAccount(u) && !u.Joined(a.room) {
-			roomless = append(roomless, u.ID())
-		}
-	})
-	for _, id := range roomless {
-		if err := host.Join(ctx, id, a.room); err != nil {
-			return fmt.Errorf("joining %s to the Lobby: %w", id, err)
-		}
 	}
 	r.Command(a.welcomeCommand("let someone in from the " + Title + ", named or by replying to their message: a waiting account becomes a member at once, and a guest once they sign up"))
 	r.Command(aprond.Command{
@@ -452,8 +402,7 @@ func (a *Access) waitsInPrivate(u aprond.User) bool {
 
 // welcome lets target in on by's word (/welcome, Welcome), by "" for a
 // program's: a connected guest becomes welcomed, and a waiting account a
-// member at once, which joins general (aprond.Homer), and each is told so
-// in the Lobby. It returns what to tell whoever welcomed it.
+// member at once, which joins general, and each is told so in the Lobby. It returns what to tell whoever welcomed it.
 func (a *Access) welcome(ctx context.Context, target aprond.User, by string) (string, error) {
 	welcomer := "An admin"
 	if by != "" {
@@ -463,6 +412,9 @@ func (a *Access) welcome(ctx context.Context, target aprond.User, by string) (st
 		// Private mode has no Lobby: the account, signed out at start,
 		// signs in as a member from now on, in general.
 		if err := a.core.SetTier(ctx, target.ID, ""); err != nil {
+			return "", err
+		}
+		if err := a.host.Load().Join(ctx, target.ID, general); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("@%s is in: they may sign in as a member now.", target.ID), nil
@@ -484,6 +436,9 @@ func (a *Access) welcome(ctx context.Context, target aprond.User, by string) (st
 		return fmt.Sprintf("@%s is welcomed: they become a member once they sign up, unless they leave first.", target.ID), nil
 	}
 	if err := a.core.SetTier(ctx, target.ID, ""); err != nil {
+		return "", err
+	}
+	if err := host.Join(ctx, target.ID, general); err != nil {
 		return "", err
 	}
 	host.Notice(target.ID, a.room, welcomer+" welcomed you in.")
@@ -593,27 +548,17 @@ func (a *Access) setClosed(closed bool) error {
 	}
 	a.closed.Store(closed)
 	if closed {
-		var guests []string
-		a.core.Users(func(u aprond.AccessUser) {
-			if !u.Account() {
-				guests = append(guests, u.ID())
-			}
+		a.guests.Range(func(id, _ any) bool {
+			a.letGo(id.(string))
+			return true
 		})
-		for _, id := range guests {
-			host.Notice(id, a.room, "The "+Title+" is closed")
-			host.Disconnect(id, closedError)
-		}
 	}
 	a.core.OfferChanged()
 	return nil
 }
 
 var (
-	_ aprond.AccessPolicy = (*Access)(nil)
-	_ aprond.Extension    = (*Access)(nil)
-	_ aprond.Homer        = (*Access)(nil)
-	_ aprond.RoleShower   = (*Access)(nil)
-	_ aprond.Refuser      = (*Access)(nil)
-	_ aprond.Mover        = (*Access)(nil)
-	_ aprond.SignInGate   = (*Access)(nil)
+	_ aprond.Access    = (*Access)(nil)
+	_ aprond.Arriver   = (*Access)(nil)
+	_ aprond.Extension = (*Access)(nil)
 )
