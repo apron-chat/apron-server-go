@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/bot"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 	"github.com/apron-chat/apron-server-go/apron/sharecheck"
 )
@@ -221,6 +222,40 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 		s.disconnected(c)
 	}()
 	return l, nil
+}
+
+// *Local is a bot's connection in process (BotDialer).
+var _ bot.Conn = (*Local)(nil)
+
+// BotDialer returns a Dialer that opens a Local connection to s for a bot
+// (package apron/bot) with options, and the bot's frame handler as its
+// OnFrame, in place of options.OnFrame: a bot in the same program as its
+// server starts with
+//
+//	echo, err := bot.Start(srv.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{...})
+//
+// rather than with a func of its own that calls Local: a *Local is a
+// bot.Conn, but a func that returns one is no bot.Dialer, whose func
+// returns a bot.Conn. Each dial opens a new connection with the same
+// options: the first, and each the bot opens again after the server ended
+// the one before. Once the Server is shut down, a dial returns
+// apron.ErrClosed, and the bot stops dialing; a dial whose ctx is done
+// opens nothing.
+func (s *Server) BotDialer(options LocalOptions) bot.Dialer {
+	s.made()
+	return func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		dialed := options
+		dialed.OnFrame = onFrame
+		l, err := s.Local(dialed)
+		if err != nil {
+			// A nil *Local is no nil bot.Conn.
+			return nil, err
+		}
+		return l, nil
+	}
 }
 
 // openLocal opens a Local connection as a network one opens (ServeTransport):

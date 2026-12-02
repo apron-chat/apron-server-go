@@ -13,9 +13,7 @@
 // hands what it receives to its handlers. On a server in the same
 // program:
 //
-//	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-//		return srv.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}, OnFrame: onFrame})
-//	}, bot.Options{
+//	echo, err := bot.Start(srv.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{
 //		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 //			if b.Mentioned(m) {
 //				b.Reply(ctx, m, "You said: "+m.Body.Text)
@@ -84,11 +82,9 @@ type Conn interface {
 // such as on a server that shut down: the bot then stops opening it.
 //
 // On a server.Server in the same program, a Dialer opens a Local
-// connection:
+// connection, which server.Server.BotDialer makes:
 //
-//	func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-//		return srv.Local(server.LocalOptions{User: echo, OnFrame: onFrame})
-//	}
+//	srv.BotDialer(server.LocalOptions{User: echo})
 //
 // On any Apron server over the network, it dials one with package
 // [github.com/apron-chat/apron-server-go/apron/client]:
