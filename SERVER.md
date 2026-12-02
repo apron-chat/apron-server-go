@@ -1626,7 +1626,13 @@ one of another kind, and renews it, keeping the state of one of the same
 kind; another user's registration of the same `url` is their own, so a device that signs in as someone else gets
 both users' pushes until the first unregisters. `push_unregister` `{url}`
 removes the caller's registration, of any kind, and answers `{}` for an
-unknown one. A user holds at most ten, of every kind; another replaces the
+unknown one. `{kind}` without `url` removes every registration of the
+caller's of that kind, each as `{url}` would, so for `webhook` their
+verifications and calls stop and the connections their call tokens signed
+in close ([Webhooks](#webhooks)); a kind the caller has none of, or that
+the server does not offer, removes nothing. With `url`, `kind` is ignored;
+with neither, `push_unregister` is `invalid_params` (`push_unregister: url
+or kind is required`), so that a forgotten `url` never removes everything. A user holds at most ten, of every kind; another replaces the
 one least recently registered. A `webpush` registration not registered
 again for 30 days expires: an hourly sweep, wakes, and the user's next
 registration forget it, and a restart drops it; a webhook never expires.

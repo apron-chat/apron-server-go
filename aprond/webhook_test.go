@@ -2150,6 +2150,59 @@ func TestWebhookVerifiesAfterRestart(t *testing.T) {
 	waitHook(t, app, endpointID, "on")
 }
 
+// push_unregister with kind webhook and without url removes every webhook
+// of the caller's, as removing one does: their calls stop, and the
+// connections their call tokens signed in close; the caller's other kinds
+// stay. With url, kind is ignored (§4.9.1).
+func TestWebhookUnregisterByKind(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	var endpoints []string
+	for _, path := range []string{"/one", "/two", "/three"} {
+		endpointID := registerHook(t, robo, bot, path, nil)["endpoint_id"].(string)
+		next(t, bot.verifications, "verification")
+		waitHook(t, app, endpointID, "on")
+		endpoints = append(endpoints, endpointID)
+	}
+	app.mu.Lock()
+	app.pushes.Add(push.New(pushRegistration{User: "robo", Kind: "webpush", URL: bot.URL + "/phone", Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()}))
+	app.unlock()
+	// With url, kind is ignored: the webhook goes.
+	robo.result(t, "push_unregister", "url-wins", map[string]any{"url": bot.URL + "/three", "kind": "webpush"})
+	if state, _ := hookState(app, endpoints[2]); state != "" {
+		t.Fatalf("a webhook unregistered by url is %s", state)
+	}
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	save(t, alice, "before", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	var callToken any
+	for range 2 {
+		callToken = next(t, bot.calls, "call").params["token"]
+	}
+	none(t, bot.calls, "call to the webhook unregistered by url")
+	signedIn, _ := dialRaw(t, httpServer)
+	signedIn.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": callToken})
+
+	robo.drain(t)
+	robo.result(t, "push_unregister", "webhooks", map[string]any{"kind": "webhook"})
+	for _, endpointID := range endpoints[:2] {
+		if state, _ := hookState(app, endpointID); state != "" {
+			t.Fatalf("webhook %s unregistered by kind is %s", endpointID, state)
+		}
+	}
+	expectClosed(t, signedIn)
+	app.mu.RLock()
+	kept := app.pushes.Of("robo")
+	app.mu.RUnlock()
+	if len(kept) != 1 || kept[0].Kind != "webpush" {
+		t.Fatalf("registrations after unregistering every webhook: %#v", kept)
+	}
+	alice.drain(t)
+	save(t, alice, "after", map[string]any{"body": map[string]any{"text": "@robo", "mentions": []any{"robo"}}})
+	none(t, bot.calls, "call after unregistering every webhook")
+}
+
 // A webhook whose account no longer holds the role bot is not called,
 // and its call tokens no longer sign in: the connections they signed in
 // close. With the role again, it is called again.

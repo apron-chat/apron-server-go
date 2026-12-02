@@ -308,20 +308,37 @@ func (s *Server) parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 }
 
 // unregisterPush removes the caller's registration of a url, of any kind;
-// an unknown url is already unregistered (§4.9.1). It answers {} once it
-// is.
+// an unknown url is already unregistered (§4.9.1). Without url, kind
+// removes every registration of the caller's of that kind, which an
+// unknown kind has none of; with url, kind is ignored. Neither is
+// invalid_params, so that a forgotten url never removes everything. It
+// answers {} once they are gone.
 func (s *Server) unregisterPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
-	endpoint, err := parseString(r.Fields(), "url", required)
-	if err != nil {
+	d := r.Decoder()
+	endpoint := d.String("url", optional)
+	kind := d.String("kind", optional)
+	if err := paramError(d.Err()); err != nil {
 		return err
 	}
-	if normalized, problem := webpush.NormalizeURL(endpoint); problem == "" {
+	hasURL := d.Has("url")
+	if !hasURL && !d.Has("kind") {
+		return invalidParams("push_unregister: url or kind is required")
+	}
+	if normalized, problem := webpush.NormalizeURL(endpoint); hasURL && problem == "" {
 		endpoint = normalized
 	}
 	s.mu.Lock()
 	defer s.unlock()
-	if registration := s.pushes.Get(c.user.id, endpoint); registration != nil {
-		s.removePushLocked(registration)
+	if hasURL {
+		if registration := s.pushes.Get(c.user.id, endpoint); registration != nil {
+			s.removePushLocked(registration)
+		}
+		return nil
+	}
+	for _, registration := range s.pushes.Of(c.user.id) {
+		if registration.Kind == kind {
+			s.removePushLocked(registration)
+		}
 	}
 	return nil
 }

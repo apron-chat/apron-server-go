@@ -423,6 +423,54 @@ func TestPushRegistration(t *testing.T) {
 	b.expectQuiet(t)
 }
 
+// push_unregister with kind and without url removes every registration of
+// the caller's of that kind, and no other's; with url, kind is ignored;
+// with neither, it is invalid_params (§4.9.1).
+func TestPushUnregisterByKind(t *testing.T) {
+	app, httpServer := pushTestServer(t)
+	clients := dialGroup(t, httpServer, 2)
+	a, b := clients[0], clients[1]
+	endpoint := "https://push.example.net/s/"
+	urls := func(userID string) []string {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		var list []string
+		for _, p := range app.pushes.Of(userID) {
+			list = append(list, p.Kind+" "+strings.TrimPrefix(p.URL, endpoint))
+		}
+		return list
+	}
+	a.result(t, "push_register", "one", webpushParams(t, endpoint+"one"))
+	a.result(t, "push_register", "two", webpushParams(t, endpoint+"two"))
+	b.result(t, "push_register", "other", webpushParams(t, endpoint+"one"))
+	for i, params := range []map[string]any{
+		{},
+		{"kind": 5},
+		{"url": 5, "kind": "webpush"},
+		{"token": "ignored"},
+	} {
+		a.expectError(t, "push_unregister", "bad-"+formatID(int64(i)), params, CodeInvalidParams)
+	}
+	// Another kind, or one the server does not offer, removes nothing.
+	a.result(t, "push_unregister", "webhooks", map[string]any{"kind": "webhook"})
+	a.result(t, "push_unregister", "unknown", map[string]any{"kind": "ext:other"})
+	if got := urls(a.userID); !slices.Equal(got, []string{"webpush one", "webpush two"}) {
+		t.Fatalf("registrations after unregistering other kinds: %v", got)
+	}
+	// With url, the one registration goes, whatever kind says.
+	a.result(t, "push_unregister", "url-wins", map[string]any{"url": endpoint + "two", "kind": "webhook"})
+	if got := urls(a.userID); !slices.Equal(got, []string{"webpush one"}) {
+		t.Fatalf("registrations after unregistering a url: %v", got)
+	}
+	a.result(t, "push_register", "three", webpushParams(t, endpoint+"three"))
+	a.result(t, "push_unregister", "all", map[string]any{"kind": "webpush"})
+	if got, other := urls(a.userID), urls(b.userID); len(got) != 0 || !slices.Equal(other, []string{"webpush one"}) {
+		t.Fatalf("after unregistering every webpush: %v, the other user's %v", got, other)
+	}
+	a.expectQuiet(t)
+	b.expectQuiet(t)
+}
+
 // Wake scopes (§4.9.2): mentions, replies, private, joined; without wake
 // the default is mentions and replies.
 func TestPushWakeScopes(t *testing.T) {
