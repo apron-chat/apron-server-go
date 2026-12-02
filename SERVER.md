@@ -156,6 +156,11 @@ Flags (`aprond --help` lists them all):
 - `--role <role>=<holder>` (repeat for more), with a `user_id`, an email
   address, or `scheme:subject`, grants a role, which
   is lowercased, to an account; see [Identity and profiles](#identity-and-profiles).
+- `--admin-token-file <path>`, for development and test harnesses, makes
+  the account `admin`, with the roles `admin` and `bot`, and writes a
+  [service token](#service-accounts) that signs in as it
+  (`{"scheme": "token", "token": ...}`) to the file at each start; a start
+  replaces its oldest token once it holds nine.
 - `--delegation <extension>` (repeat for more) lets an extension's links,
   such as a bridge's, act as the people who grant them; none may by
   default. See [Links, remote users, and delegation](#links-remote-users-and-delegation).
