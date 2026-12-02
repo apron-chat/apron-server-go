@@ -3663,11 +3663,16 @@ connects again for a call, for its users' writes, and every ten minutes,
 in case a call was lost. Without a webhook from the owner, it stays
 connected, and reconnects after an end, waiting from a second up to 30.
 
-What it does not do, yet: it keeps two store keys for each message it
-copied (its latest snapshot applied, and the room it was copied in),
-which history retention does not let go of; copies of the owner's
-uploads are links to them, not re-hosted uploads; and the owner's
-custom emoji in text are not mapped.
+The mirror keeps a few store keys for each copy (the room it was copied
+in, its latest snapshot and reactions record applied, and a hide), and
+none for a message it never copied; once this server's history
+retention lets go of a copy, which the link's index then forgets, its
+keys go too (`Registrar.OnHistory`), and a later snapshot of the
+owner's message, such as an edit, is copied anew.
+
+What it does not do, yet: copies of the owner's uploads are links to
+them, not re-hosted uploads; and the owner's custom emoji in text are
+not mapped.
 
 ### Bridging a network
 

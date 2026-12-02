@@ -67,6 +67,11 @@ func serveWith(t *testing.T, address string, memory *store.Memory, configure fun
 // setUp sets the world up: Carol shares a room of A's with B, and Dave
 // connects it, which makes the mirror room, which Bob joins.
 func setUp(t *testing.T, private bool) *world {
+	return setUpWith(t, private, nil)
+}
+
+// setUpWith is setUp with B's config changed by configureB, if not nil.
+func setUpWith(t *testing.T, private bool, configureB func(*aprond.Config)) *world {
 	w := &world{t: t, storeB: store.NewMemory()}
 	w.a, w.fa = serve(t, addressA, nil)
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
@@ -80,7 +85,7 @@ func setUp(t *testing.T, private bool) *world {
 	if _, err := w.carol.Post(w.ownerRoom, "before the share"); err != nil {
 		t.Fatal(err)
 	}
-	w.b, w.fb = serve(t, addressB, w.storeB, addressA+"="+w.a.WebSocketURL())
+	w.b, w.fb = serveWith(t, addressB, w.storeB, configureB, addressA+"="+w.a.WebSocketURL())
 	w.fa.dial[addressB] = w.b.WebSocketURL()
 	w.dave = w.b.Member("dave", aprond.RoleAdmin)
 	w.mirrorRoom = w.share(w.ownerRoom)

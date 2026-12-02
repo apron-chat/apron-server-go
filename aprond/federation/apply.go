@@ -339,19 +339,26 @@ func (f *Federation) hidden(id apron.LogID) bool {
 	return found
 }
 
-// copyKey keeps the owner's room that the copy of an owner's message is
-// indexed by (Link.Find), the room it was in when it was copied, so that
-// a reply finds it in whatever room.
+// copyKey keeps a copied, of the copy of an owner's message.
 func (m *mirror) copyKey(ownerMessage apron.LogID) string {
 	return m.key("copy", ownerMessage.String())
+}
+
+// copied is what the mirror keeps of a copy: the owner's room that the
+// copy is indexed by (Link.Find), the room the message was in when it was
+// copied, so that a reply finds it in whatever room; and the copy here,
+// whose hide goes with it (retained).
+type copied struct {
+	Room string      `json:"room"`
+	Copy apron.LogID `json:"copy"`
 }
 
 // findCopy is the copy here of the owner's message, by the room it was
 // copied in, its room there, or the room it was in, if any.
 func (m *mirror) findCopy(id apron.LogID, rooms ...string) (aprond.Linked, bool) {
-	var copied string
+	var copied copied
 	if found, _ := m.f.host.Store().Get(m.copyKey(id), &copied); found {
-		rooms = append([]string{copied}, rooms...)
+		rooms = append([]string{copied.Room}, rooms...)
 	}
 	for _, room := range rooms {
 		if room == "" {
@@ -390,6 +397,10 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	case found:
 		err = m.changeCopy(ctx, linked, msg, dest, shared)
 	case !shared || msg.Deleted:
+		// No copy, and none to make: nothing to keep of it, so that the
+		// keys the mirror keeps are those of its copies, which go as
+		// history retention lets go of them (retained).
+		return nil
 	default:
 		err = m.postCopy(ctx, dest, msg, live)
 	}
@@ -411,8 +422,11 @@ var errLeftOut = errors.New("left out")
 // here.
 func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live bool) error {
 	actor, own, err := m.actorOf(ctx, msg.From)
-	if actor == nil || err != nil {
+	if err != nil {
 		return err
+	}
+	if actor == nil {
+		return errLeftOut
 	}
 	text, mentions := m.localBody(msg.Body)
 	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID})}
@@ -430,14 +444,15 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 	if !live {
 		options = append(options, aprond.WithoutPush())
 	}
-	if _, err = actor.Post(ctx, s.MirrorRoom, text, options...); err != nil {
+	id, err := actor.Post(ctx, s.MirrorRoom, text, options...)
+	if err != nil {
 		if own && notApplied(err) {
 			m.leftOut(actor.UserID(), "a new message "+msg.MessageID.String(), err)
 			return errLeftOut
 		}
 		return err
 	}
-	return m.f.host.Store().Put(m.copyKey(msg.MessageID), msg.RoomID)
+	return m.f.host.Store().Put(m.copyKey(msg.MessageID), copied{Room: msg.RoomID, Copy: id})
 }
 
 // changeCopy applies a new snapshot of a message copied already, as the
