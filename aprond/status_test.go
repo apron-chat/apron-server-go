@@ -1653,7 +1653,10 @@ func TestSeenAfterCrash(t *testing.T) {
 	expectStored(t, app, path, back.userID, func(u users.Stored) bool { return u.Shown && u.Seen == left })
 	expectStored(t, app, path, fresh.userID, func(u users.Stored) bool { return u.Shown && u.Seen == 0 })
 	expectStored(t, app, path, hidden.userID, func(u users.Stored) bool { return !u.Shown && u.Seen == seenMillis(t, hiddenSeen) })
-	expectStored(t, app, path, none.userID, func(u users.Stored) bool { return u.Shown && u.Seen == 0 })
+	// The status "" is stored too, which the restart lists.
+	expectStored(t, app, path, none.userID, func(u users.Stored) bool {
+		return u.Shown && u.Seen == 0 && u.Status != nil && *u.Status == ""
+	})
 	crashed := time.Now().UnixMilli()
 	restarted, httpServer, _ := startWithStore(t, open(), filepath.Join(dir, "uploads"))
 	restored := time.Now().UnixMilli()
