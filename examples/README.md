@@ -21,9 +21,14 @@ file sets in a table of that name (`[sso]`). Run one with
 | [`private`](private) | Only invited people may sign in, and nothing is visible to anyone else; admins manage the list with `/allow` and `/disallow`, which signs people out: `RestrictSignIn`, `Allowlist`, `ParsePrincipal`, `Store`. |
 | [`search`](search) | Full-text search as a request and a command, limited to rooms the person may see, and a web archive of public rooms: `Method`, `Advertise`, `OnEventFrom`, `Visible`, `Public`. |
 
-Trusted federation, which a prototype here once tried on the bridge API,
-is an extension of aprond's own now, [`aprond/federation`](../aprond/federation),
-on links with accounts, hosted rooms, `TakeOver`, and `OnProfile`.
+[`federation`](federation) is a demo of trusted federation, which aprond
+does itself ([`aprond/federation`](../aprond/federation)), on links with
+accounts, hosted rooms, `TakeOver`, and `OnProfile`: it runs two aprond
+servers in one process, on package [`aprond`](../aprond), shares a room
+of one with the other, has a person on each side write in it through
+client connections, and prints what each server shows. Its README says
+how to run two `aprond`s that do the same, and what became of the gaps
+of the prototype that was here before.
 
 [`minimal`](minimal) is the other kind: a whole server in under two hundred
 lines on package [`apron/server`](../apron/server), which speaks the
