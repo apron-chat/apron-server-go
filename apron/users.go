@@ -18,7 +18,7 @@ import (
 // into the one it keeps clears it; a decoded CurrentUser lists in Cleared
 // the fields of User it carried empty. A complete object, an auth or me
 // result's you, also names in Cleared the fields the server publishes that
-// User has empty (see AuthResult).
+// User has empty, as User.CompleteWith makes it (see AuthResult).
 //
 // A cleared ext key is not a cleared field: it is a key of Ext with an
 // empty value (§4.13), as Patch makes it. An empty ext clears nothing.
@@ -244,13 +244,64 @@ func (u User) Patch(old User) (CurrentUser, bool) {
 // Cleared naming each field old had and u has not, which it carries as its
 // empty value, as u.Patch(old) does. A field the server publishes that
 // neither has, such as a status of "" with capability status (§4.5.2), a
-// complete object carries too: the caller adds it to Cleared. For a
-// client that keeps nothing of the user, as one signing in, old is the
-// zero User (see AuthResult).
+// complete object carries too, which CompleteWith adds. For a client that
+// keeps nothing of the user, as one signing in, old is the zero User (see
+// AuthResult).
 func (u User) Complete(old User) CurrentUser {
 	patch, _ := u.Patch(old)
 	return CurrentUser{User: u, Cleared: patch.Cleared}
 }
+
+// CompleteWith is Complete for a server that publishes the profile fields
+// published, by their JSON names (ProfileFields): it names in Cleared too
+// each of them that u has empty, which the object then carries as its
+// empty value, such as "roles": [] for a user without roles, and "status":
+// "" for one without a status, so that it is complete (§3.3.1) whatever
+// old was. A server that publishes every field, as aprond does, passes
+// ProfileFields()..., and one that publishes name and roles alone, "name",
+// "roles". seen is never added, as an object carries it only with a shown
+// offline (§4.5.2), nor a name that is no field of User's.
+func (u User) CompleteWith(old User, published ...string) CurrentUser {
+	complete := u.Complete(old)
+	added := false
+	for _, name := range published {
+		if u.hasField(name) || slices.Contains(complete.Cleared, name) {
+			continue
+		}
+		complete.Cleared, added = append(complete.Cleared, name), true
+	}
+	if added {
+		// In User's order, as Patch names them.
+		slices.SortFunc(complete.Cleared, func(a, b string) int { return fieldIndex(a) - fieldIndex(b) })
+	}
+	return complete
+}
+
+// hasField reports whether u has the profile field name, by its JSON name,
+// not empty: true for seen, and for a name that is no profile field, which
+// a complete object does not carry empty (CompleteWith).
+func (u User) hasField(name string) bool {
+	switch name {
+	case "name":
+		return u.Name != ""
+	case "avatar":
+		return u.Avatar != ""
+	case "roles":
+		return len(u.Roles) > 0
+	case "status":
+		return u.Status != ""
+	case "ext":
+		return len(u.Ext) > 0
+	}
+	return true
+}
+
+// ProfileFields returns the JSON names of the profile fields of a user
+// object (§3.3.1), in User's order: name, avatar, roles, status, and ext,
+// the fields a server that publishes them all completes its objects with
+// (User.CompleteWith). seen is not one: an object carries it only with a
+// shown offline (§4.5.2). Each call returns a new slice.
+func ProfileFields() []string { return []string{"name", "avatar", "roles", "status", "ext"} }
 
 // fieldIndex is the place of a field among userFields.
 func fieldIndex(name string) int {

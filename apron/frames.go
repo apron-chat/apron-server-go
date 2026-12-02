@@ -177,8 +177,9 @@ type AuthParams struct {
 // empty: CurrentUser{User: u}, for a server that publishes no field u
 // can have empty, such as one of user_id and name alone, or
 // CurrentUser{User: u, Cleared: []string{"status"}} for a user without a
-// status. User.Complete is for a client that keeps the user already, as a
-// me result's does: a signing-in client keeps nothing, and
+// status, which u.CompleteWith(User{}, published...) makes for the fields
+// published. User.Complete alone is for a client that keeps the user
+// already, as a me result's does: a signing-in client keeps nothing, and
 // u.Complete(User{}) is CurrentUser{User: u}, which clears nothing.
 type AuthResult struct {
 	You   CurrentUser `json:"you,omitzero"`
