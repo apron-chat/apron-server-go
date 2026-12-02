@@ -309,7 +309,9 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 // extension's link held, are to the link at to; and the message index's
 // entries of the link at from are the link at to's. It returns once that
 // is stored. A remote user keeps its user_id, which is never another's,
-// and what was written before keeps its ext.remote, as history, and its
+// and those who see it are told of its ext.remote now (a user
+// notification); one the link at from relayed from to is to's own, without
+// via. What was written before keeps its ext.remote, as history, and its
 // Event.Link: from is to's alias for good, which the store keeps, so that
 // what the link wrote under from, and what is from its server under from,
 // is its own, which Outbound does not send back out to it, as a bridge
@@ -390,15 +392,23 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 		}
 	}
 
+	// Each is told to those who see it, with its ext.remote now: of to,
+	// or relayed by it, and without via when it is of to.
 	for _, u := range moved {
+		before := u.views()
 		delete(s.remoteIDs, remoteKey{server: u.Remote.Server, id: u.Remote.UserID})
-		if u.Remote.Server == from {
+		switch u.Remote.Server {
+		case from:
 			u.Remote.Server = to
-		} else {
+		case to:
+			u.Remote.Via = ""
+		default:
 			u.Remote.Via = to
 		}
 		s.indexRemoteUserLocked(u)
 		s.users.Touch(u.id)
+		u.shownFrame = shownFrame{}
+		s.notifyProfileLocked(u, nil, before)
 	}
 	for _, id := range s.users.IDs() {
 		u := s.users.Get(id)
@@ -763,6 +773,39 @@ func (s *Server) indexRemoteUserLocked(u *userState) {
 	}
 }
 
+// remoteUserLocked is the remote user of the identity key
+// (Server.remoteIDs), nil for none. An entry that names no user of that
+// identity is stale: the user is found again among the users, the first
+// by user_id, as a start indexes them, and with repair, which needs s.mu
+// held for writing, the entry names it from then on, or goes.
+func (s *Server) remoteUserLocked(key remoteKey, repair bool) *userState {
+	userID, ok := s.remoteIDs[key]
+	if !ok {
+		return nil
+	}
+	of := func(u *userState) bool {
+		return u != nil && u.IsRemote() && u.Remote.Server == key.server && u.Remote.UserID == key.id
+	}
+	if u := s.users.Get(userID); of(u) {
+		return u
+	}
+	var found *userState
+	for _, id := range s.users.IDs() {
+		if u := s.users.Get(id); of(u) {
+			found = u
+			break
+		}
+	}
+	switch {
+	case !repair:
+	case found != nil:
+		s.remoteIDs[key] = found.id
+	default:
+		delete(s.remoteIDs, key)
+	}
+	return found
+}
+
 // newRemoteUserIDLocked claims the user_id of a new remote user of the
 // exact ID id on the server at address: remoteLocal of id, @, and the
 // host of address with its port, if any; and when that is taken,
@@ -873,10 +916,7 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		return nil, fmt.Errorf("%w: this server links to %s itself, which extension %s holds", ErrRemoteUserTaken, origin, other.host.name)
 	}
 	key := remoteKey{server: origin, id: id}
-	var u *userState
-	if userID, ok := s.remoteIDs[key]; ok {
-		u = s.users.Get(userID)
-	}
+	u := s.remoteUserLocked(key, true)
 	takeOver := u != nil && !l.ownsLocked(u) && origin == l.address && u.Remote.Via != ""
 	switch {
 	case u != nil && !l.ownsLocked(u) && !takeOver:
@@ -966,11 +1006,11 @@ func (l *Link) UserID(id, server string) (string, bool) {
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	userID, ok := s.remoteIDs[remoteKey{server: origin, id: id}]
-	if !ok {
+	u := s.remoteUserLocked(remoteKey{server: origin, id: id}, false)
+	if u == nil {
 		return "", false
 	}
-	return userID, l.ownsLocked(s.users.Get(userID))
+	return u.id, l.ownsLocked(u)
 }
 
 // Actor returns the Actor of the user userID, which the link acts as:

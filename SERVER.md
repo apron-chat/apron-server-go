@@ -2877,7 +2877,9 @@ another server or port of the network keeps its users and its index. An
 extension that must change a link's address moves what the server keeps
 for the old one to the new, once, at the start that first binds it:
 `Host.MoveLink(ctx, from, to)` re-homes the old link's remote users (their
-`ext.remote.server`, or `via` for those it relays; their `user_id`s stay),
+`ext.remote.server`, or `via` for those it relays, which goes for those
+it relayed from the new address; their `user_id`s stay, and those who
+see them get a `user` notification of it),
 the people's grants and asks to it, and its message index entries, and
 refuses when the new link has one of them already, or the old address is
 bound. What was written before keeps its `ext.remote`, as history, and

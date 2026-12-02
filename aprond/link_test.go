@@ -1384,3 +1384,79 @@ func TestMoveLinkAliases(t *testing.T) {
 		}
 	}
 }
+
+// MoveLink tells those who see a remote user moved of its ext.remote, and
+// a user relayed from the address moved to, through the address moved
+// from, is of that address without via.
+func TestMoveLinkUsers(t *testing.T) {
+	ctx := testContext(t)
+	const moved = "irc://irc.example"
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	alice, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.Join(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	relayed, err := links[ircAddress].User(ctx, "y", RemoteUserOptions{Server: moved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+	config.Store = memory
+	_, httpServer := newTestServer(t, config)
+	guest := dialTestClient(t, httpServer)
+	if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+		t.Fatal(err)
+	}
+	frame := guest.readUntil(t, func(frame map[string]any) bool {
+		params, _ := frame["params"].(map[string]any)
+		user, _ := params["new"].(map[string]any)
+		return frame["method"] == "user" && user["user_id"] == alice.UserID()
+	})
+	if remote := remoteOfJSON(frame["params"].(map[string]any)["new"]); remote != (apron.Remote{Server: moved, UserID: "alice"}) {
+		t.Fatalf("the user notification's remote %+v", remote)
+	}
+	if user, _ := hosts["irc"].User(relayed.UserID()); user.Remote != (apron.Remote{Server: moved, UserID: "y"}) {
+		t.Fatalf("the user relayed from the address moved to: %+v", user.Remote)
+	}
+	if userID, ok := links[moved].UserID("y", ""); !ok || userID != relayed.UserID() {
+		t.Fatalf("UserID of the user relayed from the address moved to: %q, %v", userID, ok)
+	}
+}
+
+// A remote user's entry by identity that names no user of it is found
+// again: UserID does not fail on it, and User makes no other user.
+func TestRemoteUserStaleEntry(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	app := openServer(t, linksConfig(hosts, links, binding{"irc", []string{ircAddress}}), 10*time.Second)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.remoteIDs[remoteKey{server: ircAddress, id: "ghost"}] = "ghost@irc.example:6697"
+	app.remoteIDs[remoteKey{server: ircAddress, id: "alice"}] = "gone@irc.example:6697"
+	app.mu.Unlock()
+	if userID, ok := irc.UserID("ghost", ""); ok || userID != "" {
+		t.Fatalf("UserID of a stale entry: %q, %v", userID, ok)
+	}
+	if userID, ok := irc.UserID("alice", ""); !ok || userID != alice.UserID() {
+		t.Fatalf("UserID of alice: %q, %v", userID, ok)
+	}
+	if again, err := irc.User(ctx, "alice", RemoteUserOptions{}); err != nil || again.UserID() != alice.UserID() {
+		t.Fatalf("alice again: %v, %v", again, err)
+	}
+}
