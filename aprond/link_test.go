@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1458,5 +1459,41 @@ func TestRemoteUserStaleEntry(t *testing.T) {
 	}
 	if again, err := irc.User(ctx, "alice", RemoteUserOptions{}); err != nil || again.UserID() != alice.UserID() {
 		t.Fatalf("alice again: %v, %v", again, err)
+	}
+}
+
+// A remote user's messages share its recorded object's ext while its
+// name and remote stay, rather than keep a copy each; a new name makes
+// another.
+func TestRemoteUserFromShared(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	app, _ := newTestServer(t, linksConfig(hosts, links, binding{"irc-bridge", []string{ircAddress}}))
+	alice, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(text string) uintptr {
+		id, err := alice.Post(ctx, "general", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		from := app.rooms.Message(id.String()).From()
+		if _, ok := from.Ext.Remote(); !ok {
+			t.Fatalf("from %+v", from)
+		}
+		return reflect.ValueOf(from.Ext).Pointer()
+	}
+	first, second := post("one"), post("two")
+	if first != second {
+		t.Fatal("two messages of one remote user keep an ext each")
+	}
+	if err := alice.SetProfile(ctx, apron.MeParams{Name: apron.To("Alice B")}); err != nil {
+		t.Fatal(err)
+	}
+	if post("three") == first {
+		t.Fatal("a renamed remote user's message shares the ext of its old name")
 	}
 }

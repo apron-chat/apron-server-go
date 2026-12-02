@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,37 @@ func TestManyReactionsLag(t *testing.T) {
 		if got := restored.Message("1").Reactions(); !reflect.DeepEqual(got, want) {
 			t.Errorf("restored from the %s entry: %d sets, want %d", name, len(got), len(want))
 		}
+	}
+}
+
+// The restored messages of one author share its ext, as a live author's
+// do, rather than keep a copy each; another author's is its own.
+func TestRestoredAuthorsShared(t *testing.T) {
+	table := newTable()
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	remote := func(id, server string) roomlog.Author {
+		return roomlog.Author{UserID: id, Name: id, Ext: map[string]jsontext.Value{"remote": jsontext.Value(`{"server":"` + server + `"}`)}}
+	}
+	authors := []roomlog.Author{remote("ada@irc", "irc://x"), remote("ada@irc", "irc://x"), remote("bob@irc", "irc://x")}
+	entries := map[string]jsontext.Value{}
+	records := map[int64]*roomlog.Record{}
+	for i, from := range authors {
+		m := table.NewMessage(strconv.Itoa(i+1), from, from.UserID)
+		snapshot(table, m, general.ID(), "hi")
+		for _, record := range m.Records() {
+			records[record.ID] = record
+		}
+		entries[m.ID()] = MessageEntry(m).Value
+	}
+	again := newTable()
+	if err := again.RestoreMessages(entries, records); err != nil {
+		t.Fatal(err)
+	}
+	ext := func(id string) uintptr { return reflect.ValueOf(again.Message(id).From().Ext).Pointer() }
+	if ext("1") != ext("2") || ext("1") == ext("3") {
+		t.Fatalf("ext maps %x %x %x: want the first two shared", ext("1"), ext("2"), ext("3"))
+	}
+	if from := again.Message("3").From(); !reflect.DeepEqual(from, authors[2]) {
+		t.Fatalf("restored %+v", from)
 	}
 }

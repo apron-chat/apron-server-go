@@ -92,6 +92,18 @@ type userState struct {
 	// before it sends one: replaced, never changed.
 	shown    atomic.Pointer[encodedShown]
 	profiled atomic.Pointer[encodedProfile]
+	// recorded is a remote user's recorded object (from), with the remote
+	// it was made of, kept while its name and remote are the user's, so
+	// that the messages and other records it writes share one: replaced,
+	// never changed.
+	recorded atomic.Pointer[recordedFrom]
+}
+
+// recordedFrom is a remote user's recorded object, and the remote it
+// was made of.
+type recordedFrom struct {
+	remote apron.Remote
+	author roomlog.Author
 }
 
 // encodedShown is a user's shown object encoded, for a status and seen.
@@ -233,9 +245,19 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 }
 
 // from is u's recorded object, as logged records carry it (recordedUser).
+// A remote user's ext, its remote, is shared by every record and message
+// that keeps it while it is the same, and is not to be changed.
 func (u *userState) from() roomlog.Author {
-	recorded := u.object(recordedUser, false)
-	return roomlog.Author{UserID: recorded.UserID, Name: recorded.Name, Ext: recorded.Ext}
+	if !u.IsRemote() {
+		return roomlog.Author{UserID: u.id, Name: u.Name}
+	}
+	remote := u.remote()
+	if r := u.recorded.Load(); r != nil && r.remote == remote && r.author.Name == u.Name {
+		return r.author
+	}
+	author := roomlog.Author{UserID: u.id, Name: u.Name, Ext: u.recordedExt()}
+	u.recorded.Store(&recordedFrom{remote: remote, author: author})
+	return author
 }
 
 // hasRole reports whether the user holds a server role, which grants it

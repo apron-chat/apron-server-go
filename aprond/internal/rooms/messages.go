@@ -8,6 +8,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -100,7 +101,8 @@ func (t *Table[U, M]) Messages() iter.Seq2[string, M] { return maps.All(t.messag
 // ID is the message's message_id.
 func (m *Message) ID() string { return m.id }
 
-// From is the author of every snapshot of the message.
+// From is the author of every snapshot of the message. Its ext is shared
+// with the author's other messages, and is not to be changed.
 func (m *Message) From() roomlog.Author { return m.from }
 
 // Owner is the user_id of the user who may edit the message.
@@ -337,16 +339,45 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 	if err != nil {
 		return err
 	}
+	authors := make(authors)
 	for id, raw := range entries {
 		m, err := restoreMessage(id, raw, records, reactions[id])
 		if err != nil {
 			return err
 		}
 		if m != nil {
+			m.from = authors.intern(m.from)
 			t.messages[id] = t.hold(m)
 		}
 	}
 	return nil
+}
+
+// authors interns the authors of restored messages, so that the messages
+// of one author share its strings and ext, as those of a live author do,
+// rather than keep a copy each: by the author's fields, its ext's
+// included.
+type authors map[string]roomlog.Author
+
+func (a authors) intern(from roomlog.Author) roomlog.Author {
+	if from.Unknown != nil {
+		return from
+	}
+	var key strings.Builder
+	key.WriteString(from.UserID)
+	key.WriteByte(0)
+	key.WriteString(from.Name)
+	for _, name := range slices.Sorted(maps.Keys(from.Ext)) {
+		key.WriteByte(0)
+		key.WriteString(name)
+		key.WriteByte(0)
+		key.Write(from.Ext[name])
+	}
+	if kept, ok := a[key.String()]; ok {
+		return kept
+	}
+	a[key.String()] = from
+	return from
 }
 
 // restoreMessage rebuilds the message named id from its store entry, with
