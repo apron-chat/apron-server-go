@@ -106,7 +106,9 @@ func (l *Link) Find(remoteRoom, remoteMessage string) (Linked, bool) {
 	if m == nil {
 		return Linked{}, false
 	}
-	return Linked{MessageID: logIDOf(m.ID()), RoomID: m.RoomID(), Author: m.Owner(), Deleted: m.info().deleted}, true
+	// The snapshot itself, not m.info(), which caches it: Find holds the
+	// read lock, which other readers hold at once.
+	return Linked{MessageID: logIDOf(m.ID()), RoomID: m.RoomID(), Author: m.Owner(), Deleted: m.Current().Deleted}, true
 }
 
 // Remotes returns the IDs on the link's remote network of the message id

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1261,4 +1262,33 @@ func TestLinkRoomsShrink(t *testing.T) {
 	if _, err := alice.Post(ctx, thread, "back"); err != nil || !member(thread) {
 		t.Fatalf("back in the thread: %v", err)
 	}
+}
+
+// Link.Find is safe to call at once from several goroutines, as a bridge
+// does from its network's side and its outbound side (go test -race).
+func TestFindConcurrent(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	openServer(t, linksConfig(hosts, links, binding{"irc", []string{ircAddress}}), 10*time.Second)
+	irc := links[ircAddress]
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		if _, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: strconv.Itoa(i)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for i := range 8 {
+				if _, ok := irc.Find("#a", strconv.Itoa(i)); !ok {
+					t.Errorf("Find %d: not found", i)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

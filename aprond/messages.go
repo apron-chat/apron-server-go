@@ -40,7 +40,8 @@ type messageInfo struct {
 	replyTo  string
 }
 
-// info returns what unread counts read of the current snapshot.
+// info returns what unread counts read of the current snapshot, which it
+// caches: it is called with s.mu held for writing.
 func (m *messageState) info() *messageInfo {
 	if m.cached == nil {
 		snapshot := m.Current()

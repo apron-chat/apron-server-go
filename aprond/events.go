@@ -223,6 +223,10 @@ type partitioned struct {
 	read   int64
 	// floor is the floor last stored: every event up to it is handled.
 	floor int64
+	// advancing serializes advance, which the read goroutine and each
+	// partition's call, so that the floors it stores and reports go only
+	// up, in order.
+	advancing sync.Mutex
 }
 
 // place is a partition's: at is the log_id of the last event it handled,
@@ -383,6 +387,8 @@ func (f *partitioned) catchUp(ctx context.Context, name string, p *place) bool {
 // forgets the places at or below it, which a read from the floor does
 // not need.
 func (f *partitioned) advance() error {
+	f.advancing.Lock()
+	defer f.advancing.Unlock()
 	f.mu.Lock()
 	floor := f.read
 	for _, p := range f.places {
@@ -540,7 +546,8 @@ func (f *followers) add(name string, after int64) *follower {
 func (f *followers) advance(position *follower, logID int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	position.at = logID
+	// Never back: a follower's goroutines may report out of order.
+	position.at = max(position.at, logID)
 	if f.changed != nil {
 		close(f.changed)
 		f.changed = nil
