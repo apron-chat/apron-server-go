@@ -101,14 +101,14 @@ Flags (`aprond --help` lists them all):
   the root with `404`. Rather than deploy a frontend, a server can share
   `https://link.apron.chat/#server=wss://chat.example/ws`. A web app chosen
   there connects from its own origin, which `--client-origin` or `--origin`
-  must allow; apps outside a browser send no origin.
+  must allow; apps outside a browser send no origin. Behind a proxy that
+  ends TLS or adds a path, set `--public-url`, or the link names the address
+  aprond sees.
 - `--client-origin <pattern>` (`https://web.apron.chat`; repeat for more)
   lets a web client on another site connect, such as one `--client-url`
   offers, beside `--origin`: setting `--origin` for the deployment's own
   site keeps it. An empty value (`--client-origin=`) allows none. A client
   from one still has to sign in; no cookie lets it act as anyone.
-  Behind a proxy that ends TLS or adds a path, set `--public-url`, or the
-  link names the address aprond sees.
 - `--origin <pattern>` (repeat for more) sets a deployment-specific origin
   allowlist; `--allow-any-origin` only when the deployment has its own
   cross-site protections. `--addr` changes the listener address;

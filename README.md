@@ -66,15 +66,19 @@ and [External sign-in](SERVER.md#external-sign-in).
 
 You don't need to deploy a frontend for people to use your server. Without
 `--static-dir`, aprond sends a browser that opens its root to
-`https://link.apron.chat/#server=wss://chat.example/ws`, which lets each
-visitor open the server in the Apron app they prefer. Share that link
-rather than hosting a copy of a web client yourself: the `server` stays in
-the fragment, so link.apron.chat never receives it. The hosted web client,
-`https://web.apron.chat`, may connect by default (`--client-origin`); allow
-another web app with `--client-origin` or `--origin`. Apps that aren't in a
-browser send no origin and need neither. Behind a proxy, set `--public-url` so the link names
-the address people reach. Use `--client-url` to send visitors to another
-page, or `--client-url=` to answer the root with `404`.
+`https://link.apron.chat/#server=wss://chat.example/ws`, where each visitor
+opens the server in the Apron app they prefer, such as the hosted web
+client at `https://web.apron.chat`, which may connect by default
+(`--client-origin`). Share that link rather than hosting a web client
+yourself: the `server` stays in the fragment, so link.apron.chat never
+receives it. Behind a proxy, set `--public-url` so the link names the
+address people reach.
+
+To serve your own copy of the web client instead, such as to experiment
+with a local build, pass `--static-dir` (as `make run` does); allow other
+web apps with `--client-origin` or `--origin`, send visitors elsewhere with
+`--client-url`, or answer the root with `404` with `--client-url=`. Apps
+that aren't in a browser send no origin and need none of these.
 
 Run `aprond --help` for every flag, or `aprond --print-config > aprond.toml`
 to start a config file.
