@@ -37,6 +37,8 @@ type world struct {
 	storeB                *store.Memory
 	carol, dave, bob      *aprondtest.Client
 	ownerRoom, mirrorRoom string
+	// invite is the latest invite Carol gave.
+	invite string
 }
 
 // serve serves a federated server at address, which dials others as
@@ -92,6 +94,7 @@ func (w *world) share(ownerRoom string) string {
 	if invite == nil || !strings.Contains(invite[1], "server=wss://a.example/ws&room="+ownerRoom+"&token=") {
 		w.t.Fatalf("no invite in %q", notices[0])
 	}
+	w.invite = invite[1]
 	notices, err = w.dave.Command("general", "/remote connect "+invite[1])
 	if err != nil || len(notices) != 1 || !strings.HasPrefix(notices[0], "Connected") {
 		w.t.Fatalf("/remote connect: %q, %v", notices, err)

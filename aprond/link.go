@@ -285,6 +285,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			s.links, s.linkHosts = make(map[string]*Link), make(map[string]*Link)
 		}
 		s.links[normalized], s.linkHosts[suffix] = l, l
+		s.loadGrantsLocked(l)
 		if len(s.links) == 1 {
 			// The server has a link now: its frame lists ext:remote.
 			s.announceFramesLocked(everyView)
@@ -2070,10 +2071,8 @@ func (s *Server) inScopeLocked(d delegation, u *userState, roomID string, want D
 		return Denied(fmt.Sprintf("The link does not bridge room %q that way", roomID))
 	}
 	switch {
-	case room.Hosted:
-		// The link acts as anyone in a room it mirrors.
-	case d.grant == grantHosted:
-		return Denied(fmt.Sprintf("The link acts as people only in the rooms it mirrors, and not in %q", roomID))
+	case d.grant == grantHosted && !room.Hosted:
+		return Denied(fmt.Sprintf("The link applies writes as people only in the rooms it mirrors, and not in %q", roomID))
 	case d.grant == grantDelegated:
 		granted := u.Delegations[l.address].Rooms
 		for ; r != nil && !slices.Contains(granted, r.ID()); r = r.Parent() {
@@ -2103,6 +2102,11 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	u := c.user
+	if d.grant == grantHosted {
+		if err := s.appliedLocked(d, u, r.Method, fields); err != nil {
+			return err
+		}
+	}
 	messageRoom := func() (string, bool) {
 		id, _ := parseString(fields, "message_id", optional)
 		if m := s.visibleMessageLocked(u, id); m != nil {

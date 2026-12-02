@@ -47,11 +47,15 @@ func TestTakeOver(t *testing.T) {
 	if result := ada.result(t, "room_set", "s1", map[string]any{"parent_room_id": "general", "title": "T"}); result["room_id"] != "thread-there" {
 		t.Fatalf("room_set: %#v", result)
 	}
-	// A top-level room is in no room yet: not taken.
-	if _, err := link.Actor(ctx, ada.userID); err != nil {
+	// The link completes Ada's taken message, which the server granted
+	// it, as Ada: not taken over.
+	if _, err := link.Actor(ctx, ada.userID); err == nil {
+		t.Fatal("the link acts as Ada, who granted it nothing")
+	}
+	actor, err := link.ApplyAs(ctx, ada.userID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	actor, _ := link.Actor(ctx, ada.userID)
 	if _, err := actor.Post(ctx, "general", "a copy"); err != nil {
 		t.Fatal(err)
 	}

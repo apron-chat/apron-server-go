@@ -20,7 +20,8 @@
 // shared room as one, and writes each record into the mirror rooms, as
 // the owner's users' remote users and as the mirror's own users, through
 // the mirror's link to the owner, whose rooms here are hosted
-// (LinkRoom.Hosted). It takes over its users' writes in a mirror room
+// (LinkRoom.Hosted), as its own users only what they sent (Link.ApplyAs).
+// It takes over its users' writes in a mirror room
 // (Registrar.TakeOver), sends each to the owner, and answers with the copy
 // once the owner's record of it arrives, or with the owner's error. It
 // sends its users' joins, leaves, and names in the background, and sleeps

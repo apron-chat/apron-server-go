@@ -13,8 +13,9 @@ import (
 // and answers it with the copy it writes once the owner's record arrives,
 // or with the owner's error (recipes/trusted_federation.md). A write
 // taken over saves nothing here by itself: the extension writes what it
-// writes as the user through a link's Actor (LinkRoom.Hosted), whose
-// writes are never taken over, and the request's reply is what it says.
+// writes as the user through a link's ApplyAs Actor (LinkRoom.Hosted),
+// whose writes are never taken over, and the request's reply is what it
+// says.
 
 // Write is a write of a person's, a guest's, or a bot's that an extension
 // may take over (Registrar.TakeOver): a message saved (new, an edit, a
@@ -72,7 +73,12 @@ type takeover struct {
 // write answering it, on the request's path: the writer waits for them,
 // and so do the writer's later requests on the same connection, as for
 // any request. A write the server would refuse as it reads its params,
-// such as one without a body, is refused before.
+// such as one without a body, is refused before. A new message, or a
+// reactions set, in a room a link of the extension's mirrors
+// (LinkRoom.Hosted) is granted to the link, to complete as the writer
+// once (Link.ApplyAs), when the remote server's record of it arrives,
+// unless fn leaves it to the server, or refuses it with an error other
+// than retry_after or internal_error.
 func (r *Registrar) TakeOver(fn func(ctx context.Context, w *Write) (WriteResult, error)) {
 	r.register("a takeover", func() error {
 		if fn == nil {
@@ -115,7 +121,14 @@ func (s *Server) takeOver(c *client, requestID string, w *Write, messageID apron
 	w.UserID, w.RequestID = u.id, requestID
 	ctx := s.requestContext(c)
 	for _, t := range takeovers {
+		// A new message or reactions in a room a link of the extension's
+		// mirrors: the link may complete it as u, once (Link.ApplyAs),
+		// unless the extension leaves it, or refuses it.
+		g := s.grantFor(ctx, t.host, u, w)
 		result, err := t.fn(ctx, w)
+		if err != nil && grantRefused(err) {
+			s.revokeGrant(g)
+		}
 		switch {
 		case errors.Is(err, ErrNotTaken):
 			continue

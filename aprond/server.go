@@ -362,6 +362,10 @@ type Server struct {
 	// (roomRemoteLocked).
 	hostedRooms   map[string]apron.Remote
 	sharedVersion int64
+	// grants are what the links may apply as the people here in the rooms
+	// they mirror (apply.go), by the link's address, loaded as each is
+	// bound first.
+	grants map[string]grantSet
 	// linkAliases are the addresses links moved from (Host.MoveLink), each
 	// to the address of the link it moved to, which the store keeps
 	// (linkAliasEntries); linkAliasesDirty is set while it has a change to

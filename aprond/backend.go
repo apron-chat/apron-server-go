@@ -129,6 +129,11 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 		if err := handle(acting); err != nil {
 			return err
 		}
+		if r != nil && acting.delegation.grant == grantHosted {
+			b.s.mu.Lock()
+			b.s.completeLocked(acting.delegation, acting.user, r.Method, r.Fields())
+			b.s.unlock()
+		}
 		return nil
 	case as != "":
 		return Denied("Only an extension's own connection acts as another user")
