@@ -179,8 +179,9 @@ Flags (`aprond --help` lists them all):
   [service token](#service-accounts) that signs in as it
   (`{"scheme": "token", "token": ...}`) to the file at each start; a start
   replaces its oldest token once it holds nine.
-- `--remote.self <address>`, `--remote.linger <duration>`, and
-  `--remote.dial <address>=<url>` turn on and configure
+- `--remote.self <address>`, `--remote.linger <duration>`,
+  `--remote.dial <address>=<url>`, and `--remote.mirror-messages <n>`
+  turn on and configure
   [trusted federation](#trusted-federation) with other Apron servers.
 - `--delegation <extension>` (repeat for more) lets an extension's links,
   such as a bridge's, act as the people who grant them; none may by
@@ -3036,6 +3037,17 @@ asks to delegate. A link's options are:
   `Link.Record` assume.
 - `MessagesPerMinute`, a bound on the new messages of all of its users
   together, beyond each user's own; 0 for none.
+- `AccountMessagesPerMinute`, a bound likewise on the new messages that
+  the link's [account](#link-accounts-and-hosted-rooms) posts from the
+  network as the link's remote users, together, so that a remote server
+  that makes a new remote user for each message is held to it; 0 for
+  none. The link's own writes in process are not counted.
+- `NotRelayed`, the addresses of servers whose users the link does not
+  relay, such as this server's own as other servers dial it: `Link.User`
+  of a user of one, with `RemoteUserKey.Server`, is refused
+  (`ErrMayNotAct`), and the account's request naming one, with
+  `ext.remote.server`, is `denied`, so that a remote server cannot write
+  as a user of this server's.
 - `Capabilities`, what the remote network shows beyond new messages:
   `CapEdits`, `CapDeletes` (deletions, and moves out of the link's rooms),
   `CapReactions`, `CapMemberships`, and `CapTyping`, each on its own, so
@@ -3517,6 +3529,13 @@ off until `--remote.self` names the server's address:
   when the owner offers a webhook to wake it; 0 stays connected.
 - `--remote.dial <address>=<url>` (repeat for more): where to dial a
   server whose address is not where it listens, such as behind a proxy.
+- `--remote.mirror-messages <n>` (default 600): how many new messages
+  each mirror of this server's rooms may post here a minute, as all its
+  users together, beyond each user's own limit (a post past it is
+  `retry_after`), so that a mirror that makes a new remote user for each
+  message is held to it; 0 for no bound. A mirror's request as a user of
+  this server's own (`ext.remote.server` this server's address) is
+  `denied`.
 
 The server advertises `ext:remote` once it has a link. Admins share
 rooms with `/remote`, which only they may run:

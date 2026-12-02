@@ -88,6 +88,9 @@ type Link struct {
 	options LinkOptions
 	rooms   map[string]LinkRoom
 	posts   *rate.Limiter
+	// accountPosts is the limit on the account's new messages
+	// (LinkOptions.AccountMessagesPerMinute), nil for none.
+	accountPosts *rate.Limiter
 	// typing is the link's feed of typing (OnTyping), nil until it has
 	// one; revoked its feed of revocations (OnRevoke), likewise.
 	typing  *typingFeed
@@ -128,6 +131,20 @@ type LinkOptions struct {
 	// (Config.MessagesPerMinute); 0 for no bound but theirs. A post beyond
 	// it is retry_after.
 	MessagesPerMinute int
+	// AccountMessagesPerMinute bounds likewise the new messages that the
+	// link's account (Link.Account) posts as the link's remote users, from
+	// the network, such as a trusted federation mirror's, together, beyond
+	// MessagesPerMinute and each user's own limit, so that a remote server
+	// that makes a new remote user for each message is held to it; 0 for
+	// none.
+	AccountMessagesPerMinute int
+	// NotRelayed are the addresses of servers whose users the link does
+	// not relay (Link.User with RemoteUserKey.Server), such as this
+	// server's own, as other servers dial it: a user of one is someone
+	// here, not the link's to write as. User refuses one with an error
+	// that is ErrMayNotAct, and a request of the link's account naming one
+	// is denied.
+	NotRelayed []string
 	// Capabilities are what the remote network shows of what happens here
 	// beyond new messages, which the server sends the link only of
 	// (Outbound, OnTyping).
@@ -330,6 +347,14 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 	l.posts = nil
 	if limit := options.MessagesPerMinute; limit > 0 {
 		l.posts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
+	}
+	switch limit := options.AccountMessagesPerMinute; {
+	case limit <= 0:
+		l.accountPosts = nil
+	case l.accountPosts == nil || l.accountPosts.Burst() != limit:
+		// Kept as it is across binds of the same limit, which a
+		// remote server's flood would otherwise reset.
+		l.accountPosts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
 	}
 	s.leaveUnlinkedLocked(l)
 	return l, nil
@@ -1040,6 +1065,9 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 	if err != nil {
 		return nil, err
 	}
+	if origin != l.address && l.notRelayed(origin) {
+		return nil, fmt.Errorf("%w: the link does not relay users of %s", ErrMayNotAct, origin)
+	}
 	if options.Avatar != "" && !validAvatar(options.Avatar) {
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
 	}
@@ -1122,6 +1150,20 @@ func (s *Server) takeOverRemoteLocked(l *Link, u *userState) {
 	if !u.Forgotten {
 		s.leaveRoomsLocked(u, l.keepsLocked)
 	}
+}
+
+// notRelayed reports whether the link may not relay the users of the
+// server at origin (LinkOptions.NotRelayed).
+func (l *Link) notRelayed(origin string) bool {
+	s := l.host.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, address := range l.options.NotRelayed {
+		if normalized, err := apron.NormalizeAddress(address); err == nil && normalized == origin {
+			return true
+		}
+	}
+	return false
 }
 
 // ownsLocked reports whether u is one of the link's remote users.
@@ -1898,18 +1940,32 @@ func (s *Server) writingAsLocked(address string, fn func()) {
 	fn()
 }
 
-// admitLinkPostLocked applies the link's own limit on new messages
-// (LinkOptions.MessagesPerMinute) to a post by c, a link's act.
+// admitLinkPostLocked applies the link's own limits on new messages
+// (LinkOptions.MessagesPerMinute, and AccountMessagesPerMinute for its
+// account's) to a post by c, a link's act.
 func (s *Server) admitLinkPostLocked(c *client) *Error {
 	l := s.links[c.delegation.link()]
-	if l == nil || l.posts == nil {
+	if l == nil {
 		return nil
 	}
+	limiters := []*rate.Limiter{l.posts}
+	if c.viaAccount {
+		limiters = append(limiters, l.accountPosts)
+	}
 	now := time.Now()
-	reservation := l.posts.ReserveN(now, 1)
-	if delay := reservation.DelayFrom(now); delay > 0 {
-		reservation.CancelAt(now)
-		return RetryAfter("The link posts too many messages; slow down", delay)
+	var reserved []*rate.Reservation
+	for _, limiter := range limiters {
+		if limiter == nil {
+			continue
+		}
+		reservation := limiter.ReserveN(now, 1)
+		reserved = append(reserved, reservation)
+		if delay := reservation.DelayFrom(now); delay > 0 {
+			for _, r := range reserved {
+				r.CancelAt(now)
+			}
+			return RetryAfter("The link posts too many messages; slow down", delay)
+		}
 	}
 	return nil
 }
