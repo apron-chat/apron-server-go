@@ -230,13 +230,15 @@ func (s *Server) RetainHistory() {
 }
 
 // Settle waits until each of the extensions' followers of the log
-// (aprond.Registrar.OnEvent, OnEventFrom, and Follow) has handled every
-// event logged before Settle returns: those logged as it is called, and
-// those logged meanwhile, such as a bot's reply that a follower posted as
-// it handled an event, until the log is quiet; and for the calls due of
-// their OnHistory (aprond.Registrar.OnHistory). It fails the test when they
-// do not within ten seconds, as when a follower retries an event that
-// fails. What a follower does on a goroutine of its own (aprond.Host.Go),
+// (aprond.Registrar.OnEvent, OnEventFrom, Follow, and FollowBy, each of
+// its partitions) has handled every event logged before Settle returns:
+// those logged as it is called, and those logged meanwhile, such as a
+// bot's reply that a follower posted as it handled an event, until the
+// log is quiet; and for the calls due of their OnHistory
+// (aprond.Registrar.OnHistory). It fails the test when they do not within
+// ten seconds, as while a follower, or any partition of a FollowBy,
+// retries an event that fails, or that it asked to be handed again later
+// (aprond.RetryEventAfter). What a follower does on a goroutine of its own (aprond.Host.Go),
 // such as a reply that it streams, Settle does not wait for: wait for its
 // message with Client.Message.
 func (s *Server) Settle() {

@@ -13,6 +13,7 @@ package aprond
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -48,6 +49,9 @@ type bridgeExt struct {
 	stall    atomic.Pointer[string]
 	stallAll atomic.Bool
 	release  chan struct{}
+	// retry makes a stalled partition hand its event back to be handed
+	// again later (RetryEventAfter), rather than wait in fn.
+	retry bool
 
 	// delegation lets the extension's links act as people who grant them.
 	delegation bool
@@ -91,6 +95,13 @@ func (x *bridgeExt) partition(e Event) []string {
 
 func (x *bridgeExt) handle(ctx context.Context, partition string, e Event) error {
 	if stall := x.stall.Load(); x.stallAll.Load() || stall != nil && *stall == partition {
+		if x.retry {
+			select {
+			case <-x.release:
+			default:
+				return RetryEventAfter(10*time.Millisecond, errors.New("stalled"))
+			}
+		}
 		select {
 		case <-x.release:
 		case <-ctx.Done():
@@ -614,59 +625,70 @@ func BenchmarkBridgeRestore(b *testing.B) {
 // robin over P bridged rooms, then lets them go: it reports the heap the
 // held events keep, and the time, CPU, and partition calls it takes to
 // hand every event out once the network is back (run with
-// -benchtime=1x).
+// -benchtime=1x). Each partition held up waits in its fn, or, with
+// wait=retry, has its event handed again later (RetryEventAfter).
 func BenchmarkBridgeBacklog(b *testing.B) {
 	for _, m := range backlogSizes {
 		for _, p := range []int{1, 10, 100, 1000} {
-			b.Run(fmt.Sprintf("M=%d/P=%d", m, p), func(b *testing.B) {
-				if testing.Short() && m > 20000 {
-					b.Skip("short")
+			for _, wait := range []string{"block", "retry"} {
+				name := fmt.Sprintf("M=%d/P=%d", m, p)
+				if wait == "retry" {
+					name += "/wait=retry"
 				}
-				x := &bridgeExt{follow: true}
-				x.stallAll.Store(true)
-				w := newBridgeWorld(b, x, nil, 1, p)
-				ctx := w.bs.ctx
-				if err := w.bs.s.settle(ctx); err != nil {
-					b.Fatal(err)
-				}
-				rooms := w.rooms[0]
-				base := heapInUse()
-				posted := time.Now()
-				for i := 0; i < m; {
-					var ids []string
-					for ; i < m && len(ids) < 64; i++ {
-						ids = append(ids, w.admin.send("message", map[string]any{"room_id": rooms[i%p], "body": map[string]any{"text": text200}}))
-					}
-					for _, id := range ids {
-						w.admin.wait(b, id)
-					}
-				}
-				b.ReportMetric(float64(time.Since(posted).Nanoseconds())/float64(m), "post-ns/msg")
-				// Let the read goroutine queue what it will.
-				time.Sleep(500 * time.Millisecond)
-				held := heapInUse()
-				b.ReportMetric(float64(held-base)/float64(m), "heldB/msg")
-				b.ReportMetric(float64(held-base)/(1<<20), "heldMB")
-				g := runtime.NumGoroutine()
-				b.ReportMetric(float64(g), "goroutines")
-				calls := x.calls.Load()
-				cpu := cpuTime()
-				start := time.Now()
-				x.stallAll.Store(false)
-				close(x.release)
-				deadline := time.Now().Add(5 * time.Minute)
-				for x.handled.Load() < int64(m) {
-					if time.Now().After(deadline) {
-						b.Fatalf("handled %d of %d", x.handled.Load(), m)
-					}
-					time.Sleep(time.Millisecond)
-				}
-				b.ReportMetric(float64(time.Since(start).Nanoseconds())/float64(m), "drain-ns/msg")
-				b.ReportMetric(float64((cpuTime()-cpu).Nanoseconds())/float64(m), "drain-cpu-ns/msg")
-				b.ReportMetric(float64(x.calls.Load()-calls)/float64(m), "partition-calls/msg")
-			})
+				b.Run(name, func(b *testing.B) {
+					benchmarkBacklog(b, m, p, wait == "retry")
+				})
+			}
 		}
 	}
+}
+
+func benchmarkBacklog(b *testing.B, m, p int, retry bool) {
+	if testing.Short() && m > 20000 {
+		b.Skip("short")
+	}
+	x := &bridgeExt{follow: true, retry: retry}
+	x.stallAll.Store(true)
+	w := newBridgeWorld(b, x, nil, 1, p)
+	ctx := w.bs.ctx
+	if err := w.bs.s.settle(ctx); err != nil {
+		b.Fatal(err)
+	}
+	rooms := w.rooms[0]
+	base := heapInUse()
+	posted := time.Now()
+	for i := 0; i < m; {
+		var ids []string
+		for ; i < m && len(ids) < 64; i++ {
+			ids = append(ids, w.admin.send("message", map[string]any{"room_id": rooms[i%p], "body": map[string]any{"text": text200}}))
+		}
+		for _, id := range ids {
+			w.admin.wait(b, id)
+		}
+	}
+	b.ReportMetric(float64(time.Since(posted).Nanoseconds())/float64(m), "post-ns/msg")
+	// Let the read goroutine queue what it will.
+	time.Sleep(500 * time.Millisecond)
+	held := heapInUse()
+	b.ReportMetric(float64(held-base)/float64(m), "heldB/msg")
+	b.ReportMetric(float64(held-base)/(1<<20), "heldMB")
+	g := runtime.NumGoroutine()
+	b.ReportMetric(float64(g), "goroutines")
+	calls := x.calls.Load()
+	cpu := cpuTime()
+	start := time.Now()
+	x.stallAll.Store(false)
+	close(x.release)
+	deadline := time.Now().Add(5 * time.Minute)
+	for x.handled.Load() < int64(m) {
+		if time.Now().After(deadline) {
+			b.Fatalf("handled %d of %d", x.handled.Load(), m)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	b.ReportMetric(float64(time.Since(start).Nanoseconds())/float64(m), "drain-ns/msg")
+	b.ReportMetric(float64((cpuTime()-cpu).Nanoseconds())/float64(m), "drain-cpu-ns/msg")
+	b.ReportMetric(float64(x.calls.Load()-calls)/float64(m), "partition-calls/msg")
 }
 
 // backlogSizes are BenchmarkBridgeBacklog's M; BRIDGE_BACKLOG_M sets one.

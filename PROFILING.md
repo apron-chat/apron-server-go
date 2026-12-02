@@ -130,6 +130,8 @@ fan-outs and storms, `200x` for `RoomListMembers`, and `500x` for
 | `SignInToken/members={100,1000}` | Signing in with a token into a large room. |
 | `EventFollowers/followers={0,1,4}`, `EventDecodeMessage` | Extensions that read every message, such as `examples/search`'s index. |
 | `LogRetained` | `retainedB/op`, with a store that keeps nothing. |
+| `BridgeInbound`, `BridgeOutbound`, `BridgePartition`, `BridgeRoomList` | A bridge's costs as links (L), their rooms (R), and partitions grow: a remote user's posts, `FollowBy` partitioned by `Link.Outbound` (`partition-calls/op`), and `room_list` with `ext.remote.links`. |
+| `BridgeBacklog/M=…/P=…[/wait=retry]`, `BridgeMemory`, `BridgeRestore` | `-benchtime=1x`: a `FollowBy` held up on P partitions, then let go (`heldMB`, `goroutines`, `drain-ns/msg`); what links, rooms, and remote users keep; a restore of a bridged store (`restored-B/msg`). |
 | `store`: `SQLiteApply/entries={4,64}` | One SQLite transaction. |
 | `aprond/internal/durable`: `WriterBacklog` | A change's cost when the store writer has fallen behind. |
 | `aprond/internal/roomlog`: `MessageRecord` | Encoding one message snapshot. |

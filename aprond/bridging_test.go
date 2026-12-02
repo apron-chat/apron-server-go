@@ -909,6 +909,214 @@ func TestFollowBy(t *testing.T) {
 	}
 }
 
+// Partitions behind share one reading of the log: with every partition
+// held up past the budget, the events they let go of are read again
+// once for all of them, not once for each, and what they keep in memory
+// together stays within the budget and their shares. Each is handled
+// once, in its partition's order.
+func TestFollowByBehindTogether(t *testing.T) {
+	ctx := testContext(t)
+	defer func(budget, backlog, refill int) { followBudget, followBacklog, followRefill = budget, backlog, refill }(followBudget, followBacklog, followRefill)
+	followBudget, followBacklog, followRefill = 8, 4, 2
+	release := make(chan struct{})
+	var calls atomic.Int64
+	var handledMu sync.Mutex
+	handled := make(map[string][]string)
+	var host *Host
+	var bot *Bot
+	var followed atomic.Pointer[[]string]
+	followed.Store(&[]string{})
+	config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
+		var err error
+		host = r.Host
+		bot, err = r.Bot("follower", BotOptions{})
+		r.FollowBy(func(e Event) []string {
+			calls.Add(1)
+			if e.Kind != EventMessage || !slices.Contains(*followed.Load(), e.Rooms[0]) {
+				return nil
+			}
+			return []string{e.Rooms[0]}
+		}, func(ctx context.Context, partition string, e Event) error {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			m, _ := DecodeMessage(e)
+			handledMu.Lock()
+			handled[partition] = append(handled[partition], m.Body.Text)
+			handledMu.Unlock()
+			return nil
+		})
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	const partitions, each = 10, 12
+	var rooms []string
+	for i := range partitions {
+		rooms = append(rooms, newRoom(t, ctx, bot.Actor, fmt.Sprintf("Room %d", i)))
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	followed.Store(&rooms)
+	for i := range each {
+		for _, room := range rooms {
+			if _, err := bot.Post(ctx, room, fmt.Sprintf("%s %02d", room, i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f := host.partitioned
+	app.mu.RLock()
+	last := app.log.Last()
+	app.mu.RUnlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		done := f.read == last
+		queued := f.queued
+		f.mu.Unlock()
+		// The budget, and a least share each past it.
+		if limit := followBudget + followRefill*partitions; queued > limit {
+			t.Fatalf("%d events kept in memory, past %d", queued, limit)
+		}
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the log was not read")
+		}
+	}
+	read := calls.Load()
+	close(release)
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range rooms {
+		var want []string
+		for i := range each {
+			want = append(want, fmt.Sprintf("%s %02d", room, i))
+		}
+		if got := handled[room]; !slices.Equal(got, want) {
+			t.Fatalf("partition %s handled %q, want %q", room, got, want)
+		}
+	}
+	// Read once more, and a little: the shares' ends are read again.
+	if again := calls.Load() - read; again > 2*partitions*each {
+		t.Fatalf("the log was read again %d times for %d events behind", again, partitions*each)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.queued != 0 || f.behind != 0 || len(f.pending.places) != 0 {
+		t.Fatalf("after: queued %d, behind %d, pending %d", f.queued, f.behind, len(f.pending.places))
+	}
+}
+
+// RetryEventAfter hands an event again after its delay, not after a
+// failure's, and a FollowBy partition that waits for it holds up no
+// other, nor a goroutine.
+func TestRetryEventAfter(t *testing.T) {
+	ctx := testContext(t)
+	type try struct {
+		partition, text string
+		at              time.Time
+	}
+	tries := make(chan try, 64)
+	var bot *Bot
+	var host *Host
+	config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
+		var err error
+		host = r.Host
+		bot, err = r.Bot("follower", BotOptions{})
+		waited := map[string]bool{}
+		var mu sync.Mutex
+		r.FollowBy(func(e Event) []string {
+			if e.Kind != EventMessage {
+				return nil
+			}
+			return []string{e.Rooms[0]}
+		}, func(_ context.Context, partition string, e Event) error {
+			m, _ := DecodeMessage(e)
+			tries <- try{partition, m.Body.Text, time.Now()}
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.HasPrefix(m.Body.Text, "wait") && !waited[m.Body.Text] {
+				waited[m.Body.Text] = true
+				return RetryEventAfter(200*time.Millisecond, errors.New("later"))
+			}
+			return nil
+		})
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	slow := newRoom(t, ctx, bot.Actor, "Slow")
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for _, post := range []struct{ room, text string }{{slow, "wait 1"}, {slow, "after"}, {"general", "g1"}} {
+		if _, err := bot.Post(ctx, post.room, post.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	var retried time.Time
+	for len(got) < 4 {
+		tr := <-tries
+		got = append(got, tr.text)
+		if tr.text == "wait 1" {
+			retried = tr.at
+		}
+		if tr.text == "g1" {
+			// The waiting partition holds no goroutine meanwhile.
+			f := host.partitioned
+			f.mu.Lock()
+			p := f.places[slow]
+			waiting := p != nil && p.waiting && !p.running
+			f.mu.Unlock()
+			if !waiting && retried.Sub(start) < 150*time.Millisecond {
+				t.Fatal("the partition that waits is not waiting")
+			}
+		}
+	}
+	if want := []string{"wait 1", "g1", "wait 1", "after"}; !slices.Equal(got, want) {
+		t.Fatalf("handed %q, want %q", got, want)
+	}
+	if d := retried.Sub(start); d < 200*time.Millisecond || d > 900*time.Millisecond {
+		t.Fatalf("handed again after %v, want its delay of 200ms", d)
+	}
+
+	// OnEventFrom, single file: the delay, not a failure's second.
+	seen := make(chan time.Time, 8)
+	config = extensionConfig(testExtension{"from", func(r *Registrar) error {
+		var err error
+		bot, err = r.Bot("from", BotOptions{})
+		first := true
+		r.OnEventFrom(r.LastLogID(), func(_ context.Context, e Event) error {
+			if m, ok := DecodeMessage(e); !ok || m.Body.Text != "retry" {
+				return nil
+			}
+			seen <- time.Now()
+			if first {
+				first = false
+				return RetryEventAfter(50*time.Millisecond, errors.New("later"))
+			}
+			return nil
+		})
+		return err
+	}})
+	app = openServer(t, config, 10*time.Second)
+	if _, err := bot.Post(ctx, "general", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if first, again := <-seen, <-seen; again.Sub(first) < 50*time.Millisecond || again.Sub(first) > 800*time.Millisecond {
+		t.Fatalf("handed again after %v, want 50ms", again.Sub(first))
+	}
+}
+
 // Actor.React changes one emoji of the user's set on the server, under
 // its lock: reactions made at once by the Actors of two links that act
 // as a person all stay, and so does the set the person's own connection

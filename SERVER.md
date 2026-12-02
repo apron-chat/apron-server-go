@@ -2833,15 +2833,19 @@ rest of the server does:
   redacts are not sent again. `Follow` keeps one place in the log across
   restarts; `FollowBy` keeps one for each partition of the log that a
   function names, such as each remote room an event goes out to, so that
-  an event the extension cannot handle yet holds up only its partition:
-  an event goes to each partition named for it, the function that
-  handles it is told which, each partition's events are handled in
-  order, on a goroutine of its own, and after a restart
-  the log is read again from below the earliest place, each partition
-  skipping what it handled. A partition that falls behind keeps at most
-  1,024 of its events in memory, and reads the rest from the log again
-  once it handled those, so that a channel down for a day holds no day of
-  the log in memory, and loses none of it. A room is public to an extension, such as for a web
+  an event the extension cannot handle yet, or waits on, holds up only
+  its partition: an event goes to each partition named for it, the
+  function that handles it is told which, each partition's events are
+  handled in order, and at least once, and after a restart the log is
+  read again from below the earliest place, each partition skipping what
+  it handled. What the partitions have yet to handle is kept in memory up
+  to a bound for all of them together, whatever their number; past it,
+  their events are read from the log again, once for all the partitions
+  behind, so that a channel down for a day holds no day of the log in
+  memory, and loses none of it. A function returns
+  `RetryEventAfter(d, err)` to have an event handed again after `d`,
+  such as one a network asks to send later, and its partition holds no
+  goroutine meanwhile. A room is public to an extension, such as for a web
   page, when a newcomer sees it: guests may sign in, and the room is not
   private, nor a thread of one, nor outside what the server's policy shows
   a new guest.
