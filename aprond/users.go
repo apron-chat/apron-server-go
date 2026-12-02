@@ -359,11 +359,12 @@ func validAvatar(value string) bool {
 // requestable reports whether a user may request id (accounts.Requestable).
 func requestable(id string) bool { return accounts.Requestable(id) }
 
-// assignUserIDLocked honors a requested user_id when it is requestable and
-// was never assigned, ignoring case, nor names a room; otherwise it assigns
-// the next unused guest_<n> (§3.2, accounts.IDs.Guest).
-func (s *Server) assignUserIDLocked(requested string) string {
-	return s.ids.Guest(requested, s.roomNamedLocked)
+// assignGuestIDLocked assigns a new guest the next unused guest_<n> (§3.2,
+// accounts.IDs.Guest): a guest never chooses its own, so clients can tell a
+// guest by it whatever name it shows, and the latest one counts the guests
+// the server has admitted.
+func (s *Server) assignGuestIDLocked() string {
+	return s.ids.Guest("", s.roomNamedLocked)
 }
 
 // roomNamedLocked reports whether id names a room, ignoring case, so a
@@ -406,9 +407,10 @@ func (s *Server) switchUserLocked(c *client, reply server.Reply[apron.AuthResult
 // account is announced as the guest's departure, never as a `user` change
 // with `old` (§3.3), and the account appears to others through its own
 // status, so an invisible one, or one without a status, shows nothing new.
-// A guest that becomes a new account does so in place, keeping its user_id
-// (a passkey registration or an email addition), so this server has no
-// user_id change to announce with `old`.
+// A guest that signs up makes a separate account (a passkey registration
+// or an email addition, newAccountLocked), which is announced as a sign-in
+// to an existing account is, so this server has no user_id change to
+// announce with `old`.
 func (s *Server) attachLocked(c *client, user *userState) {
 	s.mustHoldLock()
 	previous := c.user
@@ -720,9 +722,9 @@ func jsonEqual(a, b any) bool {
 // grantRolesLocked sets the roles an account holds: those Config.Roles
 // grants it, by its user_id or an identity, those its identities grant it
 // (authn.Proof.Roles), and "bot" for a bot, and reports whether they
-// changed. Guests hold no roles, so a granted user_id taken by a guest
-// grants nothing until it is an account; assignUserIDLocked never hands out
-// a granted user_id that was never used. A role nothing may grant
+// changed. Guests hold no roles, and only ever have a guest_<n>;
+// assignAccountIDLocked never hands out a granted user_id that was never
+// used, so nobody can claim one and inherit its role. A role nothing may grant
 // (reservedRoles) is not held, as one a store granted before it was
 // reserved.
 func (s *Server) grantRolesLocked(u *userState) bool {

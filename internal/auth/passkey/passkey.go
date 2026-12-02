@@ -1,6 +1,6 @@
 // Package passkey is the WebAuthn sign-in scheme (PROTOCOL.md §4.10):
-// registering a passkey adds it to the connection's account, a guest's
-// making it an account, or, on a connection that is not signed in, makes a
+// registering a passkey adds it to the connection's account, or makes an
+// account of a guest's sign-up, or, on a connection that is not signed in, makes a
 // new account with it: with an invitation the connection presents, or,
 // where the server's sign-up is open (authn.SignUp), without one (signsUp);
 // logging in with one signs in to its account. Server policy decides who
@@ -216,7 +216,8 @@ type ceremony struct {
 	// create is a registration that makes a new account, on a connection
 	// that is not signed in: with invitation, the invitation it presented,
 	// or, without one, where anyone may sign up (signsUp), with requested,
-	// the user_id its begin asked for.
+	// the user_id its begin asked for. A guest's registration, whose
+	// sign-up makes an account of its own, keeps requested too.
 	create     bool
 	invitation string
 	requested  string
@@ -339,6 +340,11 @@ func (s *Scheme) begin(r *authn.Request, action string, local bool) (authn.Resul
 			}
 		}
 		c.userID = account.UserID
+		if r.Account != nil && account.Guest {
+			// A guest's sign-up makes a separate account, under the user_id
+			// the begin asked for, unless the finish asks for another.
+			c.requested = r.UserID
+		}
 		h := &holder{name: account.Name}
 		if h.name == "" {
 			h.name = account.UserID
@@ -361,7 +367,7 @@ func (s *Scheme) begin(r *authn.Request, action string, local bool) (authn.Resul
 			h.Handle = []byte(rand.Text())
 		}
 		c.handle = h.Handle
-		// A guest becoming an account, or a new account, may ask for its
+		// A guest's sign-up, or a new account, may ask for its
 		// name with the begin (§3.2); a passkey added to an account keeps
 		// the account's name.
 		if account.Guest {
@@ -471,7 +477,7 @@ func (s *Scheme) finishRegistration(r *authn.Request, c *ceremony) (authn.Result
 		return nil, err
 	}
 	return &authn.Add{Session: true, Proof: authn.Proof{
-		Subject: Subject(c.handle), Name: c.name, Credential: CredentialID(credential.ID),
+		Subject: Subject(c.handle), Name: c.name, UserID: c.requested, Credential: CredentialID(credential.ID),
 		Commit: s.commitCredential(c.handle, credential),
 	}}, nil
 }
