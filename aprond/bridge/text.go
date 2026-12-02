@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -87,4 +89,153 @@ const EditSuffix = " (edited)"
 // show the network, or the room, an edit of nothing.
 func Unchanged(before, after string) bool {
 	return strings.TrimSpace(before) == strings.TrimSpace(after)
+}
+
+// Mentions and links in text, for a bridge between two servers that speak
+// Apron, such as trusted federation's mirror, whose users and rooms have
+// other IDs on each side (PROTOCOL.md Appendix A.3, A.4).
+
+// idChar reports a character an ID after a prefix may hold (Appendix
+// A.3): [A-Za-z0-9_.+@:-].
+func idChar(r byte) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.IndexByte("_.+@:-", r) >= 0
+}
+
+// idEdge reports a character an ID starts and ends with: a letter, a
+// digit, or _.
+func idEdge(r byte) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_'
+}
+
+// MapMentions rewrites each @id in text whose ID mentioned lists to
+// @mapUser(id), by the grammar of Appendix A.3: the prefix is not
+// preceded by a letter or a digit, and the ID is the longest run of ID
+// characters that starts and ends with a letter, a digit, or _. A role
+// (@&), and an @id that mentioned does not list, stay as they are, and so
+// does code in Markdown text (markdown): a code span, or a fenced block,
+// from a run of backticks to the next run of as many.
+func MapMentions(text string, markdown bool, mentioned func(id string) bool, mapUser func(id string) string) string {
+	if !strings.Contains(text, "@") {
+		return text
+	}
+	var out strings.Builder
+	previous := rune(-1)
+	for i := 0; i < len(text); {
+		if markdown && text[i] == '`' {
+			end := codeEnd(text, i)
+			out.WriteString(text[i:end])
+			previous, i = '`', end
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r != '@' || previous >= 0 && (unicode.IsLetter(previous) || unicode.IsDigit(previous)) {
+			out.WriteString(text[i : i+size])
+			previous = r
+			i += size
+			continue
+		}
+		start := i + size
+		end := start
+		for end < len(text) && idChar(text[end]) {
+			end++
+		}
+		for end > start && !idEdge(text[end-1]) {
+			end--
+		}
+		id := text[start:end]
+		if id == "" || !idEdge(id[0]) || !mentioned(id) {
+			out.WriteByte('@')
+			previous = '@'
+			i = start
+			continue
+		}
+		out.WriteString("@" + mapUser(id))
+		previous = rune(text[end-1])
+		i = end
+	}
+	return out.String()
+}
+
+// codeEnd is the end of the code that starts at the run of backticks at
+// i: past the next run of as many, or past the run alone without one.
+func codeEnd(text string, i int) int {
+	n := len(text[i:]) - len(strings.TrimLeft(text[i:], "`"))
+	for j := i + n; j < len(text); {
+		if text[j] != '`' {
+			j++
+			continue
+		}
+		run := len(text[j:]) - len(strings.TrimLeft(text[j:], "`"))
+		if run == n {
+			return j + run
+		}
+		j += run
+	}
+	return i + n
+}
+
+// linkPrefixes start the links of Appendix A.4.
+var linkPrefixes = []string{"https://link.apron.chat/#", "apron:?"}
+
+// WithServer adds server to each link of Appendix A.4 in text that has
+// no server key, outside code in Markdown text (markdown): such a link in
+// what a server wrote refers to that server, so that a copy of it on
+// another server names it. server is a server's address, such as
+// wss://a.example/ws.
+func WithServer(text string, markdown bool, server string) string {
+	if !strings.Contains(text, "apron") {
+		return text
+	}
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if markdown && text[i] == '`' {
+			end := codeEnd(text, i)
+			out.WriteString(text[i:end])
+			i = end
+			continue
+		}
+		prefix := ""
+		for _, p := range linkPrefixes {
+			if strings.HasPrefix(text[i:], p) {
+				prefix = p
+			}
+		}
+		if prefix == "" {
+			out.WriteByte(text[i])
+			i++
+			continue
+		}
+		start := i + len(prefix)
+		end := start
+		for end < len(text) && !strings.ContainsRune(" \t\r\n<>\"'`)]", rune(text[end])) {
+			end++
+		}
+		query := text[start:end]
+		out.WriteString(prefix)
+		if !hasKey(query, "server") {
+			out.WriteString("server=" + LinkValue(server))
+			if query != "" {
+				out.WriteByte('&')
+			}
+		}
+		out.WriteString(query)
+		i = end
+	}
+	return out.String()
+}
+
+// hasKey reports whether a link's pairs have key.
+func hasKey(query, key string) bool {
+	for pair := range strings.SplitSeq(query, "&") {
+		if name, _, _ := strings.Cut(pair, "="); name == key {
+			return true
+		}
+	}
+	return false
+}
+
+// LinkValue escapes a value of a link of Appendix A.4: : and / and the
+// unreserved characters stay as they are.
+func LinkValue(value string) string {
+	return strings.NewReplacer("%3A", ":", "%2F", "/").Replace(url.QueryEscape(value))
 }
