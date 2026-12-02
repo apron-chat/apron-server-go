@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/json/v2"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
 
@@ -431,4 +434,40 @@ func TestLinkTokenRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "back" })
+}
+
+// TestRedactedPostAgain: FollowBy hands an event again after a restart (at
+// least once), and the post of a message deleted meanwhile comes redacted,
+// as its tombstone: handing it to the mirror again asks for the deletion,
+// the same request as the deletion's, which the owner takes as a duplicate
+// rather than refusing the post's request id with other params.
+func TestRedactedPostAgain(t *testing.T) {
+	w := setUp(t)
+	id, err := w.bob.Post(w.mirrorRoom, "soon gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.carol.Message(func(m apron.Message) bool { return m.Body.Text == "soon gone" })
+	if err := w.bob.Delete(w.mirrorRoom, id); err != nil {
+		t.Fatal(err)
+	}
+	w.carol.Message(func(m apron.Message) bool { return m.Deleted })
+	w.b.Settle()
+	tombstone, err := json.Marshal(apron.Message{MessageID: id, LogID: id, RoomID: w.mirrorRoom, From: apron.User{UserID: "bob", Name: "Bob"}, Deleted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := aprond.Event{Kind: aprond.EventMessage, LogID: id, Rooms: []string{w.mirrorRoom}, Record: tombstone}
+	partitions := w.mirror.partition(e)
+	if len(partitions) != 1 {
+		t.Fatalf("partitions: %q", partitions)
+	}
+	if err := w.mirror.follow(t.Context(), partitions[0], e); err != nil {
+		t.Fatal(err)
+	}
+	// A refusal's notice would reach Bob at once.
+	time.Sleep(200 * time.Millisecond)
+	if n := notices(w.bob); len(n) != 0 {
+		t.Fatalf("Bob got notices: %q", n)
+	}
 }

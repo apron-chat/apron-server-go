@@ -1199,13 +1199,21 @@ func (m *mirror) sendMessage(ctx context.Context, s share, e aprond.Event) error
 		// A message from before the share, or one the owner refused.
 		return nil
 	}
+	// The request id names the operation as well as the record: FollowBy
+	// hands an event again after a restart (at least once), and the
+	// earlier records of a message deleted meanwhile come redacted, as its
+	// tombstone, so the post's own event then asks for the deletion, which
+	// must be the same request as the deletion's, not the post's id with
+	// other params (which the owner refuses).
 	params := map[string]any{"room_id": s.OwnerRoom, "message_id": ownerID}
+	id := "e" + msg.LogID.String()
 	if deleted {
 		params["deleted"] = true
+		id = "d" + msg.MessageID.String()
 	} else {
 		params["body"] = body
 	}
-	_, err := m.act(ctx, s, author, msg.LogID.String(), "message", params)
+	_, err := m.act(ctx, s, author, id, "message", params)
 	return err
 }
 
