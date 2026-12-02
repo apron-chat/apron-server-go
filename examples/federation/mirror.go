@@ -621,10 +621,12 @@ func (m *mirror) catchUp(ctx context.Context, conn *client.Conn) (err error) {
 		}
 		slices.SortFunc(records, func(a, b record) int { return cmp.Compare(a.logID, b.logID) })
 		for _, r := range records {
-			if err := m.apply(ctx, conn, r, false, after-1); err != nil {
+			if err := m.applyRecord(ctx, conn, r, false, after-1); err != nil {
 				return err
 			}
 		}
+		// The cursor moves once a page: a page read again, after a crash,
+		// changes nothing, as reading the log again does not.
 		if err := m.advance(page.LastLogID); err != nil {
 			return err
 		}
@@ -686,12 +688,24 @@ func (m *mirror) position() apron.LogID {
 	return m.cursor
 }
 
-// apply applies one record of the owner's log past through (room records
-// whatever their log_id, as the recipe says), and moves the cursor. A
-// write that this server refuses, such as a copy of a message in a room
-// the link no longer acts in, is logged and skipped; any other error ends
-// the session, which reads the record again.
+// apply applies one record of the owner's log past through
+// (applyRecord), and moves the cursor.
 func (m *mirror) apply(ctx context.Context, conn *client.Conn, r record, live bool, through apron.LogID) error {
+	if r.logID <= through && r.room == nil {
+		return nil
+	}
+	if err := m.applyRecord(ctx, conn, r, live, through); err != nil {
+		return err
+	}
+	return m.advance(r.logID)
+}
+
+// applyRecord applies one record of the owner's log past through (room
+// records whatever their log_id, as the recipe says). A write that this
+// server refuses, such as a copy of a message in a room the link no
+// longer acts in, is logged and skipped; any other error ends the
+// session, which reads the record again.
+func (m *mirror) applyRecord(ctx context.Context, conn *client.Conn, r record, live bool, through apron.LogID) error {
 	if r.logID <= through && r.room == nil {
 		return nil
 	}
@@ -721,10 +735,53 @@ func (m *mirror) apply(ctx context.Context, conn *client.Conn, r record, live bo
 		m.f.host.Logger().Warn("the mirror's server refused a record of the owner's", "owner", m.p.address, "log_id", r.logID.String(), "error", err)
 		err = nil
 	}
-	if err != nil {
-		return err
+	return err
+}
+
+// forgetDiscarded lets go of the mirror's keys of the messages whose
+// copies history retention discarded here, which nothing reads once the
+// copy is gone: the latest snapshot and reactions applied of each of
+// the owner's messages (changeCopy, applyReactions), for the mirror
+// rooms whose floors moved, and the reactions sent of each message here
+// (sendReactions). A message the index no longer finds is gone.
+func (m *mirror) forgetDiscarded(floors map[string]apron.LogID) error {
+	m.f.mu.Lock()
+	shares := m.sharesLocked()
+	m.f.mu.Unlock()
+	kv, link := m.f.host.Store(), m.p.link
+	moved := false
+	for _, s := range shares {
+		if _, ok := floors[s.MirrorRoom]; !ok {
+			continue
+		}
+		moved = true
+		for _, kind := range []string{"seen", "reactions"} {
+			prefix := m.key(kind, s.OwnerRoom, "")
+			for _, key := range kv.Keys(prefix) {
+				if _, found := link.Find(s.OwnerRoom, strings.TrimPrefix(key, prefix)); found {
+					continue
+				}
+				if err := kv.Delete(key); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	return m.advance(r.logID)
+	if !moved {
+		return nil
+	}
+	prefix := m.key("sent", "")
+	for _, key := range kv.Keys(prefix) {
+		if id, err := apron.ParseLogID(strings.TrimPrefix(key, prefix)); err == nil {
+			if _, kept := link.Message(id); kept {
+				continue
+			}
+		}
+		if err := kv.Delete(key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyMembership stops a mirror room when the record shows the link's

@@ -328,8 +328,8 @@ is this extension.
 18. **A version in the message index** (core, S, optional). Reading the log
     again hands older snapshots; to not apply them over newer ones, the
     mirror keeps the latest log_id applied of each copy, and of its
-    reactions, in its own store, keys that history retention never frees.
-    `Linked` could carry the remote `at`/log_id of the snapshot last
+    reactions, in its own store, a key each, which it lets go of once
+    history retention discards the copy (`OnHistory`). `Linked` could carry the remote `at`/log_id of the snapshot last
     written, and `Edit` with an older one could do nothing.
 19. **`apron/client` ordering** (core, S; not needed with 2's shape).
     Replies bypass the `OnFrame` queue, so a mirror that waits for the

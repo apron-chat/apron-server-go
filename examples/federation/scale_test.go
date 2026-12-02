@@ -17,8 +17,8 @@ import (
 )
 
 // Scale measurements of the federation prototype: what a mirror keeps
-// for each message relayed (its store keys, which history retention does
-// not let go of), what the owner pays for S mirrors of one room, and what
+// for each message relayed (its store keys, which go with the copies that
+// history retention discards), what the owner pays for S mirrors of one room, and what
 // catching up costs after an outage. Every server runs in this process,
 // over loopback WebSockets, so times are of the whole system, not one
 // server, and CPU is the process's. They are slow, and run only with
@@ -143,7 +143,7 @@ func scaleWorld(t *testing.T, configure func(*aprond.Config)) (*chaos, *counting
 // edited, some deleted, some reacted to, and Bob's messages and reactions
 // to A; then counts each side's store keys by kind, and B's writes for
 // each record it applied; then runs B's history retention down to 50
-// records, and counts again: the per-message keys stay.
+// records, and counts again: the per-message keys go with the messages.
 func TestScaleMirrorState(t *testing.T) {
 	scaleOnly(t)
 	for _, m := range []int{200, 800} {

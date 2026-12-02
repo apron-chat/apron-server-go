@@ -45,6 +45,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -200,6 +201,26 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 		},
 	})
 	r.FollowBy(f.partition, f.follow)
+	r.OnHistory(f.history)
+	return nil
+}
+
+// history lets go of what the mirrors keep of the messages whose copies
+// history retention discarded here (mirror.forgetDiscarded).
+func (f *Federation) history(_ context.Context, floors map[string]apron.LogID) error {
+	f.mu.Lock()
+	var mirrors []*mirror
+	for _, p := range f.peers {
+		if p.mirror != nil {
+			mirrors = append(mirrors, p.mirror)
+		}
+	}
+	f.mu.Unlock()
+	for _, m := range mirrors {
+		if err := m.forgetDiscarded(floors); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
