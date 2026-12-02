@@ -25,10 +25,12 @@ import (
 // The index is what makes a link's writes safe to send again: a post
 // whose remote message is indexed returns the message posted before
 // rather than posting it again (Slack's Events API resends an event it
-// thinks was lost, as a bridge does after a crash: matterbridge #1059,
-// #2144), and an edit, a deletion, or a reaction of a remote message
-// that it does not know is dropped, never posted as a new message
-// (matterbridge #1816), nor applied by anyone but its author
+// thinks was lost, as a bridge does after a crash: matterbridge #2144;
+// and a network may hand a bridge its history again when it reconnects,
+// which matterbridge's WhatsApp bridge posted twice until #1059 reset
+// its start time on a reconnect), and an edit, a deletion, or a reaction
+// of a remote message that it does not know is dropped, never posted as a
+// new message (matterbridge #1816), nor applied by anyone but its author
 // (matterbridge #1396).
 
 // indexRemoteLocked gives m the ID id on its link's remote network.
