@@ -138,11 +138,11 @@ func TestParseHistory(t *testing.T) {
 func TestNormalizeRoomListSinceAndMembers(t *testing.T) {
 	p := apron.RoomListParams{Filter: apron.RoomsAll, Members: true}
 	backend := []apron.RoomView{{Room: apron.Room{RoomID: "a"}}}
-	r := normalizeRoomList(p, apron.RoomListResult{Joined: backend, Since: true})
+	r, _ := normalizeRoomList(p, apron.RoomListResult{Joined: backend, Since: true}, RoomListMembers{})
 	if r.Left == nil || len(r.Joined) != 1 || r.Joined[0].Members == nil || backend[0].Members != nil {
 		t.Errorf("since, with members: %+v", r)
 	}
-	if r := normalizeRoomList(p, apron.RoomListResult{Left: []apron.RoomRef{{RoomID: "b"}}}); r.Left != nil {
+	if r, _ := normalizeRoomList(p, apron.RoomListResult{Left: []apron.RoomRef{{RoomID: "b"}}}, RoomListMembers{}); r.Left != nil {
 		t.Errorf("left without since: %+v", r.Left)
 	}
 }
@@ -165,5 +165,15 @@ func TestParseExtOfReactionsAndMemberships(t *testing.T) {
 	}
 	if join, err := parseRoomJoin(req(`{"room_id":"r","ext":1}`)); err == nil {
 		t.Errorf("an ext that is no object: %+v", join)
+	}
+}
+
+// An encoded user's user_id reads as it was, escaped or not.
+func TestEncodedUserID(t *testing.T) {
+	for _, id := range []string{"ada", `a"b`, `a\b`, "é"} {
+		u, err := EncodeUser(apron.CurrentUser{User: apron.User{UserID: id, Name: "N"}})
+		if err != nil || u.userID() != id {
+			t.Errorf("%q: %q, %v", id, u.userID(), err)
+		}
 	}
 }
