@@ -17,6 +17,10 @@ import (
 )
 
 // EventKind is the kind of record an Event carries (PROTOCOL.md §2.3).
+// More kinds may come, such as records of users' profiles: a follower
+// ignores a kind it does not know. A link is never handed a new kind
+// (Link.Outbound) unless it declares a Capabilities bit that a new kind
+// comes with.
 type EventKind string
 
 const (
@@ -66,13 +70,12 @@ type Event struct {
 	// there, whatever the record says, such as a link's edit of what a
 	// person wrote here, which carries no ext.remote.
 	Link string
-	// LinkRoom is, for a record a link's act wrote (Link), the room on
-	// the link's remote network that the act was for: the Remote of the
-	// link's room the record is of (LinkOptions.Rooms), as it was when
-	// the record was written; "" for a record of no room of the link's,
-	// or one a server before LinkRoom wrote. A bridge sends a record back
-	// to no remote room it came from (Link.Outbound), but may send it to
-	// another.
+	// LinkRoom is, for a record a link's act wrote (Link), the remote
+	// room the act was for: the Remote of the link's room the record is
+	// of (LinkOptions.Rooms), as it was when the record was written; ""
+	// for a record of no room of the link's, or one a server before
+	// LinkRoom wrote. A bridge sends a record back to no remote room it
+	// came from (Link.Outbound), but may send it to another.
 	LinkRoom string
 	// Redacted is set on an event of a message snapshot that a later
 	// deletion of the message rewrote, in place, as its tombstone (§4.4):

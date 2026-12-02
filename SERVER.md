@@ -2829,7 +2829,11 @@ rest of the server does:
   `Disallow` names it.
 - Events are the log's records in `log_id` order, as clients receive them,
   every room's, each with the address of the link whose act wrote it, if
-  any (`Event.Link`). A deletion's tombstone is an event. The message's
+  any (`Event.Link`). More kinds of records may come (`EventKind`), such
+  as users' profiles: a follower ignores a kind it does not know, and a
+  link is handed none (`Link.Outbound`) unless it declares the
+  `Capabilities` bit the kind comes with. A deletion's tombstone is an
+  event. The message's
   earlier records it redacts are rewritten in place, as tombstones at
   their own `log_id`s: one read again after the deletion, as `FollowBy`
   and `Follow` read the log again after a restart, and a partition behind
@@ -2936,10 +2940,12 @@ asks to delegate. A link's options are:
   after a start does the same for the rooms that left while the server
   was down; a link its extension does not bind again keeps their
   memberships until it does. A room here is bridged to one remote room,
-  and a remote room to one room here, for now: two `LinkRoom`s of the
-  same `Room`, or of the same `Remote`, are refused. Bridging a room to
-  several remote rooms, or several to one, may come later, additively,
-  as `LinkRoom`s that share one, which the list holds already.
+  and a remote room to one room here: two `LinkRoom`s of the same `Room`,
+  or of the same `Remote`, are refused. Bridging a room here to several
+  remote rooms may come later, additively, as `LinkRoom`s that share a
+  `Room`, which the list holds already; a remote room stays bridged into
+  one room here for each link, as `Link.Find`, `Linked`, and
+  `Link.Record` assume.
 - `MessagesPerMinute`, a bound on the new messages of all of its users
   together, beyond each user's own; 0 for none.
 - `Capabilities`, what the remote network shows beyond new messages:
@@ -2997,9 +3003,10 @@ in every room.
 
 **Ownership.** A user a principal made, an extension's bot or a link's
 remote user, is owned by it: the user names the principal's ID as its
-owner (`User.Owner`, such as `~ext:irc-bridge`), `Bot` tells a bot, and
-`Remote` (an `apron.Remote`) a remote user. People and guests have no
-owner. An owned user is an account, never retired; a server whose sign-in
+owner (`User.Owner`, such as `~ext:irc-bridge`, whose forms may grow,
+such as a principal of a link's own, so an extension reads nothing more
+from it than this), `Bot` tells a bot, and `Remote` (an `apron.Remote`) a
+remote user. People and guests have no owner. An owned user is an account, never retired; a server whose sign-in
 an extension restricts admits it, as the operator let the extension in;
 and no other principal acts as it.
 

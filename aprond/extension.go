@@ -872,7 +872,9 @@ type User struct {
 	// person or a guest: ~ext:<name> for an extension's bot
 	// (Registrar.Bot), when Bot is set, and for the remote users of the
 	// extension's links (Link.User), whose Remote says where they are
-	// from (ext:remote). Neither is a guest: Account is true.
+	// from (ext:remote). Neither is a guest: Account is true. Its forms
+	// may grow, such as a principal of a link's own: compare it as a
+	// whole, and read nothing from it beyond what this says.
 	Owner  string
 	Bot    bool
 	Remote apron.Remote

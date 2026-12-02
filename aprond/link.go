@@ -115,9 +115,11 @@ type LinkOptions struct {
 	//
 	// A room here is bridged to one remote room, and a remote room to one
 	// room here: Host.Remote refuses two of the same room, or of the same
-	// remote room. Bridging a room to several, or several to one, may
-	// come later, as LinkRooms that share a Room or a Remote, which this
-	// shape holds already.
+	// remote room. Bridging a room here to several remote rooms may come
+	// later, as LinkRooms that share a Room, which this shape holds
+	// already. A remote room is bridged into one room here for each link,
+	// for good, as Find, Linked, and Record assume: a remote message is
+	// one message here.
 	Rooms []LinkRoom
 	// MessagesPerMinute bounds the new messages the link posts, as any of
 	// its remote users and the people who granted it, together, a burst
@@ -165,7 +167,9 @@ func (d Direction) covers(want Direction) bool { return d&want == want }
 // Capabilities are what a link's remote network shows of what happens
 // here beyond new messages (LinkOptions.Capabilities): the server sends
 // the link nothing it cannot show, so a bridge to a network without
-// deletions, such as IRC, is not handed deletions to drop.
+// deletions, such as IRC, is not handed deletions to drop. An EventKind
+// that comes later goes out only to a link that declares the bit it
+// comes with.
 type Capabilities uint32
 
 const (
