@@ -86,7 +86,7 @@ func (s *Server) countsLocked(u *userState, r *roomState, m *messageState, now t
 // recountLocked counts u's unread messages in r from the log.
 func (s *Server) recountLocked(u *userState, r *roomState, now time.Time) int {
 	since, counted := s.readPositionLocked(u, r)
-	if !counted || !r.VisibleTo(u) {
+	if !counted || !s.visibleLocked(u, r) {
 		return 0
 	}
 	count := 0
@@ -190,7 +190,7 @@ func (s *Server) messageUnreadLocked(m *messageState, previous *roomlog.Message,
 	messageID := m.Records()[0].ID
 	for _, id := range slices.Sorted(maps.Keys(concerned)) {
 		u := concerned[id]
-		if !r.VisibleTo(u) {
+		if !s.visibleLocked(u, r) {
 			continue
 		}
 		info := m.info()

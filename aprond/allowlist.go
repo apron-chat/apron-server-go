@@ -172,6 +172,15 @@ func (a *Allowlist) Allow(principals ...Principal) error {
 	for _, p := range principals {
 		s.allowlist.principals[p] = true
 	}
+	if s.access.policy != nil {
+		// The access policy may let in, or in with another tier, an account
+		// the list names now (Entrant.Account).
+		for _, u := range s.users.All() {
+			if u.Account() {
+				s.signInLocked(u)
+			}
+		}
+	}
 	return nil
 }
 
@@ -205,9 +214,28 @@ func (a *Allowlist) Principals() []Principal {
 	})
 }
 
-// guestsAllowedLocked reports whether guests may sign in.
-func (s *Server) guestsAllowedLocked() bool {
+// guestsOfferedLocked reports whether the server's own checks let guests
+// sign in: it offers them (Config.DisableGuests), and no extension
+// restricts sign-in.
+func (s *Server) guestsOfferedLocked() bool {
 	return !s.config.DisableGuests && s.allowlist == nil
+}
+
+// guestsAllowedLocked reports whether guests may sign in: the server
+// offers them, and the access policy admits one (guestRefusalLocked).
+func (s *Server) guestsAllowedLocked() bool {
+	_, err := s.guestRefusalLocked()
+	return err == nil
+}
+
+// guestRefusalLocked is the tier of a new guest (Access.Admit), or why
+// there are none: unsupported, as the server frame then offers none
+// (§3.2).
+func (s *Server) guestRefusalLocked() (string, *Error) {
+	if !s.guestsOfferedLocked() {
+		return "", &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
+	}
+	return s.admitLockedBy(Entrant{Guest: true}, CodeUnsupported)
 }
 
 // admittedLocked reports whether the account may sign in: always, unless
@@ -215,8 +243,19 @@ func (s *Server) guestsAllowedLocked() bool {
 // principal owns, an extension's bot or a link's remote user, always may,
 // as the operator added the extension, and a remote user is acted as only
 // by its link; a guest
-// never may on a restricted server.
+// never may on a restricted server. An account the list admits the access
+// policy may still refuse (Entrant.Account).
 func (s *Server) admittedLocked(u *userState) bool {
+	if !s.listAdmitsLocked(u) {
+		return false
+	}
+	_, err := s.signInTierLocked(u)
+	return err == nil
+}
+
+// listAdmitsLocked reports whether the allowlist lets the account sign in
+// (admittedLocked).
+func (s *Server) listAdmitsLocked(u *userState) bool {
 	switch {
 	case s.allowlist == nil, u.Owned():
 		return true
@@ -230,13 +269,26 @@ func (s *Server) admittedLocked(u *userState) bool {
 
 // admittedWithLocked reports whether an account, a guest's included, may
 // sign in once it has the identity id too: the list names it, or the
-// identity.
+// identity; and a guest's sign-up, which makes an account, is one the
+// access policy admits (guestSignUpLocked).
 func (s *Server) admittedWithLocked(u *userState, id authn.Identity) bool {
 	switch {
 	case s.allowlist == nil, u.Owned(), u.Enrolled != nil && u.Enrolled.Admitted:
+	case !s.allowlist.principals[principalOf(id)] && !s.listedLocked(u):
+		return false
+	}
+	if u.Account() {
 		return true
 	}
-	return s.allowlist.principals[principalOf(id)] || s.listedLocked(u)
+	_, err := s.guestSignUpLocked(u, id)
+	return err == nil
+}
+
+// guestSignUpLocked is the tier of the account that a guest's sign-up
+// with the identity id makes, or the access policy's refusal of it
+// (Access.Admit).
+func (s *Server) guestSignUpLocked(guest *userState, id authn.Identity) (string, *Error) {
+	return s.admitLockedBy(s.entrantLocked(id, guest), CodeDenied)
 }
 
 // listedLocked reports whether the list names an account, by its user_id or
@@ -254,28 +306,67 @@ func (s *Server) listedLocked(u *userState) bool {
 	return false
 }
 
-// admitLocked refuses a sign-in to an account the list does not name.
+// admitLocked refuses a sign-in to an account the list does not name, or
+// that the access policy refuses, with the policy's reason; one it admits
+// signs in with the tier it gives (signInLocked).
 func (s *Server) admitLocked(u *userState) *Error {
-	if s.admittedLocked(u) {
+	if !s.listAdmitsLocked(u) {
+		return notAdmitted()
+	}
+	return s.signInLocked(u)
+}
+
+// signInLocked asks the access policy whether the account u may sign in
+// (Entrant.Account), and stores the tier it gives, if any (setTierLocked),
+// else returns its refusal.
+func (s *Server) signInLocked(u *userState) *Error {
+	if s.access.policy == nil {
 		return nil
 	}
-	return notAdmitted()
+	tier, err := s.signInTierLocked(u)
+	if err != nil {
+		return err
+	}
+	if tier != "" {
+		s.setTierLocked(u, tier)
+	}
+	return nil
 }
 
 // signUpLocked is the server's sign-up policy (authn.SignUp), which the
 // schemes consult (authn.Request.SignUp), and the server frame's signup
-// follows (serverParams): open where anyone may sign in as a guest, since
-// an account of an identity that names nobody, such as a passkey's, then
-// lets in nobody a guest could not be. Whether an identity that names
-// someone may make an account is admitsNewLocked's.
+// follows (serverParams): open where the server's own checks let anyone
+// sign in as a guest (guestsOfferedLocked), since an account of an
+// identity that names nobody, such as a passkey's, then lets in nobody a
+// guest could not be, and where the access policy admits such an account,
+// whose refusal says why not. Whether an identity that names someone may
+// make an account is newAccountLocked's.
 func (s *Server) signUpLocked() authn.SignUp {
-	return authn.SignUp{Open: s.guestsAllowedLocked()}
+	if _, err := s.admitLockedBy(Entrant{Scheme: passkey.Name}, CodeDenied); err != nil {
+		return authn.SignUp{Refusal: err.Message}
+	}
+	if !s.guestsOfferedLocked() {
+		return authn.SignUp{}
+	}
+	return authn.SignUp{Open: true}
 }
 
 // admitsNewLocked reports whether a new account may be made for an
-// identity: one the list names, such as an email address.
+// identity (newAccountRefusalLocked).
 func (s *Server) admitsNewLocked(id authn.Identity) bool {
-	return s.allowlist == nil || s.allowlist.principals[principalOf(id)]
+	_, err := s.newAccountRefusalLocked(id)
+	return err == nil
+}
+
+// newAccountRefusalLocked is the tier of a new account for an identity
+// that someone signs up with, or why it may not be made: the list does not
+// name the identity, or the access policy refuses it (Access.Admit).
+func (s *Server) newAccountRefusalLocked(id authn.Identity) (string, *Error) {
+	tier, err := s.admitLockedBy(s.entrantLocked(id, nil), CodeDenied)
+	if err == nil && s.allowlist != nil && !s.allowlist.principals[principalOf(id)] {
+		err = notAdmitted()
+	}
+	return tier, err
 }
 
 // startSignIn starts sign-in once the extensions are started, and every
@@ -289,16 +380,31 @@ func (s *Server) startSignIn() error {
 	if err := s.restoreSchemesLocked(); err != nil {
 		return fmt.Errorf("restoring the stored state: %w", err)
 	}
-	if !s.guestsAllowedLocked() && len(s.schemes) == 0 {
+	s.access.offered = s.offeredLocked()
+	if len(s.schemes) == 0 && !s.guestsOfferedLocked() {
 		return errors.New("nobody can sign in: without guests, the server needs a sign-in scheme, such as passkeys, email sign-in, or an extension's external sign-in")
 	}
-	if s.allowlist != nil {
+	if len(s.schemes) == 0 && !s.guestsAllowedLocked() {
+		// The access policy admits no guest now, as it may later
+		// (AccessCore.OfferChanged).
+		s.logger.Warn("apron: nobody can sign in until the access policy admits guests: the server has no sign-in scheme, such as passkeys, email sign-in, or an extension's external sign-in")
+	}
+	if s.allowlist != nil || s.access.policy != nil {
 		for _, u := range s.users.All() {
-			if u.Account() && !s.admittedLocked(u) {
+			switch {
+			case !u.Account():
+			case !s.admittedLocked(u):
 				s.signOutLocked(u)
+			default:
+				// The tier the policy gives it now, as when the policy
+				// changed while the server was down.
+				s.signInLocked(u)
 			}
 		}
 	}
+	// Each account starts in its home room (Tier.Home), as the extensions
+	// may have made it.
+	s.joinHomesLocked()
 	return nil
 }
 

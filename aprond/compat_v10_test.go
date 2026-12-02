@@ -1,7 +1,7 @@
 package aprond
 
 // compat_v10: this file tests what the server does for clients of protocol
-// version 10 unless Config.DisableV10Compat (SERVER.md, Version 10
+// version 10 with Config.V10Compat (SERVER.md, Version 10
 // compatibility), and that version 11 is the same either way. It goes with
 // the compatibility.
 
@@ -16,12 +16,12 @@ import (
 )
 
 // v10TestServer is a push test server with the version 10 compatibility,
-// the default, or without it.
+// or without it, the default.
 func v10TestServer(t *testing.T, disable bool) (*Server, *httptest.Server) {
 	t.Helper()
 	config := DefaultConfig()
 	config.AllowInsecurePush = true
-	config.DisableV10Compat = disable
+	config.V10Compat = !disable
 	return newTestServer(t, config)
 }
 
@@ -200,7 +200,7 @@ func TestV10CompatPushRegister(t *testing.T) {
 // A webhook, a kind version 10 did not have, takes wake for triggers too,
 // but a wake that selects nothing is invalid_params, as triggers are.
 func TestV10CompatWebhookWake(t *testing.T) {
-	app, httpServer, _, _, token := webhookTestServer(t)
+	app, httpServer, _, _, token := webhookTestServer(t, func(c *Config) { c.V10Compat = true })
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
 	robo.drain(t)

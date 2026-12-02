@@ -26,8 +26,9 @@ type testClient struct {
 	passkeyChallenge string
 	// requests numbers the request IDs the helpers generate.
 	requests int
-	// userID is the identity the guest was assigned at auth.
-	userID string
+	// userID is the identity the guest was assigned at auth, or the
+	// account it became; guestID is the guest's then (§3.3.3).
+	userID, guestID string
 	// statuses keeps the bare status announcements of others (§4.5),
 	// `user` `{new: {user_id, status, seen?}}`, which read otherwise skips: they
 	// follow every connection, idle change, and join, and only the status
@@ -762,4 +763,14 @@ func postEmbeds(t *testing.T, c *testClient, id string, params map[string]any) m
 func asList(value any) []any {
 	list, _ := value.([]any)
 	return list
+}
+
+// expectJoined reads the room_update that joins userID to roomID.
+func expectJoined(t *testing.T, c *testClient, roomID, userID string) {
+	t.Helper()
+	frame := c.read(t)
+	if record := joinedRecord(t, frame, userID); record["room_id"] != roomID {
+		t.Fatalf("joined %#v, want %s", record, roomID)
+	}
+	checkMembership(t, membershipOf(t, frame), roomID, userID, true)
 }

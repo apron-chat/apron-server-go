@@ -197,15 +197,40 @@ func (r *Room[U]) Reads() iter.Seq2[string, Cursor] {
 }
 
 // VisibleTo reports whether u may see r (§4.2.4): r must be in u's scope,
-// and u a member of every private room on the way up from r, r included,
-// or r is invisible, and answered like an unknown room. So a thread of a
-// private room is hidden from everyone outside that room, members of the
-// thread included.
-func (r *Room[U]) VisibleTo(u U) bool {
-	if !r.InScope(u.MemberScope()) {
-		return false
-	}
+// and joined when the scope takes in only joined rooms (JoinedOnly), and u
+// a member of every private room on the way up from r, r included, or r is
+// invisible, and answered like an unknown room. So a thread of a private
+// room is hidden from everyone outside that room, members of the thread
+// included.
+func (r *Room[U]) VisibleTo(u U) bool { return r.VisibleWith(u, u.MemberScope()) }
+
+// VisibleWith reports whether u would see r with the scope sc in place of
+// its own (VisibleTo), as before a change of it.
+func (r *Room[U]) VisibleWith(u U, sc *Scope) bool {
 	id := u.MemberID()
+	for ; sc != nil; sc = sc.and {
+		if !r.inOne(sc) {
+			return false
+		}
+		if sc.joined {
+			if _, member := r.members[id]; !member {
+				return false
+			}
+		}
+	}
+	return r.openTo(id)
+}
+
+// AddableFor reports whether u may be made a member of r by someone else,
+// such as a member's add or the server's (§4.2.2): u would see r once it
+// is in it (VisibleTo), its scope's JoinedOnly aside.
+func (r *Room[U]) AddableFor(u U) bool {
+	return r.InScope(u.MemberScope()) && r.openTo(u.MemberID())
+}
+
+// openTo reports whether the user id is a member of every private room on
+// the way up from r, r included.
+func (r *Room[U]) openTo(id string) bool {
 	for room := r; room != nil; room = room.parent {
 		if _, member := room.members[id]; room.private && !member {
 			return false
@@ -337,12 +362,41 @@ func List[U Member](u U, rooms []*Room[U], l Listing, leftAt func(id string) int
 
 // Scope limits a user, such as a bot, to some rooms: those it lists, and
 // their threads if it takes threads in. A scope may also be the meeting of
-// several (Both), which holds the rooms in every one of them.
+// several (Both), which holds the rooms in every one of them. A scope
+// NewViewScope makes may instead list every room but those it hides, and
+// take in only the rooms the user joined.
 type Scope struct {
+	// rooms are the rooms listed, nil for every room.
 	rooms   map[string]bool
 	threads bool
+	// hidden are rooms out of the scope, with their threads, nil for none.
+	hidden map[string]bool
+	// joined takes in only the rooms the user is a member of (VisibleTo).
+	joined bool
 	// and is the scope a room must be in as well, nil for none.
 	and *Scope
+}
+
+// NewViewScope returns the scope of the rooms ids, with their threads with
+// threads, or with all of every room, less the rooms hidden and their
+// threads, and with joinedOnly, of only the rooms the user is a member of:
+// nil when that is no limit.
+func NewViewScope(ids []string, all, threads bool, hidden []string, joinedOnly bool) *Scope {
+	if all && len(hidden) == 0 && !joinedOnly {
+		return nil
+	}
+	sc := &Scope{joined: joinedOnly}
+	if !all {
+		sc = NewScope(ids, threads)
+		sc.joined = joinedOnly
+	}
+	if len(hidden) > 0 {
+		sc.hidden = make(map[string]bool, len(hidden))
+		for _, id := range hidden {
+			sc.hidden[id] = true
+		}
+	}
+	return sc
 }
 
 // NewScope returns the scope of the rooms ids, and their threads with
@@ -380,25 +434,38 @@ func (sc *Scope) Rooms() []string {
 }
 
 // Threads reports whether the scope takes in the threads of its rooms:
-// for a scope Both made, whether each of those it met does, so that a
-// thread of a room in it is in it too.
+// for a scope Both made, whether each of those it met that lists rooms
+// does, so that a thread of a room in it is in it too.
 func (sc *Scope) Threads() bool {
 	if sc == nil {
 		return false
 	}
 	for ; sc != nil; sc = sc.and {
-		if !sc.threads {
+		if sc.rooms != nil && !sc.threads {
 			return false
 		}
 	}
 	return true
 }
 
+// Lists reports whether the scope, or one Both met it with, lists its
+// rooms, rather than taking in every room but some (NewViewScope).
+func (sc *Scope) Lists() bool {
+	for ; sc != nil; sc = sc.and {
+		if sc.rooms != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Equal reports whether sc and other are the same scope: no scope both, or
-// scopes of the same rooms and threads, met in the same order (Both).
+// scopes of the same rooms, threads, hidden rooms, and joined rooms, met in
+// the same order (Both).
 func (sc *Scope) Equal(other *Scope) bool {
 	for ; sc != other; sc, other = sc.and, other.and {
-		if sc == nil || other == nil || sc.threads != other.threads || !maps.Equal(sc.rooms, other.rooms) {
+		if sc == nil || other == nil || sc.threads != other.threads || sc.joined != other.joined ||
+			(sc.rooms == nil) != (other.rooms == nil) || !maps.Equal(sc.rooms, other.rooms) || !maps.Equal(sc.hidden, other.hidden) {
 			return false
 		}
 	}
@@ -406,8 +473,9 @@ func (sc *Scope) Equal(other *Scope) bool {
 }
 
 // InScope reports whether r is in the scope sc: listed, or a thread of a
-// listed room when the scope takes threads in, and so in each scope Both
-// met. Every room is in no scope (nil).
+// listed room when the scope takes threads in, and not hidden, and so in
+// each scope Both met. Every room is in no scope (nil). Whether the user
+// joined r, which a JoinedOnly scope asks too, is VisibleTo's.
 func (r *Room[U]) InScope(sc *Scope) bool {
 	for ; sc != nil; sc = sc.and {
 		if !r.inOne(sc) {
@@ -420,6 +488,16 @@ func (r *Room[U]) InScope(sc *Scope) bool {
 // inOne reports whether r is in sc itself, apart from the scopes Both met
 // it with.
 func (r *Room[U]) inOne(sc *Scope) bool {
+	if sc.hidden != nil {
+		for room := r; room != nil; room = room.parent {
+			if sc.hidden[room.id] {
+				return false
+			}
+		}
+	}
+	if sc.rooms == nil {
+		return true
+	}
 	for room := r; room != nil; room = room.parent {
 		if sc.rooms[room.id] {
 			return true
@@ -477,6 +555,11 @@ type Table[U Member, M MessageHolder] struct {
 	// restoring are the stored members of each room, from Restore until
 	// RestoreMembers.
 	restoring map[string][]string
+	// Reveals reports whether a record in r that names to would reach
+	// someone who cannot see to, which a move's prev_room_id must not
+	// (Snapshot); nil is Room.RevealsTo. The server sets it once, before
+	// the table is used, to add its own rules of who sees a room.
+	Reveals func(r, to *Room[U]) bool
 }
 
 // NewTable returns an empty table whose records go to log, which keeps

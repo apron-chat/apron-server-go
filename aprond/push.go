@@ -119,7 +119,7 @@ func (s *Server) offersKind(kind string) bool {
 // compat_v10: as this server's compatibility choice for clients of version
 // 10, such as the released web client, it also reads version 10's names for
 // triggers and subscription_keys, wake and keys, when the new name is
-// absent, unless Config.DisableV10Compat; and a webpush registration whose
+// absent, when Config.V10Compat; and a webpush registration whose
 // wake selects none of the triggers the server supports, which in version
 // 10 woke for nothing, unregisters its url.
 func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
@@ -132,6 +132,20 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	kind := d.String("kind", required)
 	if d.Err() == nil && !s.offersKind(kind) {
 		d.Fail(invalidParams("Unknown push kind %q; this server offers %s", kind, strings.Join(s.offeredKinds(), " and ")))
+	}
+	if d.Err() == nil && kind != push.Webhook {
+		// One the access policy refuses push is told so before the rest of
+		// its registration is checked, which it could not use; and again
+		// below, as the policy may change meanwhile.
+		s.mu.RLock()
+		var refusal *Error
+		if !s.permitsLocked(c.user, CapPush) {
+			refusal = s.refusedLocked(c.user, Denied("You may not register for push on this server"))
+		}
+		s.mu.RUnlock()
+		if refusal != nil {
+			return refusal
+		}
 	}
 	endpoint := d.String("url", required)
 	if err := paramError(d.Err()); err != nil {
@@ -156,7 +170,7 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	name := "triggers"
 	raw, has := r.Fields().Get(name)
 	// compat_v10: version 10's wake stands in for absent triggers.
-	if !has && !s.config.DisableV10Compat {
+	if !has && s.config.V10Compat {
 		name = "wake"
 		raw, has = r.Fields().Get(name)
 	}
@@ -196,6 +210,9 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		return connectionClosing()
 	}
 	u := c.user
+	if !s.permitsLocked(u, CapPush) {
+		return s.refusedLocked(u, Denied("You may not register for push on this server"))
+	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)
 	s.makeRoomForPushLocked(u, endpoint)
@@ -288,7 +305,7 @@ func (s *Server) parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 	d := r.Decoder()
 	name := "subscription_keys"
 	// compat_v10: version 10's keys stand in for absent subscription_keys.
-	if !d.Has(name) && !s.config.DisableV10Compat {
+	if !d.Has(name) && s.config.V10Compat {
 		name = "keys"
 	}
 	raw := d.Object(name, optional)
@@ -453,7 +470,7 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 	record := records[len(records)-1]
 	for _, id := range slices.Sorted(maps.Keys(reasons)) {
 		u := s.users.Get(id)
-		if u == nil || s.pushes.Count(id) == 0 || !r.VisibleTo(u) {
+		if u == nil || s.pushes.Count(id) == 0 || !s.visibleLocked(u, r) {
 			continue
 		}
 		why := reasons[id]

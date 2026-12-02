@@ -333,6 +333,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 				s.remoteUsers++
 			}
 			s.grantRolesLocked(u)
+			// Its tier, and the tier's definition, may be other than before
+			// the restart.
+			s.refreshCapsLocked(u)
 			s.viewChangedLocked(u)
 			s.users.ScheduleMutes(u)
 		}

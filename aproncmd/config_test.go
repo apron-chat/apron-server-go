@@ -12,6 +12,7 @@ import (
 	flags "github.com/jessevdk/go-flags"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/lobby"
 )
 
 func parse(t *testing.T, args ...string) (*Options, *flags.Parser) {
@@ -65,25 +66,29 @@ max-mb = 5
 	}
 }
 
-// compat_v10: a config file turns version 10's compatibility off as the
-// flag does, and the command line's flag takes precedence over the file.
-func TestConfigFileDisablesV10Compat(t *testing.T) {
+// compat_v10: a config file turns version 10's compatibility on as the
+// flag does, the command line's flag takes precedence over the file, and
+// disable-v10, the setting while it was on by default, still loads and
+// turns it off.
+func TestConfigFileV10Compat(t *testing.T) {
 	for _, test := range []struct {
 		text string
 		args []string
 		want bool
 	}{
-		{"[compat]\ndisable-v10 = true\n", nil, true},
-		{"[compat]\ndisable-v10 = false\n", nil, false},
+		{"[compat]\nv10 = true\n", nil, true},
+		{"[compat]\nv10 = false\n", nil, false},
 		{"", nil, false},
-		{"[compat]\ndisable-v10 = false\n", []string{"--compat.disable-v10"}, true},
+		{"[compat]\nv10 = false\n", []string{"--compat.v10"}, true},
+		{"[compat]\ndisable-v10 = true\n", nil, false},
+		{"[compat]\ndisable-v10 = true\n", []string{"--compat.v10"}, false},
 	} {
 		options, parser := parse(t, test.args...)
 		if err := loadConfig(parser, options, writeConfig(t, test.text)); err != nil {
 			t.Fatalf("%q: %v", test.text, err)
 		}
-		if config, err := serverConfig(*options); err != nil || config.DisableV10Compat != test.want {
-			t.Errorf("%q with %q: DisableV10Compat %v, error %v", test.text, test.args, config.DisableV10Compat, err)
+		if config, err := serverConfig(*options); err != nil || config.V10Compat != test.want {
+			t.Errorf("%q with %q: V10Compat %v, error %v", test.text, test.args, config.V10Compat, err)
 		}
 	}
 }
@@ -161,9 +166,9 @@ func TestServerConfig(t *testing.T) {
 			[]string{"https://id.example", "openid profile"}},
 		{"signal unknown passkeys", []string{"--webauthn.signal-unknown"}, func(c aprond.Config) any { return c.SignalUnknownPasskeys }, true},
 		{"guest-first passkeys", []string{"--webauthn.guest-first"}, func(c aprond.Config) any { return c.GuestFirstPasskeys }, true},
-		// compat_v10: version 10's compatibility is on unless turned off.
-		{"version 10 compatibility", nil, func(c aprond.Config) any { return c.DisableV10Compat }, false},
-		{"no version 10 compatibility", []string{"--compat.disable-v10"}, func(c aprond.Config) any { return c.DisableV10Compat }, true},
+		// compat_v10: version 10's compatibility is off unless turned on.
+		{"no version 10 compatibility", nil, func(c aprond.Config) any { return c.V10Compat }, false},
+		{"version 10 compatibility", []string{"--compat.v10"}, func(c aprond.Config) any { return c.V10Compat }, true},
 	} {
 		options, _ := parse(t, test.args...)
 		config, err := serverConfig(*options)
@@ -400,3 +405,62 @@ type badDefault struct {
 func (*badDefault) Name() string                 { return "bad" }
 func (*badDefault) Init(*aprond.Registrar) error { return nil }
 func (b *badDefault) Flags() any                 { return &b.settings }
+
+// --access.mode builds package lobby's policy for lobby and private mode,
+// --access.lobby-room names its room, and the config file's [access]
+// table sets both.
+func TestAccessOptions(t *testing.T) {
+	options, _ := parse(t)
+	config, err := serverConfig(*options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Access != nil {
+		t.Fatalf("default access %#v", config.Access)
+	}
+	access := func(config aprond.Config) *lobby.Access {
+		t.Helper()
+		policy, ok := config.Access.(*lobby.Access)
+		if !ok {
+			t.Fatalf("access %#v", config.Access)
+		}
+		return policy
+	}
+	options, _ = parse(t, "--access.mode", "lobby", "--access.lobby-room", "hello")
+	if config, err = serverConfig(*options); err != nil {
+		t.Fatal(err)
+	}
+	if policy := access(config); policy.Mode() != lobby.ModeLobby || policy.Room() != "hello" {
+		t.Fatalf("lobby access %s in %s", policy.Mode(), policy.Room())
+	}
+	options, _ = parse(t, "--access.mode", "lobby", "--access.lobby-room", "two words")
+	if _, err = serverConfig(*options); err == nil {
+		t.Fatal("a bad --access.lobby-room was taken")
+	}
+	// --disable-guests stays what it was, alone or with private mode, and
+	// is refused with lobby mode.
+	options, _ = parse(t, "--disable-guests")
+	if config, err = serverConfig(*options); err != nil || config.Access != nil || !config.DisableGuests {
+		t.Fatalf("--disable-guests: %#v, %v", config.Access, err)
+	}
+	options, _ = parse(t, "--disable-guests", "--access.mode", "private")
+	if config, err = serverConfig(*options); err != nil || access(config).Mode() != lobby.ModePrivate || !config.DisableGuests {
+		t.Fatalf("--disable-guests with private mode: %#v, %v", config.Access, err)
+	}
+	options, _ = parse(t, "--disable-guests", "--access.mode", "lobby")
+	if _, err = serverConfig(*options); err == nil {
+		t.Fatal("--disable-guests was taken with --access.mode lobby")
+	}
+	var bad Options
+	if _, err := flags.NewParser(&bad, flags.Default&^flags.PrintErrors).ParseArgs([]string{"--access.mode", "secret"}); err == nil {
+		t.Fatal("an unknown access mode was taken")
+	}
+	// The config file's [access] table sets them too.
+	options, parser := parse(t)
+	if err := loadConfig(parser, options, writeConfig(t, "[access]\nmode = \"lobby\"\nlobby-room = \"welcome\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	if options.Access.Mode != "lobby" || options.Access.LobbyRoom != "welcome" {
+		t.Fatalf("[access] = %#v", options.Access)
+	}
+}

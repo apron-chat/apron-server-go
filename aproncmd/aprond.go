@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/lobby"
 	"github.com/apron-chat/apron-server-go/internal/settings"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -54,10 +55,15 @@ type Options struct {
 	Title                  string   `long:"title" description:"Plain name clients show for this server (server.title), such as in a list of servers; an admin's /server title overrides it"`
 	Description            string   `long:"description" description:"CommonMark saying in a few words what this server is about (server.description; default: the general room's description, up to 500 bytes); an admin's /server description overrides it"`
 	Avatar                 string   `long:"avatar" description:"Square icon of this server, at least 256 pixels wide (server.avatar): an https: URL or a small data:image URL; an admin's /server avatar overrides it"`
-	DisableGuests          bool     `long:"disable-guests" description:"Do not offer guest sign-in, so only accounts sign in: by passkey, email, or an extension's external sign-in"`
+	DisableGuests          bool     `long:"disable-guests" description:"Do not offer guest sign-in, so only accounts sign in: by passkey, email, or an extension's external sign-in (refused with --access.mode lobby)"`
 	Roles                  []string `long:"role" description:"Grant a role to an account as role=user_id, role=email, or role=scheme:subject, such as admin=ada; repeat for more. admin and moderator may remove others from rooms, and admin may replace and remove custom emoji and set the server's title, description, and avatar with /server"`
 	Delegation             []string `long:"delegation" description:"Let this extension's links act as the people who grant them (/delegate), such as a bridge posting what someone says on another network as their account here; repeat for more (default: none)"`
 	SecretKeys             []string `long:"secret-key" description:"A key that seals what extensions keep as secrets, such as a bridge's tokens of people on its network, so the store holds them sealed: 32 random bytes in base64 (openssl rand -base64 32); repeat to rotate, the first sealing and each opening (default: none, and extensions keep no secrets)"`
+
+	Access struct {
+		Mode      string `long:"mode" default:"public" choice:"public" choice:"lobby" choice:"private" description:"Who may see what before being admitted: public lets anyone in as a guest; lobby shows newcomers, guests and those who sign themselves up, only the Lobby room until an admin or moderator welcomes them in with /welcome (and /lobby open or close lets newcomers in or not); private offers no guests, and makes accounts only with an invitation, or for an identity an allowlist or --role names"`
+		LobbyRoom string `long:"lobby-room" default:"lobby" description:"The Lobby's room_id in lobby mode; the server creates it, titled Public Lobby, unless a room with that room_id exists, which becomes the Lobby as it is"`
+	} `group:"Access" namespace:"access"`
 
 	WebAuthn struct {
 		RPID             string   `long:"rp-id" default:"localhost" description:"Passkey relying party domain; empty disables passkeys"`
@@ -123,7 +129,11 @@ type Options struct {
 
 	// compat_v10: the group goes with version 10's compatibility.
 	Compat struct {
-		DisableV10 bool `long:"disable-v10" description:"Speak protocol version 11 alone: leave version 10's push.webpush.key and push.wake out of the server frame, and read push_register's subscription_keys and triggers only, not version 10's keys and wake, which the released web client and other clients of version 10 send. Without it, push.wake is a key of server.push that is no push kind, which a version 11 client that goes through the kinds must skip. Version 10's push kind relay is not served either way"`
+		V10 bool `long:"v10" description:"Also speak to clients of protocol version 10, such as web clients released before version 11: put version 10's push.webpush.key and push.wake in the server frame, and read push_register's keys and wake where version 11's subscription_keys and triggers are absent. With it, push.wake is a key of server.push that is no push kind, which a version 11 client that goes through the kinds must skip. Version 10's push kind relay is not served either way"`
+		// DisableV10 was the setting while the compatibility was on by
+		// default; it is accepted, so config files that set it still load,
+		// and turns the compatibility off over v10.
+		DisableV10 bool `long:"disable-v10" hidden:"true" description:"Speak protocol version 11 alone, as the server does unless --compat.v10"`
 	} `group:"Compatibility" namespace:"compat"`
 
 	TLS struct {
@@ -255,6 +265,21 @@ func ServerConfig(options Options) (aprond.Config, error) {
 
 // serverConfig turns options into the server's configuration.
 // The caller closes config.Store unless it hands it to a server.
+// accessPolicy is the policy --access.mode names: nil for public, which
+// admits everyone with aprond's default tiers, and package lobby's for
+// lobby and private, which registers /welcome and /lobby itself (SERVER.md
+// Access modes).
+func accessPolicy(options Options) (aprond.Access, error) {
+	mode := lobby.Mode(options.Access.Mode)
+	switch {
+	case mode == "" || mode == "public":
+		return nil, nil
+	case mode == lobby.ModeLobby && options.DisableGuests:
+		return nil, errors.New("--disable-guests offers no guests, which --access.mode lobby is for: use one or the other")
+	}
+	return lobby.New(lobby.Config{Mode: mode, Room: options.Access.LobbyRoom})
+}
+
 func serverConfig(options Options) (aprond.Config, error) {
 	config := aprond.DefaultConfig()
 	config.StaticDir = options.StaticDir
@@ -273,6 +298,11 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.Avatar = strings.TrimSpace(options.Avatar)
 	config.ClientIPHeader = options.ClientIPHeader
 	config.DisableGuests = options.DisableGuests
+	if policy, err := accessPolicy(options); err != nil {
+		return config, err
+	} else if policy != nil {
+		config.Access = policy
+	}
 	for _, grant := range options.Roles {
 		role, holder, ok := strings.Cut(grant, "=")
 		role, holder = strings.ToLower(strings.TrimSpace(role)), strings.TrimSpace(holder)
@@ -297,7 +327,7 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.VAPIDSubject = options.Push.VAPIDSubject
 	config.DisableWebhooks = options.Push.DisableWebhooks
 	config.WebhookSigningKeys = options.Push.WebhookKeys
-	config.DisableV10Compat = options.Compat.DisableV10 // compat_v10
+	config.V10Compat = options.Compat.V10 && !options.Compat.DisableV10 // compat_v10
 	if subject := config.VAPIDSubject; subject != "" && !strings.HasPrefix(subject, "mailto:") && !strings.HasPrefix(subject, "https://") {
 		return config, fmt.Errorf("invalid --push.vapid-subject %q: use a mailto: or https: URL", subject)
 	}

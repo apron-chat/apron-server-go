@@ -93,6 +93,9 @@ func (ids *IDs) ClaimGranted(id string, named func(id string) bool) bool {
 	return true
 }
 
+// Used reports whether id was ever assigned, ignoring case.
+func (ids *IDs) Used(id string) bool { return ids.used[strings.ToLower(id)] }
+
 // Guest honors a requested user_id when it is requestable and free
 // (Claim); otherwise it assigns the next unused guest_<n> (§3.2). Each call
 // that does not honor a request takes exactly one counter value: with

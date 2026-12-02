@@ -356,17 +356,24 @@ func TestEmailAdditions(t *testing.T) {
 	stranger := dialTestClient(t, httpServer)
 	stranger.expectError(t, "auth", "link-other-account", map[string]any{"scheme": "email", "token": linkToken(t, message)}, CodeDenied)
 	victim.drain(t)
-	// Approving adds the address to the guest, which becomes an account
-	// keeping its messages, with the roles its address was granted: it
-	// replies with the account as you (§4.11.3), with its new roles.
+	// Approving makes an account of the address, a separate user with a
+	// user_id of its own (§3.3.3) and the roles its address was granted,
+	// which replies as you (§4.11.3) and then joins the guest's rooms as
+	// itself. What the guest posted stays the guest's.
 	before, result := approve(t, victim, message.Code, nil)
 	if len(before) != 0 || result["you"] == nil || result["token"] != nil {
 		t.Fatalf("approving an addition: %#v after %#v", result, before)
 	}
-	if you := result["you"].(map[string]any); !reflect.DeepEqual(you["roles"], []any{"admin"}) {
+	if you := result["you"].(map[string]any); !reflect.DeepEqual(you["roles"], []any{"admin"}) || you["user_id"] == victim.userID || strings.HasPrefix(you["user_id"].(string), "guest_") {
 		t.Fatalf("profile after the addition: %#v", you)
 	}
-	save(t, victim, "edit", map[string]any{"message_id": secret, "room_id": diary, "body": map[string]any{"text": "still mine"}})
+	victim.userID = result["you"].(map[string]any)["user_id"].(string)
+	expectJoinedDefault(t, victim, victim.userID)
+	if record := joinedRecord(t, victim.read(t), victim.userID); record["room_id"] != diary {
+		t.Fatalf("the account joined %#v, want the diary", record)
+	}
+	victim.expectError(t, "message", "edit", map[string]any{"message_id": secret, "room_id": diary, "body": map[string]any{"text": "still mine"}}, CodeDenied)
+	historyPage(t, victim, diary, map[string]any{})
 	// An account holds one address.
 	propose(t, victim, "second@example.com")
 	victim.expectError(t, "auth", "second", map[string]any{"scheme": "email", "token": pendingCode(t, app, victim.userID)}, CodeDenied)
@@ -394,20 +401,29 @@ func TestEmailAdditions(t *testing.T) {
 	}
 }
 
-// A guest's sign-up becomes the account in place, keeping the guest's
-// user_id, whichever user_id its proposal or its approval asks for, which
-// the server reads, never the scheme (newAccountLocked).
-func TestGuestSignUpKeepsItsUserID(t *testing.T) {
+// A guest's sign-up makes a separate account (§3.3.3), under the user_id
+// its approval asks for, else its proposal's, which the server reads, never
+// the scheme (newAccountLocked).
+func TestGuestSignUpTakesTheRequestedUserID(t *testing.T) {
 	_, mailbox, httpServer := emailTestServer(t, nil)
-	guest, _ := dialRaw(t, httpServer)
-	guestAuth(t, guest)
-	guest.drain(t)
-	if result := guest.result(t, "auth", guest.nextID("propose"), map[string]any{"scheme": "email", "email": "ada@example.com", "user_id": "ada"}); len(result) != 0 {
-		t.Fatalf("proposal result: %#v", result)
-	}
-	_, result := approve(t, guest, mailbox.receive(t).Code, map[string]any{"user_id": "lovelace"})
-	if you := result["you"].(map[string]any); you["user_id"] != guest.userID {
-		t.Fatalf("a guest's sign-up made %#v, want the guest %s", you, guest.userID)
+	for _, test := range []struct {
+		address string
+		approve map[string]any
+		want    string
+	}{
+		{"ada@example.com", map[string]any{"user_id": "lovelace"}, "lovelace"},
+		{"grace@example.com", nil, "grace"},
+	} {
+		guest, _ := dialRaw(t, httpServer)
+		guestAuth(t, guest)
+		guest.drain(t)
+		if result := guest.result(t, "auth", guest.nextID("propose"), map[string]any{"scheme": "email", "email": test.address, "user_id": strings.Split(test.address, "@")[0]}); len(result) != 0 {
+			t.Fatalf("proposal result: %#v", result)
+		}
+		_, result := approve(t, guest, mailbox.receive(t).Code, test.approve)
+		if you := result["you"].(map[string]any); you["user_id"] != test.want {
+			t.Fatalf("a guest's sign-up made %#v, want %s", you, test.want)
+		}
 	}
 }
 
@@ -912,9 +928,12 @@ func TestEmailAccountsPersist(t *testing.T) {
 		t.Fatalf("sign-in: %#v", result)
 	}
 	guest := dialTestClient(t, httpServer)
-	id, _ := save(t, guest, "hello", map[string]any{"body": map[string]any{"text": "hello"}})
+	guestMessage, _ := save(t, guest, "hello", map[string]any{"body": map[string]any{"text": "hello"}})
 	propose(t, guest, "bob@example.com")
-	approve(t, guest, mailbox.receive(t).Code, nil)
+	_, added := approve(t, guest, mailbox.receive(t).Code, nil)
+	guest.userID = added["you"].(map[string]any)["user_id"].(string)
+	guest.drain(t)
+	id, _ := save(t, guest, "account", map[string]any{"body": map[string]any{"text": "the account's"}})
 	stop()
 
 	_, httpServer, _ = startWith(t, kept, t.TempDir(), configure)
@@ -930,6 +949,8 @@ func TestEmailAccountsPersist(t *testing.T) {
 	}
 	back.drain(t)
 	save(t, back, "edit", map[string]any{"message_id": id, "body": map[string]any{"text": "edited"}})
+	// What the guest posted is the guest's.
+	back.expectError(t, "message", "guest-edit", map[string]any{"message_id": guestMessage, "body": map[string]any{"text": "edited"}}, CodeDenied)
 }
 
 // The client address comes from the last entry across every line of the

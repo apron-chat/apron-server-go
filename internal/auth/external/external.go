@@ -138,8 +138,9 @@ func (s *Scheme) redeem(r *authn.Request) (authn.Result, error) {
 	}
 	proof := value.(authn.Proof)
 	if r.Account != nil {
-		// An addition names nobody: the account keeps its name. A guest
-		// that becomes an account gets a token to come back with.
+		// An addition names nobody: the account keeps its name. A guest's
+		// sign-up, which makes an account under the user_id the connection
+		// asks for, gets a token to come back with.
 		proof.Name, proof.UserID = "", ""
 		return &authn.Add{Proof: proof, Session: r.Account.Guest, AnyOrigin: true}, nil
 	}
