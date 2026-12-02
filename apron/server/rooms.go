@@ -34,7 +34,9 @@ type RoomHandler interface {
 // ReadOnlyRooms refuses room_join, room_leave, and room_set as
 // error/unsupported, for a RoomHandler that embeds it and implements only
 // RoomList, such as a gateway to a chat system whose rooms its users
-// cannot change.
+// cannot change. With Config.OnlyRoom, a request that names another room
+// is invalid_params before it gets here, as for a room that does not
+// exist.
 type ReadOnlyRooms struct{}
 
 // RoomJoin refuses a join.
