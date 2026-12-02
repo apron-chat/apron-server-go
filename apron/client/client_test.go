@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -701,5 +702,32 @@ func TestMeResultOfAnotherUser(t *testing.T) {
 	}
 	if u := ada.Identity(); u.Name != "Ada L." {
 		t.Fatalf("a rename left the connection %+v", u)
+	}
+}
+
+// CallOrdered returns once OnFrame has returned for each frame sent
+// before the reply: here the message's record, which a slow OnFrame
+// takes its time over, comes before the result.
+func TestCallOrdered(t *testing.T) {
+	ctx := timeout(t)
+	c := newChat(server.Config{})
+	url := c.serve(t)
+	var applied atomic.Int64
+	conn := dial(t, url, apron.AuthParams{Scheme: "token", Token: "ada"}, client.OnFrame(func(frame apron.Frame) {
+		if head, err := frame.Head(); err == nil && head.Method == "message" {
+			time.Sleep(50 * time.Millisecond)
+			applied.Add(1)
+		}
+	}))
+	for i := range 3 {
+		if _, err := conn.CallOrdered(ctx, "", "message", text("hi")); err != nil {
+			t.Fatal(err)
+		}
+		if got := applied.Load(); got != int64(i+1) {
+			t.Fatalf("after message %d, OnFrame applied %d records", i+1, got)
+		}
+	}
+	if _, err := conn.CallOrdered(ctx, "same", "message", text("hi")); err != nil || applied.Load() != 4 {
+		t.Fatalf("with an id: %v, %d applied", err, applied.Load())
 	}
 }
