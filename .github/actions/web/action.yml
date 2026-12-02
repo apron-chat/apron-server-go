@@ -1,8 +1,9 @@
 name: Web client and browsers
 description: >-
   Node.js, the web client's and tests/interop's packages (npm ci, from npm's
-  cache), and Playwright's Chromium, cached for each Playwright version, with
-  the system libraries it needs.
+  cache), Playwright's Chromium, cached for each Playwright version, with the
+  system libraries it needs, and, if asked, the web client's production
+  build, cached for each commit of it.
 inputs:
   browsers:
     description: >-
@@ -11,6 +12,12 @@ inputs:
       Chromium too, which the push project needs (channel 'chromium'), as the
       shell denies notifications.
     default: shell
+  build:
+    description: >-
+      true for the web client's production build (make build-web), which
+      the browser tests serve with APRON_WEB_BUILD=1: restored from the
+      cache for .apron-web's commit, or built and saved there.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -29,13 +36,39 @@ runs:
       with:
         path: ~/.cache/ms-playwright
         key: playwright-${{ runner.os }}-${{ inputs.browsers }}-${{ hashFiles('tests/interop/package-lock.json') }}
+    # The system libraries are installed only when a browser lacks one: the
+    # runner's image has every library they link, so --with-deps spent half
+    # a minute to two minutes, at its apt mirror's pace, on apt-get update
+    # and fonts for scripts such as Chinese and Thai, which no test shows
+    # (Latin text and emoji draw in the image's own fonts either way).
     - shell: bash
       working-directory: tests/interop
       env:
         BROWSERS: ${{ inputs.browsers }}
       run: |
         if [ "$BROWSERS" = shell ]; then
-          npx playwright install --with-deps --only-shell chromium
+          npx playwright install --only-shell chromium
         else
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
         fi
+        missing=$(find ~/.cache/ms-playwright -type f -perm -u+x -exec ldd {} + 2>/dev/null | grep 'not found' | sort -u || true)
+        if [ -n "$missing" ]; then
+          printf 'The browsers need libraries this runner lacks:\n%s\n' "$missing"
+          npx playwright install-deps chromium
+        fi
+    - id: web
+      if: inputs.build == 'true'
+      shell: bash
+      run: echo "commit=$(git -C .apron-web rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+    # .svelte-kit/output is what vite preview serves. The key has the
+    # Makefile and .node-version too, for make build-web's settings and
+    # Node.js.
+    - id: build-cache
+      if: inputs.build == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .apron-web/.svelte-kit/output
+        key: web-build-${{ runner.os }}-${{ steps.web.outputs.commit }}-${{ hashFiles('.apron-web/package-lock.json', 'Makefile', '.node-version') }}
+    - if: inputs.build == 'true' && steps.build-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: make build-web

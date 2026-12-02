@@ -71,7 +71,19 @@ The config starts both services itself with `reuseExistingServer: false`:
   or `--tls.domain`.
 * Vite dev server: `127.0.0.1:5173`, started from `.apron-web`, a submodule of
   [apron-chat/apron-web](https://github.com/apron-chat/apron-web) pinned to the
-  version under test, or from `APRON_WEB_DIR` when it is set
+  version under test, or from `APRON_WEB_DIR` when it is set. With
+  `APRON_WEB_BUILD=1`, `vite preview` serves the web client's production
+  build there instead, on the same port and with the same proxy of `/ws`,
+  `/write/`, `/files/`, and `/live/` to the Go server (the web client's
+  `vite.config.ts`). Build it first, and again after changing the web client:
+  `make build-web` from the repository root, or `VITE_DEFAULT_SERVER_URL= npm
+  run build` in `APRON_WEB_DIR`.
+
+CI's per-merge jobs run `make test-interop-fast` with `APRON_WEB_BUILD=1`,
+restoring the build from a cache kept for each commit of `.apron-web`: the
+tests take about half as long as on the dev server, which compiles each
+module the first time a page asks for it and serves it unbundled. CI (slow)
+keeps the dev server, as `npm test` does.
 
 Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` when the browser is supplied by the
 environment (for example, the NixOS VM). If it is unset, Playwright uses its

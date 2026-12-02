@@ -332,7 +332,7 @@ that run at once, about two minutes in all:
 | `test (aprond)`, `test (rest)` | `make test-race`, aprond's package, and every other |
 | `bench` | `make test-budget bench-smoke` |
 | `protocol` | `make test-wire test-conformance` |
-| `interop (chat)`, `interop (reference, passkeys)` | `make test-interop-fast`, in two halves |
+| `interop (chat)`, `interop (reference, passkeys)` | `make test-interop-fast`, in two halves, on the web client's production build |
 | `api` | A pull request's changes to the public Go API |
 
 Nightly, on demand (Actions → CI (slow) → Run workflow), and on each push to
@@ -371,7 +371,15 @@ make test-interop
 
 `make test-interop-fast` runs what every merge does: the desktop project,
 less the tests tagged `@slow`, which check what the web client does on its
-own (`SPECS=chat.spec.ts` picks spec files).
+own (`SPECS=chat.spec.ts` picks spec files). CI runs it on the web client's
+production build, which takes about half as long as on Vite's dev server; to
+do the same, build it, then serve it with `vite preview` in the dev server's
+place:
+
+```sh
+make build-web
+APRON_WEB_BUILD=1 make test-interop-fast
+```
 
 The browser tests start their own server and frontend. Stop existing processes
 on ports 8080 and 5173 before running them. On Linux, Playwright may also need

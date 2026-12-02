@@ -8,6 +8,10 @@ const configDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(configDirectory, '../..');
 const chromiumExecutablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 const webDirectory = process.env.APRON_WEB_DIR ? path.resolve(process.env.APRON_WEB_DIR) : path.join(repositoryRoot, '.apron-web');
+// APRON_WEB_BUILD=1 serves the web client's production build (`make build-web`) with `vite preview`, as CI
+// does, rather than Vite's dev server, which compiles each module as a page first asks for it. Both serve it on
+// the same port, with the same proxy to aprond (the web client's vite.config.ts, server.proxy).
+const webCommand = process.env.APRON_WEB_BUILD === '1' ? 'preview' : 'dev';
 // The push flags serve push.spec.ts and change nothing for the other tests, which register no
 // push endpoint: a fixed VAPID key, whose public half the test checks tokens against, and
 // --push.allow-insecure, so the test's capture endpoint on http://127.0.0.1 is accepted. The title,
@@ -94,7 +98,7 @@ export default defineConfig({
 			reuseExistingServer: false
 		},
 		{
-			command: 'npm run dev -- --host 127.0.0.1 --port 5173 --strictPort',
+			command: `npm run ${webCommand} -- --host 127.0.0.1 --port 5173 --strictPort`,
 			cwd: webDirectory,
 			url: 'http://127.0.0.1:5173',
 			timeout: 120_000,

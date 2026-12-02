@@ -14,8 +14,9 @@ var update = flag.Bool("update", false, "rewrite testdata/deps.txt with the pack
 // TestDependencies keeps the list of packages the aprond binary is built
 // from in testdata/deps.txt, so that a change which brings in a new
 // dependency shows it in review: the packages of other modules, and the
-// standard library's packages other than internal and vendored ones. The
-// module's own packages are left out. Run
+// standard library's packages other than internal and vendored ones, and
+// runtime/cgo, which depends on CGO_ENABLED. The module's own packages are
+// left out. Run
 //
 //	go test ./cmd/aprond -run Dependencies -update
 //
@@ -42,7 +43,9 @@ func TestDependencies(t *testing.T) {
 		if path == "testing" || strings.HasPrefix(path, "testing/") || (strings.HasSuffix(name, "test") && !internal) {
 			t.Errorf("aprond imports %s, a package for tests", path)
 		}
-		if internal || path == module || strings.HasPrefix(path, module+"/") {
+		// runtime/cgo comes with how the binary is built (CGO_ENABLED),
+		// not with what it imports: a static build leaves it out.
+		if internal || path == "runtime/cgo" || path == module || strings.HasPrefix(path, module+"/") {
 			continue
 		}
 		deps = append(deps, path)
