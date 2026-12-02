@@ -36,9 +36,26 @@
 // without account-tag, is a remote user of their nick, ~bob as its exact
 // ID (aprond.Link.User), _bob@libera.chat, which no account's is, and
 // which no one here can claim. IRC compares accounts and nicks ignoring
-// case, by its casemapping, rfc1459 by default, in which [ ] \ ~ are
-// { } | ^ in another case, so the bridge folds them (fold) before they
-// are IDs here: Alice and alice are one account.
+// case, by the casemapping the server names in RPL_ISUPPORT: rfc1459,
+// the default, until it says, in which [ ] \ ~ are { } | ^ in another
+// case, rfc1459-strict, without ~, or ascii, with letters alone; so the
+// bridge folds them (fold) before they are IDs here: Alice and alice are
+// one account. A server's casemapping the bridge does not know, such as
+// rfc7613, it takes as rfc1459.
+//
+// Identities are IRC accounts since the bridge's address became the
+// network's (--irc-bridge.network): a bridge from before named its users
+// by their nicks, under the address of the server it dialed, such as
+// ircs://irc.libera.chat:6697. An operator who upgrades one must not
+// name the network by that old address, nor move it to the new one
+// (aprond.Host.MoveLink): the old nick users' exact IDs, and the nicks
+// people claimed (bridge.Claims), would be read as accounts, so whoever
+// holds an account of a nick that someone claimed would post as them.
+// Bind a new address, such as irc://libera.chat, without moving the old
+// one: its people claim their accounts again. Nor does MoveLink move
+// what the bridge keeps itself, under the link's address, in its own
+// store (Host.Store): its claims, and its Outbox's sends under way, stay
+// with the old address.
 //
 // Someone here who has an account on the network claims it with /irc
 // claim <account>, which gives them a code to say in the channel while
@@ -59,6 +76,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -103,6 +121,9 @@ type Bridge struct {
 
 	mu   sync.Mutex
 	conn *ircConn // nil while disconnected
+	// casemapping is the server's (RPL_ISUPPORT), "" for rfc1459, the
+	// default, until it says.
+	casemapping casemapping
 	// sent are the texts last sent of recent messages, by message_id, so
 	// that an edit that changes no text is not sent.
 	sent      map[apron.LogID]string
@@ -174,7 +195,7 @@ func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]
 	if !validAccount(account) {
 		return nil, call.UsageError("")
 	}
-	code, err := b.claims.Start(call.User.ID, call.Room.ID, fold(account))
+	code, err := b.claims.Start(call.User.ID, call.Room.ID, b.fold(account))
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +207,7 @@ func (b *Bridge) claim(_ context.Context, call *aprond.CommandCall) (map[string]
 // unclaim gives an account the person claimed back to its remote user,
 // and revokes the link's grant once they claim no account.
 func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
-	err := b.claims.Release(ctx, fold(call.Args), call.User.ID)
+	err := b.claims.Release(ctx, b.fold(call.Args), call.User.ID)
 	if errors.Is(err, bridge.ErrNotClaimed) {
 		return nil, aprond.InvalidParams("You have not claimed " + call.Args)
 	}
@@ -300,9 +321,9 @@ func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error 
 	var actor *aprond.Actor
 	var err error
 	if account != "" {
-		actor, _, err = b.claims.Actor(ctx, fold(account), options)
+		actor, _, err = b.claims.Actor(ctx, b.fold(account), options)
 	} else {
-		actor, err = b.link.User(ctx, nickID(nick), options)
+		actor, err = b.link.User(ctx, b.nickID(nick), options)
 	}
 	if err != nil {
 		return err
@@ -313,31 +334,68 @@ func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error 
 	return err
 }
 
-// fold is an account or a nick in IRC's lower case, by rfc1459's
-// casemapping, the default, in which [ ] \ ~ are { } | ^ in another case:
+// casemapping is how an IRC server compares nicks and accounts
+// ignoring case, as RPL_ISUPPORT's CASEMAPPING names it: ascii folds A
+// to Z alone; rfc1459, the default, also [ ] \ ~ to { } | ^; and
+// rfc1459-strict [ ] \ to { } |, but not ~.
+type casemapping string
+
+const (
+	caseASCII         casemapping = "ascii"
+	caseRFC1459       casemapping = "rfc1459"
+	caseRFC1459Strict casemapping = "rfc1459-strict"
+)
+
+// fold is an account or a nick in IRC's lower case, by the casemapping:
 // what IRC tells apart, an exact ID tells apart (aprond.Link.User).
-func fold(name string) string {
+func (c casemapping) fold(name string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
 		case 'A' <= r && r <= 'Z':
 			return r + 'a' - 'A'
+		case c == caseASCII:
 		case r == '[':
 			return '{'
 		case r == ']':
 			return '}'
 		case r == '\\':
 			return '|'
-		case r == '~':
+		case r == '~' && c != caseRFC1459Strict:
 			return '^'
 		}
 		return r
 	}, name)
 }
 
+// fold is an account or a nick in IRC's lower case, by the server's
+// casemapping (casemapping.fold).
+func (b *Bridge) fold(name string) string {
+	b.mu.Lock()
+	c := b.casemapping
+	b.mu.Unlock()
+	return cmp.Or(c, caseRFC1459).fold(name)
+}
+
+// setCasemapping takes the casemapping the server names in RPL_ISUPPORT:
+// one the bridge does not know, such as rfc7613, is taken as rfc1459,
+// the default.
+func (b *Bridge) setCasemapping(name string) {
+	c := casemapping(strings.ToLower(name))
+	switch c {
+	case caseASCII, caseRFC1459, caseRFC1459Strict:
+	default:
+		b.host.Logger().Warn("an IRC casemapping the bridge does not know, taken as rfc1459", "casemapping", name)
+		c = caseRFC1459
+	}
+	b.mu.Lock()
+	b.casemapping = c
+	b.mu.Unlock()
+}
+
 // nickID is the exact ID of the remote user of a nick signed in to no
 // account: ~ and the nick, folded, which no account's ID is, as an
 // account's name holds no ~, and which no one claims (claim).
-func nickID(nick string) string { return "~" + fold(nick) }
+func (b *Bridge) nickID(nick string) string { return "~" + b.fold(nick) }
 
 // prove proves the claim of the account whose code text says, and
 // reports whether text was one, which is not relayed. A code said by a
@@ -351,7 +409,7 @@ func (b *Bridge) prove(ctx context.Context, nick, account, text string) bool {
 		b.host.Logger().Info("a code said by a nick signed in to no account proves nothing", "nick", nick)
 		return true
 	}
-	if _, _, err := b.claims.Prove(ctx, fold(account), code); err != nil {
+	if _, _, err := b.claims.Prove(ctx, b.fold(account), code); err != nil {
 		b.host.Logger().Warn("asking to act as the person who proved an account", "account", account, "error", err)
 	}
 	return true
@@ -440,6 +498,15 @@ func (b *Bridge) session(ctx context.Context) error {
 			conn.send("NICK", nick)
 		case "001": // welcome: registered
 			conn.send("JOIN", b.Settings.Channel)
+		case "005": // RPL_ISUPPORT: the nick, tokens, and a text
+			if len(params) < 3 {
+				continue
+			}
+			for _, token := range params[1 : len(params)-1] {
+				if name, ok := strings.CutPrefix(token, "CASEMAPPING="); ok {
+					b.setCasemapping(name)
+				}
+			}
 		case "JOIN":
 			if strings.EqualFold(nickOf(prefix), nick) {
 				b.mu.Lock()

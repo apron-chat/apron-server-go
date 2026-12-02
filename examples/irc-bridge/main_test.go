@@ -26,7 +26,7 @@ type ircServer struct {
 	joined, start chan struct{}
 }
 
-func newIRCServer(t *testing.T, relay bool) *ircServer {
+func newIRCServer(t *testing.T, relay bool, isupport ...string) *ircServer {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +52,9 @@ func newIRCServer(t *testing.T, relay bool) *ircServer {
 			case line == "CAP END":
 				// Registration ends once the capabilities are agreed.
 				conn.Write([]byte(":irc.test 001 bridge :Welcome\r\n"))
+				if len(isupport) > 0 {
+					conn.Write([]byte(":irc.test 005 bridge " + strings.Join(isupport, " ") + " :are supported by this server\r\n"))
+				}
 			case strings.HasPrefix(line, "JOIN "):
 				<-irc.start
 				conn.Write([]byte(":bridge!b@test JOIN #apron\r\n"))
@@ -325,12 +328,37 @@ func expectSent(t *testing.T, sent chan string, want string) {
 }
 
 func TestFold(t *testing.T) {
-	for name, want := range map[string]string{"Alice": "alice", "[Ada]": "{ada}", `A\b~`: "a|b^", "z|w`": "z|w`"} {
-		if got := fold(name); got != want {
-			t.Errorf("fold(%q) = %q, want %q", name, got, want)
+	for _, c := range []struct {
+		casemapping casemapping
+		folds       map[string]string
+	}{
+		{caseRFC1459, map[string]string{"Alice": "alice", "[Ada]": "{ada}", `A\b~`: "a|b^", "z|w`": "z|w`"}},
+		{caseRFC1459Strict, map[string]string{"Alice": "alice", "[Ada]": "{ada}", `A\b~`: "a|b~"}},
+		{caseASCII, map[string]string{"Alice": "alice", "[Ada]": "[ada]", `A\b~`: `a\b~`}},
+	} {
+		for name, want := range c.folds {
+			if got := c.casemapping.fold(name); got != want {
+				t.Errorf("%s: fold(%q) = %q, want %q", c.casemapping, name, got, want)
+			}
 		}
 	}
-	if nickID("Bob") != "~bob" {
-		t.Errorf("nickID(Bob) = %q", nickID("Bob"))
+	if id := (&Bridge{}).nickID("Bob"); id != "~bob" {
+		t.Errorf("nickID(Bob) = %q", id)
+	}
+}
+
+// The bridge folds accounts and nicks by the casemapping the server names
+// in RPL_ISUPPORT.
+func TestCasemapping(t *testing.T) {
+	irc := newIRCServer(t, false, "CHANTYPES=#", "CASEMAPPING=ascii")
+	b := bridgeTo(irc)
+	server := aprondtest.Serve(t, aprond.DefaultConfig(), b)
+	ada := server.Member("ada")
+	close(irc.start)
+	<-irc.joined
+	irc.say <- "@account=[Carol] :Carol!c@test PRIVMSG #apron :brackets are no braces"
+	m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "brackets are no braces" })
+	if remote, _ := m.From.Ext.Remote(); remote.UserID != "[carol]" {
+		t.Fatalf("posted as %+v, %s", m.From, m.From.Ext["remote"])
 	}
 }

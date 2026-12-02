@@ -318,7 +318,11 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 // reading the log again after the move would otherwise do (an alias
 // that a link is bound to again is that link's while it is). Links are
 // bound again at each start, so an extension moves a link once, at the
-// start that first binds its new address, and keeps that it did.
+// start that first binds its new address, and keeps that it did. It moves
+// only what the server keeps: what the extension keeps itself by the
+// link's address, in its store (Host.Store), such as package bridge's
+// claims (bridge.Claims) and its Outbox's sends under way, stays under
+// the old address, for the extension to move, or to let go of.
 //
 // It is refused for an address that is no address, for a to that the
 // extension does not link to, for a from that a link is bound to now,

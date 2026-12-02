@@ -2887,7 +2887,10 @@ its `Event.Link`: the old address is the new link's alias for good,
 which the store keeps (meta `links`), so that what the link wrote under
 it, and what is from its network under it, is not sent back out to the
 network when a bridge reads the log again (`Link.Outbound`); an alias
-that a link is bound to again is that link's while it is. It is
+that a link is bound to again is that link's while it is. It moves only
+what the server keeps: what the extension keeps by the link's address
+in its own store, such as `bridge.Claims`' claims and a `bridge.Outbox`'s
+sends under way, stays under the old address. It is
 refused for an address with user
 information (`@`), a query, a fragment, or whitespace, or without a host,
 for one whose host and port another link holds, this extension's or
@@ -3324,7 +3327,8 @@ has the parts the examples share.
    theirs, `T0123:U0456`, as a user ID is unique only in its workspace,
    whose `user_id` here the server derives, `T0123:U0456@slack.com`. An
    IRC user is the account they are signed in to, which IRCv3's
-   `account-tag` gives with each line, folded by IRC's casemapping, and
+   `account-tag` gives with each line, folded by the casemapping the
+   server names in `RPL_ISUPPORT` (`rfc1459` until it does), and
    their nick is their name; one signed in to no account is a user of
    its nick, `~bob`, which no account's ID is, and which no one claims.
    Keep the remote user's name and avatar in step
