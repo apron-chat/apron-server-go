@@ -791,9 +791,10 @@ func (m *mirror) originOf(u apron.User) (from origin, id, server string) {
 // remoteUser is the Actor of the remote user here of the owner's user u,
 // of the owner's or relayed from a third server, made with its name if
 // new, or nil for one that is not mirrored: of this server, a system
-// identity, of a server the owner does not name, or of one that another
-// link here relays or links to already (aprond.ErrRemoteUserTaken), such
-// as an IRC network both servers bridge, whose own link posts its users.
+// identity, of a server the owner does not name, or one that another
+// link here relays, links to, or took over (aprond.ErrRemoteUserTaken),
+// such as a user of an IRC network both servers bridge, whose own link
+// here posts its users: the mirror logs it, and skips its records.
 func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, error) {
 	from, id, server := m.originOf(u)
 	if from != fromOwner && from != fromRelayed {

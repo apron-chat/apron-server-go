@@ -3012,7 +3012,15 @@ the user keeps it, whatever order IDs come in after a restart.
 A remote user belongs to the link that made it, which alone writes as
 it: another link's `User` for it is refused (`ErrRemoteUserTaken`, which
 is `ErrMayNotAct`), such as an extension that binds the address after
-another one made its users.
+another one made its users. Two exceptions make the direct path win, as
+`ext:remote` says: no link relays a user of a server that this server
+links to itself (`User` with that `RemoteUserOptions.Server` is
+`ErrRemoteUserTaken`, so a federation peer cannot take the users of a
+network bridged here), and the link to a server takes over a user of it
+that another link relayed before it was bound: the user keeps its
+`user_id`, is the direct link's from then on, without `via` (those who
+see it are told), and leaves the rooms that are not the direct link's;
+the relaying link's `User` and `Actor` of it are refused after that.
 
 A remote user is an ordinary member: it joins rooms, posts, reacts, and
 is limited as anyone is. Its first write in a room of its link's, a post
@@ -3052,7 +3060,9 @@ has that server, with `via`, the link's address (`{"server":
 "ircs://irc.libera.chat", "via": "wss://a.example/ws", "user_id":
 "alice"}`). A user is its server and its exact ID together, and belongs
 to the link that made it: another link's `User` for it, such as a second
-path to the same network, is refused (`ErrRemoteUserTaken`). What a link
+path to the same network, is refused (`ErrRemoteUserTaken`), but for the
+link to its own server, which takes over a user relayed before it, and
+no link relays a user of a server this server links to. What a link
 writes as a person who granted it is a
 copy of what they wrote on the remote network, and carries the copy's
 form, `{"server", "room_id", "message_id"}`, without `user_id`: its author

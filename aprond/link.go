@@ -510,31 +510,40 @@ func (l *Link) outRoomsLocked() map[string]bool {
 // its remote users out of the rooms it no longer has. A link its
 // extension does not bind again keeps their memberships until it does.
 func (s *Server) leaveUnlinkedLocked(l *Link) {
-	keep := func(r *roomState) bool {
-		if _, ok := l.roomLocked(r); ok {
-			return true
-		}
-		for id := range l.rooms {
-			for above := s.rooms.Get(id); above != nil; above = above.Parent() {
-				if above == r {
-					return true
-				}
-			}
-		}
-		return false
-	}
 	principal := l.acting.principal.id()
 	for _, u := range s.users.All() {
 		if !u.IsRemote() || u.Forgotten || u.Remote.Link() != l.address || !u.OwnedBy(principal) {
 			continue
 		}
-		rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
-			return cmp.Compare(a.Log().Created(), b.Log().Created())
-		})
-		for _, r := range rooms {
-			if r.Member(u.id) != nil && !keep(r) {
-				s.leaveLocked(u, r)
+		s.leaveRoomsLocked(u, l.keepsLocked)
+	}
+}
+
+// keepsLocked reports whether the link's remote users stay in r: one of
+// the link's rooms (roomLocked), or a room above one.
+func (l *Link) keepsLocked(r *roomState) bool {
+	if _, ok := l.roomLocked(r); ok {
+		return true
+	}
+	for id := range l.rooms {
+		for above := l.host.s.rooms.Get(id); above != nil; above = above.Parent() {
+			if above == r {
+				return true
 			}
+		}
+	}
+	return false
+}
+
+// leaveRoomsLocked makes u leave each room it is a member of that keep
+// does not keep, oldest first.
+func (s *Server) leaveRoomsLocked(u *userState, keep func(r *roomState) bool) {
+	rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
+		return cmp.Compare(a.Log().Created(), b.Log().Created())
+	})
+	for _, r := range rooms {
+		if r.Member(u.id) != nil && !keep(r) {
+			s.leaveLocked(u, r)
 		}
 	}
 }
@@ -600,7 +609,8 @@ type RemoteUserOptions struct {
 	// from another, such as a user of an IRC network that a remote Apron
 	// server bridges, which the link mirrors. "" is the link's own.
 	// Unlike the rest of the options, it is part of who the user is, and
-	// is never ignored (Link.User).
+	// is never ignored (Link.User). A server that another link of this
+	// server's links to is refused: its users are that link's.
 	Server string
 }
 
@@ -613,9 +623,10 @@ const maxRemoteIDBytes = 256
 const maxRemoteSuffix = 10000
 
 // ErrRemoteUserTaken is the error of Link.User for a remote user that
-// another link, or another extension's, made: it belongs to that link,
-// which alone writes as it, as ext:remote says, such as when two links
-// bridge one network. It is ErrMayNotAct.
+// another link, or another extension's, made, or took over: it belongs to
+// that link, which alone writes as it, as ext:remote says, such as when
+// two links bridge one network; and for a user relayed from a server that
+// another link of this server's links to. It is ErrMayNotAct.
 var ErrRemoteUserTaken = fmt.Errorf("%w: the remote user belongs to another link", ErrMayNotAct)
 
 // remoteKey is a remote user's identity, by which the server finds it
@@ -730,7 +741,16 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // A remote user is owned by the link that made it (User.Owner,
 // User.Remote), and is its alone: no other link or extension gets its
 // Actor, and User of another link for its identity, such as a second path
-// to the same network, is refused (ErrRemoteUserTaken). It is an
+// to the same network, is refused (ErrRemoteUserTaken). Two exceptions
+// make the direct path win, as ext:remote says. A link relays no user of
+// a server that another link here links to (ErrRemoteUserTaken), so that
+// a remote Apron server cannot take the users of a network this server
+// bridges itself. And the link to a server takes over a user of it that
+// another link relayed before, such as before the link was bound: the
+// user keeps its user_id, and is the link's from then on, without via
+// (a user notification tells those who see it), leaving the rooms that
+// are not the link's; the other link's User and Actor of it are refused
+// after that. It is an
 // ordinary member otherwise, which joins rooms, posts, reacts, and
 // changes its profile under the same rules and limits as anyone, but it
 // is no bot, holds no role but those Config.Roles grants its user_id, and
@@ -762,15 +782,28 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		s.unlock()
 		return nil, ErrServerClosed
 	}
+	if other := s.links[origin]; origin != l.address && other != nil {
+		s.unlock()
+		return nil, fmt.Errorf("%w: this server links to %s itself, which extension %s holds", ErrRemoteUserTaken, origin, other.host.name)
+	}
 	key := remoteKey{server: origin, id: id}
 	var u *userState
 	if userID, ok := s.remoteIDs[key]; ok {
 		u = s.users.Get(userID)
 	}
+	takeOver := u != nil && !l.ownsLocked(u) && origin == l.address && u.Remote.Via != ""
 	switch {
-	case u != nil && !l.ownsLocked(u):
+	case u != nil && !l.ownsLocked(u) && !takeOver:
 		s.unlock()
 		return nil, fmt.Errorf("%w: %s is %s's", ErrRemoteUserTaken, u.id, u.Owner)
+	case takeOver:
+		s.takeOverRemoteLocked(l, u)
+		if u.Forgotten {
+			u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
+			u.Remote.Bot = options.Bot
+			s.remoteUsers++
+		}
+		s.grantRolesLocked(u)
 	case u != nil && !u.Forgotten:
 		s.unlock()
 		return l.acting.actor(u.id), nil
@@ -780,6 +813,7 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		u.Remote.Bot = options.Bot
 		s.grantRolesLocked(u)
 		s.users.Touch(u.id)
+		s.remoteUsers++
 	default:
 		userID, err := s.newRemoteUserIDLocked(id, origin)
 		if err != nil {
@@ -794,8 +828,8 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		u.Avatar = options.Avatar
 		s.indexRemoteUserLocked(u)
 		s.grantRolesLocked(u)
+		s.remoteUsers++
 	}
-	s.remoteUsers++
 	userID := u.id
 	f := s.newFenceLocked()
 	s.unlock()
@@ -803,6 +837,26 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		return nil, err
 	}
 	return l.acting.actor(userID), nil
+}
+
+// takeOverRemoteLocked makes u, a remote user of l's server that another
+// link relays (Link.User), l's: its owner is l's principal, and its via
+// goes, while its user_id stays. The other link's Actor of it is refused
+// from then on, and it leaves the rooms that are not l's, as l's remote
+// users do (leaveUnlinkedLocked); those who see it are told of its
+// ext.remote.
+func (s *Server) takeOverRemoteLocked(l *Link, u *userState) {
+	if other := s.links[u.Remote.Via]; other != nil {
+		other.acting.forget(u.id)
+	}
+	before := u.views()
+	u.Owner, u.Remote.Via = l.acting.principal.id(), ""
+	u.shownFrame = shownFrame{}
+	s.users.Touch(u.id)
+	s.notifyProfileLocked(u, nil, before)
+	if !u.Forgotten {
+		s.leaveRoomsLocked(u, l.keepsLocked)
+	}
 }
 
 // ownsLocked reports whether u is one of the link's remote users.

@@ -89,9 +89,12 @@ the other rooms' records, read again, change nothing.
   as a relayed user of B's link to A (`Link.User(ctx, "alice", {Name,
   Server: "ircs://irc.example"})`), `alice@irc.example`, whose user
   objects and copies carry `ext.remote {server: "ircs://irc.example", via:
-  "wss://a.example/ws", user_id: "alice"}` (`TestThirdServerUsers`); one
-  that B's own link to that network made already is another link's
-  (`ErrRemoteUserTaken`), and is not mirrored;
+  "wss://a.example/ws", user_id: "alice"}` (`TestThirdServerUsers`); a
+  user of a network B links to itself is its own link's, which no other
+  link relays, and one that B's own link takes over is no longer the
+  mirror's (`ErrRemoteUserTaken`): the mirror logs it and skips its
+  records, so that B's own bridge posts that network's users
+  (`TestBridgedOnBoth`);
 - a record of B's own user, `bob@b.example` on A (`ext.remote.server` is
   B's address): B already has that message (below), whose ID the owner's
   record carries in `ext.remote.message_id`, so B only `Link.Record`s

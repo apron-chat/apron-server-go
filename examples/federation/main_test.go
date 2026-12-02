@@ -48,21 +48,27 @@ func serveOwner(t *testing.T, others ...aprond.Extension) (*aprondtest.Server, *
 	return aprondtest.Serve(t, aprond.DefaultConfig(), append([]aprond.Extension{f}, others...)...), f
 }
 
-func serveMirror(t *testing.T, memory *store.Memory, ownerURL string) (*aprondtest.Server, *Federation) {
+func serveMirror(t *testing.T, memory *store.Memory, ownerURL string, others ...aprond.Extension) (*aprondtest.Server, *Federation) {
 	f := &Federation{least: 50 * time.Millisecond}
 	f.Settings.Self = mirrorAddress
 	f.Settings.Dial = []string{ownerAddress + "=" + ownerURL}
 	config := aprond.DefaultConfig()
 	config.Store = memory
 	config.Delegation = []string{"federation"}
-	return aprondtest.Serve(t, config, f), f
+	return aprondtest.Serve(t, config, append([]aprond.Extension{f}, others...)...), f
 }
 
 // setUp sets up the world: Carol shares a room of A's with B, and Dave
 // connects a room of B's to it, which Bob joins. A runs the others too.
 func setUp(t *testing.T, others ...aprond.Extension) *world {
+	return setUpWith(t, others, nil)
+}
+
+// setUpWith is setUp, with A running ownerOthers too, and B
+// mirrorOthers.
+func setUpWith(t *testing.T, ownerOthers, mirrorOthers []aprond.Extension) *world {
 	w := &world{t: t, memory: store.NewMemory()}
-	w.a, w.owner = serveOwner(t, others...)
+	w.a, w.owner = serveOwner(t, ownerOthers...)
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
 	var err error
 	if w.ownerRoom, err = w.carol.CreateRoom("Ops", false); err != nil {
@@ -81,7 +87,7 @@ func setUp(t *testing.T, others ...aprond.Extension) *world {
 	}
 
 	w.invite = invite[1]
-	w.b, w.mirror = serveMirror(t, w.memory, w.a.WebSocketURL())
+	w.b, w.mirror = serveMirror(t, w.memory, w.a.WebSocketURL(), mirrorOthers...)
 	w.dave = w.b.Member("dave", aprond.RoleAdmin)
 	if w.mirrorRoom, err = w.dave.CreateRoom("Ops on a.example", false); err != nil {
 		t.Fatal(err)
@@ -718,4 +724,38 @@ func TestThirdServerUsers(t *testing.T) {
 		u, ok := w.mirror.host.User("alice@irc.example")
 		return ok && u.Name == "Alicia"
 	})
+}
+
+// A user of a network that B bridges itself, which A relays too, is not
+// mirrored on B: B's link to A relays no user of a server B links to, so
+// that the direct path wins, and the mirror skips its records.
+func TestBridgedOnBoth(t *testing.T) {
+	ctx := t.Context()
+	onA, onB := &bridgeExtension{}, &bridgeExtension{}
+	w := setUpWith(t, []aprond.Extension{onA}, []aprond.Extension{onB})
+	const network = "ircs://irc.example"
+	if _, err := onB.host.Remote(network, aprond.LinkOptions{Rooms: []aprond.LinkRoom{{Room: w.mirrorRoom, Remote: "#ops", Direction: aprond.LinkIn}}}); err != nil {
+		t.Fatal(err)
+	}
+	link, err := onA.host.Remote(network, aprond.LinkOptions{Rooms: []aprond.LinkRoom{{Room: w.ownerRoom, Remote: "#ops", Direction: aprond.LinkIn}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := link.User(ctx, "alice", aprond.RemoteUserOptions{Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, w.ownerRoom, "from irc", aprond.WithRemote(apron.Remote{RoomID: "#ops", MessageID: "m1"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "after"); err != nil {
+		t.Fatal(err)
+	}
+	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "after" })
+	if got := summary(messages(t, w.bob, w.mirrorRoom)); slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "from irc") }) {
+		t.Fatalf("the network's user was mirrored: %q", got)
+	}
+	if _, ok := w.mirror.host.User("alice@irc.example"); ok {
+		t.Fatal("the mirror made the network's user")
+	}
 }
