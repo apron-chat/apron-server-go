@@ -631,6 +631,10 @@ func (m *mirror) session(ctx context.Context) error {
 			return conn.Err()
 		case <-tick.C:
 			if sleeps && linger > 0 && m.idleFor() >= linger {
+				// What arrived meanwhile is applied before the close.
+				if err := m.applyQueued(ctx, conn); err != nil {
+					return err
+				}
 				return errIdle
 			}
 		}

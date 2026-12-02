@@ -122,7 +122,15 @@ func (h wakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	m.wakeUp()
+	// A connected mirror has the record live, or will have it: the call
+	// keeps it from closing meanwhile. One that sleeps connects.
+	m.mu.Lock()
+	connected := m.conn != nil
+	m.active = time.Now()
+	m.mu.Unlock()
+	if !connected {
+		m.wakeUp()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
