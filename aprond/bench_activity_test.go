@@ -16,7 +16,7 @@ import (
 // read_message_id, the notification every client sends as it reads: each is
 // a change to the room the store keeps.
 func BenchmarkActivityReadStorm(b *testing.B) {
-	for _, n := range []int{100, 1000} {
+	for _, n := range sweep(100, 1000) {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
 			st := &countingStore{Store: store.NewMemory()}
 			bs, poster, recipients := bigRoom(b, Config{Store: st, OutgoingQueue: 1024}, n)
@@ -81,7 +81,7 @@ func BenchmarkActivityTypingStorm(b *testing.B) {
 // BenchmarkStatusFlap flips one member's status between dnd and online with
 // me, each change published to everyone who shares a room.
 func BenchmarkStatusFlap(b *testing.B) {
-	for _, n := range []int{100, 1000} {
+	for _, n := range sweep(100, 1000) {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
 			bs, poster, recipients := bigRoom(b, Config{OutgoingQueue: 4096}, n)
 			// Every member flaps in turn, without the limits on status
@@ -107,7 +107,7 @@ func BenchmarkStatusFlap(b *testing.B) {
 // room while many others are connected who share no room with them: what a
 // change costs that nobody else is told of.
 func BenchmarkStatusFlapBystanders(b *testing.B) {
-	for _, n := range []int{0, 1000} {
+	for _, n := range sweep(0, 1000) {
 		b.Run(fmt.Sprintf("bystanders=%d", n), func(b *testing.B) {
 			bs, poster, _ := bigRoom(b, Config{OutgoingQueue: 4096}, n)
 			room := stringField(poster.call(b, "room_set", map[string]any{"title": "small"}), "room_id")
@@ -173,7 +173,7 @@ func BenchmarkReactionStorm(b *testing.B) {
 // room of n members who stay connected: each sign-in is told to them, and
 // each is sent their statuses.
 func BenchmarkSignInToken(b *testing.B) {
-	for _, n := range []int{100, 1000} {
+	for _, n := range sweep(100, 1000) {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
 			bs, _, _ := bigRoom(b, Config{OutgoingQueue: 4096}, n)
 			tokens := make([]string, 16)

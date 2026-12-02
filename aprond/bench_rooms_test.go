@@ -19,12 +19,9 @@ import (
 // connected: the cost of one message as the room grows, from saving it to
 // its frame written to every member.
 func BenchmarkRoomFanout(b *testing.B) {
-	for _, n := range []int{10, 100, 1000, 5000} {
+	for _, n := range sweep(10, 100, 1000, 5000) {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
 			benchStores(b, func(b *testing.B, st store.Store) {
-				if n == 5000 && testing.Short() {
-					b.Skip("short")
-				}
 				bs, poster, recipients := quietRoom(b, Config{Store: st, OutgoingQueue: 1024}, n)
 				delivered := countFrames(`{"method":"message"`, recipients...)
 				params := map[string]any{"room_id": defaultRoomID, "body": map[string]any{"text": "hello, everyone in the room"}}
@@ -137,7 +134,7 @@ func BenchmarkRoomManySmall(b *testing.B) {
 // BenchmarkRoomListMembers lists the rooms a member joined, with their members,
 // as clients do as they sign in: rooms × members.
 func BenchmarkRoomListMembers(b *testing.B) {
-	for _, shape := range []struct{ rooms, members int }{{32, 30}, {10, 1000}} {
+	for _, shape := range sweep([]struct{ rooms, members int }{{32, 30}, {10, 1000}}...) {
 		b.Run(fmt.Sprintf("rooms=%d/members=%d", shape.rooms, shape.members), func(b *testing.B) {
 			bs := newBenchServer(b, Config{OutgoingQueue: 1024})
 			admin := bs.guest()
@@ -164,7 +161,7 @@ func BenchmarkRoomListMembers(b *testing.B) {
 // BenchmarkRoomJoinLeave has members join and leave a room of n members, each
 // change a logged membership told to every member.
 func BenchmarkRoomJoinLeave(b *testing.B) {
-	for _, n := range []int{100, 1000} {
+	for _, n := range sweep(100, 1000) {
 		b.Run(fmt.Sprintf("members=%d", n), func(b *testing.B) {
 			st := &countingStore{Store: store.NewMemory()}
 			bs, poster, _ := bigRoom(b, Config{Store: st, OutgoingQueue: 4096}, n)

@@ -240,7 +240,7 @@ func heapInUse() uint64 {
 func BenchmarkBridgeInbound(b *testing.B) {
 	shapes := []struct{ links, rooms int }{{1, 1}, {1, 10}, {1, 100}, {1, 1000}, {10, 10}, {50, 10}}
 	for _, kind := range []string{"bridged", "unbridged"} {
-		for _, shape := range shapes {
+		for _, shape := range sweep(shapes...) {
 			b.Run(fmt.Sprintf("%s/L=%d/R=%d", kind, shape.links, shape.rooms), func(b *testing.B) {
 				x := &bridgeExt{follow: true}
 				w := newBridgeWorld(b, x, nil, shape.links, shape.rooms)
@@ -304,7 +304,7 @@ func BenchmarkBridgeInbound(b *testing.B) {
 func BenchmarkBridgeOutbound(b *testing.B) {
 	shapes := []struct{ links, rooms int }{{1, 1}, {1, 10}, {1, 100}, {1, 1000}, {10, 10}, {50, 10}, {10, 100}}
 	for _, stalled := range []int{0, 1} {
-		for _, shape := range shapes {
+		for _, shape := range sweep(shapes...) {
 			b.Run(fmt.Sprintf("stalled=%d/L=%d/R=%d", stalled, shape.links, shape.rooms), func(b *testing.B) {
 				x := &bridgeExt{follow: true, record: true}
 				w := newBridgeWorld(b, x, nil, shape.links, shape.rooms)
@@ -378,7 +378,7 @@ func BenchmarkBridgeOutbound(b *testing.B) {
 // Outbound, for a message of a room no link has, and of a room every
 // link sends out.
 func BenchmarkBridgePartition(b *testing.B) {
-	for _, links := range []int{1, 10, 50} {
+	for _, links := range sweep(1, 10, 50) {
 		for _, kind := range []string{"unbridged", "bridged-by-all"} {
 			b.Run(fmt.Sprintf("L=%d/%s", links, kind), func(b *testing.B) {
 				x := &bridgeExt{}
@@ -523,12 +523,9 @@ func BenchmarkBridgeMemory(b *testing.B) {
 // bot without, and reports the time to open, the heap kept per message,
 // and the store's bytes per message (run with -benchtime=1x).
 func BenchmarkBridgeRestore(b *testing.B) {
-	for _, m := range []int{1000, 10000, 100000} {
+	for _, m := range sweep(1000, 10000, 100000) {
 		for _, kind := range []string{"bridged", "unbridged"} {
 			b.Run(fmt.Sprintf("M=%d/%s", m, kind), func(b *testing.B) {
-				if testing.Short() && m > 10000 {
-					b.Skip("short")
-				}
 				memory := store.NewMemory()
 				x := &bridgeExt{}
 				w := newBridgeWorld(b, x, memory, 1, 1)
@@ -627,8 +624,8 @@ func BenchmarkBridgeRestore(b *testing.B) {
 // -benchtime=1x). Each partition held up waits in its fn, or, with
 // wait=retry, has its event handed again later (RetryEventAfter).
 func BenchmarkBridgeBacklog(b *testing.B) {
-	for _, m := range backlogSizes {
-		for _, p := range []int{1, 10, 100, 1000} {
+	for _, m := range sweep(backlogSizes...) {
+		for _, p := range sweep(1, 10, 100, 1000) {
 			for _, wait := range []string{"block", "retry"} {
 				name := fmt.Sprintf("M=%d/P=%d", m, p)
 				if wait == "retry" {
@@ -643,9 +640,6 @@ func BenchmarkBridgeBacklog(b *testing.B) {
 }
 
 func benchmarkBacklog(b *testing.B, m, p int, retry bool) {
-	if testing.Short() && m > 20000 {
-		b.Skip("short")
-	}
 	x := &bridgeExt{follow: true, retry: retry}
 	w := newBridgeWorld(b, x, nil, 1, p)
 	// Every partition is held up only once the follower has handled what
@@ -708,7 +702,7 @@ var backlogSizes = func() []int {
 // in each of its R rooms (Link.Actor), in the room the person granted
 // last, against a remote user's post there.
 func BenchmarkBridgeDelegatedPost(b *testing.B) {
-	for _, r := range []int{1, 100, 1000} {
+	for _, r := range sweep(1, 100, 1000) {
 		for _, kind := range []string{"person", "remote-user"} {
 			b.Run(fmt.Sprintf("R=%d/%s", r, kind), func(b *testing.B) {
 				x := &bridgeExt{delegation: true}

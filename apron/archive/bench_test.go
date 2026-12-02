@@ -10,7 +10,15 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/archive"
 )
 
-const archiveRecords = 1_000_000
+// archiveRecords is the size of the benchmarks' archive: a million
+// messages, or with -short, as make bench-smoke runs each benchmark once,
+// a tenth of it.
+func archiveRecords() int {
+	if testing.Short() {
+		return 100_000
+	}
+	return 1_000_000
+}
 
 // archived writes an archive of n message snapshots, 100 a part.
 func archived(b *testing.B, n int) []byte {
@@ -39,18 +47,20 @@ func archived(b *testing.B, n int) []byte {
 
 // BenchmarkArchiveWrite writes an archive of a million messages.
 func BenchmarkArchiveWrite(b *testing.B) {
+	records := archiveRecords()
 	var size int
 	for b.Loop() {
-		size = len(archived(b, archiveRecords))
+		size = len(archived(b, records))
 	}
 	b.SetBytes(int64(size))
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*archiveRecords), "ns/record")
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*records), "ns/record")
 }
 
 // BenchmarkArchiveNext reads the parts of an archive of a million
 // messages.
 func BenchmarkArchiveNext(b *testing.B) {
-	raw := archived(b, archiveRecords)
+	records := archiveRecords()
+	raw := archived(b, records)
 	b.SetBytes(int64(len(raw)))
 	for b.Loop() {
 		r, err := archive.NewReader(bytes.NewReader(raw))
@@ -68,21 +78,22 @@ func BenchmarkArchiveNext(b *testing.B) {
 			}
 			n += len(p.Messages)
 		}
-		if n != archiveRecords {
-			b.Fatalf("read %d records, want %d", n, archiveRecords)
+		if n != records {
+			b.Fatalf("read %d records, want %d", n, records)
 		}
 	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*archiveRecords), "ns/record")
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*records), "ns/record")
 }
 
 // BenchmarkArchiveRead reads and replays an archive of a million messages.
 func BenchmarkArchiveRead(b *testing.B) {
-	raw := archived(b, archiveRecords)
+	records := archiveRecords()
+	raw := archived(b, records)
 	b.SetBytes(int64(len(raw)))
 	for b.Loop() {
 		if _, err := archive.Read(bytes.NewReader(raw)); err != nil {
 			b.Fatal(err)
 		}
 	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*archiveRecords), "ns/record")
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*records), "ns/record")
 }
