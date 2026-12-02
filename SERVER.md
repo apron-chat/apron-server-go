@@ -93,6 +93,22 @@ Flags (`aprond --help` lists them all):
 - `--static-dir <directory>` serves a built frontend from the same listener:
   files, but never directory listings or names starting with `.`; a
   directory is served only through its `index.html`.
+- `--client-url <url>` (`https://link.apron.chat/`) is where a browser that
+  opens the server's root goes when there is no `--static-dir`: a `302` to
+  the page with `#server=<WebSocket URL>` in its fragment (from
+  `--public-url`, else the request's host), where its visitor chooses an
+  Apron app to open the server in. An empty value (`--client-url=`) answers
+  the root with `404`. Rather than deploy a frontend, a server can share
+  `https://link.apron.chat/#server=wss://chat.example/ws`. A web app chosen
+  there connects from its own origin, which `--client-origin` or `--origin`
+  must allow; apps outside a browser send no origin. Behind a proxy that
+  ends TLS or adds a path, set `--public-url`, or the link names the address
+  aprond sees.
+- `--client-origin <pattern>` (`https://web.apron.chat`; repeat for more)
+  lets a web client on another site connect, such as one `--client-url`
+  offers, beside `--origin`: setting `--origin` for the deployment's own
+  site keeps it. An empty value (`--client-origin=`) allows none. A client
+  from one still has to sign in; no cookie lets it act as anyone.
 - `--origin <pattern>` (repeat for more) sets a deployment-specific origin
   allowlist; `--allow-any-origin` only when the deployment has its own
   cross-site protections. `--addr` changes the listener address;
@@ -2146,7 +2162,7 @@ passkeys from the shared client:
 ```sh
 aprond --static-dir .apron-web/build \
   --tls.domain apron.shazow.net \
-  --origin https://apron.shazow.net --origin https://web.apron.chat \
+  --origin https://apron.shazow.net \
   --webauthn.rp-id apron.shazow.net \
   --webauthn.origin https://apron.shazow.net \
   --webauthn.origin https://web.apron.chat

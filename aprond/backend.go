@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"net/http"
+	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -30,7 +31,7 @@ type backend struct{ s *Server }
 func (s *Server) newSrv() {
 	config := s.config
 	b := backend{s}
-	patterns := server.OriginPatterns(config.OriginPatterns...)
+	patterns := server.OriginPatterns(slices.Concat(config.OriginPatterns, config.ClientOrigins)...)
 	s.srv = server.New(b, server.Config{
 		Messages:  b,
 		Edits:     b,

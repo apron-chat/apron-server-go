@@ -39,9 +39,11 @@ type Options struct {
 
 	Addr                   string   `long:"addr" default:"127.0.0.1:8080" description:"HTTP and WebSocket listen address; :8080 listens on every interface"`
 	StaticDir              string   `long:"static-dir" description:"Directory containing the built frontend"`
+	ClientOrigins          []string `long:"client-origin" default:"https://web.apron.chat" description:"Origin of a web client on another site that may connect, beside --origin, such as one --client-url offers; repeat for more (empty allows none)"`
+	ClientURL              string   `long:"client-url" default:"https://link.apron.chat/" description:"Without --static-dir, where a browser that opens the server's root goes, with #server=<this server's WebSocket URL>, to choose an Apron app (empty answers 404)"`
 	Origins                []string `long:"origin" description:"Allowed WebSocket origin pattern; repeat for more (default: localhost, 127.0.0.1, and ::1)"`
 	AllowAnyOrigin         bool     `long:"allow-any-origin" description:"Disable WebSocket origin checks"`
-	PublicURL              string   `long:"public-url" description:"External base URL of write, file, and live text links, such as https://chat.example (default: each request's host, or https://<tls.domain>)"`
+	PublicURL              string   `long:"public-url" description:"External base URL of write, file, and live text links and of the root's --client-url link, such as https://chat.example (default: each request's host, or https://<tls.domain>)"`
 	MaxConnections         int      `long:"max-connections" description:"Maximum concurrent WebSockets; 0 is unlimited"`
 	MaxListenerConnections int      `long:"max-listener-connections" description:"Maximum concurrent TCP connections on the listener, HTTP included; 0 is unlimited"`
 	MessagesPerMinute      int      `long:"messages-per-minute" description:"Burst of new messages, room_set requests, and /avatar and /emoji add commands per user, refilled over a minute; 0 is unlimited"`
@@ -258,6 +260,19 @@ func ServerConfig(options Options) (aprond.Config, error) {
 func serverConfig(options Options) (aprond.Config, error) {
 	config := aprond.DefaultConfig()
 	config.StaticDir = options.StaticDir
+	config.ClientURL = strings.TrimSpace(options.ClientURL)
+	config.ClientOrigins = nil
+	for _, origin := range options.ClientOrigins {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			config.ClientOrigins = append(config.ClientOrigins, origin)
+		}
+	}
+	if client := config.ClientURL; client != "" {
+		parsed, err := url.Parse(client)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") || strings.Contains(client, "#") || parsed.User != nil {
+			return config, fmt.Errorf("invalid --client-url %q: use an http or https URL without a fragment, or empty to turn it off", client)
+		}
+	}
 	config.AllowAnyOrigin = options.AllowAnyOrigin
 	config.PublicURL = options.PublicURL
 	if config.PublicURL == "" && len(options.TLS.Domains) > 0 {

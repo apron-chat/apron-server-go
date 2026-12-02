@@ -19,8 +19,13 @@ go run ./cmd/aprond
 ```
 
 The server listens on `127.0.0.1:8080` with a WebSocket endpoint at `/ws`.
-Point the [Apron web client](https://github.com/apron-chat/apron-web) at it, or
-build both and serve them together:
+Opening `http://localhost:8080/` in a browser redirects to
+`https://link.apron.chat/#server=ws://localhost:8080/ws`, where you pick an
+Apron app to open the server in.
+
+To develop against the [Apron web client](https://github.com/apron-chat/apron-web),
+build the copy pinned in `.apron-web` and serve both together (see
+[DEVELOPMENT.md](DEVELOPMENT.md)):
 
 ```sh
 make install   # fetch the web client and its dependencies
@@ -42,8 +47,9 @@ aprond --static-dir .apron-web/build \
   --role admin=you@example.com
 ```
 
-To let a client on another domain, such as `https://web.apron.chat`, use
-passkeys too, add its origin with `--origin` and `--webauthn.origin`; see
+To let a client on another domain use passkeys too, add its origin with
+`--webauthn.origin` (and `--origin`, unless it is a `--client-origin`, as
+`https://web.apron.chat` is by default); see
 [Passkeys](SERVER.md#passkeys). Clients that cannot use the RP ID at all,
 such as apps on other domains and terminals, sign in with a passkey on the
 server's own [passkey page](SERVER.md#the-passkey-page), which aprond offers
@@ -57,6 +63,22 @@ External sign-in, such as with GitHub or an OpenID Connect provider, is an
 extension's: aprond is the OAuth authorization server apps sign in with,
 and hands its page to the extension; see the [sso example](examples/sso)
 and [External sign-in](SERVER.md#external-sign-in).
+
+You don't need to deploy a frontend for people to use your server. Without
+`--static-dir`, aprond sends a browser that opens its root to
+`https://link.apron.chat/#server=wss://chat.example/ws`, where each visitor
+opens the server in the Apron app they prefer, such as the hosted web
+client at `https://web.apron.chat`, which may connect by default
+(`--client-origin`). Share that link rather than hosting a web client
+yourself: the `server` stays in the fragment, so link.apron.chat never
+receives it. Behind a proxy, set `--public-url` so the link names the
+address people reach.
+
+To serve your own copy of the web client instead, such as to experiment
+with a local build, pass `--static-dir` (as `make run` does); allow other
+web apps with `--client-origin` or `--origin`, send visitors elsewhere with
+`--client-url`, or answer the root with `404` with `--client-url=`. Apps
+that aren't in a browser send no origin and need none of these.
 
 Run `aprond --help` for every flag, or `aprond --print-config > aprond.toml`
 to start a config file.

@@ -21,7 +21,7 @@ test('thread description previews and the thread editor fit a phone viewport', a
 	const text = `${token} ${'longword'.repeat(30)}\nSecond line\nThird line\nFourth line\nLast line`;
 	await sendMessage(page, text);
 	const message = await waitForMessage(page, token);
-	await startThread(page, message);
+	await startThread(page, message, { description: true });
 	await (await roomAction(page, 'edit-room')).click();
 	const title = page.getByRole('textbox', { name: 'Thread title', exact: true });
 	await expect(title).toHaveValue(new RegExp(`^${token} longword`));
@@ -52,7 +52,7 @@ test('thread replies and a deleted source message remain usable on a phone viewp
 	await sendMessage(page, text);
 	const root = await waitForMessage(page, text.trim());
 	const rootId = await root.getAttribute('data-message-id');
-	const threadId = await startThread(page, root);
+	const threadId = await startThread(page, root, { description: true });
 	// Under 720px the room list is its own page; the active thread row is listed there.
 	await page.getByRole('button', { name: 'Back to rooms', exact: true }).click();
 	await expect(page.locator(`[data-testid="thread-list"] button[data-thread="${threadId}"]`)).toHaveAttribute('aria-current', 'page');

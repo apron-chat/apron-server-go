@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,16 @@ const (
 // viewer.
 const DefaultTerminalViewerURL = "https://terminal.apron.chat/"
 
+// DefaultClientURL is where a browser that opens the server's root is sent
+// by default when it serves no frontend (Config.ClientURL): Apron's link
+// page, which lets its visitor choose an Apron app to open the server in.
+const DefaultClientURL = "https://link.apron.chat/"
+
+// DefaultClientOrigins are the web clients that may connect to a server by
+// default (Config.ClientOrigins): the hosted Apron web client, one of the
+// apps link.apron.chat offers.
+var DefaultClientOrigins = []string{"https://web.apron.chat"}
+
 // Config configures a Server: who may connect and sign in, its limits, what
 // it tells clients about itself, where it keeps state, and its extensions.
 // Start from DefaultConfig. Open uses the default for any limit, size,
@@ -61,10 +72,22 @@ type Config struct {
 	// OriginPatterns is passed to the WebSocket origin checker. Empty uses the
 	// local development origins for localhost, 127.0.0.1, and ::1.
 	OriginPatterns []string
+	// ClientOrigins are origin patterns, as OriginPatterns', of web clients
+	// on other sites that may connect, such as https://web.apron.chat, which
+	// link.apron.chat (ClientURL) offers. They apply beside OriginPatterns,
+	// so that setting the deployment's own origins keeps them. Connections
+	// carry no cookies, so a client from one still signs in as any other.
+	ClientOrigins []string
 	// AllowAnyOrigin disables origin checking. Use only for a trusted deployment.
 	AllowAnyOrigin bool
 	// StaticDir serves a built frontend from the HTTP root when non-empty.
 	StaticDir string
+	// ClientURL is a page that opens an Apron server in a client, such as
+	// https://link.apron.chat/: without StaticDir, a browser that opens the
+	// server's root is sent there, with #server=<this server's WebSocket
+	// URL> (link.apron.chat SPEC.md, PROTOCOL.md Appendix A.4). Empty
+	// answers the root with 404, as it does any other unknown path.
+	ClientURL string
 	// ReadLimit bounds one frame a client sends, in bytes.
 	ReadLimit int64
 
@@ -93,9 +116,10 @@ type Config struct {
 	PingTimeout  time.Duration
 	WriteTimeout time.Duration
 
-	// PublicURL is the external base URL (scheme and host, such as
-	// https://chat.example) of write, file, and live text URLs. Empty derives it
-	// from each WebSocket request's Host header.
+	// PublicURL is the external base URL (scheme, host, and any path prefix,
+	// such as https://chat.example) of write, file, and live text URLs, and
+	// of the WebSocket URL the root sends browsers to ClientURL with. Empty
+	// derives it from each request's Host header.
 	PublicURL string
 	// MaxUploadBytes bounds one upload; MaxAvatarBytes bounds a /avatar upload.
 	MaxUploadBytes int64
@@ -317,6 +341,8 @@ func DefaultConfig() Config {
 		LiveTextMaxDuration:   defaultLiveTextMaxDuration,
 		TerminalKeepBytes:     defaultTerminalKeepBytes,
 		TerminalViewerURL:     DefaultTerminalViewerURL,
+		ClientURL:             DefaultClientURL,
+		ClientOrigins:         slices.Clone(DefaultClientOrigins),
 		AppendMaxBytes:        defaultAppendMaxBytes,
 		MaxListedMembers:      defaultMaxListedMembers,
 	}

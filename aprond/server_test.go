@@ -1102,6 +1102,73 @@ func TestHTTPEndpoints(t *testing.T) {
 	}
 }
 
+// Without a frontend, a browser that opens the root goes to the client
+// page with this server's WebSocket URL; other paths, and the root without
+// ClientURL, are not found.
+func TestRootRedirectsToClient(t *testing.T) {
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	_, httpServer := newTestServer(t, DefaultConfig())
+	status, header, _ := httpDoWith(t, noRedirect, http.MethodGet, httpServer.URL+"/", nil, "")
+	if want := "https://link.apron.chat/#server=" + wsURL(httpServer); status != http.StatusFound || header.Get("Location") != want {
+		t.Errorf("GET /: %d to %q, want 302 to %q", status, header.Get("Location"), want)
+	}
+	if header.Get("Cache-Control") != "no-store" {
+		t.Errorf("GET /: Cache-Control %q, want no-store", header.Get("Cache-Control"))
+	}
+	for method, path := range map[string]string{http.MethodGet: "/missing", http.MethodPost: "/"} {
+		if status, _, _ := httpDoWith(t, noRedirect, method, httpServer.URL+path, nil, ""); status != http.StatusNotFound {
+			t.Errorf("%s %s: %d, want 404", method, path, status)
+		}
+	}
+
+	config := DefaultConfig()
+	config.PublicURL = "https://chat.example/app"
+	config.ClientURL = "https://client.example/open#ignored"
+	_, httpServer = newTestServer(t, config)
+	if _, header, _ := httpDoWith(t, noRedirect, http.MethodGet, httpServer.URL+"/", nil, ""); header.Get("Location") != "https://client.example/open#server=wss://chat.example/app/ws" {
+		t.Errorf("GET / with PublicURL: Location %q", header.Get("Location"))
+	}
+
+	config = DefaultConfig()
+	config.ClientURL = ""
+	_, httpServer = newTestServer(t, config)
+	if status, _, _ := httpDoWith(t, noRedirect, http.MethodGet, httpServer.URL+"/", nil, ""); status != http.StatusNotFound {
+		t.Errorf("GET / without ClientURL: %d, want 404", status)
+	}
+}
+
+// The hosted web client may connect by default, beside the deployment's own
+// origins; without ClientOrigins it may not.
+func TestClientOrigins(t *testing.T) {
+	dial := func(t *testing.T, config Config, origin string) error {
+		t.Helper()
+		_, httpServer := newTestServer(t, config)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, wsURL(httpServer), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}})
+		if err == nil {
+			conn.CloseNow()
+		}
+		return err
+	}
+	if err := dial(t, DefaultConfig(), "https://web.apron.chat"); err != nil {
+		t.Errorf("web.apron.chat by default: %v", err)
+	}
+	own := DefaultConfig()
+	own.OriginPatterns = []string{"https://chat.example"}
+	if err := dial(t, own, "https://web.apron.chat"); err != nil {
+		t.Errorf("web.apron.chat beside OriginPatterns: %v", err)
+	}
+	if err := dial(t, own, "https://evil.example"); err == nil {
+		t.Error("an origin neither list names connected")
+	}
+	none := DefaultConfig()
+	none.ClientOrigins = nil
+	if err := dial(t, none, "https://web.apron.chat"); err == nil {
+		t.Error("web.apron.chat connected without ClientOrigins")
+	}
+}
+
 func TestActivityRelaysTypingWithInlineIdentity(t *testing.T) {
 	_, httpServer := newTestServer(t, DefaultConfig())
 	c := dialTestClient(t, httpServer)
