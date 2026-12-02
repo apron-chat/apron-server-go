@@ -7,7 +7,9 @@ the commit `testdata/apron` pins
 roles, passkey and email sign-in, and liveness ping, but not the designs
 under consideration in
 [Appendix C](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-c--under-consideration):
-WebRTC, multiplexing, and the actions embed.
+WebRTC, multiplexing, and the actions embed. With `--remote.self`, it
+implements the trusted federation recipe of the same commit, with the
+draft extension `ext:remote` ([Trusted federation](#trusted-federation)).
 State is kept in a store, by default a SQLite database in the user data
 directory, so rooms, history, accounts, sessions, uploads, push
 registrations, and the status users choose survive a restart; see
@@ -161,6 +163,9 @@ Flags (`aprond --help` lists them all):
   [service token](#service-accounts) that signs in as it
   (`{"scheme": "token", "token": ...}`) to the file at each start; a start
   replaces its oldest token once it holds nine.
+- `--remote.self <address>`, `--remote.linger <duration>`, and
+  `--remote.dial <address>=<url>` turn on and configure
+  [trusted federation](#trusted-federation) with other Apron servers.
 - `--delegation <extension>` (repeat for more) lets an extension's links,
   such as a bridge's, act as the people who grant them; none may by
   default. See [Links, remote users, and delegation](#links-remote-users-and-delegation).
@@ -1865,9 +1870,15 @@ with the records that match its triggers. The server's policies:
   extension's bot ([Extensions](#extensions)), over its service token or
   its own connection, or an account `--role bot=<user_id>` names. Any other
   account, and a guest, is `denied`, as "Only a bot can register a webhook
-  on this server; an admin makes an account a bot with the role bot". The
-  bot recipe also allows a federation link (`ext:remote`), which this
-  server does not have yet. A webhook registered over a [service token](#service-accounts)
+  on this server; an admin makes an account a bot with the role bot". A
+  [trusted federation](#trusted-federation) link's account is a bot too,
+  whose webhook has rules of its own: its `url` is `https`, or `http` on a
+  loopback host, on the host and port of the link's server, compared
+  with `wss` and `https` on 443 and `ws` and `http` on 80 by default
+  (otherwise a link could make the server call elsewhere); the server
+  calls it wherever that host is, internal addresses too, as the operator
+  bound the link to it; and its calls carry no `token`, as the link signs
+  in with its own. A webhook registered over a [service token](#service-accounts)
   belongs to that token: revoking it, or its expiry, removes the webhook,
   whose calls would otherwise hand out tokens past it, and a rotation
   (`Bot.RotateToken`) hands the webhook to the replacement. One registered
@@ -2929,7 +2940,9 @@ A **link** binds the extension to a remote server's or network's address
 of webhooks: it is the
 trusted federation recipe's link (`recipes/trusted_federation.md`), for a
 network that does not speak Apron, with the draft extension `ext:remote`'s
-shapes, and the extension in the place of a link's account. Three things
+shapes, and the extension in the place of a link's account; or, with an
+account (`Link.Account`), the recipe's link itself, which a remote Apron
+server signs in as ([Trusted federation](#trusted-federation)). Three things
 decide what an Actor is and does, each in one place: who manages the user
 (ownership), who may act as the user (delegation and consent), and the
 one path its requests take.
@@ -3196,7 +3209,11 @@ changes which links share it.
 A link's message pings only the members of its room (or of a room it is
 a thread of): mentions of others are dropped from `body.mentions`, as a
 mention reaches anyone who sees the room, and a network's user, or a
-bridge's mistake, would otherwise ping anyone here. Text is never parsed
+bridge's mistake, would otherwise ping anyone here. Another Apron
+server's mentions stand as they are, as a user's own do: those of a link
+with an account, and those of a link's acts in a room it mirrors
+(`Hosted`), whose owner wrote them; a mentioned ID that is no user here
+pings no one. Text is never parsed
 for mentions (§3.5.5), so a network's `@everyone` is text.
 
 **The message index.** Each link keeps which message here each message of
@@ -3370,10 +3387,249 @@ adds or takes one emoji from the user's set, which the server keeps
 whole: it applies the change to the set it stores, under its lock, so
 that no reaction the user makes meanwhile, on a connection of the
 person's own or through another link, is lost, and `Typing(ctx, roomID, d)` shows the user typing. This is the one acting seam:
-a federation link that signs in from the network, acting as its remote
-users with `ext.remote.user_id`, would be resolved where these requests
-are, as another kind of principal, owning its remote users and holding
-its grants the same way.
+a link's account that signs in from the network, acting as its remote
+users with `ext.remote.user_id`, is resolved where these requests are
+([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)).
+
+### Link accounts and hosted rooms
+
+What a link needs for [trusted federation](#trusted-federation), on
+either side, beyond a bridge's.
+
+**Link accounts.** `Link.Account(ctx, LinkAccountOptions{UserID, Name})`
+makes the link's account, once, and returns its `*Bot` (an extension's
+bot, the role `bot` and all, with its service tokens), which the
+server keeps by the link's address (the user's `link` in the store) for
+when the extension binds the link again. Its user objects, current and
+recorded, the `new` of a `user` notification too, carry `ext.remote`
+with the link's `server` alone, as the draft has a link's. It joins no
+room until it is added to one, public or private, by `Link.Share(ctx,
+roomID)` or a member's `room_join` with its `user_id`; the rooms it has
+joined are the link's rooms, both ways, besides those its options list,
+each its own remote room, and nothing else: a thread it left, or never
+joined, is not the link's, whatever its room. It joins each thread of a
+room it joins that every member sees, at any depth, those there then and
+each new one before the creator's result, and leaves a room's threads
+with the room. Removing it from a room, or `Link.Unshare`, takes the
+link's remote users out of the room and its threads, not as removals,
+and announces the room again without the link in `ext.remote.links`.
+`Link.Shared` lists the rooms it has joined.
+
+A request of the account's connection with `ext.remote.user_id`, a
+`message`, `reactions`, `me`, `room_join`, `room_leave`, or `room_set`,
+acts as that remote user of the link (made if new: `me`'s `name` names
+it), or, with `ext.remote.server` too, as that user of that server,
+which the link relays: served through the acting path, on the account's
+own connection, so that the request's records reach it before its
+result, and deduplicated as the account's requests, by their `id`s. Its
+other requests act as the account. The [scope](#links-remote-users-and-delegation)
+holds as for any link's act: a room the link has not joined is `denied`
+with `not_joined` if the remote user sees it, else `invalid_params`; a
+remote user another removed is refused with `removed`, its `room_join`
+too; and a remote user's `room_join` joins a private room of the link's,
+as its first write does. A link's act, any link's, makes or saves
+threads alone with `room_set`: one without a `parent_room_id` or of a
+top-level `room_id` is `denied`, and a new thread is one every member of
+its room sees, whatever `private` says; the account's own `room_set` is
+`denied`. `me`'s result carries the remote user as `you`. The account's
+webhook is described under [Webhooks](#webhooks).
+
+**Hosted rooms.** A `LinkRoom` with `Hosted` mirrors its remote room,
+which the link's server hosts and is the authority for, as a mirror room
+or thread is: its records carry `ext.remote` with the link's `server`
+and the remote room as `room_id` (and `links`, when links share it on),
+and in it alone the link acts as anyone who writes there, a person, a
+guest, or a bot, without their grant or `--delegation` (`Link.Actor`), so
+that the extension writes their copies, and applies the owner's changes
+of them, such as a moderator's delete. What it writes as them is a copy:
+`ext.remote` with the link's `server`, and the `room_id`, `message_id`,
+and `at` that `WithRemote` names. `Link.CreateRoom(ctx,
+LinkRoomOptions{Parent, Title, Description, Private, Members})` makes a
+room or a thread, whose record names the link (`Event.Link`), joining its
+members as themselves, the first its creator; a thread every member of
+its room sees is announced to them, and joins the links' accounts there.
+`Link.UpdateRoom(ctx, roomID, title, description)` sets the title and
+the description of one of the link's rooms that it brings in.
+
+**Taking over writes.** `Registrar.TakeOver(fn)` has `fn` answer each
+`message`, `reactions`, and `room_set` request of a person, a guest, or a
+bot about rooms they see, before the server saves it: `fn` gets a
+`*Write` (its method, the writer, the request's `id`, the rooms it is in,
+a move's both, the author of the message it saves or reacts to, and its
+params), and returns the result (`WriteResult`'s `MessageID` or
+`RoomID`), an error, an `*Error` passed to the client as it is, such as
+another server's with its `data`, or `ErrNotTaken`, which leaves the
+write to the server. A link's acts are never taken over. The writer
+waits for `fn`, as for any request. `Registrar.OnProfile(fn)` calls `fn`
+with the `user_id` of each user whose profile may have changed, on a
+goroutine of its own.
+
+### Trusted federation
+
+`aprond` shares rooms with other Apron servers that its admins trust, as
+the protocol's trusted federation recipe has it
+(`recipes/trusted_federation.md` as of apron commit 37d4040, protocol
+v11, with the draft extension `ext:remote`), in both of its roles: an
+**owner** hosts a room, and a **mirror** shows it to its own users and
+passes their writes to the owner. It is the extension `remote`, package
+[`aprond/federation`](aprond/federation), which `aprond` runs, and which is
+off until `--remote.self` names the server's address:
+
+- `--remote.self <address>`, such as `wss://chat.example/ws`: this
+  server's address, as other servers dial it and its invites carry it.
+  A mirror checks that the link an invite signs in as is bound to it, and
+  serves its webhooks on its host and port.
+- `--remote.linger <duration>` (default 30s): how long a mirror's
+  connection to an owner stays open with nothing to do before it closes,
+  when the owner offers a webhook to wake it; 0 stays connected.
+- `--remote.dial <address>=<url>` (repeat for more): where to dial a
+  server whose address is not where it listens, such as behind a proxy.
+
+The server advertises `ext:remote` once it has a link. Admins share
+rooms with `/remote`, which only they may run:
+
+- `/remote invite <address>` in a room of this server's shares it with
+  the server at `address`: it binds the link to that address, makes its
+  account, `link-<host>` (such as `link-b.example`), if it has none,
+  joins the account to the room and its threads that every member sees,
+  and replies with an invite, in a `~private` notice, inside a code span:
+  `https://link.apron.chat/#server=<this server>&room=<room_id>&token=<token>`,
+  with a new token of the account's (a service token that lasts ten
+  years; the account keeps its four newest). It is refused in a mirror
+  room, and for this server's own address.
+- `/remote connect <invite>`, in any room, mirrors the invite's room:
+  see below.
+- `/remote unshare` in a mirror room makes the link leave the owner's
+  room, which stops the mirror room; in a room this server shares, every
+  mirror's account leaves it. The owner's admin also stops sharing a room
+  by removing the link's account from it, or from one of its threads.
+- `/remote list` lists the rooms shared with each server, and the rooms
+  mirrored of each, with whether they still mirror.
+- `/remote revoke <address>` revokes the tokens of the link's account for
+  that server, which then connects no more until a new invite; and, for an
+  owner this server mirrors, forgets its token, until a new `/remote
+  connect`.
+
+**The owner's side** is the server's own
+([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the
+mirror signs in as the link's account, reads the shared rooms with
+`room_list` and `history` (without `room_id` too), and live, and writes
+as its users with `ext.remote.user_id`. A remote user's `user_id` is its
+exact ID, sanitized, `@`, and the mirror's host and port, such as
+`bob@b.example`; one the link relays from a third server ends with that
+server's host, with `via` the link's address. The owner's admins and
+moderators delete any message they see, the only delete that reaches
+every mirror.
+
+**The mirror's side.** `/remote connect <invite>` signs in with the
+invite's token, checks that `you.ext.remote.server` is this server's
+address, reads the owner's room with its members, and makes a mirror
+room with the owner room's title and description, private exactly when
+the owner's room is, with the admin who ran it as its first member, and
+`ext.remote` naming the owner's server and room. It joins the owner's
+members to it as remote users, but links and this server's own users,
+and makes a mirror thread for each thread the link has joined, with its
+members; the admin then adds this server's users as to any room. The
+mirror room starts at the owner room's `latest_log_id`: nothing older is
+copied. The latest token is kept for the owner, and one connection to
+the owner carries every room the two servers share.
+
+A goroutine for each owner keeps the connection, signed in as the link:
+on each connection it stops the mirror rooms whose rooms the link is no
+longer in (`room_list`), and the mirror threads whose threads it left;
+registers its webhook (below); sends what waits; and reads the owner's
+log from its place, `history` without `room_id` from one past it, every
+shared room as one, applying each page's records in `log_id` order
+across its arrays (room records whatever their `log_id`), from the
+owner's lower bound when that is past its place, which it logs as a gap;
+then the records of rooms connected meanwhile, with `history` of each
+from its start; then what arrives live, numbered, in order. Its place is
+kept in its store, so that a restart reads on from it.
+
+Each record is written into its mirror room through the mirror's link to
+the owner, whose mirror rooms and threads are its hosted rooms:
+
+- Messages: the owner's users' as their remote users (`carol@a.example`,
+  `ext.remote.server` the owner's address, `user_id` their exact ID),
+  users the owner relays from a third server as relayed users of the link
+  (`via` the owner), and this server's own users', which the owner wrote
+  as their remote users, as the users themselves. Each copy carries
+  `ext.remote` with the owner's `room_id` and `message_id`, and `at`, the
+  original's `message_id`; the link's index keeps the mapping (a
+  tombstone has no `ext`), so a record read again posts nothing new. A
+  later snapshot is an edit of the copy, a move between shared rooms a
+  move, a move out of them a delete, a delete a delete, and a non-deleted
+  snapshot of a deleted message a restore; one older than the latest
+  applied is skipped. Mentions and replies map through the users' and
+  the copies' IDs (an unseen owner ID by its form: ending with `@` and
+  this server's host is this server's user, another `@` stays as it is,
+  and any other gets `@` and the owner's host), outside code in Markdown,
+  and a link of Appendix A.4 without `server` gets the owner's. Embeds
+  are not copied: each becomes a line with its title and its link, if any.
+  A copy read with `history` after an outage pushes nothing.
+- Reactions: the set of each user the record carries replaces that
+  user's set on the copy, leaving out only the keys this server refuses,
+  such as custom emoji it does not have.
+- Memberships: copied, but those of links and of this server's own
+  users, so that the owner's removal of one of them is not copied: the
+  user stays, and its next write gets `removed`. The link's own leave
+  stops the mirror room.
+- Rooms: each record of an owner's thread sets its mirror thread's title
+  and description; the mirror room keeps its own. A new thread the link
+  joins gets a mirror thread, with the members its `room_update` `joined`
+  lists, also after an earlier `updated` record made it. A public mirror
+  room stops when the owner's room becomes private.
+- `user` notifications: remote users take their new names.
+- System notices are never copied.
+
+A user's `message`, `reactions`, or `room_set` in a mirror room is
+taken over (`Registrar.TakeOver`), nothing committed here first: it goes
+to the owner on the link's connection with `ext.remote.user_id`, with
+the request `id` `<user_id>:<id>` (a hash past 128 bytes, which a resend
+repeats), and its rooms', messages', and users' IDs mapped to the
+owner's (a user the owner has not seen yet is `<user_id>@<this server's
+host>`; a link without `server` gets this server's). Once the owner
+answers, the mirror waits for the records the owner sent before the
+result (`apron/client`'s `CallOrdered`), and answers its user with the
+copy, or the new mirror thread, which the owner's record became, reading
+on for up to ten seconds, past which it answers `retry_after`, which is
+safe, as a resend is a duplicate there; or with the owner's error, its
+`code`, `message`, and `data` (`removed`, `not_joined`, which also stops
+the mirror room, or thread). When the owner cannot be reached within a
+few seconds, the user gets `retry_after`. A mirror room's own title and
+description are saved here, and so is a delete of another's copy by an
+admin or a moderator here: a hide, which is not sent, which the mirror
+keeps apart from the owner's deletes, so that the owner's later
+snapshots leave the copy hidden. A stopped mirror room, or thread, takes
+no more writes, and keeps its copies. Uploads and live text are not
+sent to the owner: a message with them is refused, so that its user
+posts a link instead.
+
+Joins and leaves of this server's users in a mirror room go to the owner
+in the background as `room_join` and `room_leave` with
+`ext.remote.user_id`, kept in the store until it answers, and sent again
+on the next connection. A user's name goes as a `me` request before its
+first request to the owner, and again after each change
+(`Registrar.OnProfile`), on the next connection when there is none; the
+result's `you` is the user's ID there. Avatars are not sent.
+
+The mirror sends at most 10 frames a second, and 4 requests at once, on
+a link's connection. With a linger, on each connection it registers a
+webhook on the owner, of kind `webhook`, trigger `records`, and mode
+`thin`, at `<https or http>://<its host>/remote/wake/<key>`, where it
+answers the owner's verification with the owner's `signature_keys` and
+the registration's `endpoint_id`, checks each call's signature, answers
+204, and connects again; a URL it no longer serves answers 410. It
+closes its connection once it has had nothing to do for the linger, and
+connects again for a call, for its users' writes, and every ten minutes,
+in case a call was lost. Without a webhook from the owner, it stays
+connected, and reconnects after an end, waiting from a second up to 30.
+
+What it does not do, yet: it keeps two store keys for each message it
+copied (its latest snapshot applied, and the room it was copied in),
+which history retention does not let go of; copies of the owner's
+uploads are links to them, not re-hosted uploads; and the owner's
+custom emoji in text are not mapped.
 
 ### Bridging a network
 

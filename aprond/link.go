@@ -66,9 +66,10 @@ import (
 // capability covers the shapes clients see, remote users and copies,
 // which a server that only bridges has too: a client with it shows where
 // a user or a message is from, and one without shows them as ordinary
-// users and messages. It has none of the recipe's link protocol: no link
-// accounts that remote Apron servers sign in as, invites, mirror rooms,
-// or webhooks for links.
+// users and messages. The recipe's link protocol is linkaccount.go's (a
+// link's account, which a remote Apron server signs in as) and
+// hosted.go's (the rooms a mirror's link mirrors); its invites, mirror
+// rooms, and the mirror's side are package aprond/federation's.
 
 // Link is an extension's binding to a remote server (Host.Remote), the
 // principal that writes for it: it makes and acts as the server's users

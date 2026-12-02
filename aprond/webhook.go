@@ -282,9 +282,9 @@ func (s *Server) webhookConfigLocked() webhookConfig {
 const webhookDenied = "Only a bot can register a webhook on this server; an admin makes an account a bot with the role bot"
 
 // mayRegisterWebhook reports whether c's account may register a webhook:
-// an account with the role bot, as the server's policy (§4.9.1). The bot
-// recipe also allows federation links (ext:remote), which this server
-// does not have yet.
+// an account with the role bot, as the server's policy (§4.9.1), which a
+// link's account is (Link.Account), whose url has rules of its own
+// (linkWebhookURL).
 func mayRegisterWebhook(c *client) bool {
 	return mayHaveWebhook(c.user)
 }
