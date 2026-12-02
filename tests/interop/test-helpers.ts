@@ -220,12 +220,17 @@ export function reactionChip(message: Locator, emoji: string): Locator {
 
 /**
  * Starts a thread from a message, as its Start thread dialog suggests it (titled
- * after the message's first line, the message quoted as its description), and waits
- * until the new thread is open; returns its room ID.
+ * after the message's first line; with `description`, the message quoted as its
+ * description), and waits until the new thread is open; returns its room ID.
  */
-export async function startThread(page: Page, message: Locator): Promise<string> {
+export async function startThread(page: Page, message: Locator, options: { description?: boolean } = {}): Promise<string> {
 	await (await messageAction(message, 'Start thread')).click();
 	const dialog = page.getByRole('dialog', { name: 'Start thread', exact: true });
+	if (options.description) {
+		// apron-web keeps the message's quote behind "Add description", and sends it only once that field is open.
+		await dialog.getByRole('button', { name: 'Add description', exact: true }).click();
+		await expect(dialog.getByTestId('description-input')).toBeVisible();
+	}
 	await dialog.getByRole('button', { name: 'Start thread', exact: true }).click();
 	await expect(dialog).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Back to room', exact: true })).toBeVisible();

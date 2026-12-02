@@ -125,8 +125,13 @@ test('a rejected passkey verification leaves the guest usable and allows retry',
 	await openPasskeySignIn(page);
 	const card = connectCard(page);
 	await signInWithPasskey(page).click();
-	await expect(card.getByRole('alert')).toContainText('Passkey verification failed');
+	// aprond offers its passkey page, so apron-web says the refusal as a hint that offers it, not as an error.
+	await expect(card.getByRole('status')).toContainText('Passkey verification failed');
+	// Cancel declines the page it offered, and the card offers signing in here again; Cancel again closes it.
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(signInWithPasskey(page)).toBeVisible();
+	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card).toHaveCount(0);
 	expect(await identityOf(page)).toBe(guest);
 	await cdp.send('WebAuthn.setResponseOverrideBits', { authenticatorId, isBogusSignature: false });
 	await loginWithPasskey(page);

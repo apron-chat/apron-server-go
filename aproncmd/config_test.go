@@ -150,6 +150,13 @@ func TestServerConfig(t *testing.T) {
 			[]any{2 * time.Minute, int64(1 << 20), 8 << 10, 256 << 10}},
 		{"terminal viewer", []string{"--live.terminal-viewer", "https://terminal.example/view"},
 			func(c aprond.Config) any { return c.TerminalViewerURL }, "https://terminal.example/view"},
+		{"client origins default", nil, func(c aprond.Config) any { return c.ClientOrigins }, []string{"https://web.apron.chat"}},
+		{"client origins", []string{"--client-origin", "https://a.example", "--client-origin", "https://b.example"},
+			func(c aprond.Config) any { return c.ClientOrigins }, []string{"https://a.example", "https://b.example"}},
+		{"no client origins", []string{"--client-origin", ""}, func(c aprond.Config) any { return c.ClientOrigins }, []string(nil)},
+		{"client url default", nil, func(c aprond.Config) any { return c.ClientURL }, "https://link.apron.chat/"},
+		{"client url", []string{"--client-url", "https://client.example/open"}, func(c aprond.Config) any { return c.ClientURL }, "https://client.example/open"},
+		{"no client url", []string{"--client-url", ""}, func(c aprond.Config) any { return c.ClientURL }, ""},
 		{"no terminal viewer", []string{"--live.terminal-viewer", ""}, func(c aprond.Config) any { return c.TerminalViewerURL }, ""},
 		{"external issuer", []string{"--external.issuer", "https://id.example", "--external.scope", "openid profile"},
 			func(c aprond.Config) any {
@@ -187,6 +194,8 @@ func TestServerConfigRefuses(t *testing.T) {
 		{"--role", "admin"}, {"--role", "=ada"}, {"--role", "admin="},
 		// An append is part of a message's text, which a request carries.
 		{"--live.append-max-kb", "257"},
+		{"--client-url", "link.apron.chat"},
+		{"--client-url", "https://link.example/#server="},
 		{"--live.terminal-viewer", "terminal.apron.chat"},
 		{"--live.terminal-viewer", "javascript:alert(1)"},
 		{"--live.terminal-viewer", "https://terminal.example/#stream="},

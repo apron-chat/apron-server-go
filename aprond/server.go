@@ -648,15 +648,37 @@ func (s *Server) buildHandler(routes []route) (handler http.Handler, err error) 
 		root := filepath.Clean(s.config.StaticDir)
 		mux.Handle("/", http.FileServer(staticFS{http.Dir(root)}))
 	} else {
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
-		})
+		mux.HandleFunc("/", s.handleRoot)
 	}
 	for _, route := range routes {
 		pattern = route.pattern
 		mux.Handle(route.pattern, route.handler)
 	}
 	return mux, nil
+}
+
+// handleRoot answers the HTTP root of a server without a frontend
+// (StaticDir): a browser that opens it goes to Config.ClientURL, with this
+// server's WebSocket URL in the fragment, where it chooses an Apron app to
+// open the server in. Any other path, or the root without ClientURL, is
+// not found.
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	client := s.config.ClientURL
+	if client == "" || r.URL.Path != "/" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		http.NotFound(w, r)
+		return
+	}
+	server := webSocketURL(s.baseURL(r))
+	if server == "" {
+		http.NotFound(w, r)
+		return
+	}
+	client, _, _ = strings.Cut(client, "#")
+	header := w.Header()
+	header.Set("Location", client+"#server="+linkEscape(server))
+	// The address depends on the Host the request came with.
+	header.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusFound)
 }
 
 // staticFS serves a built frontend without directory listings or dotfiles.
