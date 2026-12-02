@@ -3537,6 +3537,9 @@ off until `--remote.self` names the server's address:
   this server's own (`ext.remote.server` this server's address) is
   `denied`.
 
+[`examples/federation`](examples/federation) runs two servers that share
+a room, in one process, and says how to run two `aprond`s that do.
+
 The server advertises `ext:remote` once it has a link. Admins share
 rooms with `/remote`, which only they may run:
 
