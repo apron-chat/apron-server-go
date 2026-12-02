@@ -352,7 +352,11 @@ type Server struct {
 	// room, sorted, by its room_id (roomLinksLocked), and sharedVersion
 	// counts their changes, which the rooms' records with their links
 	// are kept for (roomViewOfLocked).
-	sharedRooms   map[string][]string
+	sharedRooms map[string][]string
+	// hostedRooms are the rooms that mirror a room a link's server hosts
+	// (LinkRoom.Hosted), with that server and room, by room_id
+	// (roomRemoteLocked).
+	hostedRooms   map[string]apron.Remote
 	sharedVersion int64
 	// linkAliases are the addresses links moved from (Host.MoveLink), each
 	// to the address of the link it moved to, which the store keeps
