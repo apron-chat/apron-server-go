@@ -1638,3 +1638,82 @@ func TestRoomLinks(t *testing.T) {
 		t.Fatalf("room_list's links after a client wrote some: %q", got)
 	}
 }
+
+// What a person writes here goes out, also of a message that the link's
+// Actor posted as them, whose ext.remote names the link: their own edit
+// of it, and a move of it out of the link's room; and so does a
+// reactions record of a person's here, also when the sets left are all
+// of the link's own remote users. What the link's acts wrote does not.
+func TestOutboundOwnWrites(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.WebAuthn = testWebAuthn(t)
+	config.Delegation = []string{"irc"}
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	ada, adaID := passkeyAccount(t, httpServer)
+	ada.reply(t, "room_join", map[string]any{"room_id": "general"})
+	runLine(t, ada, "/delegate "+ircAddress)
+	other := newRoomAs(t, ada, "Other")
+	puppet, err := irc.Actor(ctx, adaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := puppet.Post(ctx, "general", "said on irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada.reply(t, "message", map[string]any{"message_id": copied.String(), "room_id": "general", "body": map[string]any{"text": "edited here"}})
+	ada.reply(t, "message", map[string]any{"message_id": copied.String(), "room_id": other, "body": map[string]any{"text": "moved here"}})
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "hello", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m2"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.React(ctx, id, "👍", true); err != nil {
+		t.Fatal(err)
+	}
+	ada.reply(t, "reactions", map[string]any{"message_id": id.String(), "emojis": []string{"🎉"}})
+	ada.reply(t, "reactions", map[string]any{"message_id": id.String(), "emojis": []string{}})
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	var got []string
+	for _, e := range events {
+		rooms := irc.Outbound(e)
+		switch m, ok := DecodeMessage(e); {
+		case ok:
+			got = append(got, fmt.Sprintf("%s %q %v", strings.Join(rooms, ","), m.Body.Text, irc.Moved(e)))
+		case e.Kind == EventReactions:
+			got = append(got, fmt.Sprintf("%s reactions %s", strings.Join(rooms, ","), e.Link))
+		}
+	}
+	want := []string{
+		` "said on irc" false`,
+		`#general "edited here" false`,
+		`#general "moved here" true`,
+		` "hello" false`,
+		` reactions ` + ircAddress,
+		`#general reactions `,
+		`#general reactions `,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

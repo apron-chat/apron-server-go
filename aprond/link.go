@@ -1874,7 +1874,13 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 // it is a record of a room the link does not send out
 // (LinkOptions.Rooms, LinkOut), or one the link's own act wrote for the
 // remote room it would go out to (Event.Link, Event.LinkRoom), which
-// came from there, or one of a kind the network does not show
+// came from there, or one that is from the link's remote server, or came
+// through it (ext.remote's server or via): a message, or reactions, that
+// another link's act wrote so, such as a remote Apron server's link
+// relaying the network's users, so that two servers that bridge one
+// network, and share a room, do not loop, and a join or a leave of the
+// link's remote users, whoever wrote it; or one of a kind the network
+// does not show
 // (LinkOptions.Capabilities): an edit without CapEdits, a deletion
 // without CapDeletes, reactions without CapReactions, a join or a leave
 // without CapMemberships, and a room's record. A room here goes out to
@@ -1934,6 +1940,15 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 	mine := func(o recordOrigin) bool {
 		return o.Remote.Server == l.address || o.Remote.Via == l.address
 	}
+	// relayed reports whether a record of a message, or of reactions,
+	// that some link's act wrote is from the link's own remote server
+	// (mine): the rule is for what links write alone, as a message keeps
+	// its ext.remote through the edits and moves of anyone here, such as
+	// a person's own edit of what the link's Actor posted as them, which
+	// goes out.
+	relayed := func(o recordOrigin) bool {
+		return e.Link != "" && mine(o)
+	}
 	switch e.Kind {
 	case EventMessage:
 		var m struct {
@@ -1942,7 +1957,7 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 			Deleted   bool         `json:"deleted"`
 			Ext       recordOrigin `json:"ext"`
 		}
-		if json.Unmarshal(e.Record, &m) != nil || mine(m.Ext) {
+		if json.Unmarshal(e.Record, &m) != nil || relayed(m.Ext) {
 			return "", false
 		}
 		roomID = m.RoomID
@@ -1973,7 +1988,7 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 		// Reaction sets go out unless every one is from the link's server.
 		ours := true
 		for _, set := range r.Reactions {
-			ours = ours && mine(set.From.Ext)
+			ours = ours && relayed(set.From.Ext)
 		}
 		if ours {
 			return "", false
@@ -1990,6 +2005,8 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 		if json.Unmarshal(e.Record, &m) != nil {
 			return "", false
 		}
+		// A membership is of the remote user it names, whoever wrote it,
+		// such as the leaves of Forget: it never goes back to its network.
 		ours := true
 		for _, member := range m.Members {
 			ours = ours && mine(member.User.Ext)

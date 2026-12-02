@@ -2933,10 +2933,15 @@ asks to delegate. A link's options are:
   room it does not send out, of a kind its network does not show, or that
   its own act wrote for the remote room it would go out to, which came
   from there, or that is from the link's own remote server, or came
-  through it: a message, or the users of a reactions or membership
-  record, whose `ext.remote` has the link's address as `server` or
-  `via`, so that two servers that bridge one network, and share a room,
-  do not loop. The server records, with each record of a link's act, the
+  through it, whose `ext.remote` has the link's address as `server` or
+  `via`: a message, or the users of a reactions record, that a link's act
+  wrote, such as a remote Apron server's link that relays the network's
+  users, so that two servers that bridge one network, and share a room,
+  do not loop; and the users of a membership record, whoever wrote it.
+  A message keeps its `ext.remote` through the edits and moves of anyone
+  here, so the rule is for what links write alone: a person's own edit
+  of what the link's Actor posted as them, or their move of it, goes
+  out, as their reactions do. The server records, with each record of a link's act, the
   remote room the act was for (`Event.LinkRoom`, the `Remote` of the
   link's room it is in, as the link's rooms were when it was written),
   so that what came from one remote room is not sent back there, but
