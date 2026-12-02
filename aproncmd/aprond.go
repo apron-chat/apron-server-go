@@ -123,7 +123,11 @@ type Options struct {
 
 	// compat_v10: the group goes with version 10's compatibility.
 	Compat struct {
-		DisableV10 bool `long:"disable-v10" description:"Speak protocol version 11 alone: leave version 10's push.webpush.key and push.wake out of the server frame, and read push_register's subscription_keys and triggers only, not version 10's keys and wake, which the released web client and other clients of version 10 send. Without it, push.wake is a key of server.push that is no push kind, which a version 11 client that goes through the kinds must skip. Version 10's push kind relay is not served either way"`
+		V10 bool `long:"v10" description:"Also speak to clients of protocol version 10, such as web clients released before version 11: put version 10's push.webpush.key and push.wake in the server frame, and read push_register's keys and wake where version 11's subscription_keys and triggers are absent. With it, push.wake is a key of server.push that is no push kind, which a version 11 client that goes through the kinds must skip. Version 10's push kind relay is not served either way"`
+		// DisableV10 was the setting while the compatibility was on by
+		// default; it is accepted, so config files that set it still load,
+		// and turns the compatibility off over v10.
+		DisableV10 bool `long:"disable-v10" hidden:"true" description:"Speak protocol version 11 alone, as the server does unless --compat.v10"`
 	} `group:"Compatibility" namespace:"compat"`
 
 	TLS struct {
@@ -297,7 +301,7 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.VAPIDSubject = options.Push.VAPIDSubject
 	config.DisableWebhooks = options.Push.DisableWebhooks
 	config.WebhookSigningKeys = options.Push.WebhookKeys
-	config.DisableV10Compat = options.Compat.DisableV10 // compat_v10
+	config.V10Compat = options.Compat.V10 && !options.Compat.DisableV10 // compat_v10
 	if subject := config.VAPIDSubject; subject != "" && !strings.HasPrefix(subject, "mailto:") && !strings.HasPrefix(subject, "https://") {
 		return config, fmt.Errorf("invalid --push.vapid-subject %q: use a mailto: or https: URL", subject)
 	}

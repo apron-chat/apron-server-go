@@ -53,7 +53,7 @@ Defaults:
   `vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`)
   and `webhook` (with its `signature_keys`, `triggers`: those and
   `records`, and `modes`: `full`, `thin`), and, for clients of version 10
-  unless `--compat.disable-v10`, webpush's key again as `webpush.key` and
+  with `--compat.v10`, webpush's key again as `webpush.key` and
   its triggers as `push.wake` (see
   [Version 10 compatibility](#version-10-compatibility)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
   seconds
@@ -258,11 +258,13 @@ Flags (`aprond --help` lists them all):
   until the bots trust the new one, then the new one alone. Without it the
   server generates one at its first start and keeps it in the store, as it
   does the VAPID key. See [Webhooks](#webhooks).
-- `--compat.disable-v10` (`[compat] disable-v10 = true` in a config file)
-  turns off what the server does for clients of protocol version 10, so
-  that it speaks version 11 alone; without it, they are served, but
-  `server.push` then has a key, `wake`, that is no push kind, which a
-  client of version 11 that goes through the kinds must skip. Either way,
+- `--compat.v10` (`[compat] v10 = true` in a config file) turns on what
+  the server does for clients of protocol version 10, such as web clients
+  released before version 11; without it, the server speaks version 11
+  alone. With it, `server.push` has a key, `wake`, that is no push kind,
+  which a client of version 11 that goes through the kinds must skip.
+  `[compat] disable-v10`, the setting while the compatibility was on by
+  default, is still accepted, and turns it off. Either way,
   version 10's push kind `relay` is not served: its registrations are
   deleted at start, and `push_register` refuses it, so a client of
   version 10 that pushes through a relay, such as a native app, gets no
@@ -1579,7 +1581,7 @@ and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four
 and `records`, and `modes`: `full` and `thin`.
 
 For clients of version 10, the frame also carries version 10's names, and
-`push_register` reads them, unless `--compat.disable-v10` (see
+`push_register` reads them, with `--compat.v10` (see
 [Version 10 compatibility](#version-10-compatibility)). Version 10's kind
 `relay` and scope `badge` are gone: `relay` is an unknown kind, and
 `badge` an unknown trigger.
@@ -1778,9 +1780,9 @@ deliveries waiting changes neither.
 ### Version 10 compatibility
 
 As a compatibility choice of this server's, not the protocol's, the server
-serves clients of protocol version 10, which are still deployed, the
-released web client, apron-web, and StupidSocial among them, unless
-`--compat.disable-v10` (`Config.DisableV10Compat`):
+can serve clients of protocol version 10, which are still deployed, web
+clients released before version 11 and StupidSocial among them, with
+`--compat.v10` (`Config.V10Compat`). It is off by default:
 
 - The server frame carries version 10's `push.webpush.key`, the same value
   as `vapid_key`, and `push.wake`, webpush's triggers but `unread`, which
@@ -1794,7 +1796,7 @@ released web client, apron-web, and StupidSocial among them, unless
   with `triggers`. A client of version 11 that looks up the kinds it
   knows, such as `webpush`, is not affected; one that goes through every
   kind of `server.push` sees `wake`, and must skip it, as a value that is
-  not an object, or the server must run with `--compat.disable-v10`.
+  not an object, or the server must run without `--compat.v10`.
 - `push_register` reads version 10's `wake` for `triggers`, and `keys` for
   `subscription_keys`, when the new name is absent; beside it, the old one
   is ignored. `wake` never selects `unread`.
@@ -1811,7 +1813,7 @@ released web client, apron-web, and StupidSocial among them, unless
   `webhook`, a kind version 10 did not have.
 
 Version 10's push kind `relay` is not covered, with or without
-`--compat.disable-v10`: the server neither offers nor accepts it. Its
+`--compat.v10`: the server neither offers nor accepts it. Its
 registrations are deleted from the store at start, without telling their
 clients, and `push_register` with `kind: "relay"` is `invalid_params`. A
 client of version 10 that pushes through a relay, as native apps do,
@@ -1819,7 +1821,7 @@ gets no push from this server: neither for its registrations from
 before, nor for new ones, until it registers a kind that `server.push`
 offers.
 
-With `--compat.disable-v10`, the frame has neither name, and
+Without `--compat.v10`, the frame has neither name, and
 `push_register` reads only `triggers` and `subscription_keys`: `keys`
 alone is a `webpush` registration without `subscription_keys`, so
 `invalid_params`, and `wake` is an unknown field, ignored. Stored
@@ -1829,23 +1831,21 @@ protocol.
 
 #### Removing version 10 compatibility
 
-Once deployed clients send and read version 11's names, run with
-`--compat.disable-v10` for a while, then delete the compatibility:
+The compatibility is off by default; once deployments no longer run with
+`--compat.v10`, delete it:
 
 1. Delete every block marked `compat_v10:` (`grep -rn compat_v10 .`): in
-   `aprond` the field `Config.DisableV10Compat`, the server frame's
+   `aprond` the field `Config.V10Compat`, the server frame's
    `key` and `wake` (`serverframe.go`), and `push_register`'s `wake`,
    `keys`, and `unregisterWakeForNothing` (`push.go`); in `aproncmd` the
    `Compat` group and its line in `serverConfig`; and the marked lines of
-   the tests and of the interop push test (`tests/interop/push.spec.ts`),
-   which then reads `triggers` alone, once the pinned web client is of
-   version 11.
-2. Delete `aprond/compat_v10_test.go` and the `--compat.disable-v10` case
+   the tests.
+2. Delete `aprond/compat_v10_test.go` and the `--compat.v10` cases
    of `aproncmd/config_test.go`.
-3. Delete this section, the mentions of it above, and `--compat.disable-v10`
+3. Delete this section, the mentions of it above, and `--compat.v10`
    from [Configuration](#configuration); a config file that still sets
-   `[compat] disable-v10` is then refused as an unknown setting, so
-   remove it from deployments first.
+   `[compat] v10` or `disable-v10` is then refused as an unknown setting,
+   so remove it from deployments first.
 4. Run `make check` and `make test`.
 
 ### Webhooks

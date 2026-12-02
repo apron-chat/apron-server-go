@@ -168,7 +168,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 			// that goes through every kind must skip (SERVER.md, Version
 			// 10 compatibility). Version 10 had no trigger unread, whose
 			// pushes carry no message, so wake leaves it out.
-			if !s.config.DisableV10Compat {
+			if s.config.V10Compat {
 				config.Key = config.VAPIDKey
 				kinds["wake"] = encodeJSON((push.Supported(push.WebPush) &^ push.Unread).Names())
 			}

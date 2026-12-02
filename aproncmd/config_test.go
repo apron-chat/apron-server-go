@@ -65,25 +65,29 @@ max-mb = 5
 	}
 }
 
-// compat_v10: a config file turns version 10's compatibility off as the
-// flag does, and the command line's flag takes precedence over the file.
-func TestConfigFileDisablesV10Compat(t *testing.T) {
+// compat_v10: a config file turns version 10's compatibility on as the
+// flag does, the command line's flag takes precedence over the file, and
+// disable-v10, the setting while it was on by default, still loads and
+// turns it off.
+func TestConfigFileV10Compat(t *testing.T) {
 	for _, test := range []struct {
 		text string
 		args []string
 		want bool
 	}{
-		{"[compat]\ndisable-v10 = true\n", nil, true},
-		{"[compat]\ndisable-v10 = false\n", nil, false},
+		{"[compat]\nv10 = true\n", nil, true},
+		{"[compat]\nv10 = false\n", nil, false},
 		{"", nil, false},
-		{"[compat]\ndisable-v10 = false\n", []string{"--compat.disable-v10"}, true},
+		{"[compat]\nv10 = false\n", []string{"--compat.v10"}, true},
+		{"[compat]\ndisable-v10 = true\n", nil, false},
+		{"[compat]\ndisable-v10 = true\n", []string{"--compat.v10"}, false},
 	} {
 		options, parser := parse(t, test.args...)
 		if err := loadConfig(parser, options, writeConfig(t, test.text)); err != nil {
 			t.Fatalf("%q: %v", test.text, err)
 		}
-		if config, err := serverConfig(*options); err != nil || config.DisableV10Compat != test.want {
-			t.Errorf("%q with %q: DisableV10Compat %v, error %v", test.text, test.args, config.DisableV10Compat, err)
+		if config, err := serverConfig(*options); err != nil || config.V10Compat != test.want {
+			t.Errorf("%q with %q: V10Compat %v, error %v", test.text, test.args, config.V10Compat, err)
 		}
 	}
 }
@@ -161,9 +165,9 @@ func TestServerConfig(t *testing.T) {
 			[]string{"https://id.example", "openid profile"}},
 		{"signal unknown passkeys", []string{"--webauthn.signal-unknown"}, func(c aprond.Config) any { return c.SignalUnknownPasskeys }, true},
 		{"guest-first passkeys", []string{"--webauthn.guest-first"}, func(c aprond.Config) any { return c.GuestFirstPasskeys }, true},
-		// compat_v10: version 10's compatibility is on unless turned off.
-		{"version 10 compatibility", nil, func(c aprond.Config) any { return c.DisableV10Compat }, false},
-		{"no version 10 compatibility", []string{"--compat.disable-v10"}, func(c aprond.Config) any { return c.DisableV10Compat }, true},
+		// compat_v10: version 10's compatibility is off unless turned on.
+		{"no version 10 compatibility", nil, func(c aprond.Config) any { return c.V10Compat }, false},
+		{"version 10 compatibility", []string{"--compat.v10"}, func(c aprond.Config) any { return c.V10Compat }, true},
 	} {
 		options, _ := parse(t, test.args...)
 		config, err := serverConfig(*options)

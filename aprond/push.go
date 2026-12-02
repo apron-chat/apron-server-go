@@ -119,7 +119,7 @@ func (s *Server) offersKind(kind string) bool {
 // compat_v10: as this server's compatibility choice for clients of version
 // 10, such as the released web client, it also reads version 10's names for
 // triggers and subscription_keys, wake and keys, when the new name is
-// absent, unless Config.DisableV10Compat; and a webpush registration whose
+// absent, when Config.V10Compat; and a webpush registration whose
 // wake selects none of the triggers the server supports, which in version
 // 10 woke for nothing, unregisters its url.
 func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
@@ -156,7 +156,7 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	name := "triggers"
 	raw, has := r.Fields().Get(name)
 	// compat_v10: version 10's wake stands in for absent triggers.
-	if !has && !s.config.DisableV10Compat {
+	if !has && s.config.V10Compat {
 		name = "wake"
 		raw, has = r.Fields().Get(name)
 	}
@@ -288,7 +288,7 @@ func (s *Server) parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 	d := r.Decoder()
 	name := "subscription_keys"
 	// compat_v10: version 10's keys stand in for absent subscription_keys.
-	if !d.Has(name) && !s.config.DisableV10Compat {
+	if !d.Has(name) && s.config.V10Compat {
 		name = "keys"
 	}
 	raw := d.Object(name, optional)
