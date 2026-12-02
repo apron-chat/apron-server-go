@@ -216,7 +216,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// its edits, deletions, and reactions: Slack shows no typing of an
 	// app's, nor joins of people who are not on it.
 	link, err := r.Remote(address, aprond.LinkOptions{
-		Rooms:        map[string]aprond.LinkRoom{s.Room: {Remote: s.Channel, Direction: aprond.LinkBoth}},
+		Rooms:        []aprond.LinkRoom{{Room: s.Room, Remote: s.Channel, Direction: aprond.LinkBoth}},
 		Capabilities: aprond.CapEdits | aprond.CapDeletes | aprond.CapReactions,
 	})
 	if err != nil {

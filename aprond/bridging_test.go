@@ -357,14 +357,14 @@ func TestLinkScope(t *testing.T) {
 	ada, adaID := passkeyAccount(t, httpServer)
 	in, out, elsewhere := newRoomAs(t, ada, "In"), newRoomAs(t, ada, "Out"), newRoomAs(t, ada, "Elsewhere")
 	options := generalLink
-	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}, in: {Remote: "#in", Direction: LinkIn}, out: {Remote: "#out", Direction: LinkOut}}
+	options.Rooms = []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkBoth}, {Room: in, Remote: "#in", Direction: LinkIn}, {Room: out, Remote: "#out", Direction: LinkOut}}
 	if again, err := hosts["irc"].Remote(ircAddress, options); err != nil || again != irc {
 		t.Fatalf("binding again: %v, %v", again, err)
 	}
-	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: map[string]LinkRoom{"nowhere": {Direction: LinkBoth}}}); err == nil {
+	if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: []LinkRoom{{Room: "nowhere", Remote: "#nowhere", Direction: LinkBoth}}}); err == nil {
 		t.Fatal("a link to no room")
 	}
-	if got := irc.Options().Rooms[in]; got != (LinkRoom{Remote: "#in", Direction: LinkIn}) {
+	if got := irc.Options().Rooms[1]; got != (LinkRoom{Room: in, Remote: "#in", Direction: LinkIn}) {
 		t.Fatalf("Options: %+v", got)
 	}
 
@@ -427,7 +427,7 @@ func TestLinkScope(t *testing.T) {
 	if _, err := puppet.Post(ctx, in, "as ada"); err != nil {
 		t.Fatal(err)
 	}
-	options.Rooms[elsewhere] = LinkRoom{Remote: "#elsewhere", Direction: LinkBoth}
+	options.Rooms = append(options.Rooms, LinkRoom{Room: elsewhere, Remote: "#elsewhere", Direction: LinkBoth})
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -669,7 +669,7 @@ func TestRemoteUsersJoinOnWrite(t *testing.T) {
 	owner := dialTestClient(t, httpServer)
 	room := newRoomAs(t, owner, "Ops")
 	options := generalLink
-	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}, room: {Remote: "#ops", Direction: LinkBoth}}
+	options.Rooms = []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkBoth}, {Room: room, Remote: "#ops", Direction: LinkBoth}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1237,7 +1237,7 @@ func TestLinkRoomsShrink(t *testing.T) {
 	outer := ada.reply(t, "room_set", map[string]any{"title": "Outer", "private": true})["result"].(map[string]any)["room_id"].(string)
 	inner := ada.reply(t, "room_set", map[string]any{"parent_room_id": outer, "title": "Inner"})["result"].(map[string]any)["room_id"].(string)
 	options := generalLink
-	options.Rooms = map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}, inner: {Remote: "#inner", Direction: LinkBoth}}
+	options.Rooms = []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkBoth}, {Room: inner, Remote: "#inner", Direction: LinkBoth}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1257,7 +1257,7 @@ func TestLinkRoomsShrink(t *testing.T) {
 		}
 	}
 
-	options.Rooms = map[string]LinkRoom{inner: {Remote: "#inner", Direction: LinkBoth}}
+	options.Rooms = []LinkRoom{{Room: inner, Remote: "#inner", Direction: LinkBoth}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1278,7 +1278,7 @@ func TestLinkRoomsShrink(t *testing.T) {
 	}
 
 	// The room is the link's again: alice's next write brings her back.
-	options.Rooms["general"] = LinkRoom{Remote: "#general", Direction: LinkBoth}
+	options.Rooms = append(options.Rooms, LinkRoom{Room: "general", Remote: "#general", Direction: LinkBoth})
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
@@ -1314,4 +1314,104 @@ func TestFindConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// A link's rooms map one room here to one remote room: two of the same
+// room, or of the same remote room, are refused, as are rooms without a
+// remote room or a direction. A record of the link's act names the remote
+// room it was for (Event.LinkRoom), which Outbound sends it back to
+// alone: once its room here goes out to another remote room, it goes out
+// there. A resend in another room here is no resend, but a copy there.
+func TestLinkRooms(t *testing.T) {
+	ctx := testContext(t)
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	var events []Event
+	var eventsMu sync.Mutex
+	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+		r.OnEvent(func(_ context.Context, e Event) {
+			eventsMu.Lock()
+			events = append(events, e)
+			eventsMu.Unlock()
+		})
+		return nil
+	}})
+	app, httpServer := newTestServer(t, config)
+	irc := links[ircAddress]
+	ada := dialTestClient(t, httpServer)
+	other := newRoomAs(t, ada, "Other")
+	for _, rooms := range [][]LinkRoom{
+		{{Room: "general", Remote: "#a", Direction: LinkBoth}, {Room: "general", Remote: "#b", Direction: LinkBoth}},
+		{{Room: "general", Remote: "#a", Direction: LinkBoth}, {Room: other, Remote: "#a", Direction: LinkBoth}},
+		{{Room: "general", Direction: LinkBoth}},
+		{{Room: "general", Remote: "#a"}},
+		{{Room: "general", Remote: "#a", Direction: 4}},
+	} {
+		if _, err := hosts["irc"].Remote(ircAddress, LinkOptions{Rooms: rooms}); err == nil {
+			t.Errorf("bound %+v", rooms)
+		}
+	}
+	if got := irc.Options().Rooms; !slices.Equal(got, generalLink.Rooms) {
+		t.Fatalf("a refused binding changed the rooms: %+v", got)
+	}
+	options := generalLink
+	options.Rooms = []LinkRoom{{Room: "general", Remote: "#a", Direction: LinkBoth}, {Room: other, Remote: "#b", Direction: LinkBoth}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	find := func(text string) Event {
+		t.Helper()
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		for _, e := range events {
+			if m, ok := DecodeMessage(e); ok && m.Body.Text == text {
+				return e
+			}
+		}
+		t.Fatalf("no event of %q", text)
+		return Event{}
+	}
+	e := find("from #a")
+	if e.Link != ircAddress || e.LinkRoom != "#a" || irc.Outbound(e) != "" {
+		t.Fatalf("the link's post: link %q, room %q, out to %q", e.Link, e.LinkRoom, irc.Outbound(e))
+	}
+	// general goes out to #b now: what came from #a goes there.
+	options.Rooms = []LinkRoom{{Room: "general", Remote: "#b", Direction: LinkBoth}, {Room: other, Remote: "#a", Direction: LinkBoth}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	if irc.Outbound(e) != "general" {
+		t.Fatalf("the post from #a goes out to %q, once general is #b's", irc.Outbound(e))
+	}
+	// An older record of the link's, which names no remote room, is not
+	// sent out.
+	e.LinkRoom = ""
+	if irc.Outbound(e) != "" {
+		t.Fatal("a record of the link's of no remote room goes out")
+	}
+
+	// The same remote message, posted in another room here, is a copy
+	// there, which Find finds from then on; posted again there, it is a
+	// resend.
+	copied, err := alice.Post(ctx, other, "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	if err != nil || copied == id {
+		t.Fatalf("the copy in another room: %v, %v", copied, err)
+	}
+	if linked, ok := irc.Find("#a", "1"); !ok || linked.MessageID != copied || linked.RoomID != other {
+		t.Fatalf("Find: %+v", linked)
+	}
+	if again, err := alice.Post(ctx, other, "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != copied {
+		t.Fatalf("the resend in the other room: %v, %v", again, err)
+	}
 }

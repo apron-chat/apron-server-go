@@ -55,8 +55,9 @@ type Record struct {
 	// Message is the message_id of a message snapshot.
 	Message string
 	// Link is the address of the link whose act wrote the record, "" for
-	// any other (Log.Writer).
-	Link string
+	// any other (Log.Writer); LinkRoom is the room on the link's remote
+	// network the act was for, "" for none or not known (Log.LinkRoom).
+	Link, LinkRoom string
 }
 
 // New encodes value as a record. Values hold only JSON-decoded data and
@@ -102,6 +103,11 @@ type Log struct {
 	// appended meanwhile, which Append sets as their Link: the server sets
 	// it while it serves such an act, and clears it after.
 	Writer string
+	// LinkRoom, if set, is the room on the remote network of the link at
+	// address that the act writing a record of the rooms rooms was for,
+	// or "": Append sets it as the record's LinkRoom, once it has the
+	// record's rooms.
+	LinkRoom func(address string, rooms []string) string
 }
 
 // NewLog returns an empty log.
@@ -144,6 +150,9 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 		} else {
 			record.Rooms = append(record.Rooms, t.room)
 		}
+	}
+	if record.Link != "" && record.LinkRoom == "" && l.LinkRoom != nil {
+		record.LinkRoom = l.LinkRoom(record.Link, record.Rooms)
 	}
 	l.dirty[record] = struct{}{}
 	if l.OnAppend != nil {
@@ -418,11 +427,15 @@ type stored struct {
 	Raw   jsontext.Value `json:"raw"`
 	Rooms []string       `json:"rooms"`
 	Link  string         `json:"link,omitzero"`
+	// LinkRoom is the record's LinkRoom, which a store an older server
+	// wrote has not: such a record of a link's act reads as one of no
+	// remote room.
+	LinkRoom string `json:"link_room,omitzero"`
 }
 
 // Entry is the store entry that keeps a record.
 func Entry(r *Record) store.Entry {
-	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Link: r.Link})}
+	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Link: r.Link, LinkRoom: r.LinkRoom})}
 }
 
 // Entries returns the entries of the records added or rewritten since it
@@ -455,7 +468,7 @@ func (l *Log) Restore(entries map[string]jsontext.Value, room func(id string) *T
 			return nil, fmt.Errorf("stored %s %q: %w", EntryKind, id, err)
 		}
 		logID, _ := strconv.ParseInt(id, 10, 64)
-		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms, Link: s.Link}
+		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms, Link: s.Link, LinkRoom: s.LinkRoom}
 	}
 	for _, logID := range slices.Sorted(maps.Keys(records)) {
 		record := records[logID]

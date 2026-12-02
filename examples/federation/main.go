@@ -217,16 +217,20 @@ func (f *Federation) bind(p *peer) error {
 	f.bindMu.Lock()
 	defer f.bindMu.Unlock()
 	f.mu.Lock()
-	options := aprond.LinkOptions{Rooms: make(map[string]aprond.LinkRoom)}
+	var options aprond.LinkOptions
 	if len(p.ownerRooms) > 0 {
 		options.MessagesPerMinute = cmp.Or(f.Settings.LinkMessagesPerMinute, 600)
 	}
+	// The remote room of a shared room is its mirror room on the peer,
+	// whose room_id the owner does not keep: it names it by its own, in a
+	// form no owner's room_id has, so that it is no mirror room's remote
+	// room too, when the peer shares a room of the same room_id.
 	for _, room := range p.ownerRooms {
-		options.Rooms[room] = aprond.LinkRoom{Direction: aprond.LinkIn}
+		options.Rooms = append(options.Rooms, aprond.LinkRoom{Room: room, Remote: mirrorOf(room), Direction: aprond.LinkIn})
 	}
 	if p.mirror != nil {
 		for _, share := range p.mirror.sharesLocked() {
-			options.Rooms[share.MirrorRoom] = aprond.LinkRoom{Remote: share.OwnerRoom, Direction: aprond.LinkBoth}
+			options.Rooms = append(options.Rooms, aprond.LinkRoom{Room: share.MirrorRoom, Remote: share.OwnerRoom, Direction: aprond.LinkBoth})
 		}
 		options.Capabilities = aprond.CapEdits | aprond.CapDeletes | aprond.CapReactions
 	}
@@ -243,6 +247,10 @@ func (f *Federation) bind(p *peer) error {
 	f.mu.Unlock()
 	return nil
 }
+
+// mirrorOf is the remote room of the owner's shared room on the link to
+// a mirror (bind): its mirror room there.
+func mirrorOf(room string) string { return "mirror of " + room }
 
 // botID is the user_id of the bot the mirror at address signs in as here,
 // such as link-b.example.

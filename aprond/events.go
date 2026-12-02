@@ -65,12 +65,20 @@ type Event struct {
 	// there, whatever the record says, such as a link's edit of what a
 	// person wrote here, which carries no ext.remote.
 	Link string
+	// LinkRoom is, for a record a link's act wrote (Link), the room on
+	// the link's remote network that the act was for: the Remote of the
+	// link's room the record is of (LinkOptions.Rooms), as it was when
+	// the record was written; "" for a record of no room of the link's,
+	// or one a server before LinkRoom wrote. A bridge sends a record back
+	// to no remote room it came from (Link.Outbound), but may send it to
+	// another.
+	LinkRoom string
 }
 
 // eventOf is a follower's event of a record: its own copy of the record's
 // rooms and bytes.
 func eventOf(r *roomlog.Record) Event {
-	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw), Link: r.Link}
+	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw), Link: r.Link, LinkRoom: r.LinkRoom}
 }
 
 // LastLogID is the log_id of the latest record, 0 for none.

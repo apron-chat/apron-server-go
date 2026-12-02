@@ -2871,12 +2871,13 @@ server keeps for a link is kept by its address, and waits for it to be
 bound: its remote users, the people's grants, the message index, and the
 asks to delegate. A link's options are:
 
-- `Rooms`, the rooms it acts in, by `room_id`, threads included but
-  private ones, which not every member of the room sees, and their
-  threads, so that nothing of them goes to the network, each
-  with its room on the remote network (`Remote`, such as `#ops`) and its
-  `Direction`, which each room needs (the zero `Direction` is none, which
-  is refused): `LinkBoth`, `LinkIn`, which brings the remote
+- `Rooms`, the rooms it acts in, a `LinkRoom` each: a room here
+  (`Room`, its `room_id`), threads included but private ones, which not
+  every member of the room sees, and their threads, so that nothing of
+  them goes to the network; its room on the remote network (`Remote`,
+  such as `#ops`), which each needs; and its `Direction`, which each
+  needs too (the zero `Direction` is none, which is refused): `LinkBoth`,
+  `LinkIn`, which brings the remote
   room in (the link posts, edits, deletes, reacts, types, joins, and
   leaves there as its users), or `LinkOut`, which sends the room out (the
   link reads it, as the people who granted it, records what it sent, and
@@ -2888,7 +2889,11 @@ asks to delegate. A link's options are:
   joined to see it, they keep. As links are not stored, the first binding
   after a start does the same for the rooms that left while the server
   was down; a link its extension does not bind again keeps their
-  memberships until it does.
+  memberships until it does. A room here is bridged to one remote room,
+  and a remote room to one room here, for now: two `LinkRoom`s of the
+  same `Room`, or of the same `Remote`, are refused. Bridging a room to
+  several remote rooms, or several to one, may come later, additively,
+  as `LinkRoom`s that share one, which the list holds already.
 - `MessagesPerMinute`, a bound on the new messages of all of its users
   together, beyond each user's own; 0 for none.
 - `Capabilities`, what the remote network shows beyond new messages:
@@ -2898,7 +2903,13 @@ asks to delegate. A link's options are:
   new text, is not handed deletions it would drop. The server sends the link nothing else: `Link.Outbound(e)`
   is the room an event goes out to the network from, or `""` for one of a
   room it does not send out, of a kind its network does not show, or that
-  its own act wrote, which came from there; a bridge follows the log with
+  its own act wrote for the remote room it would go out to, which came
+  from there. The server records, with each record of a link's act, the
+  remote room the act was for (`Event.LinkRoom`, the `Remote` of the
+  link's room it is in, as the link's rooms were when it was written),
+  so that what came from one remote room is not sent back there, but
+  would go to another: once a room here goes out to another remote room,
+  say, what came from the first goes out to it. A bridge follows the log with
   `r.FollowBy(link.Outbound, send)`, so each room goes out in order, and
   holds up no other. A message moved out of the link's rooms goes out from
   the room it left, as a move away (`Link.Moved(e)`), so that the bridge
@@ -3023,9 +3034,11 @@ link sends out, such as the one a reply replies to, which a bridge quotes
 when its network has no copy of it. The
 entries are kept with their message, in its store entry, so they survive
 restarts and deletions, and history retention lets go of them with it. A
-post whose remote message the index has posts nothing, and answers the
-message posted before (another user's is `denied`), so a network's
-resend, or a bridge's after a crash, is the same message. A bridge edits
+post whose remote message the index has in the room it posts in posts
+nothing, and answers the message posted before (another user's is
+`denied`), so a network's resend, or a bridge's after a crash, is the
+same message; posted in another room here, it is a copy there, which the
+index maps the remote message to from then on. A bridge edits
 (`Actor.Edit`), deletes (`Actor.Delete`), and reacts (`Actor.React`) by
 the message `Find` finds, as the author's rules allow, and drops one it
 does not find, never posting it as new. `remote` is a key

@@ -23,7 +23,7 @@ const (
 
 // generalLink is the options of the tests' links: the default room, both
 // ways, and every capability.
-var generalLink = LinkOptions{Rooms: map[string]LinkRoom{"general": {Remote: "#general", Direction: LinkBoth}}, Capabilities: CapEdits | CapDeletes | CapReactions | CapMemberships | CapTyping}
+var generalLink = LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkBoth}}, Capabilities: CapEdits | CapDeletes | CapReactions | CapMemberships | CapTyping}
 
 // binding is a test extension, named name, that links to addresses.
 type binding struct {

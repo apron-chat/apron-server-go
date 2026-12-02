@@ -45,17 +45,18 @@ import (
 //     acted as by it (Link.Actor): what it writes as them is a copy of
 //     what they wrote on the remote network, with ext.remote {server,
 //     room_id, message_id}, and no user_id.
-//   - The link acts only in its rooms (LinkOptions.Rooms), each the way
-//     its direction says, and keeps an index of the remote messages it
-//     wrote or sent (index.go), which makes its writes safe to send
-//     again.
+//   - The link acts only in its rooms (LinkOptions.Rooms), each a room
+//     here bridged to a room on the network the way its direction says,
+//     and keeps an index of the remote messages it wrote or sent
+//     (index.go), which makes its writes safe to send again.
 //
 // remote is a key only the server writes (serverExtKeys): it drops it
 // from what every request writes, and stamps it on what a link writes,
 // taking only room_id, message_id, and at from the link's request
 // (remoteOf), so that no client, nor extension, claims to come from
 // another server. A bridge tells what came from its network by
-// Event.Link, which names the link whose act wrote a record, and by
+// Event.Link, which names the link whose act wrote a record, and
+// Event.LinkRoom, the remote room the act was for, and by
 // ext.remote.server, which no one else can write, and so relays nothing
 // back.
 //
@@ -79,8 +80,10 @@ type Link struct {
 	suffix string
 	acting *actingPool
 	// options are the link's scope, limit, and capabilities, guarded by
-	// s.mu; posts is its limit on new messages, nil for none.
+	// s.mu, and rooms its rooms by room_id; posts is its limit on new
+	// messages, nil for none.
 	options LinkOptions
+	rooms   map[string]LinkRoom
 	posts   *rate.Limiter
 	// typing is the link's feed of typing (OnTyping), nil until it has
 	// one; revoked its feed of revocations (OnRevoke), likewise.
@@ -91,9 +94,10 @@ type Link struct {
 // LinkOptions are a link's scope, its limit, and what its remote network
 // takes of what happens here (Host.Remote).
 type LinkOptions struct {
-	// Rooms are the rooms the link may act in, by room_id, each with its
-	// room on the remote network and the direction the link bridges it,
-	// threads of each included but private ones, which not every member
+	// Rooms are the rooms the link may act in, each a room here, by
+	// room_id, with its room on the remote network and the direction the
+	// link bridges it, threads of each included but private ones, which
+	// not every member
 	// of the room sees, and their threads. Its remote users, and the
 	// people who granted it, act as the link only there: a request of
 	// theirs in a room they see outside them is denied, with the error
@@ -106,7 +110,13 @@ type LinkOptions struct {
 	// made it. No rooms is no room. A room that a later Host.Remote leaves
 	// out, or every room once the link unbinds, the link's remote users
 	// leave, with its threads.
-	Rooms map[string]LinkRoom
+	//
+	// A room here is bridged to one remote room, and a remote room to one
+	// room here: Host.Remote refuses two of the same room, or of the same
+	// remote room. Bridging a room to several, or several to one, may
+	// come later, as LinkRooms that share a Room or a Remote, which this
+	// shape holds already.
+	Rooms []LinkRoom
 	// MessagesPerMinute bounds the new messages the link posts, as any of
 	// its remote users and the people who granted it, together, a burst
 	// of it refilled evenly over a minute, beyond each user's own limit
@@ -119,12 +129,14 @@ type LinkOptions struct {
 	Capabilities Capabilities
 }
 
-// LinkRoom is a room a link may act in (LinkOptions.Rooms): Remote is its
-// room on the remote network, such as an IRC channel, and Direction the
-// way the link bridges it.
+// LinkRoom is a room a link may act in (LinkOptions.Rooms): Room is its
+// room_id here, Remote its room on the remote network, such as an IRC
+// channel, which is what the server tells the link's writes there apart
+// by (Event.LinkRoom), and names the room it sends out to
+// (Link.Outbound), and Direction the way the link bridges them.
 type LinkRoom struct {
-	Remote    string
-	Direction Direction
+	Room, Remote string
+	Direction    Direction
 }
 
 // Direction is the way a link bridges a room (LinkRoom). Its zero value
@@ -183,7 +195,9 @@ const (
 // for one whose host and port a mention cannot end with
 // (apron.RemoteUserID); for one whose host and port another link holds,
 // this extension's or another's, as their remote users' user_ids would be
-// one; and for a room in options that does not exist.
+// one; and for a room in options that does not exist, has no remote room
+// or no direction, or whose room or remote room another of them names
+// too.
 //
 // Links are not stored: an extension binds its links again at each start,
 // those it made at run time too, from what it keeps (Host.Store). What
@@ -200,19 +214,31 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		return nil, err
 	}
 	_, suffix, _ := strings.Cut(probe, "@")
-	options.Rooms = maps.Clone(options.Rooms)
+	options.Rooms = slices.Clone(options.Rooms)
+	rooms := make(map[string]LinkRoom, len(options.Rooms))
+	remotes := make(map[string]bool, len(options.Rooms))
+	for _, room := range options.Rooms {
+		switch {
+		case room.Remote == "":
+			return nil, fmt.Errorf("apron: the link's room %q has no remote room", room.Room)
+		case room.Direction == 0 || room.Direction&^LinkBoth != 0:
+			return nil, fmt.Errorf("apron: the link's room %q has no direction (LinkIn, LinkOut, or LinkBoth): %d", room.Room, room.Direction)
+		case rooms[room.Room] != (LinkRoom{}):
+			return nil, fmt.Errorf("apron: the link lists room %q twice; a room is bridged to one remote room", room.Room)
+		case remotes[room.Remote]:
+			return nil, fmt.Errorf("apron: the link lists remote room %q twice; a remote room is bridged to one room", room.Remote)
+		}
+		rooms[room.Room], remotes[room.Remote] = room, true
+	}
 	s := h.s
 	s.mu.Lock()
 	defer s.unlock()
 	if s.closed {
 		return nil, ErrServerClosed
 	}
-	for id, room := range options.Rooms {
-		if s.rooms.Get(id) == nil {
-			return nil, fmt.Errorf("apron: the link's room %q does not exist", id)
-		}
-		if room.Direction == 0 || room.Direction&^LinkBoth != 0 {
-			return nil, fmt.Errorf("apron: the link's room %q has no direction (LinkIn, LinkOut, or LinkBoth): %d", id, room.Direction)
+	for _, room := range options.Rooms {
+		if s.rooms.Get(room.Room) == nil {
+			return nil, fmt.Errorf("apron: the link's room %q does not exist", room.Room)
 		}
 	}
 	l := s.links[normalized]
@@ -236,7 +262,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			s.announceFramesLocked(everyView)
 		}
 	}
-	l.options = options
+	l.options, l.rooms = options, rooms
 	l.posts = nil
 	if limit := options.MessagesPerMinute; limit > 0 {
 		l.posts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
@@ -260,7 +286,7 @@ func (s *Server) leaveUnlinkedLocked(l *Link) {
 		if _, ok := l.roomLocked(r); ok {
 			return true
 		}
-		for id := range l.options.Rooms {
+		for id := range l.rooms {
 			for above := s.rooms.Get(id); above != nil; above = above.Parent() {
 				if above == r {
 					return true
@@ -291,7 +317,7 @@ func (l *Link) Options() LinkOptions {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	options := l.options
-	options.Rooms = maps.Clone(options.Rooms)
+	options.Rooms = slices.Clone(options.Rooms)
 	return options
 }
 
@@ -302,7 +328,7 @@ func (l *Link) Options() LinkOptions {
 // remote network.
 func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
 	for ; r != nil; r = r.Parent() {
-		if room, ok := l.options.Rooms[r.ID()]; ok {
+		if room, ok := l.rooms[r.ID()]; ok {
 			return room, true
 		}
 		if r.Private() {
@@ -310,6 +336,13 @@ func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
 		}
 	}
 	return LinkRoom{}, false
+}
+
+// outRoomLocked is the link's room that the room roomID is, or is a
+// thread of, when the link sends it out, and whether it does.
+func (l *Link) outRoomLocked(roomID string) (LinkRoom, bool) {
+	room, ok := l.roomLocked(l.host.s.rooms.Get(roomID))
+	return room, ok && room.Direction.covers(LinkOut)
 }
 
 // mayActLocked reports whether the link acts in the room roomID, or its
@@ -638,7 +671,7 @@ func (s *Server) grantedLocked(l *Link, u *userState) bool {
 	if !ok || d.Principal != l.acting.principal.id() {
 		return false
 	}
-	for id := range l.options.Rooms {
+	for id := range l.rooms {
 		if !slices.Contains(d.Rooms, id) {
 			return false
 		}
@@ -697,12 +730,12 @@ func (s *Server) deliverAsksLocked(c *client) {
 // the server's notices use.
 func (s *Server) delegationScopeLocked(l *Link) string {
 	var rooms []string
-	for _, id := range slices.Sorted(maps.Keys(l.options.Rooms)) {
+	for _, id := range slices.Sorted(maps.Keys(l.rooms)) {
 		name := "`" + id + "`"
 		if r := s.rooms.Get(id); r != nil && r.Record().Title != "" {
 			name = r.Record().Title + " (`" + id + "`)"
 		}
-		switch l.options.Rooms[id].Direction {
+		switch l.rooms[id].Direction {
 		case LinkIn:
 			name += ", where it only writes"
 		case LinkOut:
@@ -783,7 +816,7 @@ func (s *Server) grantDelegationLocked(c *client, l *Link) {
 	if u.Delegations == nil {
 		u.Delegations = make(map[string]users.Delegation)
 	}
-	u.Delegations[l.address] = users.Delegation{Principal: l.acting.principal.id(), At: time.Now().UnixMilli(), Rooms: slices.Sorted(maps.Keys(l.options.Rooms))}
+	u.Delegations[l.address] = users.Delegation{Principal: l.acting.principal.id(), At: time.Now().UnixMilli(), Rooms: slices.Sorted(maps.Keys(l.rooms))}
 	delete(u.Asks, l.address)
 	s.users.Touch(u.id)
 	c.fenceLocked()
@@ -1139,17 +1172,20 @@ func namedRemote(c *client, write extObject) (apron.Remote, rooms.RemoteID) {
 	return named, rooms.RemoteID{Link: link, Room: named.RoomID, Message: named.MessageID}
 }
 
-// replayLocked answers a new post as u of the remote message key that
-// the link's index has already: with the message posted before, its
-// author's, or else the error that refuses it. It returns 0 for a post
-// that is no resend.
-func (s *Server) replayLocked(u *userState, key rooms.RemoteID, replacing bool) (apron.LogID, *Error) {
+// replayLocked answers a new post as u in the room roomID of the remote
+// message key that the link's index has already in that room: with the
+// message posted before, its author's, or else the error that refuses it.
+// It returns 0 for a post that is no resend: of a remote message the
+// index does not have, or has in another room here, which the post
+// copies there too, and which the index maps to the post from then on
+// (Link.Find).
+func (s *Server) replayLocked(u *userState, roomID string, key rooms.RemoteID, replacing bool) (apron.LogID, *Error) {
 	if replacing || key == (rooms.RemoteID{}) {
 		return 0, nil
 	}
 	m := s.remoteMessageLocked(key)
 	switch {
-	case m == nil:
+	case m == nil || m.RoomID() != roomID:
 		return 0, nil
 	case m.Owner() != u.id:
 		return 0, Denied(fmt.Sprintf("The remote message %s of %s was posted here by another user", key.Message, key.Room))
@@ -1457,6 +1493,23 @@ func (l *Link) OnTyping(fn func(ctx context.Context, t Typing)) {
 	})
 }
 
+// linkRoomLocked is the room on the remote network of the link at
+// address that its act writing a record of the rooms rooms was for
+// (Event.LinkRoom): the Remote of the link's room the record is of, the
+// room a message is in now first, for a move, or "" for none.
+func (s *Server) linkRoomLocked(address string, rooms []string) string {
+	l := s.links[address]
+	if l == nil {
+		return ""
+	}
+	for i := len(rooms) - 1; i >= 0; i-- {
+		if room, ok := l.roomLocked(s.rooms.Get(rooms[i])); ok {
+			return room.Remote
+		}
+	}
+	return ""
+}
+
 // relayTypingLocked queues typing by the act d in the room r for the
 // links that take it: those that send r out, declare CapTyping, and
 // have OnTyping, but d's own.
@@ -1510,7 +1563,7 @@ func (l *Link) Moved(e Event) bool {
 // outbound is Outbound, and whether the event is a move out of the
 // link's rooms, which goes out from the room the message left.
 func (l *Link) outbound(e Event) (roomID string, left bool) {
-	if e.Link == l.address || len(e.Rooms) == 0 {
+	if len(e.Rooms) == 0 {
 		return "", false
 	}
 	roomID, want := e.Rooms[len(e.Rooms)-1], Capabilities(0)
@@ -1549,12 +1602,22 @@ func (l *Link) outbound(e Event) (roomID string, left bool) {
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	switch {
-	case l.options.Capabilities&want != want:
+	// echo reports whether the record came from the remote room it would
+	// go out to: the link's own act wrote it there, or in a room the
+	// server knows no remote room of, which it does not send out either.
+	echo := func(room LinkRoom) bool {
+		return e.Link == l.address && (e.LinkRoom == "" || e.LinkRoom == room.Remote)
+	}
+	if l.options.Capabilities&want != want {
 		return "", false
-	case l.mayActLocked(roomID, LinkOut):
+	}
+	if room, ok := l.outRoomLocked(roomID); ok {
+		if echo(room) {
+			return "", false
+		}
 		return roomID, false
-	case from != "" && l.mayActLocked(from, LinkOut) && l.options.Capabilities&CapDeletes != 0:
+	}
+	if room, ok := l.outRoomLocked(from); ok && from != "" && l.options.Capabilities&CapDeletes != 0 && !echo(room) {
 		return from, true
 	}
 	return "", false

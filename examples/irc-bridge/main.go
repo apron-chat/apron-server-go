@@ -118,7 +118,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 	// its own (EditSuffix), so it takes them, which no longer brings
 	// deletions with them (CapDeletes).
 	link, err := r.Remote(scheme+b.Settings.Server, aprond.LinkOptions{
-		Rooms:        map[string]aprond.LinkRoom{b.Settings.Room: {Remote: b.Settings.Channel, Direction: aprond.LinkBoth}},
+		Rooms:        []aprond.LinkRoom{{Room: b.Settings.Room, Remote: b.Settings.Channel, Direction: aprond.LinkBoth}},
 		Capabilities: aprond.CapEdits,
 	})
 	if err != nil {

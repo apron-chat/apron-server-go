@@ -103,7 +103,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	u := c.user
 	// A post of a remote message the index has is a resend: it is answered
 	// with the message posted before, without running filters again.
-	if replayed, err := s.replayLocked(u, key, replacing); replayed != 0 || err != nil {
+	if replayed, err := s.replayLocked(u, roomID, key, replacing); replayed != 0 || err != nil {
 		s.mu.RUnlock()
 		if err != nil {
 			return err
@@ -130,7 +130,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if c.conn.Closing() {
 		return connectionClosing()
 	}
-	if replayed, err := s.replayLocked(u, key, replacing); replayed != 0 || err != nil {
+	if replayed, err := s.replayLocked(u, roomID, key, replacing); replayed != 0 || err != nil {
 		if err != nil {
 			return err
 		}

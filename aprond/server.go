@@ -436,6 +436,9 @@ func Open(config Config) (*Server, error) {
 	// Each record logged reaches the webhooks that wake for every record
 	// (§4.9.2), as it is logged, holding s.mu.
 	log.OnAppend = s.webhookRecordLocked
+	// Each record of a link's act names the remote room it was for
+	// (Event.LinkRoom).
+	log.LinkRoom = s.linkRoomLocked
 	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
 
 	s.extContext, s.extCancel = context.WithCancel(context.Background())

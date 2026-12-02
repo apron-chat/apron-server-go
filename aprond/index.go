@@ -53,14 +53,18 @@ func (s *Server) remoteMessageLocked(id rooms.RemoteID) *messageState {
 	return m
 }
 
-// restoreIndexLocked builds the index from the messages restored.
+// restoreIndexLocked builds the index from the messages restored. A
+// remote message indexed as two messages here, copied into two rooms
+// (replayLocked), maps to the later one, as it did when it was indexed.
 func (s *Server) restoreIndexLocked() {
 	for _, m := range s.rooms.Messages() {
 		for _, id := range m.Remotes() {
 			if s.remoteIndex == nil {
 				s.remoteIndex = make(map[rooms.RemoteID]*messageState)
 			}
-			s.remoteIndex[id] = m
+			if other := s.remoteIndex[id]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
+				s.remoteIndex[id] = m
+			}
 		}
 	}
 }
