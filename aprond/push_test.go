@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
+	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webpush"
 	"github.com/apron-chat/apron-server-go/store"
@@ -423,6 +425,54 @@ func TestPushRegistration(t *testing.T) {
 	b.expectQuiet(t)
 }
 
+// push_unregister with kind and without url removes every registration of
+// the caller's of that kind, and no other's; with url, kind is ignored;
+// with neither, it is invalid_params (§4.9.1).
+func TestPushUnregisterByKind(t *testing.T) {
+	app, httpServer := pushTestServer(t)
+	clients := dialGroup(t, httpServer, 2)
+	a, b := clients[0], clients[1]
+	endpoint := "https://push.example.net/s/"
+	urls := func(userID string) []string {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		var list []string
+		for _, p := range app.pushes.Of(userID) {
+			list = append(list, p.Kind+" "+strings.TrimPrefix(p.URL, endpoint))
+		}
+		return list
+	}
+	a.result(t, "push_register", "one", webpushParams(t, endpoint+"one"))
+	a.result(t, "push_register", "two", webpushParams(t, endpoint+"two"))
+	b.result(t, "push_register", "other", webpushParams(t, endpoint+"one"))
+	for i, params := range []map[string]any{
+		{},
+		{"kind": 5},
+		{"url": 5, "kind": "webpush"},
+		{"token": "ignored"},
+	} {
+		a.expectError(t, "push_unregister", "bad-"+formatID(int64(i)), params, CodeInvalidParams)
+	}
+	// Another kind, or one the server does not offer, removes nothing.
+	a.result(t, "push_unregister", "webhooks", map[string]any{"kind": "webhook"})
+	a.result(t, "push_unregister", "unknown", map[string]any{"kind": "ext:other"})
+	if got := urls(a.userID); !slices.Equal(got, []string{"webpush one", "webpush two"}) {
+		t.Fatalf("registrations after unregistering other kinds: %v", got)
+	}
+	// With url, the one registration goes, whatever kind says.
+	a.result(t, "push_unregister", "url-wins", map[string]any{"url": endpoint + "two", "kind": "webhook"})
+	if got := urls(a.userID); !slices.Equal(got, []string{"webpush one"}) {
+		t.Fatalf("registrations after unregistering a url: %v", got)
+	}
+	a.result(t, "push_register", "three", webpushParams(t, endpoint+"three"))
+	a.result(t, "push_unregister", "all", map[string]any{"kind": "webpush"})
+	if got, other := urls(a.userID), urls(b.userID); len(got) != 0 || !slices.Equal(other, []string{"webpush one"}) {
+		t.Fatalf("after unregistering every webpush: %v, the other user's %v", got, other)
+	}
+	a.expectQuiet(t)
+	b.expectQuiet(t)
+}
+
 // Wake scopes (§4.9.2): mentions, replies, private, joined; without wake
 // the default is mentions and replies.
 func TestPushWakeScopes(t *testing.T) {
@@ -627,7 +677,7 @@ func TestWebPushDelivery(t *testing.T) {
 	guestAuth(t, c)
 	webpushConfig := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)
 	key := webpushConfig["vapid_key"].(string)
-	if !reflect.DeepEqual(webpushConfig["triggers"], []any{"mentions", "replies", "private", "joined"}) {
+	if !reflect.DeepEqual(webpushConfig["triggers"], []any{"mentions", "replies", "private", "joined", "unread"}) {
 		t.Fatalf("server.push.webpush: %#v", webpushConfig)
 	}
 	browser, keys := testSubscription(t)
@@ -1316,4 +1366,395 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	if !slices.Equal(stored, want) {
 		t.Fatalf("stored registrations: %v, want %v", stored, want)
 	}
+}
+
+// unreadTestServer is a server in a synctest bubble that pushes to relay,
+// whose connections are not pinged for as long as a test waits, and two
+// guests, a and b: b has registered relay's /badge with the trigger
+// unread, and push_id badge, and its /mentions with mentions. configure
+// changes the config first.
+func unreadTestServer(t *testing.T, configure ...func(*Config)) (app *Server, relay *testRelay, a, b *testClient) {
+	t.Helper()
+	config := DefaultConfig()
+	config.AllowInsecurePush = true
+	config.PingInterval, config.PingTimeout = time.Hour, time.Hour
+	for _, f := range configure {
+		f(&config)
+	}
+	app, httpServer := newMemoryServer(t, config)
+	relay = newMemoryRelay(t, app)
+	clients := dialGroup(t, httpServer, 2)
+	a, b = clients[0], clients[1]
+	b.result(t, "push_register", "badge", webpushParams(t, relay.URL+"/badge", map[string]any{"push_id": "badge", "triggers": []any{"unread"}}))
+	b.result(t, "push_register", "mentions", webpushParams(t, relay.URL+"/mentions", map[string]any{"triggers": []any{"mentions"}}))
+	return app, relay, a, b
+}
+
+// unreadPushes waits d, then returns the pushes made since the last call
+// (relay.pushes), after a's and b's requests. It takes what a and b were
+// sent first: the server closes a connection that does not take a frame
+// within its WriteTimeout, and net.Pipe holds none.
+func unreadPushes(t *testing.T, app *Server, relay *testRelay, a, b *testClient, d time.Duration) []relayRequest {
+	t.Helper()
+	a.drain(t)
+	b.drain(t)
+	time.Sleep(d)
+	synctest.Wait()
+	b.drain(t)
+	return relay.pushes(t, app, a)
+}
+
+// readIn moves c's read cursor in a room to a message (§4.6), and takes
+// the activity that echoes it to c.
+func readIn(t *testing.T, c *testClient, roomID, messageID string) {
+	t.Helper()
+	c.write(t, map[string]any{"method": "activity", "params": map[string]any{"room_id": roomID, "read_message_id": messageID}})
+	c.notification(t, "activity")
+}
+
+// The trigger unread (§4.9.2) pushes each change of the user's unread
+// count, without a message and with Urgency normal, whether or not the
+// user attends a connection, and the read cursors that move (§4.9.3):
+// changes are coalesced, at most one look every unreadPushInterval, which
+// pushes only the latest count, and the latest cursor of each room. A
+// registration without the trigger gets none of them.
+func TestPushUnreadTrigger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t)
+		post := func(roomID, text string) string {
+			t.Helper()
+			id, _ := save(t, a, a.nextID("post"), map[string]any{"room_id": roomID, "body": map[string]any{"text": text}})
+			if roomID == "general" {
+				b.notification(t, "message")
+			}
+			return id
+		}
+		// expect checks the pushes made since: all to /badge, with
+		// Urgency normal, and their payloads, in any order.
+		expect := func(d time.Duration, want ...map[string]any) {
+			t.Helper()
+			var payloads []map[string]any
+			for _, request := range unreadPushes(t, app, relay, a, b, d) {
+				if request.path != "/badge" || request.header.Get("Urgency") != "normal" {
+					t.Fatalf("a push to %s with Urgency %q: %#v", request.path, request.header.Get("Urgency"), request.payload)
+				}
+				payloads = append(payloads, request.payload)
+			}
+			key := func(p map[string]any) string { return fmt.Sprint(p["read"]) }
+			slices.SortFunc(payloads, func(x, y map[string]any) int { return strings.Compare(key(x), key(y)) })
+			slices.SortFunc(want, func(x, y map[string]any) int { return strings.Compare(key(x), key(y)) })
+			if len(payloads) != len(want) || len(want) > 0 && !reflect.DeepEqual(payloads, want) {
+				t.Fatalf("payloads %#v, want %#v", payloads, want)
+			}
+		}
+		count := func(n float64) map[string]any { return map[string]any{"push_id": "badge", "unread": n} }
+		read := func(n float64, roomID, messageID string) map[string]any {
+			return map[string]any{"push_id": "badge", "unread": n, "read": map[string]any{"room_id": roomID, "read_message_id": messageID}}
+		}
+
+		// A new message, while b attends a connection: after
+		// unreadPushDelay, the count alone.
+		post("general", "one")
+		expect(0)
+		expect(unreadPushDelay, count(1))
+		// Changes within unreadPushInterval wait for its end, and push
+		// only the latest count.
+		post("general", "two")
+		three := post("general", "three")
+		expect(unreadPushDelay)
+		expect(unreadPushInterval, count(3))
+		// A read on another device: its cursor, with the count.
+		readIn(t, b, "general", three)
+		a.notification(t, "activity")
+		expect(unreadPushInterval, read(0, "general", three))
+		// A count that did not change is not pushed again: b's own
+		// message moves its read position, which is past every message.
+		save(t, b, "own", map[string]any{"body": map[string]any{"text": "mine"}})
+		a.notification(t, "message")
+		expect(unreadPushInterval)
+
+		// Cursors moved in quick succession: the latest of each room is
+		// pushed, each in a push of its own, and none is lost.
+		four := post("general", "four")
+		five := post("general", "five")
+		ops, _ := saveRoom(t, a, "ops", map[string]any{"title": "Ops"})
+		elsewhere := post(ops, "elsewhere")
+		readIn(t, b, "general", four)
+		readIn(t, b, ops, elsewhere)
+		readIn(t, b, "general", five)
+		expect(unreadPushInterval, read(0, "general", five), read(0, ops, elsewhere))
+		expect(unreadPushInterval)
+	})
+}
+
+// A user who moves read cursors in many rooms at once is pushed at most
+// unreadPushesPerLook of them at each look, every unreadPushInterval, and
+// the cursors left at later looks: none is dropped.
+func TestPushUnreadReadsOfManyRooms(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t)
+		want := make(map[string]string)
+		for i := range unreadPushesPerLook + 2 {
+			roomID, _ := saveRoom(t, a, a.nextID("room"), map[string]any{"title": "Room " + formatID(int64(i))})
+			id, _ := save(t, a, a.nextID("post"), map[string]any{"room_id": roomID, "body": map[string]any{"text": "hi"}})
+			want[roomID] = id
+		}
+		for roomID, id := range want {
+			readIn(t, b, roomID, id)
+		}
+		got := make(map[string]string)
+		take := func(d time.Duration) int {
+			t.Helper()
+			pushes := unreadPushes(t, app, relay, a, b, d)
+			for _, request := range pushes {
+				read, _ := request.payload["read"].(map[string]any)
+				if request.path != "/badge" || read == nil || request.payload["unread"] != float64(0) {
+					t.Fatalf("push to %s: %#v", request.path, request.payload)
+				}
+				got[read["room_id"].(string)] = read["read_message_id"].(string)
+			}
+			return len(pushes)
+		}
+		if n := take(unreadPushDelay); n != unreadPushesPerLook {
+			t.Fatalf("first look: %d pushes", n)
+		}
+		if n := take(unreadPushDelay); n != 0 {
+			t.Fatalf("pushes before unreadPushInterval: %d", n)
+		}
+		if n := take(unreadPushInterval); n != 2 {
+			t.Fatalf("second look: %d pushes", n)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("cursors pushed %v, want %v", got, want)
+		}
+	})
+}
+
+// A message's push to a registration with unread carries the count, which
+// its look does not push again; other registrations with unread get it
+// alone. Pushes of the count stop once the user's pushes today reach
+// maxUnreadPushesPerUserDay, and the pushes of messages go on.
+func TestPushUnreadWithMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t)
+		b.result(t, "push_register", "both", webpushParams(t, relay.URL+"/both", map[string]any{"triggers": []any{"mentions", "unread"}}))
+		goIdle(t, b)
+		mention := func() {
+			t.Helper()
+			save(t, a, a.nextID("mention"), map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
+			b.notification(t, "message")
+		}
+		mention()
+		got := unreadPushes(t, app, relay, a, b, 0)
+		if len(got) != 2 || got[0].path != "/both" || got[1].path != "/mentions" || got[0].header.Get("Urgency") != "high" ||
+			got[0].payload["message"] == nil || got[0].payload["unread"] != float64(1) {
+			t.Fatalf("pushes of a mention: %#v", got)
+		}
+		got = unreadPushes(t, app, relay, a, b, unreadPushDelay)
+		if len(got) != 1 || got[0].path != "/badge" || !reflect.DeepEqual(got[0].payload, map[string]any{"push_id": "badge", "unread": float64(1)}) {
+			t.Fatalf("pushes of the count: %#v", got)
+		}
+		app.mu.Lock()
+		user := app.users.Get(b.userID)
+		for range maxUnreadPushesPerUserDay - user.pushDay.Count(time.Now()) {
+			user.pushDay.Accepted(time.Now())
+		}
+		app.unlock()
+		mention()
+		got = unreadPushes(t, app, relay, a, b, unreadPushInterval)
+		if !reflect.DeepEqual(paths(got), []string{"/both", "/mentions"}) || got[0].payload["unread"] != float64(2) {
+			t.Fatalf("pushes past the day's pushes of the count: %#v", got)
+		}
+	})
+}
+
+// A push of the unread trigger that the endpoint fails does not count as
+// the registration's count, which the next look pushes again; its read
+// cursor waits for the next look, until it failed maxUnreadReadFailures
+// times.
+func TestPushUnreadFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t)
+		b.result(t, "push_unregister", "no-badge", map[string]any{"url": relay.URL + "/badge"})
+		b.result(t, "push_register", "flaky", webpushParams(t, relay.URL+"/flaky", map[string]any{"triggers": []any{"unread"}}))
+		relay.failing.Store(true)
+		id, _ := save(t, a, "post", map[string]any{"body": map[string]any{"text": "one"}})
+		b.notification(t, "message")
+		readIn(t, b, "general", id)
+		want := map[string]any{"unread": float64(0), "read": map[string]any{"room_id": "general", "read_message_id": id}}
+		for i := range maxUnreadReadFailures {
+			d := unreadPushInterval
+			if i == 0 {
+				d = unreadPushDelay
+			}
+			if got := unreadPushes(t, app, relay, a, b, d); len(got) != 1 || !reflect.DeepEqual(got[0].payload, want) {
+				t.Fatalf("attempt %d: %#v", i, got)
+			}
+		}
+		if got := unreadPushes(t, app, relay, a, b, unreadPushInterval); len(got) != 0 {
+			t.Fatalf("pushes after %d failures: %#v", maxUnreadReadFailures, got)
+		}
+		// The count was never accepted: a look pushes it, once accepted.
+		relay.failing.Store(false)
+		own := func(id string) {
+			t.Helper()
+			save(t, b, id, map[string]any{"body": map[string]any{"text": "mine"}})
+			a.notification(t, "message")
+		}
+		own("own-1")
+		if got := unreadPushes(t, app, relay, a, b, unreadPushInterval); len(got) != 1 || !reflect.DeepEqual(got[0].payload, map[string]any{"unread": float64(0)}) {
+			t.Fatalf("the count after the failures: %#v", got)
+		}
+		own("own-2")
+		if got := unreadPushes(t, app, relay, a, b, unreadPushInterval); len(got) != 0 {
+			t.Fatalf("the count again: %#v", got)
+		}
+	})
+}
+
+// A read cursor whose push was dropped before it reached the endpoint
+// waits for the next look however often that happens; one that failed
+// there, until it failed maxUnreadReadFailures times; neither once the
+// user's cursor in the room moved past it, nor when a later one of the
+// room's is pending.
+func TestPushUnreadReadSettled(t *testing.T) {
+	app, httpServer := pushTestServer(t)
+	clients := dialGroup(t, httpServer, 2)
+	a, b := clients[0], clients[1]
+	b.result(t, "push_register", "badge", webpushParams(t, "http://push.example/badge", map[string]any{"triggers": []any{"unread"}}))
+	first, _ := save(t, a, "first", map[string]any{"body": map[string]any{"text": "one"}})
+	second, _ := save(t, a, "second", map[string]any{"body": map[string]any{"text": "two"}})
+	b.drain(t)
+	readIn(t, b, "general", first)
+	app.mu.Lock()
+	defer app.unlock()
+	u := app.users.Get(b.userID)
+	pending := func() (pendingRead, bool) {
+		read, ok := u.unreadPush.reads["general"]
+		u.unreadPush = unreadPushState{}
+		return read, ok
+	}
+	if read, ok := pending(); !ok || read != (pendingRead{messageID: first}) {
+		t.Fatalf("pending after a read: %#v", read)
+	}
+	read := pendingRead{messageID: first}
+	for range 10 {
+		app.readSettledLocked(u, read, "general", webpush.Dropped)
+		if got, ok := pending(); !ok || got != read {
+			t.Fatalf("pending after a drop: %#v", got)
+		}
+	}
+	for i := range maxUnreadReadFailures {
+		app.readSettledLocked(u, read, "general", http.StatusServiceUnavailable)
+		got, ok := pending()
+		if i == maxUnreadReadFailures-1 {
+			if ok {
+				t.Fatalf("pending after %d failures: %#v", i+1, got)
+			}
+			break
+		}
+		if !ok || got.failures != i+1 {
+			t.Fatalf("pending after %d failures: %#v", i+1, got)
+		}
+		read = got
+	}
+	for _, status := range []int{http.StatusCreated, http.StatusGone, http.StatusNotFound} {
+		app.readSettledLocked(u, pendingRead{messageID: first}, "general", status)
+		if got, ok := pending(); ok {
+			t.Fatalf("pending after %d: %#v", status, got)
+		}
+	}
+	u.unreadPush.add("general", pendingRead{messageID: second})
+	app.readSettledLocked(u, pendingRead{messageID: first}, "general", webpush.Dropped)
+	if got, ok := pending(); !ok || got.messageID != second {
+		t.Fatalf("a later cursor pending: %#v", got)
+	}
+	logID, _ := strconv.ParseInt(second, 10, 64)
+	app.rooms.Read(app.rooms.Get("general"), u.id, rooms.Cursor{From: u.from(), MessageID: second, ID: logID})
+	app.readSettledLocked(u, pendingRead{messageID: first}, "general", webpush.Dropped)
+	if got, ok := pending(); ok {
+		t.Fatalf("pending after the cursor moved past it: %#v", got)
+	}
+}
+
+// A user whose pushes today reached maxUnreadPushesPerUserDay gets the
+// read cursors left on the next UTC day, within unreadPushJitter of its
+// start.
+func TestPushUnreadNextDay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t, func(c *Config) { c.PingInterval = 48 * time.Hour })
+		id, _ := save(t, a, "post", map[string]any{"body": map[string]any{"text": "one"}})
+		b.notification(t, "message")
+		app.mu.Lock()
+		user := app.users.Get(b.userID)
+		for range maxUnreadPushesPerUserDay {
+			user.pushDay.Accepted(time.Now())
+		}
+		app.unlock()
+		readIn(t, b, "general", id)
+		if got := unreadPushes(t, app, relay, a, b, unreadPushDelay); len(got) != 0 {
+			t.Fatalf("pushes past the day's: %#v", got)
+		}
+		midnight := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+		if got := unreadPushes(t, app, relay, a, b, time.Until(midnight)-time.Second); len(got) != 0 {
+			t.Fatalf("pushes before the next day: %#v", got)
+		}
+		got := unreadPushes(t, app, relay, a, b, unreadPushJitter+2*time.Second)
+		if len(got) != 1 || got[0].path != "/badge" || got[0].payload["read"] == nil {
+			t.Fatalf("pushes on the next day: %#v", got)
+		}
+	})
+}
+
+// History retention changes the counts, which a look pushes.
+func TestPushUnreadAfterRetention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t, func(c *Config) {
+			c.HistoryRecords = 3
+			c.pace.Interval = 24 * time.Hour
+		})
+		for i := range 6 {
+			save(t, a, a.nextID("post"), map[string]any{"body": map[string]any{"text": "post " + formatID(int64(i))}})
+			b.notification(t, "message")
+		}
+		got := unreadPushes(t, app, relay, a, b, unreadPushDelay)
+		if len(got) != 1 || got[0].payload["unread"] != float64(6) {
+			t.Fatalf("pushes of six messages: %#v", got)
+		}
+		retainNow(app, time.Now())
+		got = unreadPushes(t, app, relay, a, b, unreadPushInterval)
+		if len(got) != 1 || got[0].payload["unread"] != float64(3) {
+			t.Fatalf("pushes after retention: %#v", got)
+		}
+	})
+}
+
+// A new message that does not count toward a user's unread, such as one in
+// a room they muted, holds no look at their count.
+func TestPushUnreadOnlyWhatCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, relay, a, b := unreadTestServer(t)
+		pending := func() int {
+			app.mu.RLock()
+			defer app.mu.RUnlock()
+			return app.users.Pending(b.userID)
+		}
+		if frames := b.status(t, map[string]any{"room_id": "general", "mute": true}); len(frames) != 1 {
+			t.Fatalf("room mute echo: %#v", frames)
+		}
+		unreadPushes(t, app, relay, a, b, unreadPushInterval)
+		if n := pending(); n != 0 {
+			t.Fatalf("timers pending after the look: %d", n)
+		}
+		save(t, a, "muted", map[string]any{"body": map[string]any{"text": "chatter"}})
+		b.notification(t, "message")
+		if n := pending(); n != 0 {
+			t.Fatalf("a message in a muted room held a look: %d", n)
+		}
+		save(t, a, "mention", map[string]any{"body": map[string]any{"text": "@guest_2", "mentions": []any{"guest_2"}}})
+		b.notification(t, "message")
+		if n := pending(); n != 1 {
+			t.Fatalf("a mention held no look: %d", n)
+		}
+	})
 }

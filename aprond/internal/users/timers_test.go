@@ -104,3 +104,46 @@ func TestStatusHold(t *testing.T) {
 		}
 	})
 }
+
+// A push of the unread count is held for its delay, once: scheduling it
+// again while it is pending changes nothing; the callback releases it once,
+// and Stop cancels it.
+func TestUnreadHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		due := make(chan bool, 2)
+		var table *Table[*testUser]
+		table = NewTable(slog.Default(), Timers[*testUser]{UnreadDue: func(u *testUser) {
+			mu.Lock()
+			defer mu.Unlock()
+			due <- table.ReleaseUnread(u)
+		}})
+		ada := &testUser{id: "ada", User: New("Ada", time.Now())}
+		mu.Lock()
+		table.Add(ada)
+		held := time.Now()
+		table.ScheduleUnread(ada, time.Second)
+		table.ScheduleUnread(ada, time.Hour)
+		if table.Pending("ada") != 1 || table.ReleaseUnread(&testUser{id: "ada"}) {
+			t.Fatal("not held once, or released for another user")
+		}
+		mu.Unlock()
+		if !<-due {
+			t.Error("the held push was not released")
+		}
+		if waited := time.Since(held); waited != time.Second {
+			t.Errorf("held for %v, want 1s", waited)
+		}
+		mu.Lock()
+		if table.ReleaseUnread(ada) {
+			t.Error("released twice")
+		}
+		table.ScheduleUnread(ada, time.Minute)
+		table.Stop()
+		table.ScheduleUnread(ada, time.Minute)
+		if table.Pending("ada") != 0 {
+			t.Error("a push pending after Stop")
+		}
+		mu.Unlock()
+	})
+}

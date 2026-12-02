@@ -72,10 +72,13 @@ type userState struct {
 	actions *rate.Limiter
 
 	// unread holds the counts known per room while the user has push
-	// registrations (§4.9) (unread.go); pushDay counts the pushes delivered
-	// to the user today, against maxPushesPerUserDay.
-	unread  map[string]int
-	pushDay push.Day
+	// registrations (§4.9) (unread.go); unreadPush what the pushes of the
+	// count to registrations with the trigger unread wait on; and pushDay
+	// counts the pushes delivered to the user today, against
+	// maxPushesPerUserDay.
+	unread     map[string]int
+	unreadPush unreadPushState
+	pushDay    push.Day
 	// hookSlots are the slots of the requests to the user's webhooks that
 	// are out, at most maxAccountWebhookCalls (sendWebhook); nil until one
 	// goes out.

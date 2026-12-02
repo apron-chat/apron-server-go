@@ -676,6 +676,21 @@ func TestDelegation(t *testing.T) {
 			t.Errorf("push_register of %s as Ada by the link: %v", kind, err)
 		}
 	}
+	// Nor remove every registration of a kind, which only the account
+	// does (§4.9.1).
+	app.mu.RLock()
+	adaUser := app.users.Get(adaID)
+	app.mu.RUnlock()
+	addPush(app, adaUser, pushRegistration{URL: "https://push.example/ada", Triggers: defaultTriggers})
+	if _, err := puppet.Call(ctx, "push_unregister", map[string]any{"kind": "webpush"}); !errors.Is(err, ErrDenied) {
+		t.Errorf("push_unregister of every webpush as Ada by the link: %v", err)
+	}
+	app.mu.RLock()
+	kept := app.pushes.Count(adaID)
+	app.mu.RUnlock()
+	if kept != 1 {
+		t.Errorf("Ada's registrations after the link's push_unregister: %d", kept)
+	}
 	for _, line := range []string{"/delegate " + ircAddress, "/undelegate " + ircAddress, "/avatar"} {
 		if _, err := puppet.Call(ctx, "command", apron.CommandParams{RoomID: "general", Body: apron.Body{Text: line}}); !errors.Is(err, ErrDenied) {
 			t.Errorf("%s as Ada by the link: %v", line, err)

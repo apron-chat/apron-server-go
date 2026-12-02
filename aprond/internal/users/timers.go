@@ -6,13 +6,14 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/presence"
 )
 
-// A Table keeps two kinds of timers for its users: the end of each timed
-// mute (§4.5), and the publication of a shown status held back to
-// coalesce a flapping user's changes (presence.Coalesce). When one fires,
+// A Table keeps three kinds of timers for its users: the end of each timed
+// mute (§4.5), the publication of a shown status held back to coalesce a
+// flapping user's changes (presence.Coalesce), and the push of a user's
+// unread count held back to coalesce its changes (§4.9.2). When one fires,
 // the Table calls the server back (Timers) from the timer's goroutine,
 // without the server's lock; the server takes it, and asks the Table
-// whether the timer is still current (EndMute, ReleaseStatus) before
-// acting on it. Deleting a user cancels its timers, and Stop every one.
+// whether the timer is still current (EndMute, ReleaseStatus,
+// ReleaseUnread) before acting on it. Deleting a user cancels its timers, and Stop every one.
 
 // Timers are what a Table calls when a user's timer fires.
 type Timers[U Holder] struct {
@@ -21,14 +22,18 @@ type Timers[U Holder] struct {
 	MuteEnded func(u U, roomID string, until time.Time)
 	// StatusDue is called when u's held shown status may be published.
 	StatusDue func(u U)
+	// UnreadDue is called when u's unread count may be pushed.
+	UnreadDue func(u U)
 }
 
 // timers are a Table's timers by user_id: mutes by room_id, "" for the
-// mute everywhere, and held each user's held status.
+// mute everywhere, held each user's held status, and unread each user's
+// held push of the unread count.
 type timers[U Holder] struct {
 	Timers[U]
 	mutes   map[string]map[string]*time.Timer
 	held    map[string]*time.Timer
+	unread  map[string]*time.Timer
 	stopped bool
 }
 
@@ -130,10 +135,36 @@ func (t *Table[U]) ReleaseStatus(u U) bool {
 	return true
 }
 
+// ScheduleUnread calls Timers.UnreadDue for u after delay, unless a call
+// is pending already, which stays as it is.
+func (t *Table[U]) ScheduleUnread(u U, delay time.Duration) {
+	id := u.UserID()
+	if t.timers.stopped || t.timers.unread[id] != nil {
+		return
+	}
+	t.timers.unread[id] = time.AfterFunc(delay, func() { t.timers.UnreadDue(u) })
+}
+
+// ReleaseUnread forgets u's pending push of the unread count, and reports
+// whether u is still the table's user and had one pending. The server
+// calls it holding its lock when Timers.UnreadDue is called, and pushes
+// the count if so.
+func (t *Table[U]) ReleaseUnread(u U) bool {
+	id := u.UserID()
+	if t.timers.unread[id] == nil || t.byID[id] != u {
+		return false
+	}
+	delete(t.timers.unread, id)
+	return true
+}
+
 // Pending counts the timers pending for the user id.
 func (t *Table[U]) Pending(id string) int {
 	n := len(t.timers.mutes[id])
 	if t.timers.held[id] != nil {
+		n++
+	}
+	if t.timers.unread[id] != nil {
 		n++
 	}
 	return n
@@ -149,6 +180,10 @@ func (t *Table[U]) cancel(id string) {
 		timer.Stop()
 		delete(t.timers.held, id)
 	}
+	if timer := t.timers.unread[id]; timer != nil {
+		timer.Stop()
+		delete(t.timers.unread, id)
+	}
 }
 
 // Stop stops every user's timers, and schedules none after, as the server
@@ -159,6 +194,9 @@ func (t *Table[U]) Stop() {
 		t.cancel(id)
 	}
 	for id := range t.timers.held {
+		t.cancel(id)
+	}
+	for id := range t.timers.unread {
 		t.cancel(id)
 	}
 }

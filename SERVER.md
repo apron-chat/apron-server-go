@@ -1,7 +1,7 @@
 # aprond
 
 `cmd/aprond` serves the reference Apron backend: it implements protocol v11
-as of apron [d5c7814](https://github.com/shazow/apron/blob/d5c7814f1a77fc21dea8135bddfd11c37648ceba/PROTOCOL.md),
+as of apron [37d4040](https://github.com/shazow/apron/blob/37d4040114e0311459e275296dab81fd430cd232/PROTOCOL.md),
 the commit `testdata/apron` pins
 ([PROTOCOL.md](https://github.com/shazow/apron/blob/main/PROTOCOL.md)), every capability, private rooms,
 roles, passkey and email sign-in, and liveness ping, but not the designs
@@ -1574,9 +1574,9 @@ the valid fields beside an invalid one included:
 
 `server.push` offers two kinds (§4.9), each with the triggers it
 supports (§4.9.2): `webpush`, with the server's VAPID public key as
-`vapid_key`, and `triggers`: `mentions`, `replies`, `private`, and
-`joined`; and `webhook` ([Webhooks](#webhooks)), with those and `records`,
-and `modes`: `full` and `thin`.
+`vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`,
+and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four
+and `records`, and `modes`: `full` and `thin`.
 
 For clients of version 10, the frame also carries version 10's names, and
 `push_register` reads them, unless `--compat.disable-v10` (see
@@ -1605,7 +1605,8 @@ kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
 - `triggers` is an array of names; one that is not an array of strings is
   `invalid_params`. Names past the first 16, names over 64 bytes, and
   names this server does not support for the kind, such as `badge`,
-  `records` for `webpush`, and `ext:` ones, are ignored; `triggers` left
+  `records` for `webpush`, `unread` for `webhook`, and `ext:` ones, are
+  ignored; `triggers` left
   with none, `[]` included, is `invalid_params` (§4.9.2), but for
   version 10's `wake` of a `webpush` registration (see
   [Version 10 compatibility](#version-10-compatibility)). Without
@@ -1626,8 +1627,18 @@ one of another kind, and renews it, keeping the state of one of the same
 kind; another user's registration of the same `url` is their own, so a device that signs in as someone else gets
 both users' pushes until the first unregisters. `push_unregister` `{url}`
 removes the caller's registration, of any kind, and answers `{}` for an
-unknown one. A user holds at most ten, of every kind; another replaces the
-one least recently registered. A `webpush` registration not registered
+unknown one. `{kind}` without `url` removes every registration of the
+caller's of that kind, each as `{url}` would, so for `webhook` their
+verifications and calls stop and the connections their call tokens signed
+in close ([Webhooks](#webhooks)); a kind the caller has none of, or that
+the server does not offer, removes nothing. With `url`, `kind` is ignored;
+with neither, `push_unregister` is `invalid_params` (`push_unregister: url
+or kind is required`), so that a forgotten `url` never removes everything.
+Removing by `kind` is the account's: an extension acting as the person
+([Links, remote users, and delegation](#links-remote-users-and-delegation))
+is `denied`, and a service token that may not manage its account removes
+only the registrations it made itself. A user holds at most ten, of every
+kind; another replaces the one least recently registered. A `webpush` registration not registered
 again for 30 days expires: an hourly sweep, wakes, and the user's next
 registration forget it, and a restart drops it; a webhook never expires.
 Guests may register `webpush`; their registrations end with the guest. A
@@ -1666,11 +1677,49 @@ what they silence is not pushed at all (§4.9.3). Each live `webpush`
 registration whose triggers the message matches gets the message payload,
 once, with `Urgency: normal` when it matches only `joined` and `high`
 otherwise.
-No push carries `unread` alone: a change of the count, such as a read on
-another device, pushes nothing.
 
-The payload is the JSON object `{push_id?, unread, message}`, at most
-2,048 bytes as UTF-8. `message` is the message without `log_id`:
+`unread` selects the changes to the user's unread count, below, and to
+their read cursors ([Activity](#activity)), for `webpush` alone. Its
+pushes carry no `message`: `{push_id?, unread}`, and `read: {room_id,
+read_message_id}` for a cursor's change, with `Urgency: normal`. They go
+whether or not a connection of the user's is attended, and whatever their
+mutes and `dnd` status: a read on another device comes from a user who is
+there, and a count shows no notification (clients register `unread` only
+for a `url` that shows none, §4.9.2). A message's own push to a
+registration with `unread` carries the count too, which is then not pushed
+again. The changes are coalesced per user:
+
+- Whatever may change the count (a new message, an edit, deletion, or
+  move, reading, posting, joining, leaving, a room mute), and a read
+  cursor that moves, holds a look at the count for a second, and until
+  10 seconds after the user's latest look. The changes of a burst go
+  together, a message's own push goes first, and the count is taken again
+  at most that often.
+- At the look, each registration with `unread` is pushed the count unless
+  it already has it, and each read cursor moved since, each in a push of
+  its own with the count, oldest room first. Of a room whose cursor moved
+  more than once, the latest cursor goes, which closes the notifications
+  of the ones before it (§4.9.3). A look pushes the cursors of at most 6
+  rooms in all to the user's registrations, or one each when there are
+  more; the rooms left wait for the next look, 10 seconds on, and are
+  never dropped.
+- So a user who reads, or is written to, without end gets the pushes of
+  one look at most every 10 seconds, with the latest count; intermediate
+  counts are skipped. Once the user's pushes today
+  reach 500, half the daily bound below, `unread` pushes nothing more
+  until the next UTC day, when the cursors left go, and the other half
+  stays for the pushes of messages. The users held back are spread over
+  the day's first five minutes.
+- A registration has the count once a push of it is accepted (2xx): after
+  a push that fails, the next change pushes the count again, and after
+  one dropped for a bound on the deliveries waiting, the next look does. A
+  cursor whose push is not accepted waits for the next look again, unless
+  the user's cursor in the room moved since, or the registration is gone
+  (`404`, `410`): always when dropped, and up to three failures of the
+  endpoint. A registration that accepted it then may get it again.
+
+The payload is the JSON object `{push_id?, unread, message?, read?}`, at
+most 2,048 bytes as UTF-8. `message` is the message without `log_id`:
 `message_id`, `room_id`, `from` as recorded, `reply_to`, and `body` with
 `text` cut to 1,000 characters and `mentions`; never `format`, `embeds`, or
 `ext` (§4.9.3). When it would be longer, `mentions` goes first, then `text` is cut
@@ -1734,7 +1783,9 @@ released web client, apron-web, and StupidSocial among them, unless
 `--compat.disable-v10` (`Config.DisableV10Compat`):
 
 - The server frame carries version 10's `push.webpush.key`, the same value
-  as `vapid_key`, and `push.wake`, webpush's triggers: clients of version
+  as `vapid_key`, and `push.wake`, webpush's triggers but `unread`, which
+  version 10 did not have, and whose pushes carry no `message`, which its
+  clients require: clients of version
   10 read them whatever the server's version, and offer no web push
   without them. To a client of version 11, `push.webpush.key` is an
   unknown field, which it ignores (§1), but `push.wake` is not: in version
@@ -1746,9 +1797,10 @@ released web client, apron-web, and StupidSocial among them, unless
   not an object, or the server must run with `--compat.disable-v10`.
 - `push_register` reads version 10's `wake` for `triggers`, and `keys` for
   `subscription_keys`, when the new name is absent; beside it, the old one
-  is ignored.
+  is ignored. `wake` never selects `unread`.
 - A `webpush` registration whose `wake` selects none of the triggers the
-  server supports, such as `[]`, `["badge"]`, or `["ext:foo"]`, woke for
+  server supports, such as `[]`, `["badge"]`, `["unread"]`, or
+  `["ext:foo"]`, woke for
   nothing in version 10, which a registration here cannot (§4.9.2). It is
   checked as any `webpush` registration, then removes the caller's
   registration of its `url`, of any kind, as `push_unregister` does, and

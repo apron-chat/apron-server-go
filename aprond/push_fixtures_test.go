@@ -34,8 +34,10 @@ type pushFixtureCase struct {
 type pushFixtures struct {
 	Payloads      []pushFixtureCase `json:"payloads"`
 	Registrations []pushFixtureCase `json:"registrations"`
-	Servers       []pushFixtureCase `json:"servers"`
-	Webhooks      []pushFixtureCase `json:"webhooks"`
+	// Unregistrations are push_unregister params.
+	Unregistrations []pushFixtureCase `json:"unregistrations"`
+	Servers         []pushFixtureCase `json:"servers"`
+	Webhooks        []pushFixtureCase `json:"webhooks"`
 }
 
 func loadPushFixtures(t *testing.T) pushFixtures {
@@ -84,6 +86,9 @@ func TestPushFixturesAgainstTheSchema(t *testing.T) {
 	}
 	for _, c := range fixtures.Registrations {
 		check("registration", c, c.Params, "PushRegisterParams")
+	}
+	for _, c := range fixtures.Unregistrations {
+		check("unregistration", c, c.Params, "PushUnregisterParams")
 	}
 	for _, c := range fixtures.Servers {
 		check("server", c, c.Frame, "ServerFrame")
@@ -149,6 +154,26 @@ func TestPushFixtureRegistrations(t *testing.T) {
 	hook := app.pushes.Get("robo", "https://bot.example/apron")
 	if hook == nil || hook.Mode != "full" || hook.Triggers != triggerMentions|triggerReplies|triggerPrivate {
 		t.Fatalf("the defaults registration, registered last of its url: %#v", hook)
+	}
+}
+
+// The server takes each valid unregistration, by url or of every
+// registration of a kind, and refuses each invalid one with invalid_params
+// (§4.9.1).
+func TestPushFixtureUnregistrations(t *testing.T) {
+	fixtures := loadPushFixtures(t)
+	if len(fixtures.Unregistrations) == 0 {
+		t.Fatal("push.json has no unregistrations")
+	}
+	_, httpServer := pushTestServer(t)
+	c := dialTestClient(t, httpServer)
+	for i, f := range fixtures.Unregistrations {
+		id := "fixture-" + f.Name + "-" + formatID(int64(i))
+		if f.Valid {
+			c.result(t, "push_unregister", id, f.Params)
+		} else {
+			c.expectError(t, "push_unregister", id, f.Params, CodeInvalidParams)
+		}
 	}
 }
 
@@ -263,11 +288,31 @@ func TestPushFixtureWebhooks(t *testing.T) {
 }
 
 // The payloads the server pushes conform to the schema of a webpush
-// payload (§4.9.3), as the fixtures do, and fit.
+// payload (§4.9.3), as the fixtures do, and fit: of a message, and of the
+// count alone, with a read cursor or without.
 func TestPushFixturePayloads(t *testing.T) {
 	fixtures := loadPushFixtures(t)
 	for _, c := range fixtures.Payloads {
 		if !c.Valid {
+			continue
+		}
+		pushID, _ := c.Payload["push_id"].(string)
+		if _, has := c.Payload["message"]; !has {
+			var read *pushRead
+			if r, ok := c.Payload["read"].(map[string]any); ok {
+				read = &pushRead{RoomID: r["room_id"].(string), ReadMessageID: r["read_message_id"].(string)}
+			}
+			unread := int(c.Payload["unread"].(float64))
+			var decoded map[string]any
+			if err := json.Unmarshal(unreadPayload(pushID, unread, read), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded, c.Payload) {
+				t.Errorf("%s: %#v", c.Name, decoded)
+			}
+			if violations := conformance.ValidateSchema(decoded, "PushPayload"); len(violations) > 0 {
+				t.Errorf("%s: %v", c.Name, violations)
+			}
 			continue
 		}
 		message := maps.Clone(c.Payload["message"].(map[string]any))
@@ -276,7 +321,6 @@ func TestPushFixturePayloads(t *testing.T) {
 		if body, ok := c.Payload["message"].(map[string]any)["body"].(map[string]any); ok {
 			maps.Copy(message["body"].(map[string]any), body)
 		}
-		pushID, _ := c.Payload["push_id"].(string)
 		payload := pushPayload(pushID, 2, roomlog.DecodeMessage(encodeJSON(message)))
 		var decoded map[string]any
 		if err := json.Unmarshal(payload, &decoded); err != nil {

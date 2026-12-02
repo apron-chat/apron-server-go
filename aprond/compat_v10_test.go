@@ -48,7 +48,10 @@ func TestV10CompatServerFrame(t *testing.T) {
 	}
 	on, off := frames[false], frames[true]
 	web := on["webpush"].(map[string]any)
-	if web["key"] != web["vapid_key"] || !reflect.DeepEqual(on["wake"], web["triggers"]) || !reflect.DeepEqual(keysOf(on), []string{"wake", "webhook", "webpush"}) {
+	// wake is webpush's triggers but unread, which version 10 did not
+	// have.
+	if web["key"] != web["vapid_key"] || !reflect.DeepEqual(on["wake"], []any{"mentions", "replies", "private", "joined"}) ||
+		!reflect.DeepEqual(web["triggers"], []any{"mentions", "replies", "private", "joined", "unread"}) || !reflect.DeepEqual(keysOf(on), []string{"wake", "webhook", "webpush"}) {
 		t.Fatalf("push with version 10's names: %#v", on)
 	}
 	if !reflect.DeepEqual(keysOf(off), []string{"webhook", "webpush"}) || !reflect.DeepEqual(keysOf(off["webpush"]), []string{"triggers", "vapid_key"}) {
@@ -156,7 +159,8 @@ func TestV10CompatPushRegister(t *testing.T) {
 	// A wake that selects nothing the server supports woke for nothing in
 	// version 10: it removes the registration, whichever names made it, and
 	// nothing is pushed to the url.
-	for i, wake := range [][]any{{}, {"badge"}, {"ext:foo"}, {"badge", "records", "unknown"}} {
+	// Version 10 had no unread, which wake does not select.
+	for i, wake := range [][]any{{}, {"badge"}, {"ext:foo"}, {"badge", "records", "unknown"}, {"unread"}} {
 		id := formatID(int64(i))
 		if i%2 == 0 {
 			c.result(t, "push_register", "again-"+id, map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"mentions"}})
@@ -172,6 +176,11 @@ func TestV10CompatPushRegister(t *testing.T) {
 		if p := registration(); p != nil {
 			t.Fatalf("wake %v kept the registration: %#v", wake, p)
 		}
+	}
+	// Of a wake with unread, the other triggers are kept.
+	c.result(t, "push_register", "with-unread", map[string]any{"kind": "webpush", "url": endpoint, "keys": keys, "wake": []any{"unread", "mentions"}})
+	if p := registration(); p == nil || p.Triggers != triggerMentions {
+		t.Fatalf("triggers of wake [unread mentions]: %#v", p)
 	}
 	// Another spelling of the url is the same registration; without one,
 	// the result is the same, and nothing is registered.

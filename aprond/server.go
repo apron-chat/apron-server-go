@@ -459,7 +459,7 @@ func Open(config Config) (*Server, error) {
 	// Each record of a link's act names the remote room it was for
 	// (Event.LinkRoom).
 	log.LinkRoom = s.linkRoomLocked
-	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue})
+	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue, UnreadDue: s.unreadDue})
 
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
 	for role, holders := range config.Roles {

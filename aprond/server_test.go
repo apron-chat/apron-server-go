@@ -85,7 +85,7 @@ func TestServerFrame(t *testing.T) {
 	delete(web, "key")
 	key, _ := web["vapid_key"].(string)
 	triggers := []any{"mentions", "replies", "private", "joined"}
-	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || !reflect.DeepEqual(web["triggers"], triggers) || len(web) != 2 {
+	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || !reflect.DeepEqual(web["triggers"], append(triggers, "unread")) || len(web) != 2 {
 		t.Fatalf("push.webpush: %#v", push["webpush"])
 	}
 	hook, _ := push["webhook"].(map[string]any)

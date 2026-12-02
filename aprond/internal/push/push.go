@@ -85,6 +85,9 @@ const (
 	Private
 	Joined
 	Records
+	// Unread selects each change to the user's unread count (§4.9.2),
+	// which webpush pushes without a message (§4.9.3).
+	Unread
 	// Urgent are the triggers that push with Urgency high; joined is
 	// normal (§4.9.3).
 	Urgent = Mentions | Replies | Private
@@ -97,14 +100,14 @@ const (
 var triggerNames = []struct {
 	name    string
 	trigger Triggers
-}{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"records", Records}}
+}{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"records", Records}, {"unread", Unread}}
 
 // Supported is the set of triggers this server supports for a kind
 // (§4.9.2), none for a kind it does not offer.
 func Supported(kind string) Triggers {
 	switch kind {
 	case WebPush:
-		return Messages
+		return Messages | Unread
 	case Webhook:
 		return Messages | Records
 	}
@@ -179,6 +182,13 @@ type Registration struct {
 	// why.
 	Failing bool
 	Reason  string
+
+	// Unread is the unread count last pushed to a webpush registration,
+	// and UnreadSent whether one was, so that a change the server looks
+	// at pushes again only a count the registration does not have
+	// (§4.9.2). Neither is stored.
+	Unread     int
+	UnreadSent bool
 
 	// A webhook's settings and state (§4.9.4): its mode, its endpoint ID,
 	// the address of the server it was registered on (§1), whether its url
@@ -314,6 +324,16 @@ func (t *Table) Of(userID string) []*Registration {
 	return slices.SortedFunc(maps.Values(registrations), func(a, b *Registration) int {
 		return cmp.Compare(a.URL, b.URL)
 	})
+}
+
+// Any reports whether any of userID's registrations matches.
+func (t *Table) Any(userID string, match func(*Registration) bool) bool {
+	for _, p := range t.byUser[userID] {
+		if match(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // Oldest returns userID's registration least recently registered, or nil.

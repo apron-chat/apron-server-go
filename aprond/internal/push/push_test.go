@@ -18,7 +18,7 @@ func TestTriggers(t *testing.T) {
 	if ParseTriggers([]string{"joined", "ext:later", "badge", "replies"}) != Joined|Replies {
 		t.Fatal("ParseTriggers")
 	}
-	if Supported(WebPush)&Records != 0 || Supported(Webhook)&Records == 0 || Supported("relay") != 0 {
+	if Supported(WebPush)&Records != 0 || Supported(WebPush)&Unread == 0 || Supported(Webhook)&Unread != 0 || Supported(Webhook)&Records == 0 || Supported("relay") != 0 {
 		t.Fatal("Supported")
 	}
 	if Default(WebPush) != Mentions|Replies || Default(Webhook) != Mentions|Replies|Private {
