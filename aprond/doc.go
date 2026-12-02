@@ -81,6 +81,13 @@
 // a bot's service tokens ([Bot.IssueToken]) sign in its clients outside
 // the process, expire on time, and are revoked at once.
 //
+// [Config].Access is the access policy ([AccessPolicy]): who sees which
+// rooms, who may do what, and who may come in. Package lobby's is the
+// lobby and private access modes: in lobby mode guests and accounts that
+// sign themselves up see only one room, the Lobby, until an admin or
+// moderator lets them in with /welcome; private mode has no guests and no
+// sign-up.
+//
 // Invitations ([Host.Invite], [Server.Invite]) each let one person make an
 // account with a passkey, without a guest to start from: the account is
 // made, admitted, and given what the invitation grants in one stored
