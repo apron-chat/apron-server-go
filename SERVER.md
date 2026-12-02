@@ -1633,8 +1633,12 @@ verifications and calls stop and the connections their call tokens signed
 in close ([Webhooks](#webhooks)); a kind the caller has none of, or that
 the server does not offer, removes nothing. With `url`, `kind` is ignored;
 with neither, `push_unregister` is `invalid_params` (`push_unregister: url
-or kind is required`), so that a forgotten `url` never removes everything. A user holds at most ten, of every kind; another replaces the
-one least recently registered. A `webpush` registration not registered
+or kind is required`), so that a forgotten `url` never removes everything.
+Removing by `kind` is the account's: an extension acting as the person
+([Links, remote users, and delegation](#links-remote-users-and-delegation))
+is `denied`, and a service token that may not manage its account removes
+only the registrations it made itself. A user holds at most ten, of every
+kind; another replaces the one least recently registered. A `webpush` registration not registered
 again for 30 days expires: an hourly sweep, wakes, and the user's next
 registration forget it, and a restart drops it; a webhook never expires.
 Guests may register `webpush`; their registrations end with the guest. A
@@ -1704,7 +1708,15 @@ again. The changes are coalesced per user:
   counts are skipped. Once the user's pushes today
   reach 500, half the daily bound below, `unread` pushes nothing more
   until the next UTC day, when the cursors left go, and the other half
-  stays for the pushes of messages.
+  stays for the pushes of messages. The users held back are spread over
+  the day's first five minutes.
+- A registration has the count once a push of it is accepted (2xx): after
+  a push that fails, the next change pushes the count again, and after
+  one dropped for a bound on the deliveries waiting, the next look does. A
+  cursor whose push is not accepted waits for the next look again, unless
+  the user's cursor in the room moved since, or the registration is gone
+  (`404`, `410`): always when dropped, and up to three failures of the
+  endpoint. A registration that accepted it then may get it again.
 
 The payload is the JSON object `{push_id?, unread, message?, read?}`, at
 most 2,048 bytes as UTF-8. `message` is the message without `log_id`:

@@ -317,8 +317,10 @@ func (s *Server) parseKeysParam(r *server.Request) (*webpush.Keys, *Error) {
 // an unknown url is already unregistered (§4.9.1). Without url, kind
 // removes every registration of the caller's of that kind, which an
 // unknown kind has none of; with url, kind is ignored. Neither is
-// invalid_params, so that a forgotten url never removes everything. It
-// answers {} once they are gone.
+// invalid_params, so that a forgotten url never removes everything. An
+// extension acting as the person may not remove by kind, and a service
+// token that may not manage its account removes by kind only what it
+// registered. It answers {} once they are gone.
 func (s *Server) unregisterPush(c *client, r *server.Request, reply server.Reply[any]) *Error {
 	d := r.Decoder()
 	endpoint := d.String("url", optional)
@@ -341,8 +343,17 @@ func (s *Server) unregisterPush(c *client, r *server.Request, reply server.Reply
 		}
 		return nil
 	}
+	// Every registration of a kind is the account's to remove, as
+	// registering is (registerPush): not an extension's acting as the
+	// person. A service token that may not manage its account removes only
+	// those it registered itself, not the endpoints of the account's other
+	// tokens and sign-ins.
+	if !c.delegation.manages() {
+		return &Error{Code: CodeDenied, Message: "push_unregister: an extension acting as this account removes a registration only by url"}
+	}
+	restricted := c.restrictedService()
 	for _, registration := range s.pushes.Of(c.user.id) {
-		if registration.Kind == kind {
+		if registration.Kind == kind && (!restricted || registration.Service == c.service) {
 			s.removePushLocked(registration)
 		}
 	}
@@ -470,10 +481,13 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 			if matched&urgentTriggers != 0 {
 				urgency = "high"
 			}
-			s.deliverPushLocked(p, pushPayload(p.PushID, unread, snapshot), urgency)
-			// It carries the count, which a push of the count need not
-			// repeat (unread.go).
-			p.Unread, p.UnreadSent = unread, true
+			// Once accepted, it has carried the count, which a push of the
+			// count need not repeat (unread.go).
+			s.deliverPushLocked(p, pushPayload(p.PushID, unread, snapshot), urgency, func(status int) {
+				if pushAccepted(status) {
+					p.Unread, p.UnreadSent = unread, true
+				}
+			})
 		}
 	}
 }
@@ -484,8 +498,10 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 // registration on; one answered 404 or 410 forgets the registration
 // (§4.9.1); one that fails otherwise, which is not retried, makes it
 // failing, with the reason. A push dropped before it reached the endpoint,
-// for a bound on the deliveries waiting, changes neither.
-func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency string) {
+// for a bound on the deliveries waiting, changes neither. settled, unless
+// nil, then gets the status, holding the lock, while the user is the
+// server's: webpush.Dropped too for a push the day's bound held back.
+func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency string, settled func(status int)) {
 	// Once the server is shutting down, Shutdown may already be waiting for
 	// the deliveries in progress: none is added, as live text that Shutdown
 	// ends could otherwise release a held push.
@@ -493,11 +509,14 @@ func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency 
 		return
 	}
 	if u := s.users.Get(p.User); u == nil || u.pushDay.Count(time.Now()) >= maxPushesPerUserDay {
+		if u != nil && settled != nil {
+			settled(webpush.Dropped)
+		}
 		return
 	}
 	fault := FaultCode("push:" + pushHost(p.URL))
 	done := func(status int) {
-		accepted := status >= 200 && status < 300
+		accepted := pushAccepted(status)
 		gone := status == http.StatusNotFound || status == http.StatusGone
 		// A host that answers 5xx, or nothing, for a while is a fault.
 		switch {
@@ -526,9 +545,16 @@ func (s *Server) deliverPushLocked(p *pushRegistration, payload []byte, urgency 
 			p.Failing, p.Reason = true, pushReason(status)
 			s.pushes.Changed(p)
 		}
+		if u != nil && settled != nil {
+			settled(status)
+		}
 	}
 	s.push.Deliver(p.Target(), payload, urgency, done)
 }
+
+// pushAccepted reports whether a push's status is the endpoint's acceptance,
+// a 2xx.
+func pushAccepted(status int) bool { return status >= 200 && status < 300 }
 
 // pushReason is why a webpush push failed, as a registration's reason
 // says it (§4.9.1): "delivery: " and why.

@@ -2203,6 +2203,42 @@ func TestWebhookUnregisterByKind(t *testing.T) {
 	none(t, bot.calls, "call after unregistering every webhook")
 }
 
+// A service token that may not manage its account removes by kind only
+// the webhooks it registered, not those of the account's other tokens; one
+// that manages it removes them all (§4.9.1).
+func TestWebhookUnregisterByKindOfServiceTokens(t *testing.T) {
+	app, httpServer, robot, _, token := webhookTestServer(t)
+	issue := func(manage bool) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		issued, err := robot.IssueToken(ctx, ServiceTokenOptions{Name: "another", Lifetime: time.Hour, ManageAccount: manage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issued.Token
+	}
+	first, config := signInBot(t, httpServer, token)
+	second, _ := signInBot(t, httpServer, issue(false))
+	manager, _ := signInBot(t, httpServer, issue(true))
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	a := registerHook(t, first, bot, "/a", nil)["endpoint_id"].(string)
+	b := registerHook(t, second, bot, "/b", nil)["endpoint_id"].(string)
+	next(t, bot.verifications, "verification")
+	next(t, bot.verifications, "verification")
+	first.result(t, "push_unregister", "mine", map[string]any{"kind": "webhook"})
+	if state, _ := hookState(app, a); state != "" {
+		t.Fatalf("the token's own webhook is %s", state)
+	}
+	if state, _ := hookState(app, b); state == "" {
+		t.Fatal("a token removed another token's webhook by kind")
+	}
+	manager.result(t, "push_unregister", "all", map[string]any{"kind": "webhook"})
+	if state, _ := hookState(app, b); state != "" {
+		t.Fatalf("a webhook after the managing token removed every webhook: %s", state)
+	}
+}
+
 // A webhook whose account no longer holds the role bot is not called,
 // and its call tokens no longer sign in: the connections they signed in
 // close. With the role again, it is called again.

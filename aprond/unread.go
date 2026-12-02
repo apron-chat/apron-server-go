@@ -2,11 +2,14 @@ package aprond
 
 import (
 	"maps"
+	"math/rand/v2"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webpush"
 )
 
 // Unread counts (§4.9.3): one count per user, the same in every push to any
@@ -190,7 +193,6 @@ func (s *Server) messageUnreadLocked(m *messageState, previous *roomlog.Message,
 		if !r.VisibleTo(u) {
 			continue
 		}
-		s.unreadMayChangeLocked(u)
 		info := m.info()
 		if u.joined[r.ID()] == nil && (slices.Contains(info.mentions, u.id) || s.rooms.Message(info.replyTo) != nil && s.rooms.Message(info.replyTo).Owner() == u.id) {
 			// A room the user has not joined counts from the first message
@@ -214,9 +216,13 @@ func (s *Server) messageUnreadLocked(m *messageState, previous *roomlog.Message,
 			} else if counted && m.Arrival(r.ID()) > since {
 				s.unreadChangedLocked(u, r.ID())
 			}
+		case !s.countsLocked(u, r, m, now):
+			// A new message that does not count changes nothing.
 		case !known:
-		case s.countsLocked(u, r, m, now):
+			s.unreadMayChangeLocked(u)
+		default:
 			u.unread[r.ID()] = count + 1
+			s.unreadMayChangeLocked(u)
 		}
 	}
 }
@@ -245,22 +251,39 @@ func (s *Server) messageUnreadLocked(m *messageState, previous *roomlog.Message,
 // every unreadPushInterval, with only the latest count, and none once
 // their pushes today reach maxUnreadPushesPerUserDay, which leaves the
 // rest of maxPushesPerUserDay for the pushes of messages: the cursors left
-// then wait for the next UTC day.
+// then wait for the next UTC day, and up to unreadPushJitter more.
+//
+// A registration has the count once a push of it is accepted, so a push
+// that fails leaves the count to the next change, and one dropped before
+// it reached the endpoint, for a bound on the deliveries waiting, to the
+// next look. A cursor whose push the endpoint did not accept waits for the
+// next look again, unless a later one of the room's goes in its stead
+// (readSettledLocked): always when dropped, and until it failed
+// maxUnreadReadFailures times at the endpoint.
 const (
 	unreadPushDelay           = time.Second
 	unreadPushInterval        = 10 * time.Second
 	unreadPushesPerLook       = 6
 	maxUnreadPushesPerUserDay = maxPushesPerUserDay / 2
+	maxUnreadReadFailures     = 3
+	unreadPushJitter          = 5 * time.Minute
 )
 
 // unreadPushState is what the pushes of a user's unread count wait on:
-// reads, the read cursors moved since they were pushed, the latest
-// read_message_id of each room by room_id; rooms, those rooms in the order
-// they first moved; and looked, when the latest look at the count was.
+// reads, the read cursors moved since they were pushed, the latest of each
+// room by room_id; rooms, those rooms in the order they first moved; and
+// looked, when the latest look at the count was.
 type unreadPushState struct {
-	reads  map[string]string
+	reads  map[string]pendingRead
 	rooms  []string
 	looked time.Time
+}
+
+// pendingRead is a read cursor waiting to be pushed: its read_message_id,
+// and how many of its pushes failed at the endpoint.
+type pendingRead struct {
+	messageID string
+	failures  int
 }
 
 // pushesUnread reports whether p is a webpush registration with the
@@ -285,14 +308,50 @@ func (s *Server) readMovedLocked(u *userState, roomID, messageID string) {
 	if s.config.DisablePush || !s.pushes.Any(u.id, pushesUnread) {
 		return
 	}
-	state := &u.unreadPush
+	u.unreadPush.add(roomID, pendingRead{messageID: messageID})
+	s.unreadMayChangeLocked(u)
+}
+
+// add makes read the room's pending cursor, after the rooms pending
+// before it.
+func (state *unreadPushState) add(roomID string, read pendingRead) {
 	if state.reads == nil {
-		state.reads = make(map[string]string)
+		state.reads = make(map[string]pendingRead)
 	}
 	if _, pending := state.reads[roomID]; !pending {
 		state.rooms = append(state.rooms, roomID)
 	}
-	state.reads[roomID] = messageID
+	state.reads[roomID] = read
+}
+
+// readSettledLocked follows a push of u's read cursor in a room, read,
+// once its delivery settled with status (deliverPushLocked). One the
+// endpoint did not accept waits for the next look again, unless the room
+// has a cursor pending or the user's cursor there moved since, which goes
+// in its stead, or the registration is gone (404 or 410), or the
+// endpoint failed it maxUnreadReadFailures times: a push dropped before it
+// reached the endpoint, for a bound on the deliveries waiting, always
+// waits again.
+func (s *Server) readSettledLocked(u *userState, read pendingRead, roomID string, status int) {
+	if pushAccepted(status) || status == http.StatusNotFound || status == http.StatusGone || s.users.Get(u.id) != u {
+		return
+	}
+	if status != webpush.Dropped {
+		if read.failures++; read.failures >= maxUnreadReadFailures {
+			return
+		}
+	}
+	r := s.rooms.Get(roomID)
+	if r == nil {
+		return
+	}
+	if cursor, _ := r.Read(u.id); cursor.MessageID != read.messageID {
+		return
+	}
+	if _, pending := u.unreadPush.reads[roomID]; pending {
+		return
+	}
+	u.unreadPush.add(roomID, read)
 	s.unreadMayChangeLocked(u)
 }
 
@@ -326,8 +385,10 @@ func (s *Server) pushUnreadLocked(u *userState, now time.Time) {
 	state.looked = now
 	if u.pushDay.Count(now) >= maxUnreadPushesPerUserDay {
 		if len(state.rooms) > 0 {
+			// Spread over unreadPushJitter, so that the users held back do
+			// not all push at midnight.
 			tomorrow := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-			s.users.ScheduleUnread(u, tomorrow.Sub(now))
+			s.users.ScheduleUnread(u, tomorrow.Sub(now)+rand.N(unreadPushJitter))
 		}
 		return
 	}
@@ -335,9 +396,10 @@ func (s *Server) pushUnreadLocked(u *userState, now time.Time) {
 	// Each registration gets the same reads: their pushes in all stay
 	// within unreadPushesPerLook, but for one read each.
 	n := min(len(state.rooms), max(1, unreadPushesPerLook/len(targets)))
-	reads := make([]pushRead, n)
-	for i, roomID := range state.rooms[:n] {
-		reads[i] = pushRead{RoomID: roomID, ReadMessageID: state.reads[roomID]}
+	rooms := slices.Clone(state.rooms[:n])
+	reads := make([]pendingRead, n)
+	for i, roomID := range rooms {
+		reads[i] = state.reads[roomID]
 		delete(state.reads, roomID)
 	}
 	state.rooms = slices.Delete(state.rooms, 0, n)
@@ -345,13 +407,26 @@ func (s *Server) pushUnreadLocked(u *userState, now time.Time) {
 		if len(reads) == 0 && p.UnreadSent && p.Unread == count {
 			continue
 		}
+		// A registration has the count once a push of it is accepted; one
+		// dropped before it reached the endpoint is looked at again.
+		settled := func(status int) {
+			switch {
+			case pushAccepted(status):
+				p.Unread, p.UnreadSent = count, true
+			case status == webpush.Dropped && s.pushes.Get(p.User, p.URL) == p:
+				s.unreadMayChangeLocked(u)
+			}
+		}
 		if len(reads) == 0 {
-			s.deliverPushLocked(p, unreadPayload(p.PushID, count, nil), "normal")
+			s.deliverPushLocked(p, unreadPayload(p.PushID, count, nil), "normal", settled)
 		}
-		for _, read := range reads {
-			s.deliverPushLocked(p, unreadPayload(p.PushID, count, &read), "normal")
+		for i, read := range reads {
+			payload := unreadPayload(p.PushID, count, &pushRead{RoomID: rooms[i], ReadMessageID: read.messageID})
+			s.deliverPushLocked(p, payload, "normal", func(status int) {
+				settled(status)
+				s.readSettledLocked(u, read, rooms[i], status)
+			})
 		}
-		p.Unread, p.UnreadSent = count, true
 	}
 	if len(state.rooms) > 0 {
 		s.users.ScheduleUnread(u, unreadPushInterval)

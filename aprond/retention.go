@@ -195,7 +195,7 @@ func (s *Server) retainLocked(now time.Time) int {
 	// again from what is retained.
 	for id := range s.pushes.UserIDs() {
 		if u := s.users.Get(id); u != nil {
-			u.unread = nil
+			s.unreadChangedLocked(u, "")
 		}
 	}
 	// The entries that lag behind their records, a large room's and a hot
