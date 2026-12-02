@@ -286,6 +286,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		}
 		s.links[normalized], s.linkHosts[suffix] = l, l
 		s.loadGrantsLocked(l)
+		s.loadSentLocked(l)
 		if len(s.links) == 1 {
 			// The server has a link now: its frame lists ext:remote.
 			s.announceFramesLocked(everyView)
@@ -1883,6 +1884,7 @@ func (s *Server) replayLocked(u *userState, roomID string, key rooms.RemoteID, r
 func (s *Server) lockAs(c *client) {
 	s.mu.Lock()
 	s.log.Writer = c.delegation.link()
+	s.lockedAs = c
 }
 
 // writingAsLocked runs fn, whose records name the link at address, if

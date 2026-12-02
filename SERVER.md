@@ -3437,8 +3437,13 @@ acts as that remote user of the link (made if new: `me`'s `name` names
 it), or, with `ext.remote.server` too, as that user of that server,
 which the link relays: served through the acting path, on the account's
 own connection, so that the request's records reach it before its
-result, and deduplicated as the account's requests, by their `id`s. Its
-other requests act as the account. The [scope](#links-remote-users-and-delegation)
+result, and deduplicated as the account's requests, by their `id`s,
+also after a restart here: the results of the account's latest 1024
+writes as its remote users (all but `me`), each of up to 16 KiB, are kept
+in the store with the changes they made, so that a resend of one, with
+its `id` and params, after either end restarted, is answered with the
+same result and records nothing, and the same `id` with other params is
+`invalid_params` (§1.2). Its other requests act as the account. The [scope](#links-remote-users-and-delegation)
 holds as for any link's act: a room the link has not joined is `denied`
 with `not_joined` if the remote user sees it, else `invalid_params`; a
 remote user another removed is refused with `removed`, its `room_join`
@@ -3625,7 +3630,8 @@ answers, the mirror waits for the records the owner sent before the
 result (`apron/client`'s `CallOrdered`), and answers its user with the
 copy, or the new mirror thread, which the owner's record became, reading
 on for up to ten seconds, past which it answers `retry_after`, which is
-safe, as a resend is a duplicate there; or with the owner's error, its
+safe, as a resend is a duplicate there, also after the owner restarts;
+or with the owner's error, its
 `code`, `message`, and `data` (`removed`, `not_joined`, which also stops
 the mirror room, or thread). When the owner cannot be reached within a
 few seconds, the user gets `retry_after`. A mirror room's own title and
