@@ -500,7 +500,7 @@ func TestMirrorCrashLostResult(t *testing.T) {
 	c.connected()
 	c.b.Settle()
 	c.indexed(c.bob)
-	if remotes := c.mirrorOf().p.link.Remotes(lost); len(remotes) != 1 || remotes[0].MessageID != onA.MessageID.String() {
+	if remotes := c.mirrorOf().p.link.Remotes(lost); len(remotes) != 1 || remotes[0].Message != onA.MessageID.String() {
 		t.Fatalf("B's index of the message: %+v, want %s", remotes, onA.MessageID)
 	}
 	// An edit, then a deletion, each of whose results is lost, then B

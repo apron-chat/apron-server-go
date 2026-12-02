@@ -291,7 +291,7 @@ func TestMirrorToOwner(t *testing.T) {
 	link := w.mirrorOf().p.link
 	eventually(t, "B's index links Bob's message to A's", func() bool {
 		remotes := link.Remotes(hi)
-		return len(remotes) == 1 && remotes[0].MessageID == onA.MessageID.String() && remotes[0].RoomID == w.ownerRoom
+		return len(remotes) == 1 && remotes[0].Message == onA.MessageID.String() && remotes[0].Room == w.ownerRoom
 	})
 	if linked, ok := link.Find(w.ownerRoom, onA.MessageID.String()); !ok || linked.MessageID != hi || linked.Author != "bob" {
 		t.Fatalf("B's index: %+v, %v", linked, ok)

@@ -882,7 +882,7 @@ func (m *mirror) recordOwn(ctx context.Context, s share, msg apron.Message, user
 	if remote.RoomID == s.MirrorRoom {
 		here, err := apron.ParseLogID(remote.MessageID)
 		if err == nil {
-			err = m.p.link.Record(ctx, here, apron.Remote{RoomID: s.OwnerRoom, MessageID: msg.MessageID.String()})
+			err = m.p.link.Record(ctx, here, aprond.RemoteMessage{Room: s.OwnerRoom, Message: msg.MessageID.String()})
 		}
 		if err != nil && ctx.Err() == nil {
 			// Such as a message here that is gone, or that the owner's
@@ -1112,8 +1112,8 @@ func (m *mirror) author(userID string) (aprond.User, bool) {
 // link's index has it, "" for none.
 func (m *mirror) ownerMessage(s share, id apron.LogID) string {
 	for _, remote := range m.p.link.Remotes(id) {
-		if remote.RoomID == s.OwnerRoom {
-			return remote.MessageID
+		if remote.Room == s.OwnerRoom && remote.Kind == "" {
+			return remote.Message
 		}
 	}
 	return ""
@@ -1164,7 +1164,7 @@ func (m *mirror) sendMessage(ctx context.Context, s share, e aprond.Event) error
 		if err := json.Unmarshal(result, &posted); err != nil || posted.MessageID == 0 {
 			return aprond.SkipEvent(cmp.Or(err, errors.New("the owner's result has no message_id")))
 		}
-		err = m.p.link.Record(ctx, msg.MessageID, apron.Remote{RoomID: s.OwnerRoom, MessageID: posted.MessageID.String()})
+		err = m.p.link.Record(ctx, msg.MessageID, aprond.RemoteMessage{Room: s.OwnerRoom, Message: posted.MessageID.String()})
 		if err != nil && ctx.Err() == nil {
 			return aprond.SkipEvent(err)
 		}

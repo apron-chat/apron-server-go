@@ -114,15 +114,19 @@ func TestMessageIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"p1", "p2", "p2"} {
-		if err := irc.Record(ctx, sent, apron.Remote{RoomID: "#a", MessageID: part}); err != nil {
+	for i, part := range []string{"p1", "p2", "p2"} {
+		if err := irc.Record(ctx, sent, RemoteMessage{Room: "#a", Message: part, Part: min(i, 1)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := irc.Remotes(sent); !slices.Equal(got, []apron.Remote{{Server: ircAddress, RoomID: "#a", MessageID: "p1"}, {Server: ircAddress, RoomID: "#a", MessageID: "p2"}}) {
+	if err := irc.Record(ctx, sent, RemoteMessage{Room: "#a", Message: "F1", Kind: RemoteFile}); err != nil {
+		t.Fatal(err)
+	}
+	want := []RemoteMessage{{Room: "#a", Message: "p1"}, {Room: "#a", Message: "p2", Part: 1}, {Room: "#a", Message: "F1", Kind: RemoteFile}}
+	if got := irc.Remotes(sent); !slices.Equal(got, want) {
 		t.Fatalf("Remotes: %+v", got)
 	}
-	if linked, ok := irc.Find("#a", "p2"); !ok || linked.MessageID != sent || linked.Author != carol.UserID() {
+	if linked, ok := irc.Find("#a", "p2"); !ok || linked.MessageID != sent || linked.Author != carol.UserID() || linked.Part != 1 {
 		t.Fatalf("Find a part: %+v", linked)
 	}
 	if got := hooks.Remotes(sent); got != nil {
@@ -130,11 +134,13 @@ func TestMessageIndex(t *testing.T) {
 	}
 	for _, record := range []struct {
 		id     apron.LogID
-		remote apron.Remote
+		remote RemoteMessage
 	}{
-		{sent, apron.Remote{RoomID: "#a", MessageID: "1"}}, // another message's
-		{sent, apron.Remote{RoomID: "#a"}},                 // no ID
-		{12345, apron.Remote{RoomID: "#a", MessageID: "x"}},
+		{sent, RemoteMessage{Room: "#a", Message: "1"}}, // another message's
+		{sent, RemoteMessage{Room: "#a"}},               // no ID
+		{12345, RemoteMessage{Room: "#a", Message: "x"}},
+		{sent, RemoteMessage{Room: "#a", Message: "y", Part: -1}},
+		{sent, RemoteMessage{Room: "#a", Message: "y", Kind: "thumbnail"}},
 	} {
 		if err := irc.Record(ctx, record.id, record.remote); err == nil {
 			t.Errorf("Record %v %+v", record.id, record.remote)
@@ -158,8 +164,8 @@ func TestMessageIndex(t *testing.T) {
 	if m := messageNamed(t, ctx, alice, "general", id); m.Body.Text != "one, edited" || remoteOfExt(m.Ext) != (apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) {
 		t.Fatalf("the edit: %+v %s", m, m.Ext["remote"])
 	}
-	if linked, ok := irc.Find("#a", "1b"); !ok || linked.MessageID != id {
-		t.Fatal("the edit's new ID is not indexed")
+	if linked, ok := irc.Find("#a", "1b"); !ok || linked.MessageID != id || linked.Kind != RemoteEdit {
+		t.Fatalf("the edit's new ID is not indexed as the edit's: %+v", linked)
 	}
 	if err := alice.Delete(ctx, id); err != nil {
 		t.Fatal(err)
@@ -175,7 +181,7 @@ func TestMessageIndex(t *testing.T) {
 	if linked, ok := irc.Find("#a", "1b"); !ok || !linked.Deleted || linked.MessageID != id {
 		t.Fatalf("Find a deleted message by its later ID: %+v, %v", linked, ok)
 	}
-	if got := irc.Remotes(id); len(got) != 2 || got[0].MessageID != "1" || got[1].MessageID != "1b" {
+	if got := irc.Remotes(id); len(got) != 2 || got[0].Message != "1" || got[1].Message != "1b" {
 		t.Fatalf("Remotes of a deleted message: %+v", got)
 	}
 	if again, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
@@ -186,7 +192,7 @@ func TestMessageIndex(t *testing.T) {
 	if err := app.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedEntry(t, memory, "message", sent.String()); !strings.Contains(got, `"remotes":[["`+ircAddress+`","#a","p1"],["`+ircAddress+`","#a","p2"]]`) {
+	if got := storedEntry(t, memory, "message", sent.String()); !strings.Contains(got, `"remotes":[{"link":"`+ircAddress+`","room":"#a","message":"p1"},{"link":"`+ircAddress+`","room":"#a","message":"p2","part":1},`) {
 		t.Fatalf("stored %s", got)
 	}
 	// The record keeps the link that wrote it, for Event.Link.
@@ -407,10 +413,15 @@ func TestLinkScope(t *testing.T) {
 	if _, err := alice.Call(ctx, "room_list", map[string]any{}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("room_list: %v", err)
 	}
-	// A message here is sent out only from a room the link sends out.
+	// A message is recorded in a room of the link's, of either direction,
+	// such as one posted from several of the network's, and in no other.
 	native := ada.reply(t, "message", map[string]any{"room_id": in, "body": map[string]any{"text": "here"}})["result"].(map[string]any)["message_id"].(string)
-	if err := irc.Record(ctx, logIDOf(native), apron.Remote{RoomID: "#in", MessageID: "9"}); err == nil {
-		t.Fatal("recorded a message of a room the link does not send out")
+	if err := irc.Record(ctx, logIDOf(native), RemoteMessage{Room: "#in", Message: "9", Part: 1}); err != nil {
+		t.Fatalf("recording a message of a room the link brings in: %v", err)
+	}
+	outside := ada.reply(t, "message", map[string]any{"room_id": elsewhere, "body": map[string]any{"text": "here"}})["result"].(map[string]any)["message_id"].(string)
+	if err := irc.Record(ctx, logIDOf(outside), RemoteMessage{Room: "#in", Message: "10"}); err == nil {
+		t.Fatal("recorded a message of a room that is not the link's")
 	}
 
 	// The consent names the rooms, and the grant covers them alone.
@@ -1227,7 +1238,7 @@ func TestLinkPrivateThreads(t *testing.T) {
 	if _, ok := irc.Message(logIDOf(native[aside])); ok {
 		t.Fatal("Message of a private thread")
 	}
-	if err := irc.Record(ctx, logIDOf(native[deeper]), apron.Remote{RoomID: "#general", MessageID: "9"}); err == nil {
+	if err := irc.Record(ctx, logIDOf(native[deeper]), RemoteMessage{Room: "#general", Message: "9"}); err == nil {
 		t.Fatal("recorded a message of a private thread")
 	}
 }

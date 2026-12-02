@@ -69,9 +69,9 @@ func TestOutbox(t *testing.T) {
 	}
 	var recorded []string
 	for _, remote := range o.link.Remotes(id) {
-		recorded = append(recorded, remote.RoomID+" "+remote.MessageID)
+		recorded = append(recorded, fmt.Sprintf("%s %s %d", remote.Room, remote.Message, remote.Part))
 	}
-	if fmt.Sprint(recorded) != "[C1 ts0 C1 ts1 C1 ts2]" {
+	if fmt.Sprint(recorded) != "[C1 ts0 0 C1 ts1 1 C1 ts2 2]" {
 		t.Fatalf("recorded %q", recorded)
 	}
 

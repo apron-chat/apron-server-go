@@ -130,9 +130,9 @@ func (o *Outbox) Send(ctx context.Context, remoteRoom string, send func(ctx cont
 // Post sends the new message id to the remote room, a part of its text
 // at a time (Split), each once: send sends part i, which is parts[i], and
 // returns its ID on the network, which Post records against the message
-// (aprond.Link.Record), so that a later edit or deletion finds each part
-// (aprond.Link.Remotes), and an event handed again sends only the parts
-// not recorded. Before each send, Post keeps an intent in the store,
+// as its part i (aprond.Link.Record), so that a later edit or deletion
+// finds each part (aprond.Link.Remotes), and an event handed again sends
+// only the parts not recorded. Before each send, Post keeps an intent in the store,
 // which it lets go of once the part is recorded: one found from before a
 // restart is of a part that may have been sent, which is not sent again,
 // nor the parts after it, and is logged. Each send goes through Send,
@@ -140,7 +140,7 @@ func (o *Outbox) Send(ctx context.Context, remoteRoom string, send func(ctx cont
 func (o *Outbox) Post(ctx context.Context, remoteRoom string, id apron.LogID, parts []string, send func(ctx context.Context, i int, part string) (remoteID string, err error)) error {
 	sent := 0
 	for _, remote := range o.link.Remotes(id) {
-		if remote.RoomID == remoteRoom {
+		if remote.Room == remoteRoom && remote.Kind == "" {
 			sent++
 		}
 	}
@@ -172,7 +172,7 @@ func (o *Outbox) Post(ctx context.Context, remoteRoom string, id apron.LogID, pa
 			}
 			return err
 		}
-		if err := o.link.Record(ctx, id, apron.Remote{RoomID: remoteRoom, MessageID: remoteID}); err != nil {
+		if err := o.link.Record(ctx, id, aprond.RemoteMessage{Room: remoteRoom, Message: remoteID, Part: i}); err != nil {
 			return err // the intent stays: sent, not recorded
 		}
 		if err := kv.Delete(intent); err != nil {

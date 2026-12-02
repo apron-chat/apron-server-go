@@ -381,9 +381,9 @@ accounts are converted when they load, and every account is still stored with
 those fields too, so an older server can read what a newer one stored.
 
 A store says which format its entries are in, with one entry (meta
-`format`, `{"version": 2}`), written when the server first writes to a new
+`format`, `{"version": 3}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
-format 1. Format 2, today's, has
+format 1. Format 2 has
 [owned users](#links-remote-users-and-delegation): a user a principal
 manages names the principal's ID in `owner`, such as `~ext:irc-bridge`
 for an extension, and an extension's bot has `bot: true`, where format 1
@@ -395,9 +395,15 @@ user_id it would keep as used, so that its link could not make it again;
 and an account keeps the links it lets act as it in `delegations`, by the
 remote server's address (`{"principal", "at"}`). The upgrade from format
 1 moves each bot's extension to `owner`, as `~ext:<name>`, and stores
-those users with the new format at once. A server
-from before format versions does not read the version, so open a store
-of format 2 with none of those. aprond opens a store of its format, or of
+those users with the new format at once. Format 3, today's, keeps each
+entry of the links' message index, in a message's `remotes`, as an
+object, `{"link", "room", "message"}` with `part` and `kind` when they
+are not zero, where format 2 kept a `[link, room, message]` triple,
+which a server of format 2 would fail to read. The upgrade from format 2
+makes each triple an object, and takes a triple after the first of its
+link and remote room in a message for the next part, as a message sent
+in parts recorded them. A server from before format versions does not
+read the version, so open a store of format 2 or 3 with none of those. aprond opens a store of its format, or of
 an older one,
 which it upgrades as it loads, a step for each version, and refuses one of
 a newer format, naming both versions: run an aprond that knows it, as an
@@ -3030,10 +3036,17 @@ its network is, by the remote room and the remote message together, never
 by the remote message alone, as a network's IDs may be unique only in
 their channel. A link's Actor posting or saving with `WithRemote` that
 names a message ID adds an entry, and so does `Link.Record(ctx, id,
-remote)`, for a message the bridge sent to the network, of a room it
-sends out; a message may have several, such as one sent in parts.
-`Link.Find(room, message)` returns the message here (`Linked{MessageID,
-RoomID, Author, Deleted}`), and `Link.Remotes(id)` its IDs there;
+aprond.RemoteMessage{Room, Message, Part, Kind})`, for a message of the
+link's rooms, of either direction: one the bridge sent to the network,
+or one it posted here from several of the network's. A message may have
+several entries, each saying what of the message its ID is of: `Part`,
+the place from 0 of a part of a message sent in parts (a bridge tells one
+by a `Part` above 0), and `Kind`, `""` for the message itself,
+`RemoteEdit` for the ID a network gave an edit (a save with `WithRemote`
+naming a remote message that is not the message's indexes one so), or
+`RemoteFile` for an attachment's. `Link.Find(room, message)` returns the
+message here (`Linked{MessageID, RoomID, Author, Deleted, Part, Kind}`),
+and `Link.Remotes(id)` its entries, `[]RemoteMessage`;
 `Link.Message(id)` returns the current snapshot of a message in a room the
 link sends out, such as the one a reply replies to, which a bridge quotes
 when its network has no copy of it. The

@@ -13,8 +13,10 @@ import (
 // together (rooms.RemoteID), never by the remote message alone, as a
 // network's IDs may be unique only in their channel, such as Slack's ts.
 // An entry is made by a link's Actor posting with WithRemote, or saving
-// with it, and by Link.Record, for a message sent to the network; a
-// message may have several, such as one sent in parts. Entries are kept
+// with it, and by Link.Record, for a message sent to the network, or one
+// posted from several of the network's; a message may have several, such
+// as one sent in parts, each entry saying which part, or what else of the
+// message its ID is of (RemoteMessage). Entries are kept
 // with their message (rooms.Message.Remotes), in its store entry, so
 // they survive restarts and deletions as the message does: a tombstone
 // keeps them, so that a delete or a post that the network sends again
@@ -34,13 +36,13 @@ import (
 // (matterbridge #1396).
 
 // indexRemoteLocked gives m the ID id on its link's remote network.
-func (s *Server) indexRemoteLocked(m *messageState, id rooms.RemoteID) {
+func (s *Server) indexRemoteLocked(m *messageState, id rooms.Remote) {
 	s.mustHoldLock()
 	if s.remoteIndex == nil {
 		s.remoteIndex = make(map[rooms.RemoteID]*messageState)
 	}
 	s.rooms.AddRemote(m.Message, id)
-	s.remoteIndex[id] = m
+	s.remoteIndex[id.RemoteID] = m
 }
 
 // remoteMessageLocked is the message the link's index maps id to, nil for
@@ -62,8 +64,8 @@ func (s *Server) restoreIndexLocked() {
 			if s.remoteIndex == nil {
 				s.remoteIndex = make(map[rooms.RemoteID]*messageState)
 			}
-			if other := s.remoteIndex[id]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
-				s.remoteIndex[id] = m
+			if other := s.remoteIndex[id.RemoteID]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
+				s.remoteIndex[id.RemoteID] = m
 			}
 		}
 	}
@@ -73,8 +75,8 @@ func (s *Server) restoreIndexLocked() {
 // retention let go of.
 func (s *Server) unindexLocked(m *messageState) {
 	for _, id := range m.Remotes() {
-		if s.remoteIndex[id] == m {
-			delete(s.remoteIndex, id)
+		if s.remoteIndex[id.RemoteID] == m {
+			delete(s.remoteIndex, id.RemoteID)
 		}
 	}
 }
@@ -94,7 +96,50 @@ type Linked struct {
 	// Deleted is set once the message was deleted: its entry stays, so
 	// that a post or a delete the network sends again finds it.
 	Deleted bool
+	// Part and Kind are the entry's (RemoteMessage): which part of the
+	// message the remote message is, or what else of it.
+	Part int
+	Kind RemoteKind
 }
+
+// RemoteMessage is an entry of a link's message index: a message's ID on
+// the link's remote network (Link.Remotes, Link.Record), the remote
+// room's and the remote message's, and what of the message it is the ID
+// of. The remote room and message are the entry's key (Link.Find), so a
+// remote message is one message here.
+type RemoteMessage struct {
+	// Room and Message are the remote room and the remote message, such
+	// as an IRC channel and an IRCv3 msgid, or a Slack channel and ts.
+	Room, Message string
+	// Part is the place, from 0, of the part the remote message is of a
+	// message sent in parts, such as text cut to the network's limit, or
+	// of one posted here from several of the network's; 0 for a message
+	// of one part. A bridge tells a message sent in parts by a Part
+	// above 0.
+	Part int
+	// Kind is what of the message the remote message is the ID of: "",
+	// the message itself, or a part of it, or another RemoteKind.
+	Kind RemoteKind
+}
+
+// RemoteKind is what of a message a remote message is the ID of
+// (RemoteMessage.Kind), beside the message itself, "".
+type RemoteKind string
+
+const (
+	// RemoteEdit is the ID that an edit of the message got on the
+	// network, which gives each edit one, such as an edit posted as a
+	// message of its own: a save with WithRemote naming a remote message
+	// that is not the message's indexes it so.
+	RemoteEdit RemoteKind = "edit"
+	// RemoteFile is the ID of an attachment of the message, on a network
+	// that gives files IDs of their own, such as Slack's.
+	RemoteFile RemoteKind = "file"
+)
+
+// maxRemoteParts bounds RemoteMessage.Part, so that a part's place is
+// never more than a message's parts could be.
+const maxRemoteParts = 1 << 16
 
 // Find returns the message here that the link's index maps the message
 // remoteMessage of the remote room remoteRoom to, as posted or saved with
@@ -108,21 +153,32 @@ func (l *Link) Find(remoteRoom, remoteMessage string) (Linked, bool) {
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	m := s.remoteMessageLocked(rooms.RemoteID{Link: l.address, Room: remoteRoom, Message: remoteMessage})
+	key := rooms.RemoteID{Link: l.address, Room: remoteRoom, Message: remoteMessage}
+	m := s.remoteMessageLocked(key)
 	if m == nil {
 		return Linked{}, false
 	}
 	// The snapshot itself, not m.info(), which caches it: Find holds the
 	// read lock, which other readers hold at once.
-	return Linked{MessageID: logIDOf(m.ID()), RoomID: m.RoomID(), Author: m.Owner(), Deleted: m.Current().Deleted}, true
+	linked := Linked{MessageID: logIDOf(m.ID()), RoomID: m.RoomID(), Author: m.Owner(), Deleted: m.Current().Deleted}
+	for _, entry := range m.Remotes() {
+		if entry.RemoteID == key {
+			linked.Part, linked.Kind = entry.Part, RemoteKind(entry.Kind)
+		}
+	}
+	return linked, true
 }
 
 // Remotes returns the IDs on the link's remote network of the message id
-// here, in the order they were indexed, each with the link's server: what
-// the message was posted from, or sent as, such as each part of one sent
-// in parts. A bridge edits or deletes the message's copies on its network
-// with them. It returns none for a message the link has not indexed.
-func (l *Link) Remotes(id apron.LogID) []apron.Remote {
+// here, in the order they were indexed: what the message was posted from,
+// or sent as, such as each part of one sent in parts, with its part, and
+// what else of it the network gave an ID, such as an attachment
+// (RemoteMessage.Kind). A bridge edits or deletes the message's copies on
+// its network with them. It returns none for a message the link has not
+// indexed. Entries a server before store format 3 indexed have no kind,
+// and a part only when they followed another entry of the same remote
+// room, as a message sent in parts recorded them.
+func (l *Link) Remotes(id apron.LogID) []RemoteMessage {
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -130,10 +186,10 @@ func (l *Link) Remotes(id apron.LogID) []apron.Remote {
 	if m == nil {
 		return nil
 	}
-	var remotes []apron.Remote
+	var remotes []RemoteMessage
 	for _, remote := range m.Remotes() {
 		if remote.Link == l.address {
-			remotes = append(remotes, apron.Remote{Server: l.address, RoomID: remote.Room, MessageID: remote.Message})
+			remotes = append(remotes, RemoteMessage{Room: remote.Room, Message: remote.Message, Part: remote.Part, Kind: RemoteKind(remote.Kind)})
 		}
 	}
 	return remotes
@@ -157,39 +213,51 @@ func (l *Link) Message(id apron.LogID) (apron.Message, bool) {
 	return decodeMessageRecord(records[len(records)-1].Raw)
 }
 
-// Record indexes the message id here as the message remote.MessageID of
-// the remote room remote.RoomID, such as a copy the bridge sent to its
-// network, which answered with its ID there, and returns once that is
-// stored. A bridge records each part of a message it sends in parts. It
-// records the ID before it handles anything the network may send about
-// it, such as its own message echoed back, which Find then knows. Record
-// is refused for a message the link may not send out (LinkOptions.Rooms),
-// one it does not know, a remote message without an ID, and one indexed
-// as another message already; recording one again does nothing.
-// remote.Server, UserID, and At are ignored.
-func (l *Link) Record(ctx context.Context, id apron.LogID, remote apron.Remote) error {
-	if remote.MessageID == "" {
+// Record indexes the message id here as the remote message
+// remote.Message of the remote room remote.Room, the part remote.Part of
+// it, or what remote.Kind says, and returns once that is stored: such as
+// a copy the bridge sent to its network, which answered with its ID
+// there, each part of one it sent in parts, or each of several of the
+// network's messages that the bridge posted here as one. It records the
+// ID before it handles anything the network may send about it, such as
+// its own message echoed back, which Find then knows. Record is refused
+// for a message that is in none of the link's rooms (LinkOptions.Rooms),
+// of either direction, one it does not know, a remote message without an
+// ID, a part below 0 or of 65,536 or more, a kind it does not know, and a
+// remote message indexed as another message already; recording one again
+// does nothing.
+func (l *Link) Record(ctx context.Context, id apron.LogID, remote RemoteMessage) error {
+	switch {
+	case remote.Message == "":
 		return fmt.Errorf("apron: a remote message to record needs its ID")
+	case remote.Part < 0 || remote.Part >= maxRemoteParts:
+		return fmt.Errorf("apron: a remote message's part is 0 to %d", maxRemoteParts-1)
+	case remote.Kind != "" && remote.Kind != RemoteEdit && remote.Kind != RemoteFile:
+		return fmt.Errorf("apron: %q is no kind of remote message", remote.Kind)
 	}
-	key := rooms.RemoteID{Link: l.address, Room: remote.RoomID, Message: remote.MessageID}
+	key := rooms.RemoteID{Link: l.address, Room: remote.Room, Message: remote.Message}
 	s := l.host.s
 	s.mu.Lock()
 	m := s.rooms.Message(id.String())
+	linked := false
+	if m != nil {
+		_, linked = l.roomLocked(s.rooms.Get(m.RoomID()))
+	}
 	switch other := s.remoteMessageLocked(key); {
 	case m == nil:
 		s.unlock()
 		return fmt.Errorf("apron: no message %s", id)
-	case !l.mayActLocked(m.RoomID(), LinkOut):
+	case !linked:
 		s.unlock()
-		return fmt.Errorf("apron: the link does not send room %q out (LinkOptions.Rooms)", m.RoomID())
+		return fmt.Errorf("apron: room %q is none of the link's (LinkOptions.Rooms)", m.RoomID())
 	case other == m:
 		s.unlock()
 		return ctx.Err()
 	case other != nil:
 		s.unlock()
-		return fmt.Errorf("apron: the remote message %s of %s is message %s here already", remote.MessageID, remote.RoomID, other.ID())
+		return fmt.Errorf("apron: the remote message %s of %s is message %s here already", remote.Message, remote.Room, other.ID())
 	}
-	s.indexRemoteLocked(m, key)
+	s.indexRemoteLocked(m, rooms.Remote{RemoteID: key, Part: remote.Part, Kind: string(remote.Kind)})
 	f := s.newFenceLocked()
 	s.unlock()
 	return f.Wait(ctx)

@@ -122,12 +122,19 @@ func TestRemoteIDs(t *testing.T) {
 	m := table.NewMessage("1", ada.from(), "ada")
 	snapshot(table, m, general.ID(), "hi")
 	table.Entries()
-	ids := []RemoteID{{"irc://x", "#a", ""}, {"https://y", "C1", "17.2"}, {"https://y", "C1", "17.3"}}
+	ids := []Remote{
+		{RemoteID: RemoteID{"irc://x", "#a", ""}},
+		{RemoteID: RemoteID{"https://y", "C1", "17.2"}},
+		{RemoteID: RemoteID{"https://y", "C1", "17.3"}, Part: 1},
+		{RemoteID: RemoteID{"https://y", "C1", "F1"}, Kind: "file"},
+	}
 	for _, id := range ids {
 		table.AddRemote(m, id)
 	}
 	entries := slices.DeleteFunc(table.Entries(), func(e store.Entry) bool { return e.Kind != MessageEntryKind })
-	if len(entries) != 1 || !strings.Contains(string(entries[0].Value), `"remotes":[["irc://x","#a",""],["https://y","C1","17.2"],["https://y","C1","17.3"]]`) {
+	if len(entries) != 1 || !strings.Contains(string(entries[0].Value), `"remotes":[{"link":"irc://x","room":"#a","message":""},`+
+		`{"link":"https://y","room":"C1","message":"17.2"},{"link":"https://y","room":"C1","message":"17.3","part":1},`+
+		`{"link":"https://y","room":"C1","message":"F1","kind":"file"}]`) {
 		t.Fatalf("stored %v", entries)
 	}
 	records := map[int64]*roomlog.Record{}

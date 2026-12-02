@@ -40,7 +40,12 @@ import (
 // is no bot, which a server of version 1 would take for a guest and
 // retire, logging its leaves, and whose user_id it would keep as used,
 // so that its link could not make it again.
-const storeFormat = 2
+//
+// Version 3 keeps each entry of the links' message index as an object,
+// {link, room, message, part, kind}, part and kind omitted when zero
+// (rooms.Remote), where version 2 kept a [link, room, message] triple,
+// which a server of version 2 would fail to read.
+const storeFormat = 3
 
 // entryFormat is the meta entry that says a store's format.
 const entryFormat = "format"
@@ -55,6 +60,7 @@ type storedFormat struct {
 // so that the store is never of one format with entries of another.
 var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) ([]store.Entry, error){
 	upgradeOwners,
+	upgradeRemotes,
 }
 
 // upgradeOwners brings users from format 1 to 2: a bot's extension moves
@@ -81,6 +87,49 @@ func upgradeOwners(entries map[string]map[string]jsontext.Value) ([]store.Entry,
 		raw = encodeJSON(fields)
 		entries[users.EntryKind][id] = raw
 		changed = append(changed, store.Entry{Kind: users.EntryKind, ID: id, Value: raw})
+	}
+	return changed, nil
+}
+
+// upgradeRemotes brings messages from format 2 to 3: each entry of the
+// message index, a [link, room, message] triple, becomes an object. A
+// triple after the first of its link and remote room in a message is
+// taken for the next part of a message sent in parts, as the bridges'
+// outbox recorded them (bridge.Outbox.Post), which version 2 did not
+// say; none has a kind.
+func upgradeRemotes(entries map[string]map[string]jsontext.Value) ([]store.Entry, error) {
+	type remote struct {
+		Link    string `json:"link"`
+		Room    string `json:"room"`
+		Message string `json:"message"`
+		Part    int    `json:"part,omitzero"`
+	}
+	var changed []store.Entry
+	for _, id := range slices.Sorted(maps.Keys(entries[entryMessage])) {
+		raw := entries[entryMessage][id]
+		var fields map[string]jsontext.Value
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, fmt.Errorf("stored %s %q: %w", entryMessage, id, err)
+		}
+		value, ok := fields["remotes"]
+		if !ok {
+			continue
+		}
+		var triples [][3]string
+		if err := json.Unmarshal(value, &triples); err != nil {
+			return nil, fmt.Errorf("stored %s %q: remotes are no [link, room, message] triples: %w", entryMessage, id, err)
+		}
+		remotes := make([]remote, 0, len(triples))
+		parts := make(map[[2]string]int)
+		for _, t := range triples {
+			room := [2]string{t[0], t[1]}
+			remotes = append(remotes, remote{Link: t[0], Room: t[1], Message: t[2], Part: parts[room]})
+			parts[room]++
+		}
+		fields["remotes"] = encodeJSON(remotes)
+		raw = encodeJSON(fields)
+		entries[entryMessage][id] = raw
+		changed = append(changed, store.Entry{Kind: entryMessage, ID: id, Value: raw})
 	}
 	return changed, nil
 }
