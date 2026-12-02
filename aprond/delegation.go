@@ -9,15 +9,18 @@ import (
 // Delegation: who may act as a user. A principal acts as users other
 // than itself, its subjects. It is an extension today, which acts as its
 // bots itself, and through each of its links (Link) as the remote users
-// that link owns, the people who granted it, and, in the rooms it
-// mirrors (LinkRoom.Hosted), anyone who writes there. A link with an
+// that link owns, and the people who granted it; and, in the rooms a
+// link mirrors (LinkRoom.Hosted), it applies the remote server's records
+// of what the people here wrote there, as they did, and no more
+// (Link.ApplyAs, apply.go). A link with an
 // account (Link.Account), which a remote Apron server signs in as
 // (recipes/trusted_federation.md), acts as its remote users from the
 // network too, with ext.remote.user_id, which the acting path
 // (backend.serveIn, linkActing) resolves as it resolves an extension's
 // in-process requests, as the link's principal. mayActAsLocked is the only
 // place that decides, for each request an Actor sends, each Session it
-// opens, and each request a link's account sends as a remote user.
+// opens, and each request a link's account sends as a remote user, but
+// those of an ApplyAs Actor, which applyAsLocked and appliedLocked decide.
 //
 // What an act may do follows from the delegation it is made by, and only
 // from that, in delegation's methods: acting as anyone but itself, the
@@ -79,9 +82,11 @@ const (
 	// grantDelegated is a link acting as a person's account, which the
 	// person, and the operator, let it.
 	grantDelegated
-	// grantHosted is a link acting as a person, a guest, or a bot, in the
-	// rooms it mirrors (LinkRoom.Hosted), where the remote server is the
-	// authority, to apply what it says of their writes there.
+	// grantHosted is a link applying, as a person, a guest, or a bot, in
+	// the rooms it mirrors (LinkRoom.Hosted), where the remote server is
+	// the authority, its records of their writes there: completing a
+	// write the server took over, which it granted the link, or saving a
+	// copy of theirs (Link.ApplyAs, appliedLocked).
 	grantHosted
 )
 
@@ -175,22 +180,18 @@ func (s *Server) mayActAsLocked(p principal, u *userState) (delegation, error) {
 		return delegation{principal: p, grant: grantSelf}, nil
 	case u.OwnedBy(p.id()) && u.IsRemote() && u.Remote.Link() == p.server:
 		return delegation{principal: p, grant: grantOwner}, nil
-	case u.Owned() && !(u.Bot && u.Link == "" && s.hostsLocked(p.server)):
+	case u.Owned():
 		return delegation{}, fmt.Errorf("%w: %s is %s's", ErrMayNotAct, u.id, u.Owner)
 	}
-	err := s.delegatedLocked(p, u)
-	switch {
-	case err == nil:
-		return delegation{principal: p, grant: grantDelegated}, nil
-	case s.hostsLocked(p.server):
-		// In the rooms it mirrors, the link acts as anyone (inScopeLocked).
-		return delegation{principal: p, grant: grantHosted}, nil
+	if err := s.delegatedLocked(p, u); err != nil {
+		return delegation{}, err
 	}
-	return delegation{}, err
+	return delegation{principal: p, grant: grantDelegated}, nil
 }
 
 // hostsLocked reports whether the link at address mirrors a room
-// (LinkRoom.Hosted), in which it acts as anyone.
+// (LinkRoom.Hosted), in which it applies the remote server's records as
+// the people here (Link.ApplyAs).
 func (s *Server) hostsLocked(address string) bool {
 	l := s.links[address]
 	return address != "" && l != nil && l.hostsLocked()

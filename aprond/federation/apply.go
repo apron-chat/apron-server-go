@@ -24,6 +24,13 @@ import (
 // A record read again, after a close or a crash, changes nothing: a copy
 // is posted once, and a snapshot or a reactions record older than the
 // one applied is skipped.
+//
+// The owner is trusted with its own users, not with this server's: the
+// link applies as this server's user only a message or a reactions set
+// the user sent through it (Link.ApplyAs, whose grants outlive a restart
+// here), and changes a copy only as its author, so that the owner's record
+// of this server's user that the user did not send, or of another's copy,
+// is left out, logged, and not taken as seen.
 
 // record is one record of the owner's log, of a history page or live.
 type record struct {
@@ -211,14 +218,8 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 	if _, own := m.ownUser(u); own {
 		return nil, "", nil
 	}
-	key := aprond.RemoteUserKey{ID: u.UserID}
-	if remote, ok := u.Ext.Remote(); ok && remote.UserID != "" {
-		key.ID = remote.UserID
-		if remote.Server != m.p.address {
-			key.Server = remote.Server
-		}
-	} else if strings.Contains(u.UserID, "@") {
-		// A user of another host, whose server the owner does not name.
+	key, ok := m.userKey(u)
+	if !ok {
 		return nil, "", nil
 	}
 	options := aprond.RemoteUserOptions{Name: u.Name, Bot: slices.Contains(u.Roles, "bot")}
@@ -239,23 +240,69 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 	return actor, actor.UserID(), nil
 }
 
+// userKey is the key of the link's remote user of the owner's user u:
+// its ID on its server, which the owner names, unless that is the owner.
+// It is false for a user of another host whose server the owner does not
+// name.
+func (m *mirror) userKey(u apron.User) (aprond.RemoteUserKey, bool) {
+	key := aprond.RemoteUserKey{ID: u.UserID}
+	if remote, ok := u.Ext.Remote(); ok && remote.UserID != "" {
+		key.ID = remote.UserID
+		if remote.Server != m.p.address {
+			key.Server = remote.Server
+		}
+	} else if strings.Contains(u.UserID, "@") {
+		return aprond.RemoteUserKey{}, false
+	}
+	return key, true
+}
+
+// localAuthor is the user here that the owner's user u is, if there is
+// one: this server's own user, or the remote user of the owner's user.
+func (m *mirror) localAuthor(u apron.User) (string, bool) {
+	if id, own := m.ownUser(u); own {
+		return id, true
+	}
+	if key, ok := m.userKey(u); ok {
+		return m.p.link.UserID(key)
+	}
+	return "", false
+}
+
 // actorOf is the Actor of the user here that wrote, or reacted as, the
-// owner's user u: this server's own user, as the link acts in a mirror
-// room as anyone, or the owner's user's remote user.
-func (m *mirror) actorOf(ctx context.Context, u apron.User) (*aprond.Actor, error) {
+// owner's user u, and whether it is this server's own user: the owner's
+// user's remote user; or this server's own, which applies only what the
+// mirror sent for the user (Link.ApplyAs), so that the owner does not
+// write as this server's users.
+func (m *mirror) actorOf(ctx context.Context, u apron.User) (*aprond.Actor, bool, error) {
 	if id, own := m.ownUser(u); own {
 		if _, ok := m.f.host.User(id); !ok {
-			return nil, nil
+			return nil, true, nil
 		}
 		m.noteOwn(id, u.UserID)
-		actor, err := m.p.link.Actor(ctx, id)
+		actor, err := m.p.link.ApplyAs(ctx, id)
 		if errors.Is(err, aprond.ErrMayNotAct) {
-			return nil, nil
+			m.leftOut(id, "a record of a user it cannot apply", err)
+			return nil, true, nil
 		}
-		return actor, err
+		return actor, true, err
 	}
 	actor, _, err := m.remoteUser(ctx, u)
-	return actor, err
+	return actor, false, err
+}
+
+// leftOut logs a record of this server's own user that the mirror leaves
+// out of the mirror room: one it did not send, or of a message of
+// another's.
+func (m *mirror) leftOut(userID, what string, err error) {
+	m.f.host.Logger().Info("the mirror leaves out "+what+": the owner's record of this server's user, which it did not send", "owner", m.p.address, "user", userID, "error", err)
+}
+
+// notApplied reports whether err is the server's refusal of what an
+// ApplyAs Actor may not apply (Link.ApplyAs).
+func notApplied(err error) bool {
+	e, ok := errors.AsType[*apron.Error](err)
+	return ok && e.Code == apron.CodeDenied
 }
 
 // rename follows a user notification of the owner's: a remote user here
@@ -346,16 +393,24 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	default:
 		err = m.postCopy(ctx, dest, msg, live)
 	}
+	if errors.Is(err, errLeftOut) {
+		// Not seen: a snapshot left out moves no later one aside.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	return kv.Put(seenKey, msg.LogID)
 }
 
+// errLeftOut is a snapshot of the owner's the mirror leaves out
+// (mirror.leftOut).
+var errLeftOut = errors.New("left out")
+
 // postCopy posts the copy of a new message of the owner's, as its author
 // here.
 func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live bool) error {
-	actor, err := m.actorOf(ctx, msg.From)
+	actor, own, err := m.actorOf(ctx, msg.From)
 	if actor == nil || err != nil {
 		return err
 	}
@@ -376,15 +431,24 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 		options = append(options, aprond.WithoutPush())
 	}
 	if _, err = actor.Post(ctx, s.MirrorRoom, text, options...); err != nil {
+		if own && notApplied(err) {
+			m.leftOut(actor.UserID(), "a new message "+msg.MessageID.String(), err)
+			return errLeftOut
+		}
 		return err
 	}
 	return m.f.host.Store().Put(m.copyKey(msg.MessageID), msg.RoomID)
 }
 
 // changeCopy applies a new snapshot of a message copied already, as the
-// copy's author here.
+// copy's author here, which is the snapshot's: a snapshot of another's
+// changes nothing.
 func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron.Message, dest share, shared bool) error {
-	actor, err := m.p.link.Actor(ctx, linked.Author)
+	if author, ok := m.localAuthor(msg.From); !ok || author != linked.Author {
+		m.f.host.Logger().Info("the mirror leaves out a snapshot of the owner's whose author is not its copy's", "owner", m.p.address, "message", msg.MessageID.String(), "from", msg.From.UserID, "copy_author", linked.Author)
+		return errLeftOut
+	}
+	actor, err := m.p.link.ApplyAs(ctx, linked.Author)
 	if err != nil {
 		return err
 	}
@@ -483,7 +547,7 @@ func (m *mirror) applyReactions(ctx context.Context, r apron.Reactions) error {
 		return nil
 	}
 	for _, reaction := range r.Reactions {
-		actor, err := m.actorOf(ctx, reaction.From)
+		actor, own, err := m.actorOf(ctx, reaction.From)
 		if err != nil {
 			return err
 		}
@@ -491,6 +555,11 @@ func (m *mirror) applyReactions(ctx context.Context, r apron.Reactions) error {
 			continue
 		}
 		if err := setReactions(ctx, actor, linked.MessageID, reaction.Emojis); err != nil {
+			if own && notApplied(err) {
+				// Only the sets this server sent for its user.
+				m.leftOut(actor.UserID(), "a reactions set on "+r.MessageID.String(), err)
+				continue
+			}
 			if err := m.skipRefusal(err, "a reaction set of the owner's"); err != nil {
 				return err
 			}

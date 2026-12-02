@@ -216,6 +216,9 @@ func (s *Server) actingClient(ctx context.Context, p *client, userID string) (*c
 	s.mu.RLock()
 	u := s.users.Get(userID)
 	d, err := s.mayActAsLocked(p.delegation.principal, u)
+	if applying(ctx) {
+		d, err = s.applyAsLocked(p.delegation.principal, u)
+	}
 	baseURL := p.baseURL
 	s.mu.RUnlock()
 	if err != nil {

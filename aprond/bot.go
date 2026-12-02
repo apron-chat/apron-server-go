@@ -60,6 +60,9 @@ type Actor struct {
 	// one of its links'.
 	pool   *actingPool
 	userID string
+	// applies is set for a link's Actor that applies the remote server's
+	// records as a person, a guest, or a bot here (Link.ApplyAs).
+	applies bool
 
 	mu      sync.Mutex
 	session *Session
@@ -153,16 +156,29 @@ func (a *Actor) send(ctx context.Context, method string, params any) (jsontext.V
 func (a *Actor) withUser(ctx context.Context, fn func(send sender, p *principalConn) error) error {
 	s := a.s
 	s.mu.RLock()
-	_, err := s.mayActAsLocked(a.pool.principal, s.users.Get(a.userID))
+	_, err := a.delegationLocked(s.users.Get(a.userID))
 	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
 	return a.pool.with(ctx, func(p *principalConn) error {
 		return fn(func(ctx context.Context, method string, params any) (jsontext.Value, error) {
+			if a.applies {
+				ctx = context.WithValue(ctx, applyKey{}, true)
+			}
 			return p.callAs(ctx, a.userID, method, params)
 		}, p)
 	})
+}
+
+// delegationLocked is the delegation the Actor acts as u by: its
+// principal's (mayActAsLocked), or, for one that applies a link's
+// records, applyAsLocked's.
+func (a *Actor) delegationLocked(u *userState) (delegation, error) {
+	if a.applies {
+		return a.s.applyAsLocked(a.pool.principal, u)
+	}
+	return a.s.mayActAsLocked(a.pool.principal, u)
 }
 
 // conn returns the Actor's own Session, made again if it was closed.

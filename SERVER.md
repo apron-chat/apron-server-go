@@ -3454,12 +3454,24 @@ webhook is described under [Webhooks](#webhooks).
 which the link's server hosts and is the authority for, as a mirror room
 or thread is: its records carry `ext.remote` with the link's `server`
 and the remote room as `room_id` (and `links`, when links share it on),
-and in it alone the link acts as anyone who writes there, a person, a
-guest, or a bot, without their grant or `--delegation` (`Link.Actor`), so
-that the extension writes their copies, and applies the owner's changes
-of them, such as a moderator's delete. What it writes as them is a copy:
-`ext.remote` with the link's `server`, and the `room_id`, `message_id`,
-and `at` that `WithRemote` names. `Link.CreateRoom(ctx,
+and in it alone the link applies, as someone here, a person, a guest, or
+a bot, what they sent through it, without their grant or `--delegation`
+(`Link.ApplyAs`), so that the extension writes their copies, and applies
+the owner's changes of them, such as a moderator's delete. Each `message`
+without a `message_id` and each `reactions` of theirs in the room that
+the extension takes over (below) grants the link one write of the kind,
+there (a message in the room, a set on the message), which the server
+keeps in its store for seven days, at most 64 per user, oldest first, so
+that a restart loses none; a request sent again with the same `id`
+grants nothing new, and one the extension refuses, or leaves to the
+server, grants none. An `ApplyAs` Actor posts a message, or sets
+reactions, only on such a grant, which it uses up; it edits, deletes, or
+restores only a message of the user's that is a copy the link's index
+keeps (`ext.remote` with the link's `server`); and anything else,
+another room, `room_leave`, a `Session`, is `denied`. `Link.Actor`, for
+a user here, needs the user's grant, as for any extension. What it
+writes as them is a copy: `ext.remote` with the link's `server`, and the
+`room_id`, `message_id`, and `at` that `WithRemote` names. `Link.CreateRoom(ctx,
 LinkRoomOptions{Parent, Title, Description, Private, Members})` makes a
 room or a thread, whose record names the link (`Event.Link`), joining its
 members as themselves, the first its creator; a thread every member of
@@ -3569,7 +3581,10 @@ the owner, whose mirror rooms and threads are its hosted rooms:
   `ext.remote.server` the owner's address, `user_id` their exact ID),
   users the owner relays from a third server as relayed users of the link
   (`via` the owner), and this server's own users', which the owner wrote
-  as their remote users, as the users themselves. Each copy carries
+  as their remote users, as the users themselves, only what they sent
+  through the link, and edits of a copy only by its author: any other
+  record of this server's users, which a mistaken or compromised owner
+  could send, is left out and logged (`Link.ApplyAs`). Each copy carries
   `ext.remote` with the owner's `room_id` and `message_id`, and `at`, the
   original's `message_id`; the link's index keeps the mapping (a
   tombstone has no `ext`), so a record read again posts nothing new. A
@@ -3585,7 +3600,8 @@ the owner, whose mirror rooms and threads are its hosted rooms:
   A copy read with `history` after an outage pushes nothing.
 - Reactions: the set of each user the record carries replaces that
   user's set on the copy, leaving out only the keys this server refuses,
-  such as custom emoji it does not have.
+  such as custom emoji it does not have, and the sets of this server's
+  users that they did not send.
 - Memberships: copied, but those of links and of this server's own
   users, so that the owner's removal of one of them is not copied: the
   user stays, and its next write gets `removed`. The link's own leave

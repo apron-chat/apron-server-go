@@ -8,9 +8,10 @@ import (
 )
 
 // A hosted room mirrors one its link's server hosts: its records carry
-// that server and room in ext.remote, and the link acts in it as anyone
-// who writes there, without a grant, and nowhere else. A room the link
-// makes is its own: it sets its threads' titles.
+// that server and room in ext.remote, and the link applies there what
+// that server says of the writes of the people here (apply_test.go), and
+// nowhere else. A room the link makes is its own: it sets its threads'
+// titles.
 func TestHostedRooms(t *testing.T) {
 	const owner = "wss://a.example/ws"
 	var link *Link
@@ -38,25 +39,6 @@ func TestHostedRooms(t *testing.T) {
 	room := listRooms(t, bob, map[string]any{"room_id": mirror})["joined"].([]any)[0].(map[string]any)
 	if remote := remoteOfObject(room); remote["server"] != owner || remote["room_id"] != "ops" || room["title"] != "Ops" || room["private"] != true {
 		t.Fatalf("the mirror room %#v", room)
-	}
-	// The link posts a copy as Bob, a guest who granted it nothing.
-	actor, err := link.Actor(ctx, "bob")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := actor.Post(ctx, mirror, "the deploy is done", WithRemote(apron.Remote{RoomID: "ops", MessageID: "7", At: 7}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	copied := notificationParams(t, bob.read(t), "message")
-	if remote := remoteOfObject(copied); copied["message_id"] != id.String() || remote["server"] != owner || remote["message_id"] != "7" || remote["user_id"] != nil {
-		t.Fatalf("the copy %#v", copied)
-	}
-	if found, ok := link.Find("ops", "7"); !ok || found.MessageID != id || found.Author != "bob" {
-		t.Fatalf("the index: %+v %v", found, ok)
-	}
-	if _, err := actor.Post(ctx, "general", "elsewhere"); err == nil {
-		t.Fatal("the link acted as bob outside the rooms it mirrors")
 	}
 	// A thread it makes, whose title follows the owner's.
 	thread, err := link.CreateRoom(ctx, LinkRoomOptions{Parent: mirror, Title: "Deploys", Members: []string{"bob"}})
