@@ -666,4 +666,34 @@ func roomViewOf(r *roomState) Room {
 	return room
 }
 
+// Join joins the user to a room it sees, as its own room_join would
+// (§4.2.2): the room's members, the user's connections included, receive
+// the logged membership, and its connections room_update joined. A room
+// the user does not see, a private one it is not in included, is an
+// error, and so is one another user removed a remote user from
+// (ext:remote); joining a room the user is in changes nothing. It returns
+// once the membership is stored.
+func (h *Host) Join(ctx context.Context, userID, roomID string) error {
+	s := h.s
+	s.mu.Lock()
+	u := s.users.Get(userID)
+	if u == nil {
+		s.unlock()
+		return errors.New("apron: no such user")
+	}
+	r := s.visibleRoomLocked(u, roomID)
+	if r == nil {
+		s.unlock()
+		return invalidParams("Unknown room %q", roomID)
+	}
+	if _, removed := u.Removed[r.ID()]; removed {
+		s.unlock()
+		return removedError(r.ID())
+	}
+	s.joinLocked(u, r)
+	f := s.newFenceLocked()
+	s.unlock()
+	return f.Wait(ctx)
+}
+
 var _ AccessPolicy = DefaultAccess{}

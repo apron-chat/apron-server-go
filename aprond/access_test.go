@@ -2,7 +2,9 @@ package aprond
 
 import (
 	"context"
+	"encoding/json/v2"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -254,5 +256,192 @@ func TestSetTier(t *testing.T) {
 	restored.mu.RUnlock()
 	if tier != "quiet" {
 		t.Fatalf("the invited account's tier after a restart: %q", tier)
+	}
+}
+
+// Host.Join joins any user to a room it sees, as its room_join would, and
+// refuses a room it does not.
+func TestHostJoin(t *testing.T) {
+	var host *Host
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"joiner", func(r *Registrar) error {
+		host = r.Host
+		return nil
+	}}))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := dialTestClient(t, httpServer)
+	b := dialTestClient(t, httpServer)
+	expectMembership(t, a, defaultRoomID, b.userID, true)
+	other, _ := saveRoom(t, a, "other", map[string]any{"title": "Other"})
+	private, _ := saveRoom(t, a, "private", map[string]any{"title": "Secret", "private": true})
+
+	if err := host.Join(ctx, b.userID, other); err != nil {
+		t.Fatal(err)
+	}
+	if record := joinedRecord(t, b.read(t), b.userID); record["room_id"] != other {
+		t.Fatalf("joined %#v", record)
+	}
+	expectMembership(t, a, other, b.userID, true)
+	// Joining again changes nothing.
+	if err := host.Join(ctx, b.userID, other); err != nil {
+		t.Fatal(err)
+	}
+	for name, roomID := range map[string]string{"private": private, "unknown": "nowhere"} {
+		if err := host.Join(ctx, b.userID, roomID); err == nil {
+			t.Errorf("%s: joined", name)
+		}
+	}
+	if err := host.Join(ctx, "nobody", other); err == nil {
+		t.Error("joined no user")
+	}
+	b.expectQuiet(t)
+	a.expectQuiet(t)
+}
+
+// visitorPolicy is an intercom-style support server's policy, to check
+// that the primitives allow one: each guest arrives as a visitor, and a
+// bot gives it a thread of its own under general, the support room, which
+// is all it sees; members see everything.
+type visitorPolicy struct {
+	DefaultAccess
+	core *AccessCore
+	host *Host
+	bot  *Bot
+}
+
+const tierVisitor = "visitor"
+
+func (p *visitorPolicy) Bind(core *AccessCore) { p.core = core }
+
+func (p *visitorPolicy) Admit(n Newcomer) (string, error) {
+	switch {
+	case n.Guest:
+		return tierVisitor, nil
+	case strings.HasPrefix(n.From.Tier(), tierVisitor):
+		// A visitor's sign-up keeps its thread, which the new account
+		// joins as the guest's rooms carry over.
+		return n.From.Tier(), nil
+	}
+	return "", nil
+}
+
+func (p *visitorPolicy) Visible(u AccessUser, r AccessRoom) bool {
+	tier, ok := strings.CutPrefix(u.Tier(), tierVisitor)
+	if !ok && u.SignedIn() {
+		return true
+	}
+	thread, _ := strings.CutPrefix(tier, ":")
+	return thread != "" && r.ID() == thread
+}
+
+// May lets a visitor write, in what it sees, and nothing else.
+func (p *visitorPolicy) May(u AccessUser, c Capability, r AccessRoom) bool {
+	if strings.HasPrefix(u.Tier(), tierVisitor) {
+		return c == CapWrite
+	}
+	return p.DefaultAccess.May(u, c, r)
+}
+
+func (p *visitorPolicy) Arrived(ctx context.Context, u User) {
+	if u.Account {
+		return
+	}
+	raw, err := p.bot.Call(ctx, "room_set", map[string]any{"parent_room_id": defaultRoomID, "title": "Visit of " + u.ID})
+	var made struct {
+		RoomID string `json:"room_id"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &made)
+	}
+	if err == nil {
+		err = p.core.SetTier(ctx, u.ID, tierVisitor+":"+made.RoomID)
+	}
+	if err == nil {
+		err = p.host.Join(ctx, u.ID, made.RoomID)
+	}
+	if err != nil {
+		p.host.Logger().Error("visitor", "error", err)
+	}
+}
+
+// A policy can give each guest a thread of its own, which is all it sees,
+// as an intercom does: the guest arrives seeing nothing, its policy
+// (Arriver) makes its thread, sets its tier, and joins it there, after
+// which it reads and posts there alone; a member's reply there may not
+// quote what the visitor cannot see.
+func TestAccessPolicyVisitorThread(t *testing.T) {
+	policy := &visitorPolicy{}
+	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
+		config.Extensions = []Extension{testExtension{"support", func(r *Registrar) error {
+			policy.host = r.Host
+			var err error
+			policy.bot, err = r.Bot("support", BotOptions{Name: "Support"})
+			return err
+		}}}
+		config.Access = policy
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	inGeneral, err := policy.bot.Post(ctx, defaultRoomID, "staff only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	visitor, _ := dialRaw(t, httpServer)
+	before, result := visitor.request(t, "auth", "auth", map[string]any{"scheme": "guest"})
+	visitor.userID = result["you"].(map[string]any)["user_id"].(string)
+	if len(before) != 0 {
+		t.Fatalf("frames before the auth result: %#v", before)
+	}
+	joined := visitor.read(t)
+	record := joinedRecord(t, joined, visitor.userID)
+	thread := record["room_id"].(string)
+	if record["parent_room_id"] != defaultRoomID || !slices.Equal(slices.Sorted(slices.Values(memberIDs(record))), []string{visitor.userID, "support"}) {
+		t.Fatalf("joined %#v", record)
+	}
+	visitor.drain(t)
+
+	listed := listRooms(t, visitor, map[string]any{})
+	if !slices.Equal(roomIDs(t, listed["joined"]), []string{thread}) || len(listed["not_joined"].([]any)) != 0 {
+		t.Fatalf("the visitor lists %#v", listed)
+	}
+	save(t, visitor, "hello", map[string]any{"room_id": thread, "body": map[string]any{"text": "hello?"}})
+	visitor.expectError(t, "message", "general", map[string]any{"room_id": defaultRoomID, "body": map[string]any{"text": "hi"}}, CodeInvalidParams)
+	visitor.expectError(t, "history", "history", map[string]any{"room_id": defaultRoomID}, CodeInvalidParams)
+	if page := historyPage(t, visitor, thread, map[string]any{}); len(records(t, page, "messages")) != 1 {
+		t.Fatalf("the thread's history: %#v", page)
+	}
+	// Staff see it, and reply there, but not quoting general.
+	if _, err := policy.bot.Post(ctx, thread, "how can we help?"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.bot.Post(ctx, thread, "see this", ReplyTo(inGeneral)); err == nil {
+		t.Fatal("a reply in the visitor's thread quoted general")
+	}
+	if snapshot := notificationParams(t, visitor.read(t), "message"); snapshot["room_id"] != thread {
+		t.Fatalf("the visitor got %#v", snapshot)
+	}
+	visitor.expectQuiet(t)
+
+	// The visitor's sign-up keeps its thread: its account joins it as a
+	// guest's does its rooms, and sees it alone.
+	if result := visitor.result(t, "auth", "propose", map[string]any{"scheme": "email", "email": "ada@example.com", "user_id": "ada"}); len(result) != 0 {
+		t.Fatalf("proposal result: %#v", result)
+	}
+	_, result = approve(t, visitor, mailbox.receive(t).Code, nil)
+	if you := result["you"].(map[string]any); you["user_id"] != "ada" {
+		t.Fatalf("signed up as %#v", you)
+	}
+	visitor.userID = "ada"
+	visitor.drain(t)
+	listed = listRooms(t, visitor, map[string]any{})
+	if !slices.Equal(roomIDs(t, listed["joined"]), []string{thread}) || len(listed["not_joined"].([]any)) != 0 {
+		t.Fatalf("the visitor's account lists %#v", listed)
+	}
+	app.mu.RLock()
+	tier := app.users.Get("ada").Tier
+	app.mu.RUnlock()
+	if tier != tierVisitor+":"+thread {
+		t.Fatalf("the visitor's account has tier %q", tier)
 	}
 }

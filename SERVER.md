@@ -3607,7 +3607,8 @@ is what is described above. A policy that changes its mind tells the
 server through the `AccessCore` it is bound to: `Changed(userIDs...)`
 applies a change of what users see as a scope change does, and
 `SetTier` stores a tier. A policy that is an `Arriver` hears of each new
-guest or account once it is stored.
+guest or account once it is stored; `Host.Join` joins a user to a room it
+sees.
 
 ### Service accounts
 
