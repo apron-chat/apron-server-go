@@ -57,25 +57,32 @@ Defaults:
   its triggers as `push.wake` (see
   [Version 10 compatibility](#version-10-compatibility)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
   seconds
-- seeded default room: `general` (title `General`)
+- seeded default room: `general` (title `General`); in lobby mode also the
+  Lobby, `lobby` (title `Public Lobby`; see [Access modes](#access-modes))
+- access mode: `public` (`--access.mode`), which lets anyone in as a guest
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
   codes with `--email.enable` (off by default), `external` while an
   [extension](#extensions) offers it or `--external.issuer` names an
   authorization server, bearer-token resume, and `guest`
-  unless `--disable-guests`; `server.signup` lists every one but `token`,
+  unless `--disable-guests`, or the [access mode](#access-modes) is
+  `private`, or `lobby` with the Lobby closed; `server.signup` lists every one but `token`,
   which only resumes an account: a passkey registration on a connection
   that is not signed in creates one, as does an email or external sign-in
   with a new address or identity, and a guest who registers a passkey or
-  adds an address becomes an account. Without guests (`--disable-guests`,
-  or sign-in an extension restricts), `signup` leaves out `webauthn` too,
-  since a passkey registration then makes an account only with an
-  [invitation](#invitations); with no other scheme it is `[]`. So does
-  `--webauthn.guest-first`, with which a registration makes an account only
-  of a signed-in guest, or with an invitation
+  adds an address makes one. Without guests (`--disable-guests`,
+  private mode, or sign-in an extension restricts), `signup` leaves out
+  `webauthn` too, since a passkey registration then makes an account only
+  with an [invitation](#invitations); with no other scheme it is `[]`. So
+  does `--webauthn.guest-first`, with which a registration makes an
+  account only of a signed-in guest, or with an invitation. In private
+  mode without an allowlist, and in lobby mode with the Lobby closed,
+  `signup` is `[]` whatever the schemes, since none makes an account by
+  itself there ([Access modes](#access-modes))
 - passkey RP ID: `localhost`; frontend origins: `http://localhost:5173` and
   `http://localhost:8080`
 - no `server.welcome`, `title`, or `avatar`, `description` the `general`
-  room's (none at first), and no roles
+  room's (none at first; for newcomers in lobby mode, the Lobby's when it
+  has one), and no roles
 
 Flags (`aprond --help` lists them all):
 
@@ -144,6 +151,19 @@ Flags (`aprond --help` lists them all):
   `description`, left out rather than cut when it is over 500 bytes; while
   it is, a `room_set` that changes it sends every connection, signed in or
   not, a new `server` frame after the `room_update` and before the result.
+- `--access.mode public|lobby|private` (default `public`) sets who may
+  see what before being admitted, and `--access.lobby-room <room_id>`
+  (`lobby`) the Lobby of lobby mode; see [Access modes](#access-modes).
+  `lobby` and `private` set `Config.Access` to package `aprond/lobby`'s
+  policy (`lobby.New`); `public` leaves it nil, `DefaultAccess`. An
+  unknown mode, or a `room_id` that is not one, stops the server from
+  starting. The config file's table is `[access]`.
+- `--disable-guests` (`Config.DisableGuests`) offers no guests, so only
+  accounts sign in: email and external sign-in still make new accounts,
+  and a passkey registration with an [invitation](#invitations). It is
+  what it always was with `--access.mode public`, changes nothing with
+  `private`, which has no guests and no sign-up, and stops the server from
+  starting with `lobby`, which is for guests.
 - `--client-ip-header <header>`, behind a reverse proxy, names the header
   that carries the client's address, such as `X-Forwarded-For` or
   `X-Real-IP`, for the per-client limits of email sign-in and the
@@ -696,25 +716,29 @@ out, revoke their sessions explicitly too: `Server.SignOut` (or
 or the account's own `account.sign_out` ([Passkeys](#managing-passkeys)).
 
 `auth` with scheme `guest` assigns `guest_<n>` from a server-wide counter
-(`guest_1`, `guest_2`, …) and honors an optional requested `name`. A
-`user_id` is never empty and has no whitespace or control characters
-(§2.4), so requesting one that is (or one that is not a string) is
-`invalid_params` with any scheme, and the `auth` changes nothing. A
-requested `user_id` is honored when it follows the suggested convention for
-user-chosen IDs (Appendix A.3): when it starts with a letter, uses only
-`[A-Za-z0-9_.-]` (ending in a letter, digit, or `_`; at most 64 characters),
-does not start with `guest_` or `user_` in any case, names no room (ignoring case), was never
-assigned, ignoring case, and is not granted a role (`--role`); otherwise the
-guest gets the next unused `guest_<n>`. So no user is ever given a
-`user_id` starting with `~`, which are the system identities `~room` and
-`~private` ([Commands](#commands)). The `guest_` namespace belongs to the
-guest counter, and `user_` to that of accounts made without a guest (by
-email, a passkey registration, an invitation, or external sign-in): a
-request such as `guest_7`, `GUEST_7`, `guest_07` or `guest_x` is refused
-rather than taking a number out of sequence or impersonating a
-counter-assigned guest. Every guest `auth` takes exactly one counter value
-unless its requested ID is honored, so the latest guest number is roughly
-how many guests the server has admitted (the counter is kept in the store). No `user_id` is ever reissued.
+(`guest_1`, `guest_2`, …), in every access mode, and honors an optional
+requested `name`. A requested `user_id` is ignored (§3.2: `you` is what the
+server assigned), so a guest is always `guest_<n>` and cannot pass as a
+member whatever name it shows, as on apron-server-cloudflare. A `user_id`
+is never empty and has no whitespace or control characters (§2.4), so
+requesting one that is (or one that is not a string) is still
+`invalid_params` with any scheme, and the `auth` changes nothing. Every
+guest `auth` takes exactly one counter value, so the latest guest number is
+roughly how many guests the server has admitted (the counter is kept in the
+store).
+
+Accounts may request a `user_id`: a new account takes one that follows the
+suggested convention for user-chosen IDs (Appendix A.3): when it starts
+with a letter, uses only `[A-Za-z0-9_.-]` (ending in a letter, digit, or
+`_`; at most 64 characters), does not start with `guest_` or `user_` in
+any case, names no room (ignoring case), was never assigned, ignoring case,
+and is not granted a role (`--role`); otherwise it gets the next unused
+`user_<n>`. So no user is ever given a `user_id` starting with `~`, which
+are the system identities `~room` and `~private` ([Commands](#commands)).
+The `guest_` namespace belongs to the guest counter, and `user_` to that of
+accounts: a request such as `guest_7`, `GUEST_7`, `guest_07` or `guest_x`
+is refused rather than impersonating a guest. No `user_id` is ever
+reissued.
 
 Accounts are users who signed in with a passkey, an email address, or an
 extension's external sign-in, and extensions' bots and links'
@@ -734,15 +758,21 @@ shown beside names; `admin` and `moderator` may also remove people from
 rooms, and `admin` may replace and remove any
 [custom emoji](#custom-emoji) and set the server's title, description, and
 avatar with [`/server`](#commands). Role names are lowercased, so `--role Admin=ada` grants `admin`.
-A role a user holds grants what it permits; the server may also show roles
-of its own beside a user's, labels that grant nothing (none yet), which no
-`--role`, invitation, or external sign-in may grant.
+A role a user holds grants what it permits; the server's access policy
+may also show roles beside a user's, labels that grant nothing, which no
+`--role`, invitation, or external sign-in may grant: `waiting` on a waiting
+account and `welcomed` on a welcomed guest of lobby mode
+([Access modes](#access-modes)). They are reserved while a policy shows
+them ([Access policy](#access-policy)), so in lobby and private mode:
+`--role` naming one stops the server from starting, `Server.Invite`
+refuses an invitation that names one, and an identity's proof, such as an
+external sign-in's, grants the others it names.
 Guests hold no roles. A `user_id` granted a role but never used is reserved:
 no guest or new account is given it, so nobody can claim it and then add a
 passkey or address to inherit the role. So a grant by `user_id` applies to
 accounts that already exist; grant a new admin by email address. Roles
 follow the configuration: they change with a restart, or when a guest
-becomes an account.
+signs up.
 
 `me` merges into the caller's profile: a given field replaces its value, an
 omitted field is unchanged, and an empty value removes it. `roles` cannot be
@@ -794,13 +824,37 @@ connection, the guest is retired as above, its leaves reaching the rooms'
 members, the signing-in connection among them after its `auth` result
 (§3.2), and the account then shows through its own status as on any
 connection ([Status](#status)), so an invisible account, or one without a status,
-shows others nothing new. A guest becomes a new account in place, keeping
-its `user_id`, with a passkey registration or an email addition, so this
-server never sends `user` with `old`.
+shows others nothing new.
+
+A guest that signs up on its connection, with a passkey registration, an
+email addition, or an external sign-in, in any mode, makes a new account:
+a separate user, decoupled from the guest's history, with a `user_id` of
+its own picked as for any new account: the one its connection asked for
+(the finishing request's `user_id`, else a passkey begin's, or for an
+email addition the approval's, else the proposal's), by the rules of
+requested ones, else `user_<n>`; never an extension's or issuer's
+suggestion, which only names a new account signed up for without a
+guest. It is announced as a guest's connection signing in to an existing
+account is (§3.3.3), never with `old`: the registering connection's
+result carries the account as `you`, a sign-in like any other (§3.2), and
+the guest departs, retired with a logged leave for each room it was in.
+The guest's `user_id` is never reissued, and what it posted, its
+reactions, read cursors, and the rooms it created stay the guest's, as for
+any departed guest: the account cannot edit or delete the guest's
+messages. The account takes the guest's name (unless the sign-up names
+another), chosen status, `ext`, and an avatar given as a URL, and joins,
+as itself, the rooms the guest was in, so the person keeps their place:
+after the result its connection gets `room_update` `joined` for each, and
+their members the memberships. The guest's other connections, if it had
+any, become the account's too, with `user` `you`. A future rename may
+carry the history over instead
+([shazow/apron#137](https://github.com/shazow/apron/issues/137)).
 
 ## Rooms, threads, and membership
 
-Every room is visible to every user, except private rooms (below). The
+Every room is visible to every user, except private rooms (below), and in
+lobby mode every room but the Lobby and its threads to guests and waiting
+accounts ([Access modes](#access-modes)). The
 server does not push a room list at
 sign-in: after `auth` the client lists its rooms with `room_list`, and later
 changes arrive as `room_update`. `auth` is a barrier: each
@@ -954,6 +1008,301 @@ On the requesting connection, every notification a request causes comes
 before its result, and every result is queued while the state it describes
 is locked, so a result reflects every notification before it: a `room_list`
 sent after `room_leave` never lists the room.
+
+## Access modes
+
+`--access.mode` says who may see what before an admin or moderator lets
+them in. `public`, the default, is aprond itself, with no access policy;
+`lobby` and `private` are package `aprond/lobby`'s policy
+([Access policy](#access-policy)), which aproncmd builds from the flags,
+and which a program embedding the server sets itself:
+`Config.Access, _ = lobby.New(lobby.Config{Mode: lobby.ModeLobby, Room: "lobby"})`.
+
+- **`public`**, the default: anyone may sign in as a guest, or sign up,
+  and see every room that is not private, as the rest of this document
+  describes.
+- **`lobby`**: newcomers see one room, the **Lobby**, and its threads.
+  They introduce themselves there, and an admin or moderator welcomes
+  them in with `/welcome`. Until then the rest of the server answers as if it
+  did not exist.
+- **`private`**: no guests, and nobody makes an account by themselves:
+  only accounts sign in. (`--disable-guests` alone is not this: it leaves
+  sign-up open.)
+  Before a connection signs in, its `server` frame holds only what signing
+  in needs (see [Extensions](#extensions)). See [Private mode](#private-mode).
+
+[Invitations](#invitations) work in every mode, and make members.
+
+The policy is also an extension, named `lobby`, which the server starts
+first of the extensions without its being listed: it keeps the Lobby's
+state in its store, and registers `/welcome` in lobby and private mode
+and `/lobby` in lobby mode, so another extension's command of either name
+stops the server from starting there; in public mode both names are free.
+`(*lobby.Access).Waiting` reports whether a user waits, `Welcome` lets one
+in as `/welcome` does and returns once that is stored, and `Open` whether
+the Lobby is open.
+
+### The Lobby
+
+In lobby mode the server creates the Lobby at start, `--access.lobby-room`
+(`lobby` by default), titled `Public Lobby`, with a logged room record
+like `general`'s, and never removes it. If a room with that `room_id`
+exists, it becomes the Lobby as it is; a private room or a thread cannot
+be one, and stops the server from starting. Only admins and moderators may
+edit the Lobby's record (`denied` otherwise); its threads are rooms like
+any other. Members are not joined to it: they join it like any other
+public room, as admins and moderators who want to see introductions do.
+
+Guests and **waiting accounts**, the **restricted users**, see only the
+Lobby and its threads. A guest is always `guest_<n>`, in this mode as in
+the others ([Identity and profiles](#identity-and-profiles)), so nobody in
+the Lobby can pass as a member by the `user_id` beside their name:
+
+- Every other room, and every message, reaction, and thread in one,
+  answers as one that does not exist (`invalid_params`), in every request
+  that names it (`history`, `room_list`, `room_join`, `room_leave`,
+  `room_set`, `message`, a move, `reply_to`, `reactions`, `command`,
+  `activity`, `read_message_id`), and `room_list` never lists it. A
+  request without `room_id` addresses the Lobby, and a new restricted user
+  joins the Lobby in place of `general`: the Lobby is its home room
+  (`Homer`). The policy's `Visible` limits what a restricted user sees to
+  the Lobby and its threads, met with any scope of its own
+  ([Room scopes](#room-scopes)), and limits a newcomer, who has not
+  signed in, the same way (`Host.Public`). A waiting account that joined
+  other rooms while the server was public leaves them, logged, when the
+  server starts in lobby mode, and a waiting account that is not in the
+  Lobby, as when `--access.lobby-room` changed or it left the Lobby while
+  the server was public, joins it then, so it is never in no room.
+- They may post, edit and delete their own messages, react, and type in
+  the Lobby and its threads, within the same limits as everyone
+  (`--messages-per-minute`; this server has no limits of guests' own).
+  They start no room or thread, edit no room, add nobody to a room, and
+  add or remove no custom emoji (`denied`, "In the Public Lobby you may
+  not …"). What a waiting account made while the server was public, such
+  as rooms or emoji, gives it nothing once it is restricted again: it sees
+  none of those rooms, so it neither posts, edits, nor kicks there. A
+  guest also sets no avatar, with `/avatar` or `me`, and registers no
+  push; a waiting account may, and manages its sign-in like any account
+  (`/invite-device`, `ext:account`). Nobody may add a restricted user to
+  another room (`room_join` with its `user_id` is `denied`). Push wakes
+  them only from the Lobby. `ext:command_list` and `/help` list them no
+  form they would be refused.
+- Their user objects reach only those who share a room with them, as
+  anyone's do.
+- The Lobby's edge is like a private room's: nothing logged in the Lobby or
+  its threads names a room outside it, which restricted users cannot
+  see. A message cannot move out of the Lobby, nor in from another room
+  (`denied`: a move snapshot is logged in both rooms and names both), and
+  a reply in the Lobby, or `/embed-append` there, cannot quote a message
+  outside it (`denied`). A reply elsewhere may quote a Lobby message, since
+  every member can see the Lobby, and moves within the Lobby and its
+  threads are as anywhere. This is the policy's `MayMove`, which the
+  server asks of every move and reply across rooms.
+
+Admins and moderators (`--role admin=…`, `--role moderator=…`) are never
+restricted, so a server that starts in lobby mode gets its first admin by
+granting the role to an email address or identity that then signs up, or
+to the `user_id` of an account made with a passkey. Bots, and every other
+user a principal owns, are never restricted either: an extension's bot
+posts where it may in any mode.
+
+The `server` frame of a connection that is not signed in, or is signed in
+as a restricted user, takes its `description`, when no `--description` or
+`/server description` sets one, from the Lobby's description rather than
+`general`'s; a sign-in that changes which one applies is followed by a new
+`server` frame, and so is an edit of the Lobby's description. Lobby mode
+adds nothing to the protocol: no capability or `ext` key says that a user
+is restricted, or that the Lobby is open. Restricted users learn where they
+stand from the Lobby's description, which clients show as the server's,
+and from `~private` notices; clients learn which rooms they see from
+`room_list` and `room_update` as always.
+
+### Waiting accounts
+
+In lobby mode an account someone signs up for themselves is a waiting
+account: one a passkey registration makes on a connection that is not
+signed in, in the client or on the [passkey page](#the-passkey-page); one
+a new email address or external identity makes; and a guest that adds a
+passkey, an address, or an external identity and was not welcomed, which
+makes a separate account as any guest's sign-up does
+([Identity and profiles](#identity-and-profiles)): the guest leaves the
+Lobby, and the waiting account joins it. Its tier is `waiting`, stored
+with the account (the policy's `Admit` says so), and every sign-in finds
+it so: a passkey, a session token's resume, a device or service token,
+email, external sign-in, and the passkey page's code. An invitation's
+account is a member, and so is an account whose roles make it an admin or
+moderator, or that `--role` or an allowlist names.
+
+User objects carry a role the policy shows of where a user stands
+(`RoleShower`), which grants nothing, and which the store does not keep:
+`waiting` on a waiting account, and `welcomed` on a welcomed guest; a
+guest that is not welcomed has none, as before. Both are reserved while
+the policy is configured, in lobby and private mode: no `--role`,
+invitation, or identity grants them
+([Identity and profiles](#identity-and-profiles)), and an extension's
+`User.Roles` leaves them out. Waiting accounts are never retired, like
+any account.
+
+### Welcoming
+
+`/welcome <user_id>`, in any room, for admins and moderators (`denied`
+otherwise, and not listed in their `/help`), takes its user from, in
+order: the one user in `body.mentions`, whatever the command's text says
+(a client's mention text may be a display name); else a `user_id` typed as
+the one word after the command, with or without a leading `@`; else the
+author of the message the command replies to (`reply_to`), if the sender
+can see it, so replying `/welcome` to someone's introduction welcomes them.
+Several mentions, with a reply or without, or no user at all, are
+`invalid_params`:
+
+- **A connected guest** becomes welcomed, for as long as it is connected:
+  its tier is `welcomed`, its connections get `user` with `you`, carrying
+  `roles: ["welcomed"]`, and those who share a room with it `user` `new`
+  with the role; then its connections get a `~private` notice in the
+  Lobby, "@ada welcomed you. Add a passkey to finish joining; until you
+  do, closing this page ends your visit." ("Add a way to sign in" on a
+  server without passkeys). It is still restricted. When it adds a
+  passkey, an address, or an external identity, that makes a separate
+  account, a member ([Identity and profiles](#identity-and-profiles)): the
+  result's `you` is the account, with no `welcomed` role; the guest leaves
+  the Lobby, and after the result the account joins it, then gets the
+  `room_update` below. If it disconnects first, the welcome goes with it;
+  if it signs in to another account, that account is what it is.
+- **A waiting account** becomes a member at once: its tier is cleared in
+  the store; its connections get `user` with `you`, without the `waiting`
+  role, while those who share a room with it get `user` `new`; then the
+  `room_update` below, and a `~private` notice in the Lobby, "@ada
+  welcomed you in." Nothing needs to reconnect.
+- **A member** is left as it is.
+- **An unknown user** is `invalid_params`, and so is a guest that has left
+  ("No guest guest_6 is connected; send them an invite link instead").
+
+A restricted user that becomes a member joins `general`, its home room
+now, and keeps the Lobby. What it sees widens as a scope's widening does
+([Room scopes](#room-scopes)): its connections get `room_update`
+`updated` with the threads of its rooms that it sees now, if any, and
+then `room_update` `joined` for `general`, with its `members`, `users`,
+and the membership, as any join. The other top-level rooms it sees now
+are not announced, as a new room is not: `room_list` lists them, and a
+`latest_log_id` from before its admission, the join's own included, is
+ignored, so the result is a full listing (§4.2.1), without `left`. A
+client that sees its user's `waiting` role go, or a join it did not ask
+for, lists its rooms again. If the Lobby's description is the server's
+for newcomers and differs from what members see, a new `server` frame
+comes first. The welcomer gets a `~private` notice in the command's room
+saying which of these happened, before the `{}` result.
+`(*lobby.Access).Welcome` does the same for a program, and returns once
+the change is stored.
+
+### Closing the Lobby
+
+`/lobby close` and `/lobby open`, in lobby mode only, for admins and
+moderators (`denied` otherwise, and not listed in their `/help`), close
+the Lobby to newcomers and open it again; closing a closed Lobby, or
+opening an open one, says so ("The Public Lobby is closed already.") and
+changes nothing. `/lobby` alone shows whether it is open; anything else
+after it is `invalid_params`. There is no `/toggle`. Whether it is
+closed is kept in the `lobby` extension's store across restarts. While it
+is closed:
+
+- A connection that is not signed in gets the frame private mode sends:
+  no `guest` in `auth`, `signup` `[]`, no description taken from a room,
+  as in private mode. A guest `auth` is `unsupported` ("The
+  Public Lobby is closed; sign in with an account"), and nobody may make
+  an account but with an [invitation](#invitations): a code is mailed to
+  no new address, and neither a passkey registration ("The Public Lobby
+  is closed; ask for an invite link") nor external sign-in makes one.
+  Accounts sign in as before.
+- Each connected guest, welcomed or not, gets a `~private` notice in the
+  Lobby, "The Public Lobby is closed", then the error about the connection
+  as a whole (PROTOCOL.md §1.1), without `id`,
+  `{"error": {"code": -32001, "message": "The Public Lobby is closed. Ask for an invite link."}}`
+  (`denied`), so clients do not reconnect by themselves, and its
+  connection closes (`Host.Disconnect`).
+- Waiting accounts still sign in, see the Lobby, and can be welcomed.
+- Members still see the Lobby.
+
+Each change sends every connection a new `server` frame
+(`AccessCore.OfferChanged`), then the sender a `~private` notice. Opening
+the Lobby makes all of its history public again, what members posted
+while it was closed included.
+
+### Private mode
+
+In private mode an account is made only on someone else's word:
+
+- **Refused**: every way to sign oneself up. A passkey registration on a
+  connection that is not signed in, in the client or on the
+  [passkey page](#the-passkey-page), is `denied` ("This server is
+  invite-only; ask for an invite link"), without an invitation. An email
+  sign-in for an address no account has mails no code, and the proposal's
+  answer reads the same as for an address an account has, as it does for an
+  address an allowlist leaves out, so it tells nobody who has an account.
+  An external sign-in for an identity no account has is refused on the
+  sign-in page ("You can't sign in … with this account"), and a code for
+  one is `denied` with the same message as a passkey's. Email and external
+  sign-in carry no invitation, so they make no new account here.
+- **Allowed**: an [invitation](#invitations) presented with a passkey
+  registration (`Server.Invite`, `Host.Invite`, or the private example's
+  `/invite`); an identity the operator names, which is not
+  self-directed: one an extension's allowlist (`RestrictSignIn`) names, as
+  in the [private example](examples/private)'s `/allow`, and one
+  `--role` (`Config.Roles`) grants a role, by address or `scheme:subject`;
+  and `/welcome` of a waiting account left from lobby mode (below). With
+  an allowlist, an identity must be on it as well, whatever `--role`
+  grants it.
+- Every existing member signs in by any scheme, a session, device, or
+  service token included, and adds a passkey, an address, or an external
+  identity to their own account as anywhere.
+
+A new server gets its first admin by granting the role to an address, or
+an external identity, with `--role`, which then signs in by email or
+external sign-in. A server with passkeys alone has no such way, since a
+passkey registration needs an invitation and aprond mints none: start it
+in public or lobby mode, register the passkey, grant its account's
+`user_id` the role with `--role admin=<user_id>`, and restart in private
+mode. A program embedding the server can instead make an invitation with
+`Server.Invite`.
+
+`server.signup` lists only what any client could use: `[]` without an
+allowlist, since an invitation is a secret one person was given (it uses
+`webauthn`, which stays in `server.auth`); with an allowlist, the schemes an
+allowlisted identity may sign up with, such as `email`, as on any server
+whose sign-in an extension restricts, and never `webauthn`.
+
+`/welcome <user_id>` exists in private mode too, for admins and
+moderators, only to let in the waiting accounts an earlier lobby mode left:
+it clears the tier, and from then on the account signs in as a member,
+and joins `general`; it was signed out at start, so it has no connection
+to tell. Guests do not exist there, and nothing makes new waiting accounts.
+Its target rules are lobby mode's: a member is left as it is, and an
+unknown user is `invalid_params`. `Waiting` reports such an account, and
+`Welcome` lets it in. The operator's word admits one as well: a waiting
+account that an allowlist entry or a `--role` grant names signs in as a
+member, and joins `general`, rather than being refused (the policy's
+`SignIn`, which the server asks at every sign-in and of every account at
+start and when an allowlist entry is added).
+
+### Switching modes
+
+The mode is read at start; the store keeps nothing of it but the waiting
+tiers and whether the Lobby is closed:
+
+- **public to lobby**: existing accounts are members, and the Lobby is
+  created.
+- **lobby to public**: waiting accounts sign in as members (the tier is
+  kept, and ignored, since `DefaultAccess` grants `waiting` what it does
+  `member`), and the Lobby stays an ordinary public room. Back in lobby
+  mode the tiers apply again, and those accounts leave any other rooms
+  they joined.
+- **lobby to private**: waiting accounts may not sign in (`denied`, "This
+  server is invite-only; ask for an invite link"), and are signed out at
+  start: their session, device, and service tokens and push registrations
+  are forgotten, while what they posted, their profiles, and their tiers
+  stay, until `/welcome`, an allowlist entry, or a `--role` grant lets one
+  in. An admin or moderator by `--role` is never waiting.
+- **private to either**: nothing to migrate.
+
 
 ## Messages
 
@@ -1371,6 +1720,13 @@ effects and `~private` replies arrive before its result. Commands:
   and then a logged `~room` message (`from: {user_id: "~room", name: <room title>}`),
   such as `@guest_3 was removed by @guest_1: spamming`. The reason is the first line
   of the rest of the text, at most 200 characters.
+- `/welcome [<user_id>|@user]` and `/lobby [open|close]` exist only in lobby mode,
+  for admins and moderators: the first lets someone in from the Lobby, and
+  the second shows whether the Lobby is open, or opens or closes it to
+  newcomers; `/welcome` also
+  exists in private mode, to let in waiting accounts left from lobby mode.
+  Package `aprond/lobby`'s policy registers both. See
+  [Access modes](#access-modes).
 - `/invite-device <name>`, as on apron-server-cloudflare, gives an account
   (a passkey or email user; a guest is `denied`) a bearer token that signs
   it in on another device. The name is 1 to 32 letters, digits, `_`, `.`
@@ -1422,6 +1778,15 @@ everyone that check lets use the form: `all` for `/help`, `/avatar`,
 connection check is not a group), `member` for `/invite-device`, `room`
 for `/kick` (a room's creator, a guest too, as well as admins and
 moderators), and `admin` for `/emoji remove` and each form of `/server`.
+In lobby mode `/welcome` and `/lobby`, and in private mode `/welcome`, are
+listed only to admins and moderators, in group `role`: `/welcome` with
+hint `[<user_id>|@user]`, using `reply_to` and `body.mentions` and
+requiring neither, since replying to someone's message names them, and
+`/lobby` with hint `[open|close]`; neither uses `room_id`, as both act the
+same in every room. A user limited to the Lobby is not offered `/emoji
+add`, nor a guest there `/avatar`, which they would be refused
+([Access modes](#access-modes)); a waiting account welcomed in gets a
+member's list the next time it asks.
 The list changes as roles, rooms, and extensions' answers do;
 nothing announces a change, so clients ask again. A user who can see no
 room, such as a bot whose scope names none, can run no command, so the
@@ -2100,7 +2465,9 @@ receives `retry_after` (`data.retry_after: 5`) before it closes; over
 Open the frontend at **http://localhost:5173** during development, or
 **http://localhost:8080** when serving a static build. Use the profile panel's
 **Add passkey** button to attach a discoverable, user-verified credential to your
-current identity, retaining ownership of messages you already sent. **Sign in
+current identity, which makes an account under a `user_id` of its own
+that takes your place in the guest's rooms; what you posted as a guest
+stays the guest's ([Identity and profiles](#identity-and-profiles)). **Sign in
 with passkey** restores the identity selected in your browser's passkey picker.
 You can add up to ten credentials to an identity. Guest chat remains available.
 
@@ -2162,7 +2529,10 @@ User presence and verification are required; login updates the credential's
 signature counter and flags and rejects a clone warning.
 
 A registration on a signed-in connection, a guest's included, adds the
-passkey to its account, which a guest becomes an account by. Where guests
+passkey to its account; a guest's makes a separate account, under the
+`user_id` the finish asked for, else the begin's, else `user_<n>`, which
+signs in and joins the guest's rooms
+([Identity and profiles](#identity-and-profiles)). Where guests
 are allowed, one on a connection that is not signed in makes a new account
 as it finishes, without a guest to start from (server policy decides who
 can register,
@@ -2170,11 +2540,15 @@ can register,
 since anyone could sign in as a guest first: the begin makes nothing, and
 the finish makes the account as for a new email address, with the `name`
 and `user_id` the begin asked for, else the finish's (a `user_id` by the
-guests' rules, or else `user_<n>`), and joins it to `general` after the
+rules of requested ones, or else `user_<n>`), and joins it to `general` after the
 result.
 Without guests, or with `--webauthn.guest-first`, such a registration is
-`denied` ("Sign in as a guest, or present an invitation, before adding a
-passkey") unless it presents an [invitation](#invitations).
+`denied` unless it presents an [invitation](#invitations): "Sign in as a
+guest, or present an invitation, before adding a passkey", or in the
+access policy's words, "This server is invite-only; ask for an invite
+link" in private mode, and "The Public Lobby is closed; ask for an invite
+link" while the Lobby is closed ([Access modes](#access-modes)). The
+passkey page refuses its finish the same way.
 
 Successful registration or login, like an [email sign-in](#email-sign-in),
 returns an opaque bearer token for `scheme: "token"` on later connections
@@ -2368,7 +2742,9 @@ guest. Where guests are allowed, a registration makes an account without
 one ([Passkeys](#passkeys)); presenting one there still makes the account
 with what the invitation gives. The program that embeds the server
 makes one with `Server.Invite`, and an extension with `Host.Invite`; the
-[private example](examples/private) offers it to admins as `/invite`. It
+[private example](examples/private) offers it to admins as `/invite`. In
+[private mode](#private-mode) an invitation is the only way a person
+makes their own account, apart from an allowlist or a role naming them. It
 returns a token, `apron_invite_<random>`, once the invitation is stored, and
 the server keeps only the token's SHA-256. An invitation lasts seven days
 unless its `Lifetime` says otherwise; `Invitations` lists those
@@ -2493,7 +2869,7 @@ code only in an app connected to it (§4.11.2). A sender of its own
   signed in, such as one the link opens. Approving it signs the presenting connection in, which
   must not be signed in already: a known address to its account, an address
   new to the server to a new account, which takes a requested `user_id`
-  by the guests' rules or else `user_<n>`, honors a requested `name`, and
+  by the rules of requested ones or else `user_<n>`, honors a requested `name`, and
   joins `general`, delivered after the result. The `name` and `user_id`
   requested come from the approval, else, only when the proposing
   connection approves, from the proposal (a code with `state` elsewhere
@@ -2511,9 +2887,11 @@ code only in an app connected to it (§4.11.2). A sender of its own
   proposal stays. It is sent only when the address could be added: no account
   holds it, which is never moved, and the proposing account has no address
   yet; otherwise the proposal still answers `{}`, and its tokens, never
-  sent, are `denied`. Approving adds the address to the proposing account, which a
-  guest becomes an account by, keeping its `user_id`, rooms, and messages,
-  and returns the account as `you`, with its roles; the account's other
+  sent, are `denied`. Approving adds the address to the proposing account,
+  and returns it as `you`, with its roles; on a guest's connection it
+  makes a separate account instead, a sign-in to it, which joins the
+  guest's rooms ([Identity and profiles](#identity-and-profiles)), and
+  returns that account as `you`; the account's other
   connections get a `user` notification when its roles change. A guest that
   added an address signs in with it later.
 
@@ -2876,7 +3254,8 @@ rest of the server does:
   sign-in (§3.1). Taking an entry off the list closes the connections of
   the accounts it let in, and forgets their session tokens, device tokens,
   service tokens, and push registrations, and ends their writes that had
-  not finished. The same frame applies to `--disable-guests`. An account
+  not finished. The same frame applies to `--disable-guests`, to private
+  mode ([Access modes](#access-modes)), and to a closed Lobby. An account
   an [invitation](#invitations) made is admitted until the list's
   `Disallow` names it.
 - Events are the log's records in `log_id` order, as clients receive them,
@@ -2907,9 +3286,10 @@ rest of the server does:
   `RetryEventAfter(d, err)` to have an event handed again after `d`,
   such as one a network asks to send later, and its partition holds no
   goroutine meanwhile. A room is public to an extension, such as for a web
-  page, when a newcomer sees it: guests may sign in, and the room is not
-  private, nor a thread of one, nor outside what the server's policy shows
-  a new guest.
+  page, when a newcomer sees it (`Host.Public`): guests may sign in, and
+  the room is not private, nor a thread of one, nor outside what the
+  server's policy shows a new guest: in lobby mode, only the Lobby and its
+  threads, while the Lobby is open.
 
 ### Links, remote users, and delegation
 
@@ -3591,7 +3971,10 @@ the account's connections, its bot's in-process ones, and those its
 
 The scope is stored with the account, and lifted with a nil scope. It
 limits what the account sees, not who sees the account: its profile still
-reaches the members of the rooms it is in.
+reaches the members of the rooms it is in. In lobby mode the access
+policy limits guests and waiting accounts the same way, to the Lobby with
+its threads, met with any scope of their own, and they start no thread
+there either ([Access modes](#access-modes)).
 
 ### Access policy
 
@@ -3609,6 +3992,41 @@ applies a change of what users see as a scope change does, and
 `SetTier` stores a tier. A policy that is an `Arriver` hears of each new
 guest or account once it is stored; `Host.Join` joins a user to a room it
 sees.
+
+A policy may also implement any of these, which the server finds once, at
+`Open`, so that `DefaultAccess`, and a policy without them, costs nothing
+for them: no call, and no lookup beyond a nil check.
+
+- `Homer`: `Home(u)` names the room a user starts in and that a request
+  without `room_id` addresses, in place of `general`, and the room whose
+  description the `server` frame carries for the user, when it differs
+  from `general`'s. When a tier change moves a user's home, the user
+  joins its new home, as a welcomed account joins `general`.
+- `RoleShower`: `ShownRoles(u)` are roles shown beside a user's own,
+  which grant nothing and are not stored; `ShowsRoles` names all it may
+  show, which no `--role`, invitation, or identity may grant.
+- `Refuser`: `Refusal(u, capability, room)` words a refusal of `May`,
+  with its code, in place of the server's own.
+- `Mover`: `MayMove(u, from, to)` may refuse a move, or a reply, that
+  crosses from one room to another, as the Lobby's edge does.
+- `SignInGate`: `SignIn(u)` may refuse an existing account at sign-in, or
+  give it another tier, as private mode refuses a waiting account; the
+  server asks it at every sign-in, and of every account at start and when
+  an allowlist entry is added, signing out the ones it refuses.
+- `Extension`: the policy starts first of the extensions, without being
+  listed, so it may register commands and keep state in its store.
+  `Host.SeedRoom` creates or adopts a room at start, `Host.Disconnect`
+  closes a user's connections with an error, `Host.Schemes` lists the
+  sign-in schemes, and `AccessCore.Users` visits every user;
+  `AccessCore.OfferChanged` sends every connection a new `server` frame
+  when what the policy offers newcomers changed.
+
+`Admit` is asked of a newcomer with what it came by (`Newcomer`: the
+scheme, an invitation, a name the operator gave by `--role` or an
+allowlist, the guest it signs up from), so that a policy may refuse a
+sign-up, as private mode does, and the server also asks it, for each
+scheme, whether `server.signup` should list the scheme. Package
+`aprond/lobby` is such a policy ([Access modes](#access-modes)).
 
 ### Service accounts
 
@@ -3642,9 +4060,9 @@ embedding program's or extension's own policy must fit in:
 
 | Path | Who may | Checked |
 | --- | --- | --- |
-| Sign-in, every scheme, token resume, device and service tokens | the allowlist, if any, or an invitation's admission | at each sign-in and resume; removal from the list signs the account out |
-| `history`, `room_list`, thread cards, `room_update` | who can see the room: private membership, then scope | per request and per delivery |
-| `message`, `reactions`, `room_join`, `room_set`, commands | who can see the room; a scope makes no rooms | per request |
+| Sign-in, every scheme, token resume, device and service tokens | the allowlist, if any, or an invitation's admission; the access policy's `Admit` and `SignIn`: in private mode not a waiting account, and a new account only with an invitation, or for an identity the allowlist names or a role is granted; in lobby mode no new account while the Lobby is closed | at each sign-in and resume; removal from the list signs the account out |
+| `history`, `room_list`, thread cards, `room_update` | who can see the room: private membership, then scope, met with the access policy's `Visible` (in lobby mode the Lobby, for guests and waiting accounts) | per request and per delivery |
+| `message`, `reactions`, `room_join`, `room_set`, commands | who can see the room; a scope makes no rooms; the access policy's `May` (in lobby mode guests and waiting accounts make none, and only admins and moderators edit the Lobby) | per request |
 | Upload and live text writes (HTTP `PUT`, `LiveWriter`) | the write's author, while they may sign in and see the room | when the write starts, when an upload finishes, and at once when the author is signed out, leaves a private room, or is scoped out |
 | A live text's end by its duration limit | the server | whatever the author's access, the text written so far is kept |
 | File, live text, and emoji URLs (`GET`) | whoever holds the URL | never: they are bearer capabilities (see [Embeds](#embeds-uploads-and-live-text)) |
