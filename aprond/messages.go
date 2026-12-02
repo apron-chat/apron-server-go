@@ -156,7 +156,10 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if current == nil {
 			return invalidParams("Unknown message %q", messageID)
 		}
-		if current.Owner() != u.id {
+		// An admin or moderator deletes any message it sees, as it removes
+		// people from rooms; edits and moves stay the author's.
+		moderating := deleted && (u.hasRole(RoleAdmin) || u.hasRole(RoleModerator))
+		if current.Owner() != u.id && !moderating {
 			if deleted || !sharesText(current.Current(), u.id) {
 				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
 			}
