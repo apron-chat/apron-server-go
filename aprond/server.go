@@ -322,7 +322,11 @@ type Server struct {
 	advertised map[string]jsontext.Value
 	routes     []route
 	filters    []extensionFilter
-	extData    *kv.Values
+	// takeovers are the extensions' TakeOver functions, in order, and
+	// profileHooks their OnProfile functions.
+	takeovers    []takeover
+	profileHooks []func(ctx context.Context, userID string)
+	extData      *kv.Values
 	// extContext is canceled by Shutdown, which waits for extensionWork:
 	// Host.Go goroutines and event followers.
 	extContext    context.Context

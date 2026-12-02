@@ -574,6 +574,19 @@ func (u *userState) shownView() apron.User {
 func (s *Server) notifyProfileLocked(u *userState, except *client, before userViews) {
 	s.publishLocked(u)
 	s.publishUserLocked(u, except, before)
+	s.profileChangedLocked(u)
+}
+
+// profileChangedLocked tells the extensions' OnProfile functions that u's
+// profile may have changed, each on a goroutine of its own.
+func (s *Server) profileChangedLocked(u *userState) {
+	if len(s.profileHooks) == 0 || s.closed {
+		return
+	}
+	id := u.id
+	for _, fn := range s.profileHooks {
+		s.extensionWork.Go(func() { fn(s.extContext, id) })
+	}
 }
 
 // rolesChangedLocked follows a change to the roles u holds
