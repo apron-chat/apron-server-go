@@ -171,6 +171,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	})
 	r.TakeOver(f.takeOver)
 	r.Follow(f.follow)
+	r.OnHistory(f.retained)
 	r.OnProfile(f.profileChanged)
 	r.Handle("POST "+wakePath+"{key}", wakeHandler{f})
 	for _, p := range f.peers {
