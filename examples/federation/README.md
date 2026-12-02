@@ -141,21 +141,41 @@ WebSockets between them; B dials A at its test URL (`--federation.dial`).
 | `TestSecondShare` | A room shared while the mirror runs is mirrored from its connect on, not before, and the first room goes on. |
 | `TestRecordRefused` | Bob's message moves out of the mirror room while A is unreachable; once A posts it, B may not record it, skips it, and Bob's later message still reaches A. |
 | `TestReactionsRefusedKey` | A reactions record with a key B refuses leaves out only that key, for that user, and applies the next user's set. |
+| `TestReactionRefusedAlone` | A set of only a key B refuses clears the remote user's set, rather than leaving the one before. |
+| `TestRewindKeepsShareStarts` | A room shared while the mirror runs rewinds the read; the first room's messages from before its own share are not copied. |
+| `TestLinkTokenRevoked` | A revokes the link token: B stops connecting, the next invite carries a token again, and connecting it starts B again, for every room. |
+
+`chaos_test.go` goes further, through a relay between the servers that
+can cut, refuse, or silence the connection: A restarting mid-traffic and
+while acting, B stopping before it sends and after A's lost result, the
+record-and-result race (with and without delegation), conflicting writes
+on both sides, two mirrors of one owner, a server in both roles, long
+catch-ups past FollowBy's backlog bound and the reaction limit, history
+retention, and a misbehaving mirror (user_ids that are malformed, taken,
+or huge; writes outside the shared rooms; spoofed `ext.remote`; a flood of
+new remote users). These found the shutdown, resent-edit, delegated-edit,
+retention, user_id-length, and link-limit fixes in this PR.
 
 Running these under `-race` found two bugs in `aprond`, fixed in this PR:
 `Link.Find` raced with itself, and `FollowBy`'s place could go back, so
-that a test's `Settle` waited for good.
+that a test's `Settle` waited for good. `Link.User` now also bounds a
+remote user's id (256 bytes).
 
 ## Where it differs from the recipe
 
 These would matter in a real deployment:
 
-- **The wire.** `federation.act {user_id, name, method, params}` on a bot's
+- **The wire.** `federation.act {user_id, name, id, method, params}` on a bot's
   connection, not `message`/`reactions`/`me` with `ext.remote.user_id` on
   a link account's, so no server that follows the recipe can talk to it.
   The errors pass through as the recipe has them (`not_joined`,
-  `removed`). Deduplication is the bot's: its latest 1,024 request ids
-  (§1.2) for every remote user together. The owner's record of an act is
+  `removed`); while A shuts down it answers `retry_after`. Deduplication
+  is the bot's: its latest 1,024 request ids (§1.2) for every remote user
+  together, in memory, so A also keeps the latest 1,024 edits and
+  deletions it carried out by the mirror's `id`, which a resend after A
+  restarts would otherwise save twice. A's link takes 600 messages a
+  minute (`--federation.link-messages-per-minute`), user_ids of at most 64
+  bytes, and 60 new remote users a minute. The owner's record of an act is
   broadcast from another connection (the link's pool), so it does **not**
   reliably reach the bot's connection before the result: in a probe, the
   result came first 19 times out of 20. The recipe relies on

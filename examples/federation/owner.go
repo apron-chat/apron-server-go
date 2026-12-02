@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
@@ -48,8 +49,13 @@ func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall) (map[
 	// room, so those carry none. The token comes first, so that a refusal
 	// (a bot holds at most 10) changes nothing.
 	f.mu.Lock()
-	linked := p.linkToken != ""
+	linkToken := p.linkToken
 	f.mu.Unlock()
+	// A link token that no longer signs in (expired, or revoked) is as
+	// none: the invite carries a token again.
+	linked := slices.ContainsFunc(p.bot.ServiceTokens(), func(t aprond.ServiceToken) bool {
+		return t.ID == linkToken && time.Now().Before(t.Expires)
+	})
 	var token aprond.ServiceToken
 	if !linked {
 		token, err = p.bot.IssueToken(ctx, aprond.ServiceTokenOptions{Name: "invite of " + address, Lifetime: inviteLifetime})
@@ -83,6 +89,10 @@ func (f *Federation) share(ctx context.Context, p *peer, room string) error {
 		p.ownerRooms = append(p.ownerRooms, room)
 	}
 	rooms := slices.Clone(p.ownerRooms)
+	if p.shared == nil {
+		p.shared = make(map[string]apron.LogID)
+	}
+	p.shared[room] = f.host.LastLogID()
 	f.mu.Unlock()
 	if err := f.host.Store().Put(ownerKey(p.address), rooms); err != nil {
 		return err
@@ -178,19 +188,25 @@ func (f *Federation) followLinks(ctx context.Context, e aprond.Event) error {
 		if member.Joined {
 			continue
 		}
-		f.mu.Lock()
-		var p *peer
-		for _, candidate := range f.peers {
-			if candidate.bot != nil && candidate.bot.UserID() == member.User.UserID {
-				p = candidate
-			}
+		p := f.linkPeer(member.User.UserID)
+		// A leave from before the room was shared again is of the share
+		// before.
+		if p == nil || record.LogID <= p.sharedAt(record.RoomID) {
+			continue
 		}
-		f.mu.Unlock()
-		if p != nil && f.unshare(ctx, p, record.RoomID) {
+		if f.unshare(ctx, p, record.RoomID) {
 			f.host.Logger().Info("the link left a shared room: no longer shared", "room", record.RoomID, "mirror", p.address)
 		}
 	}
 	return nil
+}
+
+// sharedAt is the log_id the room was last shared at, since this start:
+// a leave of the link's before it is of an earlier share.
+func (p *peer) sharedAt(room string) apron.LogID {
+	p.f.mu.Lock()
+	defer p.f.mu.Unlock()
+	return p.shared[room]
 }
 
 // linkPeer is the peer whose link account the user is, nil for none.
@@ -250,9 +266,16 @@ func escape(value string) string {
 // the recipe's request with ext.remote.user_id. Name is the user's name
 // on the mirror, which the remote user takes when it is made, and from
 // then on (the recipe's me request).
+//
+// ID is the mirror's own ID of the write, unique for the user, which the
+// request id is made from too: the owner keeps the latest of the edits
+// and deletions it carried out in its store, so that one the mirror sends
+// again after the owner restarted, when the request id is forgotten
+// (§1.2 keeps them in memory), is not saved twice.
 type actParams struct {
 	UserID string         `json:"user_id"`
 	Name   string         `json:"name"`
+	ID     string         `json:"id,omitempty"`
 	Method string         `json:"method"`
 	Params jsontext.Value `json:"params"`
 }
@@ -280,17 +303,99 @@ func (f *Federation) act(ctx context.Context, call *aprond.MethodCall) (any, err
 	if !slices.Contains(actMethods, params.Method) || len(params.Params) == 0 {
 		return nil, aprond.InvalidParams("federation.act takes user_id, method (message, reactions, or me), and params")
 	}
+	if len(params.UserID) > maxUserIDBytes {
+		return nil, aprond.InvalidParams("A mirror's user_id is at most 64 bytes")
+	}
+	userID, err := apron.RemoteUserID(params.UserID, p.address)
+	if err != nil {
+		return nil, aprond.InvalidParams(err.Error())
+	}
+	// Each remote user is an account kept for good: a mirror makes a
+	// bounded number a minute.
+	if _, ok := f.host.User(userID); !ok && !p.newUser() {
+		return nil, aprond.RetryAfter("Too many new users of "+hostOf(p.address)+" at once", time.Minute)
+	}
 	actor, err := p.link.User(ctx, params.UserID, aprond.RemoteUserOptions{Name: params.Name})
 	switch {
 	case errors.Is(err, aprond.ErrRemoteUserIDTaken):
 		return nil, aprond.Denied("The user_id " + params.UserID + " of " + p.address + " is someone else's here")
 	case err != nil:
-		return nil, aprond.InvalidParams(err.Error())
+		return nil, unavailable(ctx, err)
 	}
 	if u, ok := f.host.User(actor.UserID()); ok && params.Name != "" && u.Name != params.Name && params.Method != "me" {
 		if err := actor.SetProfile(ctx, apron.MeParams{Name: apron.To(params.Name)}); err != nil {
 			f.host.Logger().Warn("renaming a remote user", "user", actor.UserID(), "error", err)
 		}
 	}
-	return actor.Call(ctx, params.Method, params.Params)
+	// An edit or a deletion carried out already, sent again.
+	var save struct {
+		MessageID apron.LogID `json:"message_id"`
+	}
+	key := ""
+	if params.Method == "message" && params.ID != "" && json.Unmarshal(params.Params, &save) == nil && save.MessageID != 0 {
+		key = params.UserID + ":" + params.ID
+		if p.acted(key) {
+			return apron.MessageResult{MessageID: save.MessageID}, nil
+		}
+	}
+	result, err := actor.Call(ctx, params.Method, params.Params)
+	if _, refused := errors.AsType[*apron.Error](err); err != nil && !refused {
+		return nil, unavailable(ctx, err)
+	}
+	if err == nil && key != "" {
+		if err := p.keepActed(f.host.Store(), key); err != nil {
+			f.host.Logger().Warn("keeping an act", "mirror", p.address, "error", err)
+		}
+	}
+	return result, err
+}
+
+// maxActed bounds the IDs of the edits and deletions a mirror's link
+// carried out that the owner keeps (actParams.ID).
+const maxActed = 1024
+
+// acted reports whether the edit or deletion of key was carried out.
+func (p *peer) acted(key string) bool {
+	p.actedMu.Lock()
+	defer p.actedMu.Unlock()
+	return slices.Contains(p.actedIDs, key)
+}
+
+// keepActed keeps key, the latest maxActed of them, in the store too.
+func (p *peer) keepActed(kv aprond.KV, key string) error {
+	p.actedMu.Lock()
+	defer p.actedMu.Unlock()
+	if slices.Contains(p.actedIDs, key) {
+		return nil
+	}
+	p.actedIDs = append(p.actedIDs, key)
+	if len(p.actedIDs) > maxActed {
+		p.actedIDs = slices.Delete(p.actedIDs, 0, len(p.actedIDs)-maxActed)
+	}
+	return kv.Put(actedKey(p.address), p.actedIDs)
+}
+
+// unavailable is the error of an act the owner could not carry out, not
+// one it refused: retry_after while it shuts down, so that the mirror
+// sends it again, rather than dropping it as refused; the error itself,
+// an internal error, otherwise.
+func unavailable(ctx context.Context, err error) error {
+	if errors.Is(err, aprond.ErrServerClosed) || ctx.Err() != nil {
+		return aprond.RetryAfter("The server is restarting", 5*time.Second)
+	}
+	return err
+}
+
+// newUser reports whether the link may make another remote user now: at
+// most newUsersPerMinute in any minute.
+func (p *peer) newUser() bool {
+	p.newUsersMu.Lock()
+	defer p.newUsersMu.Unlock()
+	now := time.Now()
+	p.newUsers = slices.DeleteFunc(p.newUsers, func(t time.Time) bool { return now.Sub(t) > time.Minute })
+	if len(p.newUsers) >= newUsersPerMinute {
+		return false
+	}
+	p.newUsers = append(p.newUsers, now)
+	return true
 }

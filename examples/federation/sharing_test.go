@@ -116,7 +116,7 @@ func TestOwnerRoomBecomesPrivate(t *testing.T) {
 	m.connMu.Lock()
 	conn := m.conn
 	m.connMu.Unlock()
-	if err := m.apply(t.Context(), conn, record{logID: m.position() + 1, room: &apron.Room{RoomID: w.ownerRoom, Private: true}}, true, m.position()); err != nil {
+	if err := m.apply(t.Context(), conn, record{logID: w.owner.host.LastLogID() + 1, room: &apron.Room{RoomID: w.ownerRoom, Private: true}}, true, m.position()); err != nil {
 		t.Fatal(err)
 	}
 	w.stopped(w.bob, "became private")
@@ -303,7 +303,7 @@ func TestReactionsRefusedKey(t *testing.T) {
 	m.connMu.Lock()
 	conn := m.conn
 	m.connMu.Unlock()
-	r := apron.Reactions{LogID: m.position() + 1, RoomID: w.ownerRoom, MessageID: id, Reactions: []apron.Reaction{
+	r := apron.Reactions{LogID: w.owner.host.LastLogID() + 1, RoomID: w.ownerRoom, MessageID: id, Reactions: []apron.Reaction{
 		{From: apron.User{UserID: "carol", Name: "Carol"}, Emojis: []string{":nosuch:", "👍"}},
 		{From: apron.User{UserID: "erin", Name: "Erin"}, Emojis: []string{"🎉"}},
 	}}
@@ -324,4 +324,111 @@ func TestReactionsRefusedKey(t *testing.T) {
 	if !slices.Equal(got["carol@a.example"], []string{"👍"}) || !slices.Equal(got["erin@a.example"], []string{"🎉"}) {
 		t.Fatalf("the sets on B: %q", got)
 	}
+}
+
+// TestRewindKeepsShareStarts: a room shared while the mirror runs rewinds
+// the read to that room's start, which reads the first room's records
+// again from before ITS share too: those are not copied.
+func TestRewindKeepsShareStarts(t *testing.T) {
+	w := setUp(t)
+	// R2 is shared before more happens in the first room, so its start is
+	// before the cursor once the mirror connects it.
+	second, err := w.carol.CreateRoom("Second", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices, err := w.carol.Command(second, "/federation invite "+mirrorAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	if _, err := w.carol.Post(w.ownerRoom, "after the share"); err != nil {
+		t.Fatal(err)
+	}
+	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "after the share" })
+	mirrorRoom, err := w.dave.CreateRoom("Second on a.example", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.dave.Command(mirrorRoom, "/federation connect "+invite); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(second, "in the second"); err != nil {
+		t.Fatal(err)
+	}
+	w.dave.Message(func(m apron.Message) bool { return m.RoomID == mirrorRoom && m.Body.Text == "in the second" })
+	w.b.Settle()
+	// "before the share", which setUp posted, stays A's alone.
+	if got := summary(messages(t, w.bob, w.mirrorRoom)); !slices.Equal(got, []string{"carol@a.example: after the share"}) {
+		t.Fatalf("the first mirror room after the rewind: %q", got)
+	}
+}
+
+// TestReactionRefusedAlone: a set of one key B refuses clears the remote
+// user's set, rather than leaving the one before.
+func TestReactionRefusedAlone(t *testing.T) {
+	w := setUp(t)
+	id, err := w.carol.Post(w.ownerRoom, "react")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "react" })
+	if err := w.carol.Call("reactions", map[string]any{"message_id": id, "emojis": []string{"👍"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	reactionsOf(t, w.bob, func(r apron.Reactions) bool { return len(r.Reactions) == 1 && len(r.Reactions[0].Emojis) == 1 })
+	m := w.mirrorOf()
+	m.connMu.Lock()
+	conn := m.conn
+	m.connMu.Unlock()
+	r := apron.Reactions{LogID: w.owner.host.LastLogID() + 1, RoomID: w.ownerRoom, MessageID: id, Reactions: []apron.Reaction{
+		{From: apron.User{UserID: "carol", Name: "Carol"}, Emojis: []string{":nosuch:"}},
+	}}
+	if err := m.apply(t.Context(), conn, record{logID: r.LogID, reactions: &r}, true, m.position()); err != nil {
+		t.Fatal(err)
+	}
+	reactionsOf(t, w.bob, func(r apron.Reactions) bool { return len(r.Reactions) == 1 && len(r.Reactions[0].Emojis) == 0 })
+}
+
+// TestLinkTokenRevoked: the owner revokes the link token; the mirror
+// stops connecting, the next invite carries a token again, and connecting
+// it starts the mirror again, for every room it mirrors.
+func TestLinkTokenRevoked(t *testing.T) {
+	w := setUp(t)
+	w.owner.mu.Lock()
+	p := w.owner.peers[mirrorAddress]
+	id := p.linkToken
+	w.owner.mu.Unlock()
+	if ok, err := p.bot.RevokeToken(t.Context(), id); err != nil || !ok {
+		t.Fatalf("revoke: %v, %v", ok, err)
+	}
+	m := w.mirrorOf()
+	eventually(t, "the mirror stops", func() bool {
+		m.connMu.Lock()
+		defer m.connMu.Unlock()
+		return !m.running
+	})
+	second, err := w.carol.CreateRoom("Second", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices, err := w.carol.Command(second, "/federation invite "+mirrorAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	if !strings.Contains(invite, "token=") {
+		t.Fatalf("the invite after the revoke has no token: %s", invite)
+	}
+	mirrorRoom, err := w.dave.CreateRoom("Second on a.example", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.dave.Command(mirrorRoom, "/federation connect "+invite); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "back"); err != nil {
+		t.Fatal(err)
+	}
+	w.bob.Message(func(m apron.Message) bool { return m.Body.Text == "back" })
 }

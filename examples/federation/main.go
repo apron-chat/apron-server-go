@@ -44,6 +44,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -67,6 +68,9 @@ type Federation struct {
 		Self    string   `long:"self" description:"This server's own address, such as wss://a.example/ws, which its users' remote user_ids end with on other servers"`
 		Mirrors []string `long:"mirror" description:"The address of a server that may mirror this server's rooms, once an admin invites it to one (repeatable)"`
 		Dial    []string `long:"dial" description:"<address>=<url>: connect to the server at address at url instead (repeatable), such as an internal URL"`
+		// LinkMessagesPerMinute bounds what a mirror's users post here
+		// together, as a burst refilled over a minute.
+		LinkMessagesPerMinute int `long:"link-messages-per-minute" description:"The most messages a mirror's users post here together, a minute (0 for 600)"`
 	}
 
 	host *aprond.Host
@@ -88,6 +92,7 @@ type Federation struct {
 // owner of rooms this one mirrors (mirror role), or both. One link to its
 // address serves both roles, as a server has one link for each address.
 type peer struct {
+	f       *Federation
 	address string
 	link    *aprond.Link
 
@@ -95,9 +100,19 @@ type peer struct {
 	// server it shares with the mirror. Guarded by Federation.mu.
 	bot        *aprond.Bot
 	ownerRooms []string
+	// shared is the log_id each room was last shared at, since this start.
+	shared map[string]apron.LogID
 	// linkToken is the ID of the bot's one link token, which the mirror
 	// signs in with once it has exchanged its invite's (federation.token).
 	linkToken string
+	// newUsers are when the link made each remote user in the last
+	// minute. Guarded by newUsersMu.
+	newUsersMu sync.Mutex
+	newUsers   []time.Time
+	// actedIDs are the latest edits and deletions the link carried out,
+	// as <user_id>:<id> (actParams.ID). Guarded by actedMu.
+	actedMu  sync.Mutex
+	actedIDs []string
 
 	// Mirror role, nil when this server mirrors none of the peer's rooms.
 	mirror *mirror
@@ -135,6 +150,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 		p := f.peer(normalized)
 		_, _ = r.Store().Get(ownerKey(normalized), &p.ownerRooms)
 		_, _ = r.Store().Get(ownerTokenKey(normalized), &p.linkToken)
+		_, _ = r.Store().Get(actedKey(normalized), &p.actedIDs)
 		p.bot, err = r.Bot(botID(normalized), aprond.BotOptions{
 			Name:  "Link to " + hostOf(normalized),
 			Scope: &aprond.RoomScope{Rooms: p.ownerRooms},
@@ -187,7 +203,7 @@ func (f *Federation) peer(address string) *peer {
 	defer f.mu.Unlock()
 	p := f.peers[address]
 	if p == nil {
-		p = &peer{address: address}
+		p = &peer{f: f, address: address}
 		f.peers[address] = p
 	}
 	return p
@@ -202,6 +218,9 @@ func (f *Federation) bind(p *peer) error {
 	defer f.bindMu.Unlock()
 	f.mu.Lock()
 	options := aprond.LinkOptions{Rooms: make(map[string]aprond.LinkRoom)}
+	if len(p.ownerRooms) > 0 {
+		options.MessagesPerMinute = cmp.Or(f.Settings.LinkMessagesPerMinute, 600)
+	}
 	for _, room := range p.ownerRooms {
 		options.Rooms[room] = aprond.LinkRoom{Direction: aprond.LinkIn}
 	}
@@ -271,6 +290,10 @@ func ownerKey(address string) string { return ownerPrefix + address }
 // address.
 func ownerTokenKey(address string) string { return ownerPrefix + "token " + address }
 
+// actedKey(address) holds the latest edits and deletions the link of the
+// mirror at address carried out.
+func actedKey(address string) string { return ownerPrefix + "acted " + address }
+
 // waitFor bounds how long an outbound write waits for the owner's
 // connection before its event is handed again later.
 const waitFor = 10 * time.Second
@@ -284,6 +307,13 @@ const (
 	linkLifetime   = 365 * 24 * time.Hour
 	// linkOverlap is how long a rotated link token keeps signing in.
 	linkOverlap = time.Hour
+)
+
+// maxUserIDBytes bounds a mirror's user_id, and newUsersPerMinute the
+// remote users a mirror makes here in a minute.
+const (
+	maxUserIDBytes    = 64
+	newUsersPerMinute = 60
 )
 
 var errNoConnection = errors.New("federation: not connected to the owner")

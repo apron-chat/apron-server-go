@@ -68,6 +68,8 @@ type mirror struct {
 	conn      *client.Conn
 	connected chan struct{}
 	failed    map[string]int
+	// running is set while the session's reconnect loop runs.
+	running bool
 	// wake tells the session to read the log again from rewind.
 	wake chan struct{}
 }
@@ -99,6 +101,9 @@ func (m *mirror) load() error {
 		return err
 	}
 	if _, err := kv.Get(m.key("cursor"), &m.cursor); err != nil {
+		return err
+	}
+	if _, err := kv.Get(m.key("rewind"), &m.rewind); err != nil {
 		return err
 	}
 	for _, key := range kv.Keys(m.key("room", "")) {
@@ -213,6 +218,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall) (map
 	// carries; the first invite carries the token to connect with, which
 	// it exchanges for the link token.
 	linked := p.mirror != nil && p.mirror.token != ""
+	inviteToken := token
 	if linked {
 		token = p.mirror.token
 	}
@@ -236,6 +242,13 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall) (map
 	// address (you.ext.remote.server); a bot has no ext.remote, so the
 	// prototype only checks that the token signs in and reads the room.
 	conn, err := client.Dial(ctx, f.dialURL(address), apron.AuthParams{Scheme: "token", Token: token})
+	if err != nil && linked && inviteToken != "" {
+		// The link token no longer signs in (it expired while the mirror
+		// was away, say): the invite's token does, which is exchanged for
+		// a new link token.
+		linked = false
+		conn, err = client.Dial(ctx, f.dialURL(address), apron.AuthParams{Scheme: "token", Token: inviteToken})
+	}
 	if err != nil {
 		return nil, aprond.InvalidParams("The owner refused the invite: " + err.Error())
 	}
@@ -289,21 +302,25 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall) (map
 	case latest < m.cursor && (m.rewind == 0 || latest < m.rewind):
 		m.rewind = latest
 	}
-	cursor := m.cursor
+	cursor, rewind := m.cursor, m.rewind
 	f.mu.Unlock()
+	if rewind != 0 {
+		if err := f.host.Store().Put(m.key("rewind"), rewind); err != nil {
+			return nil, err
+		}
+	}
 	if err := f.host.Store().Put(m.key("cursor"), cursor); err != nil {
 		return nil, err
 	}
 	if err := f.bind(p); err != nil {
 		return nil, err
 	}
-	if fresh {
-		m.start()
-	} else {
-		select {
-		case m.wake <- struct{}{}:
-		default:
-		}
+	// A session that stopped, such as on a token the owner no longer
+	// took, starts again.
+	m.start()
+	select {
+	case m.wake <- struct{}{}:
+	default:
 	}
 	call.Notice("This room now mirrors room `" + room + "` of " + hostOf(address) + ".")
 	return nil, nil
@@ -326,7 +343,7 @@ func (m *mirror) unshare(ctx context.Context, mirrorRoom string) error {
 		return aprond.RetryAfter("Not connected to "+hostOf(m.p.address)+": try again later", time.Minute)
 	}
 	err = conn.RoomLeave(ctx, apron.RoomLeaveParams{RoomID: ownerRoom})
-	if _, refused := errors.AsType[*apron.Error](err); err != nil && !refused {
+	if err != nil && !refusal(err) {
 		return err
 	}
 	m.stop(ctx, ownerRoom, "This room no longer mirrors room `"+ownerRoom+"` of "+hostOf(m.p.address)+".")
@@ -387,8 +404,22 @@ func (f *Federation) dialURL(address string) string {
 
 // start keeps a connection to the owner, until the server shuts down.
 func (m *mirror) start() {
+	m.connMu.Lock()
+	defer m.connMu.Unlock()
+	if m.running {
+		return
+	}
+	m.running = true
 	m.f.host.Go(func(ctx context.Context) {
-		_ = bridge.Reconnect(ctx, m.f.host.Logger(), m.f.least, 30*time.Second, m.session)
+		err := bridge.Reconnect(ctx, m.f.host.Logger(), m.f.least, 30*time.Second, m.session)
+		m.connMu.Lock()
+		m.running = false
+		m.connMu.Unlock()
+		if ctx.Err() == nil {
+			// Such as a token the owner no longer takes: a later
+			// /federation connect, with an invite's token, starts again.
+			m.f.host.Logger().Warn("the mirror stopped connecting to its owner", "owner", m.p.address, "error", err)
+		}
 	})
 }
 
@@ -413,12 +444,14 @@ func (m *mirror) session(ctx context.Context) error {
 	}
 	defer conn.Close()
 	if time.Until(expires) < linkLifetime/2 {
+		// A failed exchange is tried again on the next connection: the
+		// token signs in still.
 		token, expires, err := exchange(ctx, conn)
-		if err != nil {
-			return err
+		if err == nil {
+			err = m.setToken(token, expires)
 		}
-		if err := m.setToken(token, expires); err != nil {
-			return err
+		if err != nil {
+			m.f.host.Logger().Warn("exchanging the token for a link token", "owner", m.p.address, "error", err)
 		}
 	}
 	list, err := conn.RoomList(ctx, apron.RoomListParams{})
@@ -523,19 +556,49 @@ type record struct {
 	membership *apron.Membership
 }
 
+// roomID is the room the record is of.
+func (r record) roomID() string {
+	switch {
+	case r.message != nil:
+		return r.message.RoomID
+	case r.reactions != nil:
+		return r.reactions.RoomID
+	case r.room != nil:
+		return r.room.RoomID
+	case r.membership != nil:
+		return r.membership.RoomID
+	}
+	return ""
+}
+
 // catchUp applies the owner's log after the cursor (or the rewind, for a
 // room shared since), every room the link is in as one log, in log_id
 // order across each page's arrays, as the recipe says. From a rewind, it
 // applies again the other rooms' records before the cursor, which changes
 // nothing: their copies are in the index, and the latest snapshot and
 // reactions applied of each are kept.
-func (m *mirror) catchUp(ctx context.Context, conn *client.Conn) error {
+func (m *mirror) catchUp(ctx context.Context, conn *client.Conn) (err error) {
 	m.f.mu.Lock()
-	after := m.cursor + 1
-	if m.rewind != 0 {
-		after, m.rewind = m.rewind+1, 0
+	after, rewound := m.cursor+1, m.rewind
+	if rewound != 0 {
+		after = rewound + 1
 	}
 	m.f.mu.Unlock()
+	if rewound != 0 {
+		// Kept in the store until the read from it is done, so that a
+		// restart meanwhile reads from it again.
+		defer func() {
+			m.f.mu.Lock()
+			done := m.rewind == rewound && err == nil
+			if done {
+				m.rewind = 0
+			}
+			m.f.mu.Unlock()
+			if done && err == nil {
+				_ = m.f.host.Store().Delete(m.key("rewind"))
+			}
+		}()
+	}
 	for page, err := range conn.HistoryPages(ctx, apron.HistoryParams{After: apron.At(after)}) {
 		if err != nil {
 			return err
@@ -632,6 +695,15 @@ func (m *mirror) apply(ctx context.Context, conn *client.Conn, r record, live bo
 	if r.logID <= through && r.room == nil {
 		return nil
 	}
+	// What a share's room had before the share is not mirrored, also when
+	// a rewind, for a room shared since, reads it again.
+	if room := r.roomID(); room != "" {
+		if s, ok := m.share(room); ok && r.logID <= s.Start {
+			if r.message == nil || r.message.PrevRoomID == "" {
+				return nil
+			}
+		}
+	}
 	var err error
 	switch {
 	case r.message != nil:
@@ -713,7 +785,7 @@ func (m *mirror) originOf(u apron.User) (origin, string) {
 // is copied there as new.
 func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool) error {
 	moved := msg.PrevRoomID != "" && msg.PrevRoomID != msg.RoomID
-	if from, ok := m.share(msg.PrevRoomID); moved && ok {
+	if from, ok := m.share(msg.PrevRoomID); moved && ok && msg.LogID > from.Start {
 		if linked, found := m.p.link.Find(from.OwnerRoom, msg.MessageID.String()); found {
 			gone := msg
 			gone.Deleted = true
@@ -723,13 +795,19 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 		}
 	}
 	s, ok := m.share(msg.RoomID)
-	if !ok {
+	if !ok || msg.LogID <= s.Start {
 		return nil
 	}
 	link := m.p.link
 	ownerID := msg.MessageID.String()
 	from, id := m.originOf(msg.From)
 	linked, found := link.Find(s.OwnerRoom, ownerID)
+	if found && from == fromHere && !msg.Deleted {
+		// Every edit of this server's user's message on the owner came
+		// from here: one that arrives is the owner's record of an edit
+		// here, maybe not the latest, which must not undo a later one.
+		return nil
+	}
 	if found {
 		return m.changeCopy(ctx, s, linked, msg)
 	}
@@ -884,13 +962,21 @@ func (m *mirror) applyReactions(ctx context.Context, r apron.Reactions) error {
 			return err
 		}
 		if err := setReactions(ctx, actor, linked.MessageID, reaction.Emojis); err != nil {
-			if _, refused := errors.AsType[*apron.Error](err); !refused {
+			if !refusal(err) {
 				return err
 			}
 			m.f.host.Logger().Warn("the mirror's server refused a reaction set of the owner's", "user", actor.UserID(), "message_id", linked.MessageID.String(), "error", err)
 		}
 	}
 	return kv.Put(seenKey, r.LogID)
+}
+
+// refusal reports whether err is a refusal that the same request would
+// get again: an Apron error but retry_after and internal_error, and not
+// the error a closed connection ended with, such as a token's expiry.
+func refusal(err error) bool {
+	e, ok := errors.AsType[*apron.Error](err)
+	return ok && e.Code != apron.CodeRetryAfter && e.Code != apron.CodeInternalError && !errors.Is(err, apron.ErrClosed)
 }
 
 // setReactions sets the actor's reactions to the message to emojis, or, if
@@ -902,13 +988,13 @@ func setReactions(ctx context.Context, actor *aprond.Actor, id apron.LogID, emoj
 		return err
 	}
 	err := set(emojis)
-	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeInvalidParams || len(emojis) < 2 {
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeInvalidParams || len(emojis) == 0 {
 		return err
 	}
 	var kept []string
 	for _, emoji := range emojis {
 		err := set(append(slices.Clone(kept), emoji))
-		if _, refused := errors.AsType[*apron.Error](err); err != nil && !refused {
+		if err != nil && !refusal(err) {
 			return err
 		}
 		if err == nil {
@@ -1166,9 +1252,15 @@ func (m *mirror) act(ctx context.Context, s share, author aprond.User, id, metho
 	}
 	requestID := requestID(author.ID, id)
 	result, err := conn.CallID(ctx, requestID, "federation.act", map[string]any{
-		"user_id": author.ID, "name": author.Name, "method": method, "params": params,
+		"user_id": author.ID, "name": author.Name, "id": id, "method": method, "params": params,
 	})
 	e, refused := errors.AsType[*apron.Error](err)
+	refused = refused && !errors.Is(err, apron.ErrClosed)
+	if err == nil {
+		m.connMu.Lock()
+		delete(m.failed, requestID)
+		m.connMu.Unlock()
+	}
 	if refused && e.Code == apron.CodeInternalError {
 		m.connMu.Lock()
 		m.failed[requestID]++

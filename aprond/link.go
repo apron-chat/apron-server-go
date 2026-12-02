@@ -335,7 +335,8 @@ type RemoteUserOptions struct {
 	Bot bool
 }
 
-// maxRemoteIDBytes bounds RemoteUserOptions.RemoteID.
+// maxRemoteIDBytes bounds a remote user's id (Link.User) and
+// RemoteUserOptions.RemoteID.
 const maxRemoteIDBytes = 256
 
 // ErrRemoteUserIDTaken is the error of Link.User with an id whose
@@ -358,8 +359,9 @@ var ErrRemoteUserIDTaken = errors.New("apron: the remote user's user_id is someo
 // so that a mirror maps carol@a.example back to the remote server's
 // carol. Its ext.remote.user_id is options.RemoteID, the user's ID on the
 // remote network, or id when that is "": what a bridge, or a mirror, maps
-// back to the network. id is letters, digits, _, ., +, :, and -, starting
-// with a letter, a digit, or _, which a mention holds (Appendix A.3); a
+// back to the network. id is at most 256 bytes of letters, digits, _, .,
+// +, :, and -, starting with a letter, a digit, or _, which a mention
+// holds (Appendix A.3); a
 // bridge maps the network's IDs to that, such as an IRC nick's [ or | to
 // _, and keeps that mapping stable, as the user is found by id alone.
 //
@@ -381,6 +383,9 @@ var ErrRemoteUserIDTaken = errors.New("apron: the remote user's user_id is someo
 // messages carry ext.remote with the link's server and its id there,
 // which the server sets. It joins no room until it joins one.
 func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (*Actor, error) {
+	if len(id) > maxRemoteIDBytes {
+		return nil, fmt.Errorf("apron: a remote user's id is at most %d bytes", maxRemoteIDBytes)
+	}
 	userID, err := apron.RemoteUserID(id, l.address)
 	if err != nil {
 		return nil, err
