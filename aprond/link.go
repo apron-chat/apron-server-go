@@ -414,14 +414,20 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 			s.users.Touch(u.id)
 		}
 	}
+	// A remote message copied into two rooms maps to the later copy, as
+	// it did, and as a restart has it (restoreIndexLocked), whichever
+	// order the messages come in.
 	for _, m := range s.rooms.Messages() {
 		if s.rooms.Relink(m.Message, from, to) {
 			for _, id := range m.Remotes() {
-				if id.Link == to {
-					old := rooms.RemoteID{Link: from, Room: id.Room, Message: id.Message}
-					if s.remoteIndex[old] == m {
-						delete(s.remoteIndex, old)
-					}
+				if id.Link != to {
+					continue
+				}
+				old := rooms.RemoteID{Link: from, Room: id.Room, Message: id.Message}
+				if s.remoteIndex[old] == m {
+					delete(s.remoteIndex, old)
+				}
+				if other := s.remoteIndex[id.RemoteID]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
 					s.remoteIndex[id.RemoteID] = m
 				}
 			}

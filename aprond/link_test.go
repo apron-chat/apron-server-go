@@ -1283,3 +1283,52 @@ func TestMoveLink(t *testing.T) {
 		}
 	}
 }
+
+// MoveLink moves the index's entry of a remote message copied into two
+// rooms to the later copy, which the index had, as a restart does.
+func TestMoveLinkCopies(t *testing.T) {
+	ctx := testContext(t)
+	const moved = "irc://irc.example"
+	for range 10 {
+		memory := store.NewMemory()
+		hosts, links := map[string]*Host{}, map[string]*Link{}
+		config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+		config.Store = memory
+		app, httpServer := newTestServer(t, config)
+		irc := links[ircAddress]
+		other := newRoomAs(t, dialTestClient(t, httpServer), "Other")
+		alice, err := irc.User(ctx, "alice", RemoteUserOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := alice.Post(ctx, "general", "x", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil {
+			t.Fatal(err)
+		}
+		// #a is other's now: the network's message posted there is a copy.
+		options := generalLink
+		options.Rooms = []LinkRoom{{Room: "general", Remote: "#b", Direction: LinkBoth}, {Room: other, Remote: "#a", Direction: LinkBoth}}
+		if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+			t.Fatal(err)
+		}
+		copied, err := alice.Post(ctx, other, "x", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		hosts, links = map[string]*Host{}, map[string]*Link{}
+		config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+		config.Store = memory
+		app = openServer(t, config, 10*time.Second)
+		if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+			t.Fatal(err)
+		}
+		if linked, ok := links[moved].Find("#a", "1"); !ok || linked.MessageID != copied {
+			t.Fatalf("Find after MoveLink: %+v, %v; want %v", linked, ok, copied)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
