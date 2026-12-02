@@ -345,6 +345,12 @@ type Server struct {
 	// user_ids end with, which no two links share. They are made by
 	// extensions, during Init or later, and kept under s.mu.
 	links, linkHosts map[string]*Link
+	// linkAliases are the addresses links moved from (Host.MoveLink), each
+	// to the address of the link it moved to, which the store keeps
+	// (linkAliasEntries); linkAliasesDirty is set while it has a change to
+	// write.
+	linkAliases      map[string]string
+	linkAliasesDirty bool
 	// sealers seal and open extensions' secrets (Config.SecretKeys,
 	// secrets.go), the first sealing; set at Open.
 	sealers []sealer

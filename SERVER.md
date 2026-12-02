@@ -2880,7 +2880,12 @@ for the old one to the new, once, at the start that first binds it:
 `ext.remote.server`, or `via` for those it relays; their `user_id`s stay),
 the people's grants and asks to it, and its message index entries, and
 refuses when the new link has one of them already, or the old address is
-bound. What was written before keeps its `ext.remote`, as history. It is
+bound. What was written before keeps its `ext.remote`, as history, and
+its `Event.Link`: the old address is the new link's alias for good,
+which the store keeps (meta `links`), so that what the link wrote under
+it, and what is from its network under it, is not sent back out to the
+network when a bridge reads the log again (`Link.Outbound`); an alias
+that a link is bound to again is that link's while it is. It is
 refused for an address with user
 information (`@`), a query, a fragment, or whitespace, or without a host,
 for one whose host and port another link holds, this extension's or

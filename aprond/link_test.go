@@ -1332,3 +1332,55 @@ func TestMoveLinkCopies(t *testing.T) {
 		}
 	}
 }
+
+// The address a link moved from is the link's own for good: what the
+// link wrote under it, and what is from its server under it, are not
+// sent back out to the link, once moved and after a restart.
+func TestMoveLinkAliases(t *testing.T) {
+	ctx := testContext(t)
+	const moved = "irc://irc.example"
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	alice, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "from irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// relayed is a record of another link's act, of a user from the old
+	// address.
+	relayed := Event{Kind: EventMessage, Rooms: []string{"general"}, Link: hooksAddress, LinkRoom: "#hooks",
+		Record: []byte(`{"room_id":"general","message_id":"1","log_id":"1","ext":{"remote":{"server":"` + ircAddress + `","via":"` + hooksAddress + `","user_id":"bob"}}}`)}
+	for _, when := range []string{"once moved", "after a restart"} {
+		hosts, links = map[string]*Host{}, map[string]*Link{}
+		config = linksConfig(hosts, links, binding{"irc", []string{moved}})
+		config.Store = memory
+		app = openServer(t, config, 10*time.Second)
+		irc := links[moved]
+		if when == "once moved" {
+			if err := hosts["irc"].MoveLink(ctx, ircAddress, moved); err != nil {
+				t.Fatal(err)
+			}
+		}
+		app.mu.RLock()
+		record := app.rooms.Message(id.String()).Records()[0]
+		app.mu.RUnlock()
+		if e := eventOf(record); e.Link != ircAddress || len(irc.Outbound(e)) > 0 {
+			t.Fatalf("%s: the link's record under the old address, of link %q, goes out to %q", when, e.Link, irc.Outbound(e))
+		}
+		if got := irc.Outbound(relayed); len(got) > 0 {
+			t.Fatalf("%s: a record from the old address goes out to %q", when, got)
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

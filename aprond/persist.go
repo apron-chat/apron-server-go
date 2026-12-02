@@ -53,6 +53,8 @@ import (
 //	meta     "emoji"      the custom emoji catalog (ext:emoji, emoji)
 //	meta     "profile"    the server's title, description, and avatar set
 //	                      with /server (§3.1, profile)
+//	meta     "links"      the addresses links moved from, each to the
+//	                      address it moved to (Host.MoveLink, link.go)
 //	used_id  lowercased user_id ever assigned (accounts)
 //	record   log_id       a logged record, the rooms whose logs hold it,
 //	                      and the link whose act wrote it (roomlog)
@@ -139,6 +141,7 @@ func (s *Server) flushLocked() {
 		s.storedVAPID.Entries(),
 		s.webhookKeyEntries(false),
 		s.profile.Entries(),
+		s.linkAliasEntries(),
 	)
 	if meta := s.metaLocked(); meta != s.storedMeta {
 		s.storedMeta = meta
@@ -273,6 +276,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		return nil, err
 	}
 	if err := s.restoreProfileLocked(entries[profile.StoreKind][profile.StoreID]); err != nil {
+		return nil, err
+	}
+	if err := s.restoreLinkAliasesLocked(entries[entryMeta][linkAliasesID]); err != nil {
 		return nil, err
 	}
 

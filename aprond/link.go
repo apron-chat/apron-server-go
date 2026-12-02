@@ -22,6 +22,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
+	"github.com/apron-chat/apron-server-go/store"
 )
 
 // Links to remote networks. A bridge to a network that does not speak
@@ -308,7 +309,12 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 // extension's link held, are to the link at to; and the message index's
 // entries of the link at from are the link at to's. It returns once that
 // is stored. A remote user keeps its user_id, which is never another's,
-// and what was written before keeps its ext.remote, as history. Links are
+// and what was written before keeps its ext.remote, as history, and its
+// Event.Link: from is to's alias for good, which the store keeps, so that
+// what the link wrote under from, and what is from its server under from,
+// is its own, which Outbound does not send back out to it, as a bridge
+// reading the log again after the move would otherwise do (an alias
+// that a link is bound to again is that link's while it is). Links are
 // bound again at each start, so an extension moves a link once, at the
 // start that first binds its new address, and keeps that it did.
 //
@@ -416,6 +422,18 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 	// A remote message copied into two rooms maps to the later copy, as
 	// it did, and as a restart has it (restoreIndexLocked), whichever
 	// order the messages come in.
+	// from is to's from now on, and so is every address that was from's.
+	if s.linkAliases == nil {
+		s.linkAliases = make(map[string]string)
+	}
+	for old, target := range s.linkAliases {
+		if target == from {
+			s.linkAliases[old] = to
+		}
+	}
+	s.linkAliases[from] = to
+	delete(s.linkAliases, to)
+	s.linkAliasesDirty = true
 	for _, m := range s.rooms.Messages() {
 		if s.rooms.Relink(m.Message, from, to) {
 			for _, id := range m.Remotes() {
@@ -433,6 +451,54 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 		}
 	}
 	return nil
+}
+
+// Moved links. The address a link moved from (Host.MoveLink) is the
+// link's alias for good, which the store keeps: what the link wrote under
+// it (Event.Link), and what is from its server, or came through it, under
+// it (ext.remote's server and via), is the link's own, which Outbound
+// does not send back out to it, as those records keep the old address,
+// as history. An alias that a link is bound to again is that link's
+// while it is bound.
+
+// linkAliasesID is the meta entry of the links' aliases.
+const linkAliasesID = "links"
+
+// storedLinks is what the meta entry of the links keeps: the aliases,
+// each address a link moved from to the address it moved to.
+type storedLinks struct {
+	Moved map[string]string `json:"moved"`
+}
+
+// linkAliasEntries is the meta entry of the links' aliases, if it
+// changed since it was last written.
+func (s *Server) linkAliasEntries() []store.Entry {
+	if !s.linkAliasesDirty {
+		return nil
+	}
+	s.linkAliasesDirty = false
+	return []store.Entry{{Kind: entryMeta, ID: linkAliasesID, Value: encodeJSON(storedLinks{Moved: s.linkAliases})}}
+}
+
+// restoreLinkAliasesLocked restores the links' aliases from their meta
+// entry, if any.
+func (s *Server) restoreLinkAliasesLocked(raw jsontext.Value) error {
+	if raw == nil {
+		return nil
+	}
+	var stored storedLinks
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return fmt.Errorf("stored %s %q: %w", entryMeta, linkAliasesID, err)
+	}
+	s.linkAliases = stored.Moved
+	return nil
+}
+
+// ownLocked reports whether the address is the link's own: its address,
+// or one it moved from that no link is bound to now.
+func (l *Link) ownLocked(address string) bool {
+	s := l.host.s
+	return address == l.address || address != "" && s.linkAliases[address] == l.address && s.links[address] == nil
 }
 
 // Shared rooms. The server marks a room that links share, either way
@@ -2021,13 +2087,17 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 	if len(e.Rooms) == 0 {
 		return "", false
 	}
+	s := l.host.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	roomID, want := e.Rooms[len(e.Rooms)-1], Capabilities(0)
 	var from string
 	// mine reports whether what a record carries is from the link's own
-	// remote server, or came through it: never sent back to it, so that
-	// two servers that bridge one network, and share a room, do not loop.
+	// remote server, or came through it, under its address or one it
+	// moved from: never sent back to it, so that two servers that bridge
+	// one network, and share a room, do not loop.
 	mine := func(o recordOrigin) bool {
-		return o.Remote.Server == l.address || o.Remote.Via == l.address
+		return l.ownLocked(o.Remote.Server) || l.ownLocked(o.Remote.Via)
 	}
 	// relayed reports whether a record of a message, or of reactions,
 	// that some link's act wrote is from the link's own remote server
@@ -2107,14 +2177,12 @@ func (l *Link) outbound(e Event) (remote string, left bool) {
 	default:
 		return "", false
 	}
-	s := l.host.s
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	// echo reports whether the record came from the remote room it would
-	// go out to: the link's own act wrote it there, or in a room the
-	// server knows no remote room of, which it does not send out either.
+	// go out to: the link's own act wrote it there, under its address or
+	// one it moved from, or in a room the server knows no remote room of,
+	// which it does not send out either.
 	echo := func(room LinkRoom) bool {
-		return e.Link == l.address && (e.LinkRoom == "" || e.LinkRoom == room.Remote)
+		return l.ownLocked(e.Link) && (e.LinkRoom == "" || e.LinkRoom == room.Remote)
 	}
 	if l.options.Capabilities&want != want {
 		return "", false
