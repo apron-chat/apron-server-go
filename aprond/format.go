@@ -99,7 +99,13 @@ func upgradeOwners(entries map[string]map[string]jsontext.Value) ([]store.Entry,
 // triple after the first of its link and remote room in a message is
 // taken for the next part of a message sent in parts, as the bridges'
 // outbox recorded them (bridge.Outbox.Post), which version 2 did not
-// say; none has a kind.
+// say; none has a kind. Some may be no parts, but the IDs of edits: a
+// link's Actor that saved the message WithRemote naming a new remote
+// message of the same remote room, such as a network that gives each
+// edit an ID, indexed it beside the message's, which format 3 kinds
+// RemoteEdit; format 2 did not tell them apart, so such an entry is
+// taken for a part (Link.Remotes, Linked.Part), as this cannot know
+// better.
 func upgradeRemotes(entries map[string]map[string]jsontext.Value) ([]store.Entry, error) {
 	type remote struct {
 		Link    string `json:"link"`

@@ -177,7 +177,8 @@ func (l *Link) Find(remoteRoom, remoteMessage string) (Linked, bool) {
 // its network with them. It returns none for a message the link has not
 // indexed. Entries a server before store format 3 indexed have no kind,
 // and a part only when they followed another entry of the same remote
-// room, as a message sent in parts recorded them.
+// room, as a message sent in parts recorded them, the IDs of edits too,
+// which format 2 did not tell apart (upgradeRemotes).
 func (l *Link) Remotes(id apron.LogID) []RemoteMessage {
 	s := l.host.s
 	s.mu.RLock()
