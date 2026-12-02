@@ -117,9 +117,11 @@ type client struct {
 	// principal.
 	delegation delegation
 	// sending is the request of a link's account, as the remote user this
-	// client is, whose result is to be kept (sent.go).
-	sending   *sending
-	principal bool
+	// client is, whose result is to be kept (sent.go); viaAccount is set
+	// on such a client (linkActing).
+	sending    *sending
+	viaAccount bool
+	principal  bool
 	// request is the context of the request being processed, which the
 	// extension code it runs gets: canceled when the connection closes. It
 	// is set by whoever processes the connection's frames, one at a time.

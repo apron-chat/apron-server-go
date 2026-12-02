@@ -331,7 +331,7 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 	if mayAct != nil {
 		return nil, Denied(mayAct.Error())
 	}
-	acting := &client{server: s, conn: c.conn, user: u, baseURL: c.baseURL, address: c.address, delegation: d}
+	acting := &client{server: s, conn: c.conn, user: u, baseURL: c.baseURL, address: c.address, delegation: d, viaAccount: true}
 	acting.request = context.WithValue(ctx, actingKey{}, acting)
 	return acting, nil
 }

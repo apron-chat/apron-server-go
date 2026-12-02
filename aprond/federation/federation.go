@@ -50,11 +50,16 @@ import (
 const Name = "remote"
 
 // Settings are the extension's settings, which aproncmd reads as the flags
-// --remote.self, --remote.linger, and --remote.dial.
+// --remote.self, --remote.linger, --remote.dial, and
+// --remote.mirror-messages.
 type Settings struct {
 	Self   string        `long:"self" description:"This server's address as other Apron servers dial it, such as wss://chat.example/ws: turns on trusted federation, rooms this server hosts for other servers' mirrors and rooms it mirrors, which admins share with /remote"`
 	Linger time.Duration `long:"linger" default:"30s" description:"How long a mirror's connection to a room's owner stays open with nothing to do before it closes, when the owner offers a webhook to wake it; 0 stays connected"`
 	Dial   []string      `long:"dial" description:"Where to dial a server, as address=url, such as wss://a.example/ws=ws://10.0.0.5:8080/ws, behind a proxy or in tests; repeat for more"`
+	// MirrorMessages bounds the new messages each mirror posts here a
+	// minute, as all its users together (LinkOptions.
+	// AccountMessagesPerMinute); 0 for no bound but each user's own.
+	MirrorMessages int `long:"mirror-messages" default:"600" description:"How many new messages a mirror of this server's rooms may post here a minute, as all its users together, beyond each user's own limit; 0 for no bound"`
 }
 
 // Federation is the extension. Its zero value, with Settings set, is ready
@@ -215,7 +220,9 @@ func (f *Federation) bind(p *peer) error {
 	}
 	f.mu.Unlock()
 	slices.SortFunc(rooms, func(a, b aprond.LinkRoom) int { return strings.Compare(a.Room, b.Room) })
-	link, err := f.host.Remote(p.address, aprond.LinkOptions{Rooms: rooms})
+	// A mirror's account posts at most MirrorMessages a minute, as all
+	// the remote users it makes; and none as this server's own users.
+	link, err := f.host.Remote(p.address, aprond.LinkOptions{Rooms: rooms, AccountMessagesPerMinute: f.Settings.MirrorMessages, NotRelayed: []string{f.self}})
 	if err != nil {
 		return err
 	}
