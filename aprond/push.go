@@ -169,6 +169,11 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		names = names[:min(len(names), maxTriggers)]
 		names = slices.DeleteFunc(names, func(name string) bool { return len(name) > maxTriggerBytes })
 		chosen = push.ParseTriggers(names) & supported
+		// compat_v10: version 10 had no trigger unread, whose pushes carry
+		// no message, which its clients require.
+		if name == "wake" {
+			chosen &^= push.Unread
+		}
 		// compat_v10: a webpush registration whose wake selects nothing.
 		if chosen == 0 && name == "wake" && kind == push.WebPush {
 			return s.unregisterWakeForNothing(c, r, reply, endpoint)
@@ -200,9 +205,10 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	})
 	if old := s.pushes.Get(u.id, endpoint); old != nil {
 		// Registering again with the same url and kind keeps the state
-		// (§4.9.1).
+		// (§4.9.1), and the unread count the url was last pushed.
 		if old.Kind == push.WebPush {
 			p.Failing, p.Reason = old.Failing, old.Reason
+			p.Unread, p.UnreadSent = old.Unread, old.UnreadSent
 		}
 		s.removePushLocked(old)
 	}
@@ -465,6 +471,9 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 				urgency = "high"
 			}
 			s.deliverPushLocked(p, pushPayload(p.PushID, unread, snapshot), urgency)
+			// It carries the count, which a push of the count need not
+			// repeat (unread.go).
+			p.Unread, p.UnreadSent = unread, true
 		}
 	}
 }
@@ -597,12 +606,28 @@ func pushPayload(pushID string, unread int, snapshot *roomlog.Message) []byte {
 	return payload
 }
 
+// unreadPayload is the payload of a push that the trigger unread selects
+// (§4.9.3): push_id, unread, and read, for a push of a read cursor, but no
+// message.
+func unreadPayload(pushID string, unread int, read *pushRead) []byte {
+	return encodeJSON(&pushEnvelope{PushID: pushID, Unread: unread, Read: read})
+}
+
 // pushEnvelope is a webpush payload (§4.9.3), its members in the order of
-// their names.
+// their names: message, left out of a push that only unread selects, and
+// read, only in a push of a read cursor.
 type pushEnvelope struct {
-	Message *pushMessage `json:"message"`
+	Message *pushMessage `json:"message,omitzero"`
 	PushID  string       `json:"push_id,omitzero"`
+	Read    *pushRead    `json:"read,omitzero"`
 	Unread  int          `json:"unread"`
+}
+
+// pushRead is a push payload's read: the read cursor that the push is for
+// (§4.6, §4.9.3).
+type pushRead struct {
+	ReadMessageID string `json:"read_message_id"`
+	RoomID        string `json:"room_id"`
 }
 
 // pushMessage is the message of a push payload: a message record without

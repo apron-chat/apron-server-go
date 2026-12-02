@@ -288,11 +288,31 @@ func TestPushFixtureWebhooks(t *testing.T) {
 }
 
 // The payloads the server pushes conform to the schema of a webpush
-// payload (§4.9.3), as the fixtures do, and fit.
+// payload (§4.9.3), as the fixtures do, and fit: of a message, and of the
+// count alone, with a read cursor or without.
 func TestPushFixturePayloads(t *testing.T) {
 	fixtures := loadPushFixtures(t)
 	for _, c := range fixtures.Payloads {
 		if !c.Valid {
+			continue
+		}
+		pushID, _ := c.Payload["push_id"].(string)
+		if _, has := c.Payload["message"]; !has {
+			var read *pushRead
+			if r, ok := c.Payload["read"].(map[string]any); ok {
+				read = &pushRead{RoomID: r["room_id"].(string), ReadMessageID: r["read_message_id"].(string)}
+			}
+			unread := int(c.Payload["unread"].(float64))
+			var decoded map[string]any
+			if err := json.Unmarshal(unreadPayload(pushID, unread, read), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded, c.Payload) {
+				t.Errorf("%s: %#v", c.Name, decoded)
+			}
+			if violations := conformance.ValidateSchema(decoded, "PushPayload"); len(violations) > 0 {
+				t.Errorf("%s: %v", c.Name, violations)
+			}
 			continue
 		}
 		message := maps.Clone(c.Payload["message"].(map[string]any))
@@ -301,7 +321,6 @@ func TestPushFixturePayloads(t *testing.T) {
 		if body, ok := c.Payload["message"].(map[string]any)["body"].(map[string]any); ok {
 			maps.Copy(message["body"].(map[string]any), body)
 		}
-		pushID, _ := c.Payload["push_id"].(string)
 		payload := pushPayload(pushID, 2, roomlog.DecodeMessage(encodeJSON(message)))
 		var decoded map[string]any
 		if err := json.Unmarshal(payload, &decoded); err != nil {

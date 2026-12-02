@@ -900,6 +900,9 @@ func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 				}
 			}
 			relay.ReadMessageID = p.ReadMessageID
+			// The user's registrations with the trigger unread are pushed
+			// the cursor (§4.9.3).
+			s.readMovedLocked(u, r.ID(), readID)
 		}
 	}
 	read := relay.ReadMessageID != 0

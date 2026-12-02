@@ -8,8 +8,9 @@
 // Table finds users by user_id and accounts by the identities that prove
 // them, tracks the users changed, and keeps them in the store, guests
 // too, which the server retires at its next start. It also ends its
-// users' timed mutes, and publishes their coalesced statuses, on timers
-// that call the server back (Timers).
+// users' timed mutes, publishes their coalesced statuses, and holds back
+// the pushes of their unread counts, on timers that call the server back
+// (Timers).
 //
 // A Table knows its users only as values of the type U, such as the
 // server's user state, which holds a User with the user's live links:
@@ -224,7 +225,7 @@ func NewTable[U Holder](logger *slog.Logger, callbacks Timers[U]) *Table[U] {
 	return &Table[U]{
 		logger: logger,
 		byID:   make(map[string]U), byIdentity: make(map[authn.Identity]U), dirty: make(map[string]struct{}),
-		timers: timers[U]{Timers: callbacks, mutes: make(map[string]map[string]*time.Timer), held: make(map[string]*time.Timer)},
+		timers: timers[U]{Timers: callbacks, mutes: make(map[string]map[string]*time.Timer), held: make(map[string]*time.Timer), unread: make(map[string]*time.Timer)},
 	}
 }
 
