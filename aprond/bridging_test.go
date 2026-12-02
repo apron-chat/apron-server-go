@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -1634,60 +1636,126 @@ func TestRelayedUsers(t *testing.T) {
 	}
 }
 
-// A room that links send out carries ext.remote.links, their addresses,
-// in room_list, room_update, and history, which the server writes from
-// its links: a binding that changes them announces the room again. A
-// room a link only brings in is no room it shares.
+// A room that links share, either way, carries ext.remote.links, their
+// addresses, in room_list, room_update, and history, and in a webhook's
+// full call, which the server writes from its links: a binding that
+// changes them announces the room again, and its threads. A thread
+// carries its room's, but a private one, which no link shares.
 func TestRoomLinks(t *testing.T) {
 	hosts, links := map[string]*Host{}, map[string]*Link{}
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
-	_, httpServer := newTestServer(t, config)
+	app, httpServer := newTestServer(t, config)
 	guest := dialTestClient(t, httpServer)
 	guest.reply(t, "room_join", map[string]any{"room_id": "general"})
 	linksOf := func(room any) []string {
 		ext, _ := room.(map[string]any)["ext"].(map[string]any)
 		remote, _ := ext["remote"].(map[string]any)
 		var links []string
-		for _, link := range remote["links"].([]any) {
+		list, _ := remote["links"].([]any)
+		for _, link := range list {
 			links = append(links, link.(string))
 		}
 		return links
 	}
-	general := func() map[string]any {
-		listed := guest.reply(t, "room_list", map[string]any{"filter": "joined"})["result"].(map[string]any)
-		for _, room := range asMaps(listed["joined"]) {
-			if room["room_id"] == "general" {
-				return room
+	listed := func(roomID string) map[string]any {
+		t.Helper()
+		listed := guest.reply(t, "room_list", map[string]any{"room_id": roomID})["result"].(map[string]any)
+		for _, key := range []string{"joined", "not_joined"} {
+			if rooms, ok := listed[key]; ok && len(asMaps(rooms)) == 1 {
+				return asMaps(rooms)[0]
 			}
 		}
-		t.Fatalf("general not listed: %#v", listed)
+		t.Fatalf("%s not listed: %#v", roomID, listed)
 		return nil
 	}
-	if got := linksOf(general()); !slices.Equal(got, []string{hooksAddress, ircAddress}) {
+	historyRoom := func(roomID string) map[string]any {
+		t.Helper()
+		history := guest.reply(t, "history", map[string]any{"room_id": roomID, "limit": 100})["result"].(map[string]any)
+		rooms := asMaps(history["rooms"])
+		if len(rooms) == 0 {
+			t.Fatalf("history of %s has no rooms: %#v", roomID, history)
+		}
+		return rooms[len(rooms)-1]
+	}
+	both := []string{hooksAddress, ircAddress}
+	if got := linksOf(listed("general")); !slices.Equal(got, both) {
 		t.Fatalf("room_list's links %q", got)
 	}
-	history := guest.reply(t, "history", map[string]any{"room_id": "general", "limit": 100})["result"].(map[string]any)
-	rooms := asMaps(history["rooms"])
-	if len(rooms) == 0 || !slices.Equal(linksOf(rooms[0]), []string{hooksAddress, ircAddress}) {
-		t.Fatalf("history's rooms %#v", rooms)
+	if got := linksOf(historyRoom("general")); !slices.Equal(got, both) {
+		t.Fatalf("history's links %q", got)
 	}
 
+	// A room a link only brings in is a room it shares too, as a
+	// federation owner's shared room is.
 	options := generalLink
 	options.Rooms = []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkIn}}
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
-	updated := guest.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "room_update" })
-	room := asMaps(updated["params"].(map[string]any)["updated"])[0]
-	if got := linksOf(room); room["room_id"] != "general" || !slices.Equal(got, []string{hooksAddress}) {
-		t.Fatalf("room_update's room %#v", room)
-	}
-	if got := linksOf(general()); !slices.Equal(got, []string{hooksAddress}) {
+	if got := linksOf(listed("general")); !slices.Equal(got, both) {
 		t.Fatalf("room_list's links once irc only brings the room in: %q", got)
+	}
+
+	// A thread carries its room's links, but a private one.
+	thread := guest.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Thread"})["result"].(map[string]any)["room_id"].(string)
+	private := guest.reply(t, "room_set", map[string]any{"parent_room_id": "general", "title": "Private", "private": true})["result"].(map[string]any)["room_id"].(string)
+	if got := linksOf(listed(thread)); !slices.Equal(got, both) {
+		t.Fatalf("the thread's links %q", got)
+	}
+	if got := linksOf(historyRoom(thread)); !slices.Equal(got, both) {
+		t.Fatalf("history's links of the thread %q", got)
+	}
+	if got := linksOf(listed(private)); len(got) > 0 {
+		t.Fatalf("the private thread's links %q", got)
+	}
+
+	// A webhook's full call carries them too: on the room records it
+	// carries, and on the rooms its records refer to.
+	app.mu.Lock()
+	u := app.users.Get(guest.userID)
+	roomRecord := roomlog.New(1_000_000, roomlog.KindRoom, map[string]any{"room_id": thread, "parent_room_id": "general", "title": "Thread"})
+	roomRecord.Rooms = []string{thread}
+	message := roomlog.New(1_000_001, roomlog.KindMessage, map[string]any{
+		"message_id": formatID(1_000_001), "log_id": formatID(1_000_001), "room_id": "general",
+		"from": map[string]any{"user_id": guest.userID}, "body": map[string]any{"text": "hello"},
+	})
+	message.Rooms, message.Message = []string{"general"}, formatID(1_000_001)
+	call := app.buildFullCallLocked(webhookParams{}, u, []webhookItem{{logID: 1_000_000, record: roomRecord}, {logID: 1_000_001, record: message}}, false, false)
+	app.mu.Unlock()
+	if len(call.Rooms) != 2 {
+		t.Fatalf("the call's rooms %s", call.Rooms)
+	}
+	for _, raw := range call.Rooms {
+		var room map[string]any
+		if err := json.Unmarshal(raw, &room); err != nil {
+			t.Fatal(err)
+		}
+		if got := linksOf(room); !slices.Equal(got, both) {
+			t.Fatalf("the call's room %s has links %q", raw, got)
+		}
+	}
+
+	// irc leaves the room: it is announced again, it and its thread.
+	options.Rooms = nil
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	announced := map[string][]string{}
+	for len(announced) < 2 {
+		updated := guest.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "room_update" })
+		for _, room := range asMaps(updated["params"].(map[string]any)["updated"]) {
+			announced[room["room_id"].(string)] = linksOf(room)
+		}
+	}
+	if !slices.Equal(announced["general"], []string{hooksAddress}) || !slices.Equal(announced[thread], []string{hooksAddress}) {
+		t.Fatalf("room_update's links %q", announced)
+	}
+	if got := linksOf(listed("general")); !slices.Equal(got, []string{hooksAddress}) {
+		t.Fatalf("room_list's links once irc left the room: %q", got)
 	}
 	// A client's remote on the room is dropped, as ever.
 	guest.reply(t, "room_set", map[string]any{"room_id": "general", "ext": map[string]any{"remote": map[string]any{"links": []string{"https://evil.example"}}}})
-	if got := linksOf(general()); !slices.Equal(got, []string{hooksAddress}) {
+	if got := linksOf(listed("general")); !slices.Equal(got, []string{hooksAddress}) {
 		t.Fatalf("room_list's links after a client wrote some: %q", got)
 	}
 }

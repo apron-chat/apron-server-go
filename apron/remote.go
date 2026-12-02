@@ -87,9 +87,9 @@ func (e Ext) Remote() (Remote, bool) {
 
 // RemoteLinks reads the links of the object under RemoteExt of a room's
 // ext: the addresses of the links that share the room, of a remote Apron
-// server that joined it, or of a bridge that sends it out to its network,
-// which clients show as "Shared with" their hosts; none for a room no
-// link shares.
+// server that joined it, or of a bridge that bridges it to its network,
+// either way, which clients show as "Shared with" their hosts; none for a
+// room no link shares.
 func (e Ext) RemoteLinks() []string {
 	raw, ok := e[RemoteExt]
 	if !ok {

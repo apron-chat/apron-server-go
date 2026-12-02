@@ -811,7 +811,12 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	for _, record := range matching {
 		switch record.Kind {
 		case roomlog.KindRoom:
-			result.Rooms = append(result.Rooms, s.withRoomLinksLocked(record))
+			raw := record.Raw
+			if len(record.Rooms) > 0 {
+				// The room's links of now, not of when it was logged.
+				raw = s.withRoomLinksLocked(record.Rooms[0], raw)
+			}
+			result.Rooms = append(result.Rooms, raw)
 		case roomlog.KindMessage:
 			result.Messages = append(result.Messages, record.Raw)
 		case roomlog.KindReactions:

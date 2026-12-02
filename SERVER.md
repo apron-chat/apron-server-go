@@ -3086,16 +3086,21 @@ message index, so `Link.Find` and `Link.Remotes` still find it, and a
 resend of it answers the message. The live text of a link's Actor is
 marked the same way.
 
-A room that links send out (`LinkOut` or `LinkBoth`) carries
-`ext.remote.links`, the address of each, sorted, on every room record the
-server sends: `room_list`'s, `room_update`'s, and `history`'s, which a
-client shows as "Shared with" their hosts, as the draft has it, rather
-than reading it from the room's members, as a bridge's link is none.
-The server computes it from its links as it sends the record (Go clients
-read it with `apron.Ext.RemoteLinks`), drops `remote` from a client's
-`room_set` as ever, and announces the room again (`room_update`
-`updated`) to those who see it when a binding changes which links send
-it out. A room a link only brings in (`LinkIn`) is not marked.
+A room that links share, of any direction (`LinkIn`, `LinkOut`, or
+`LinkBoth`), carries `ext.remote.links`, the address of each, sorted, on
+every room record the server sends: `room_list`'s, `room_update`'s,
+`history`'s, and a webhook's full call's, which a client shows as
+"Shared with" their hosts, as the draft has it, rather than reading it
+from the room's members, as a bridge's link is none. A room a link only
+brings in is shared too, such as a federation owner's room that the link
+to its mirror writes in. A thread carries its room's links, but a private
+one, which no link acts in. The server computes it from its links as it
+sends the record (Go clients read it with `apron.Ext.RemoteLinks`), so a
+room record of the log, in `history` or a webhook's call, carries the
+links of now, not of when it was logged; it drops `remote` from a
+client's `room_set` as ever, and announces the room again, and its
+threads (`room_update` `updated`), to those who see them when a binding
+changes which links share it.
 
 A link's message pings only the members of its room (or of a room it is
 a thread of): mentions of others are dropped from `body.mentions`, as a

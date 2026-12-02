@@ -275,22 +275,21 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			s.announceFramesLocked(everyView)
 		}
 	}
-	before := l.outRoomsLocked()
+	// The rooms whose links changed, those l had or has now but not both,
+	// are announced with their links now.
+	changed := make(map[string]bool)
+	for id := range l.rooms {
+		if _, ok := rooms[id]; !ok {
+			changed[id] = true
+		}
+	}
+	for id := range rooms {
+		if _, ok := l.rooms[id]; !ok {
+			changed[id] = true
+		}
+	}
 	l.options, l.rooms = options, rooms
-	// The rooms whose links changed are announced with their links now.
-	after := l.outRoomsLocked()
-	for id := range before {
-		if !after[id] {
-			after[id] = true
-		} else {
-			delete(after, id)
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(after)) {
-		if r := s.rooms.Get(id); r != nil {
-			s.announceRoomLocked(r, nil)
-		}
-	}
+	s.announceSharedLocked(changed)
 	l.posts = nil
 	if limit := options.MessagesPerMinute; limit > 0 {
 		l.posts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
@@ -436,14 +435,20 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 	return nil
 }
 
-// Shared rooms. The server marks a room that a link sends out (LinkOut)
-// with ext.remote.links, the links' addresses, on every room record it
-// sends, room_list's, room_update's, and history's, as the ext:remote
-// draft has it, so that clients show "Shared with" their hosts, rather
-// than reading it from the room's members: a bridge's link is no member.
-// It is the server's, from its links, as only the server writes remote.
-// A binding that changes which links send a room out announces the room
-// again to those who see it (room_update updated).
+// Shared rooms. The server marks a room that links share, either way
+// (LinkOptions.Rooms, any Direction), and its threads but private ones,
+// which no link acts in (Link.roomLocked), with ext.remote.links, the
+// links' addresses, on every room record it sends, room_list's,
+// room_update's, history's, and a webhook's full call's, as the
+// ext:remote draft has it, so that clients show "Shared with" their
+// hosts, rather than reading it from the room's members: a bridge's link
+// is no member. A room a link only brings in is shared too, such as a
+// federation owner's room that the link to its mirror writes in. It is
+// the server's, from its links, as only the server writes remote: a
+// logged room record, in history or a webhook's call, carries the links
+// of now, not those of when it was logged. A binding that changes which
+// links share a room announces the room again, and its threads, to those
+// who see them (room_update updated).
 
 // roomRemote is a room's ext.remote as the server writes it: the links
 // that share it. apron.Remote has no field for them, so that it stays
@@ -452,12 +457,16 @@ type roomRemote struct {
 	Links []string `json:"links"`
 }
 
-// roomLinksLocked are the addresses of the links that send the room
-// roomID out, sorted, none for most.
+// roomLinksLocked are the addresses of the links that share the room
+// roomID, or the room it is a thread of, sorted, none for most.
 func (s *Server) roomLinksLocked(roomID string) []string {
+	r := s.rooms.Get(roomID)
+	if r == nil {
+		return nil
+	}
 	var links []string
 	for address, l := range s.links {
-		if room, ok := l.rooms[roomID]; ok && room.Direction.covers(LinkOut) {
+		if _, ok := l.roomLocked(r); ok {
 			links = append(links, address)
 		}
 	}
@@ -465,38 +474,49 @@ func (s *Server) roomLinksLocked(roomID string) []string {
 	return links
 }
 
-// withRoomLinksLocked is a logged room record as history sends it: with
-// the room's ext.remote.links, when links share it, and as logged
-// otherwise, without decoding it.
-func (s *Server) withRoomLinksLocked(record *roomlog.Record) jsontext.Value {
-	if len(record.Rooms) == 0 {
-		return record.Raw
-	}
-	links := s.roomLinksLocked(record.Rooms[0])
+// withRoomLinksLocked is the encoded room record raw of the room roomID
+// with the room's ext.remote.links of now, when links share it, and as
+// it is otherwise, without decoding it: a logged record, as history and
+// a webhook's call send it.
+func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext.Value {
+	links := s.roomLinksLocked(roomID)
 	if len(links) == 0 {
-		return record.Raw
+		return raw
 	}
 	var room map[string]jsontext.Value
-	if json.Unmarshal(record.Raw, &room) != nil {
-		return record.Raw
+	if json.Unmarshal(raw, &room) != nil {
+		return raw
 	}
 	var ext extObject
-	if raw, ok := room["ext"]; ok && json.Unmarshal(raw, &ext) != nil {
-		return record.Raw
+	if value, ok := room["ext"]; ok && json.Unmarshal(value, &ext) != nil {
+		return raw
 	}
 	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, roomRemote{Links: links}))
 	return encodeJSON(room)
 }
 
-// outRoomsLocked are the rooms l sends out, by room_id.
-func (l *Link) outRoomsLocked() map[string]bool {
-	out := make(map[string]bool)
-	for id, room := range l.rooms {
-		if room.Direction.covers(LinkOut) {
-			out[id] = true
+// announceSharedLocked announces the rooms of ids again, sorted, with
+// their threads but private ones, once each: those whose links changed.
+func (s *Server) announceSharedLocked(ids map[string]bool) {
+	seen := make(map[*roomState]bool)
+	var announce func(r *roomState)
+	announce = func(r *roomState) {
+		if seen[r] {
+			return
+		}
+		seen[r] = true
+		s.announceRoomLocked(r, nil)
+		for _, thread := range r.Children() {
+			if !thread.Private() {
+				announce(thread)
+			}
 		}
 	}
-	return out
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if r := s.rooms.Get(id); r != nil {
+			announce(r)
+		}
+	}
 }
 
 // leaveUnlinkedLocked makes the remote users of l leave the rooms that
