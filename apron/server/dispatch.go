@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -558,39 +559,46 @@ func (m method) with(capability string, noDedup bool) method {
 
 // builtins are the methods of the Server's Config handlers.
 func (s *Server) builtins() map[string]method {
+	only := s.config.OnlyRoom
 	methods := map[string]method{}
 	switch messages, edits := s.config.Messages, s.config.Edits; {
 	case edits != nil:
-		methods["message"] = method{capability: "edit", strict: true, serve: s.message(messages, edits)}
+		methods["message"] = method{capability: "edit", strict: true, serve: s.message(messages, edits, only)}
 	case messages != nil:
-		methods["message"] = method{strict: true, serve: s.message(messages, nil)}
+		methods["message"] = method{strict: true, serve: s.message(messages, nil, only)}
 	}
 	if p := s.config.Profiles; p != nil {
 		methods["me"] = typed(parseMe, p.Me)
 	}
 	if cmd := s.config.Commands; cmd != nil {
-		methods["command"] = typed(parseCommand, cmd.Command).with("command", false)
+		methods["command"] = typed(inOnlyRoom(only, parseCommand, func(p apron.CommandParams) string { return p.RoomID }), cmd.Command).with("command", false)
 	}
 	if rooms := s.config.Rooms; rooms != nil {
-		methods["room_list"] = typed(parseRoomList, rooms.RoomList).with("rooms", true)
-		methods["room_join"] = typed(parseRoomJoin, rooms.RoomJoin).with("rooms", false)
-		methods["room_leave"] = typed(parseRoomLeave, rooms.RoomLeave).with("rooms", false)
-		methods["room_set"] = typed(parseRoomSet, rooms.RoomSet).with("rooms", false)
+		// room_id overrides parent_room_id (§4.2.1), and a room_set
+		// without room_id makes a room, under parent_room_id if set.
+		list := inOnlyRoom(only, parseRoomList, func(p apron.RoomListParams) string { return cmp.Or(p.RoomID, p.ParentRoomID) })
+		set := inOnlyRoom(only, parseRoomSet, func(p apron.RoomSetParams) string { return cmp.Or(p.RoomID, p.ParentRoomID) })
+		methods["room_list"] = typed(list, rooms.RoomList).with("rooms", true)
+		methods["room_join"] = typed(inOnlyRoom(only, parseRoomJoin, func(p apron.RoomJoinParams) string { return p.RoomID }), rooms.RoomJoin).with("rooms", false)
+		methods["room_leave"] = typed(inOnlyRoom(only, parseRoomLeave, func(p apron.RoomLeaveParams) string { return p.RoomID }), rooms.RoomLeave).with("rooms", false)
+		methods["room_set"] = typed(set, rooms.RoomSet).with("rooms", false)
 	}
 	if h := s.config.History; h != nil {
-		methods["history"] = typed(parseHistory, h.History).with("history", true)
+		methods["history"] = typed(inOnlyRoom(only, parseHistory, func(p apron.HistoryParams) string { return p.RoomID }), h.History).with("history", true)
 	}
 	if st := s.config.Status; st != nil {
-		methods["status"] = typed(parseStatus, st.Status).with("status", false)
+		methods["status"] = typed(inOnlyRoom(only, parseStatus, func(p apron.StatusParams) string { return p.RoomID }), st.Status).with("status", false)
 	}
 	if reactions := s.config.Reactions; reactions != nil {
 		methods["reactions"] = typed(parseReact, reactions.Reactions).with("reactions", false)
 	}
 	if a := s.config.Activity; a != nil {
+		parse := inOnlyRoom(only, parseActivity, func(p apron.ActivityParams) string { return p.RoomID })
 		methods["activity"] = method{capability: "activity", notify: func(ctx context.Context, c *Conn, r *Request) {
 			// Params that are not valid are ignored, as a notification is
-			// never answered (§1.1).
-			if p, err := parseActivity(r); err == nil {
+			// never answered (§1.1), and so is one about another room
+			// than Config.OnlyRoom.
+			if p, err := parse(r); err == nil {
 				a.Activity(ctx, c, p)
 			}
 		}}
@@ -599,8 +607,10 @@ func (s *Server) builtins() map[string]method {
 }
 
 // message applies the core rules of a message request (§3.5.1, §3.6), and
-// passes it on to messages, a new message, or edits, an existing one.
-func (s *Server) message(messages MessageHandler, edits EditHandler) func(context.Context, *Conn, *Request) error {
+// passes it on to messages, a new message, or edits, an existing one: to
+// the room only (Config.OnlyRoom), if not "", a new message's room, or an
+// edit's destination.
+func (s *Server) message(messages MessageHandler, edits EditHandler, only string) func(context.Context, *Conn, *Request) error {
 	return func(ctx context.Context, c *Conn, r *Request) error {
 		m, err := parseMessageFields(r)
 		if err != nil {
@@ -615,6 +625,9 @@ func (s *Server) message(messages MessageHandler, edits EditHandler) func(contex
 				// Only a save of an existing message deletes it (§4.4).
 				return apron.InvalidParams("Cannot create a deleted message")
 			}
+			if err := checkOnlyRoom(only, m.roomID); err != nil {
+				return err
+			}
 			return edits.Edit(ctx, c, m.editParams(), reply)
 		}
 		if !m.hasBody {
@@ -623,8 +636,37 @@ func (s *Server) message(messages MessageHandler, edits EditHandler) func(contex
 		if messages == nil {
 			return apron.Unsupported("This server takes no new messages")
 		}
+		if err := checkOnlyRoom(only, m.roomID); err != nil {
+			return err
+		}
 		return messages.Message(ctx, c, apron.MessageParams{RoomID: m.roomID, Body: m.body, ReplyTo: m.replyTo, Ext: m.ext}, reply)
 	}
+}
+
+// inOnlyRoom returns parse, for a server of one room, only (Config.OnlyRoom),
+// with the room the params name, by room, checked to be it: parse itself
+// without one.
+func inOnlyRoom[P any](only string, parse func(*Request) (P, error), room func(P) string) func(*Request) (P, error) {
+	if only == "" {
+		return parse
+	}
+	return func(r *Request) (P, error) {
+		p, err := parse(r)
+		if err != nil {
+			return p, err
+		}
+		return p, checkOnlyRoom(only, room(p))
+	}
+}
+
+// checkOnlyRoom refuses a room_id other than only, of a server of one
+// room, as a room that does not exist (§1.1); "" is the default room
+// (§3.5.1), which is the one room.
+func checkOnlyRoom(only, roomID string) error {
+	if only == "" || roomID == "" || roomID == only {
+		return nil
+	}
+	return apron.InvalidParams(fmt.Sprintf("No room %q: this server has one room, %s", roomID, only))
 }
 
 // definedSchemes are the auth schemes PROTOCOL.md defines.

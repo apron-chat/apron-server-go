@@ -77,6 +77,31 @@ type Config struct {
 	Reactions ReactionHandler // reactions, capability reactions (§4.7)
 	Activity  ActivityHandler // activity, capability activity (§4.6)
 
+	// OnlyRoom, if set, is the room_id of the one room the backend has,
+	// such as a gateway's to a chat system of one room, and must be a
+	// valid ID (apron.ValidID): the Server refuses a request to its
+	// handlers that names another room as one that does not exist, with
+	// invalid_params (§1.1), before the handler sees it, so the backend
+	// checks no room_id itself. A request without room_id is for the
+	// default room (§3.5.1), the one room, and passes: the backend makes
+	// OnlyRoom its default room, the room_id of the messages it sends.
+	//
+	// It checks the room_id of message, whether a new message's room or
+	// an edit's destination; of command, history, status, room_join, and
+	// room_leave; of room_list, or else its parent_room_id, which room_id
+	// overrides (§4.2.1); and of room_set, or else, for a new room, its
+	// parent_room_id. An activity notification about another room is
+	// ignored, as a notification is never answered (§1.1). What names a
+	// message rather than a room is the backend's to check, as only it
+	// knows its messages: reactions, an edit's message_id, and reply_to;
+	// and so are a room_set that makes a top-level room, which names none,
+	// and the methods registered with Handle, even one that takes a Config
+	// handler's place.
+	// It composes with ReadOnlyRooms: a room_join, room_leave, or room_set
+	// of another room is invalid_params, and one of the one room is
+	// ReadOnlyRooms' unsupported.
+	OnlyRoom string
+
 	// OnConnect, if set, is told of a new connection before its server
 	// frame is made, with ctx the connection's context, such as to keep
 	// the backend's own state for it (Conn.SetData). A Local connection
@@ -172,10 +197,13 @@ type Config struct {
 // to each other, are made in this order: the backend, then its Server,
 // kept in the backend for its handlers to send with, then what opens
 // connections (see the package documentation). It panics without a
-// backend.
+// backend, or with a Config.OnlyRoom that is not a valid room_id.
 func New(backend Backend, config Config) *Server {
 	if backend == nil {
 		panic("apron: New without a Backend")
+	}
+	if config.OnlyRoom != "" && !apron.ValidID(config.OnlyRoom) {
+		panic("apron: Config.OnlyRoom is not a valid room_id: " + strconv.Quote(config.OnlyRoom))
 	}
 	perUser := config.DedupSize
 	if perUser == 0 {
