@@ -531,8 +531,8 @@ func (m *mirror) start() {
 }
 
 // run keeps the mirror's connection: it connects at once, and again after
-// an end, after a wait that grows to 30 seconds; and, after an idle end
-// or a refused token, when woken, or every pollEvery.
+// an end, after a wait that grows to 30 seconds, or when woken; and,
+// after an idle end or a refused token, when woken, or every pollEvery.
 func (m *mirror) run(ctx context.Context) {
 	logger := m.f.host.Logger()
 	backoff := m.f.least
@@ -565,9 +565,12 @@ func (m *mirror) run(ctx context.Context) {
 		if time.Since(began) > 30*time.Second {
 			backoff = m.f.least
 		}
+		// A write of a user's that waits for a connection (connection)
+		// wakes the mirror at once, rather than after the wait.
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
+		case <-m.wake:
 		case <-timer.C:
 		}
 		timer.Stop()

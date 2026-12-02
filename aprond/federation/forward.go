@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -74,22 +75,11 @@ func (m *mirror) forward(ctx context.Context, w *aprond.Write, shares []share) (
 	if err != nil {
 		return aprond.WriteResult{}, err
 	}
-	conn, err := m.connection(ctx)
-	if err != nil {
-		return aprond.WriteResult{}, unreachable(m.p.host)
-	}
-	if err := m.sendProfile(ctx, conn, w.UserID); err != nil {
-		if refusal(err) {
-			return aprond.WriteResult{}, err
-		}
-		m.f.host.Logger().Info("a write could not reach the owner", "owner", m.p.address, "error", err)
-		return aprond.WriteResult{}, unreachable(m.p.host)
-	}
 	id := w.RequestID
 	if id == "" {
 		id = rand.Text()
 	}
-	raw, mark, err := m.call(ctx, conn, requestID(w.UserID, id), w.Method, params, true)
+	conn, raw, mark, err := m.send(ctx, w.UserID, requestID(w.UserID, id), w.Method, params)
 	if err != nil {
 		if !refusal(err) {
 			m.f.host.Logger().Info("a write could not reach the owner", "owner", m.p.address, "error", err)
@@ -127,6 +117,59 @@ func (m *mirror) forward(ctx context.Context, w *aprond.Write, shares []share) (
 		return aprond.WriteResult{RoomID: w.Room.RoomID}, nil
 	}
 	return aprond.WriteResult{}, nil
+}
+
+// send sends a write of the user userID's to the owner, as the request
+// id, on the connection, which it returns with the owner's result: it
+// waits for the result for m.f.within at most, past which the connection
+// may be one whose frames are lost, and, when the connection ends first,
+// sends it once more on the next, which is safe, as the owner takes a
+// resend of the id as a duplicate (§1.2).
+func (m *mirror) send(ctx context.Context, userID, id, method string, params any) (*client.Conn, []byte, uint64, error) {
+	var ended *client.Conn
+	for {
+		conn, err := m.freshConnection(ctx, ended)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if err := m.sendProfile(ctx, conn, userID); err != nil {
+			if ended == nil && !refusal(err) && errors.Is(err, apron.ErrClosed) {
+				ended = conn
+				continue
+			}
+			return nil, nil, 0, err
+		}
+		call, cancel := context.WithTimeout(ctx, m.f.within)
+		raw, mark, err := m.call(call, conn, id, method, params, true)
+		cancel()
+		if err != nil && ended == nil && !refusal(err) && errors.Is(err, apron.ErrClosed) {
+			ended = conn
+			continue
+		}
+		return conn, raw, mark, err
+	}
+}
+
+// freshConnection is the connection to the owner (connection), once it is
+// another than ended, one that ended, if not nil, which the mirror's
+// session may not have let go of yet.
+func (m *mirror) freshConnection(ctx context.Context, ended *client.Conn) (*client.Conn, error) {
+	if ended == nil {
+		return m.connection(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, m.f.waitConn)
+	defer cancel()
+	for {
+		conn, err := m.connection(ctx)
+		if err != nil || conn != ended {
+			return conn, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errNotConnected
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // awaitCopy waits until the copy of the owner's message is written here,
