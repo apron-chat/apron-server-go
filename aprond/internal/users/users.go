@@ -70,11 +70,14 @@ type User struct {
 	// owner's link writes for, and which no credential proves and nobody
 	// signs in as; Forgotten on one whose owner retired it, whose user_id
 	// stays its own, unassigned to anyone else, and which its owner may
-	// make again.
+	// make again. Link is set on a link's account, an owned bot: the
+	// address of the remote server whose link it is, which that server
+	// signs in as (ext:remote, trusted federation).
 	Owner     string
 	Bot       bool
 	Remote    Remote
 	Forgotten bool
+	Link      string
 	// Enrolled is what the invitation that made the account left with it,
 	// nil if none did.
 	Enrolled *invitations.Enrollment
@@ -357,6 +360,8 @@ type Stored struct {
 	Bot       bool   `json:"bot,omitzero"`
 	Remote    Remote `json:"remote,omitzero"`
 	Forgotten bool   `json:"forgotten,omitzero"`
+	// Link is the address of the link whose account the user is.
+	Link string `json:"link,omitzero"`
 	// Enrolled is what the invitation that made the account left with it.
 	Enrolled *invitations.Enrollment `json:"enrolled,omitzero"`
 	// Scope is the rooms the account is limited to, and ViewChanged the
@@ -391,7 +396,7 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 	s := Stored{
 		Name: u.Name, Avatar: u.Avatar, Ext: u.Ext, AvatarEmbed: avatarEmbed, LeftAt: u.LeftAt, Pings: u.Pings,
 		Seen: u.Presence.Seen, Shown: u.Presence.Status != presence.Offline,
-		Owner: u.Owner, Bot: u.Bot, Remote: u.Remote, Forgotten: u.Forgotten, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
+		Owner: u.Owner, Bot: u.Bot, Remote: u.Remote, Forgotten: u.Forgotten, Link: u.Link, Identities: u.Identities, Records: u.Records, Grants: u.Granted,
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
 		Enrolled: u.Enrolled, Consents: u.Consents, Delegations: u.Delegations, Asks: u.Asks, Removed: u.Removed, ViewChanged: u.ViewChanged,
@@ -471,7 +476,7 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 		}
 		restored := New(s.Name, time.Time{})
 		restored.Avatar, restored.Ext, restored.Owner, restored.Bot = s.Avatar, s.Ext, s.Owner, s.Bot
-		restored.Remote, restored.Forgotten = s.Remote, s.Forgotten
+		restored.Remote, restored.Forgotten, restored.Link = s.Remote, s.Forgotten, s.Link
 		if s.Created != 0 {
 			restored.Created = time.UnixMilli(s.Created)
 		}

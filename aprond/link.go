@@ -260,6 +260,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		}
 	}
 	l := s.links[normalized]
+	fresh := l == nil
 	switch {
 	case l != nil && l.host != h:
 		return nil, fmt.Errorf("apron: extension %s links to %s already", l.host.name, normalized)
@@ -291,6 +292,14 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 	for id := range rooms {
 		if _, ok := l.rooms[id]; !ok {
 			changed[id] = true
+		}
+	}
+	if fresh {
+		// The rooms its account has joined are its own from now on.
+		if u := l.accountLocked(); u != nil {
+			for id := range u.joined {
+				changed[id] = true
+			}
 		}
 	}
 	l.options, l.rooms = options, rooms
@@ -576,7 +585,7 @@ func (s *Server) shareLocked(l *Link, changed map[string]bool) {
 	for id := range changed {
 		links := slices.Clone(s.sharedRooms[id])
 		i, found := slices.BinarySearch(links, l.address)
-		_, lists := l.rooms[id]
+		lists := l.listsLocked(id)
 		switch {
 		case lists && !found:
 			links = slices.Insert(links, i, l.address)
@@ -668,7 +677,7 @@ func (l *Link) keepsLocked(r *roomState) bool {
 	if _, ok := l.roomLocked(r); ok {
 		return true
 	}
-	for id := range l.rooms {
+	for _, id := range l.roomIDsLocked() {
 		for above := l.host.s.rooms.Get(id); above != nil; above = above.Parent() {
 			if above == r {
 				return true
@@ -707,6 +716,9 @@ func (l *Link) Options() LinkOptions {
 // link acts only where they all do, so that nothing of it goes to the
 // remote network.
 func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
+	if room, ok := l.accountRoomLocked(r); ok {
+		return room, true
+	}
 	for ; r != nil; r = r.Parent() {
 		if room, ok := l.rooms[r.ID()]; ok {
 			return room, true
@@ -1665,6 +1677,10 @@ func (s *Server) mayDelegateFormLocked(c *client) bool {
 // remote is u's ext.remote, as its user objects and messages carry it,
 // or zero for a user that is no remote user.
 func (u *userState) remote() apron.Remote {
+	if u.Link != "" {
+		// A link's account: its server alone.
+		return apron.Remote{Server: u.Link}
+	}
 	if !u.IsRemote() {
 		return apron.Remote{}
 	}
@@ -1677,12 +1693,13 @@ func (u *userState) remote() apron.Remote {
 // key for itself.
 func (u *userState) userExt() extObject {
 	_, stale := u.Ext[apron.RemoteExt]
-	if !u.IsRemote() && !stale {
+	marked := u.IsRemote() || u.Link != ""
+	if !marked && !stale {
 		return maps.Clone(u.Ext)
 	}
 	ext := maps.Clone(u.Ext)
 	delete(ext, apron.RemoteExt)
-	if u.IsRemote() {
+	if marked {
 		ext = ext.With(apron.RemoteExt, u.remote())
 	}
 	if len(ext) == 0 {
@@ -1694,7 +1711,7 @@ func (u *userState) userExt() extObject {
 // recordedExt is the ext of u's recorded user objects (from): remote
 // alone, for a remote user, and none for anyone else.
 func (u *userState) recordedExt() extObject {
-	if !u.IsRemote() {
+	if !u.IsRemote() && u.Link == "" {
 		return nil
 	}
 	return extObject{}.With(apron.RemoteExt, u.remote())
