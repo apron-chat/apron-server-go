@@ -95,7 +95,12 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 // the view may be encoded after s.mu is released.
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
-	return apron.RoomView{Room: r.CachedRecord(roomOf), LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: apron.At(created)}
+	room := r.CachedRecord(roomOf)
+	if links := s.roomLinksLocked(r.ID()); len(links) > 0 {
+		// With copies the cached record's ext, which is shared.
+		room.Ext = room.Ext.With(apron.RemoteExt, roomRemote{Links: links})
+	}
+	return apron.RoomView{Room: room, LatestLogID: apron.LogID(r.Log().Latest()), HistoryLogID: apron.At(created)}
 }
 
 // roomOf is a room record as an apron.Room, which keeps any member it has
@@ -806,7 +811,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	for _, record := range matching {
 		switch record.Kind {
 		case roomlog.KindRoom:
-			result.Rooms = append(result.Rooms, record.Raw)
+			result.Rooms = append(result.Rooms, s.withRoomLinksLocked(record))
 		case roomlog.KindMessage:
 			result.Messages = append(result.Messages, record.Raw)
 		case roomlog.KindReactions:

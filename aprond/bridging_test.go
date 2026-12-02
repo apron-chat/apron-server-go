@@ -1580,3 +1580,61 @@ func TestRelayedUsers(t *testing.T) {
 		t.Fatalf("after a restart, the other link made the relayed user: %v", err)
 	}
 }
+
+// A room that links send out carries ext.remote.links, their addresses,
+// in room_list, room_update, and history, which the server writes from
+// its links: a binding that changes them announces the room again. A
+// room a link only brings in is no room it shares.
+func TestRoomLinks(t *testing.T) {
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
+	_, httpServer := newTestServer(t, config)
+	guest := dialTestClient(t, httpServer)
+	guest.reply(t, "room_join", map[string]any{"room_id": "general"})
+	linksOf := func(room any) []string {
+		ext, _ := room.(map[string]any)["ext"].(map[string]any)
+		remote, _ := ext["remote"].(map[string]any)
+		var links []string
+		for _, link := range remote["links"].([]any) {
+			links = append(links, link.(string))
+		}
+		return links
+	}
+	general := func() map[string]any {
+		listed := guest.reply(t, "room_list", map[string]any{"filter": "joined"})["result"].(map[string]any)
+		for _, room := range asMaps(listed["joined"]) {
+			if room["room_id"] == "general" {
+				return room
+			}
+		}
+		t.Fatalf("general not listed: %#v", listed)
+		return nil
+	}
+	if got := linksOf(general()); !slices.Equal(got, []string{hooksAddress, ircAddress}) {
+		t.Fatalf("room_list's links %q", got)
+	}
+	history := guest.reply(t, "history", map[string]any{"room_id": "general", "limit": 100})["result"].(map[string]any)
+	rooms := asMaps(history["rooms"])
+	if len(rooms) == 0 || !slices.Equal(linksOf(rooms[0]), []string{hooksAddress, ircAddress}) {
+		t.Fatalf("history's rooms %#v", rooms)
+	}
+
+	options := generalLink
+	options.Rooms = []LinkRoom{{Room: "general", Remote: "#general", Direction: LinkIn}}
+	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
+		t.Fatal(err)
+	}
+	updated := guest.readUntil(t, func(frame map[string]any) bool { return frame["method"] == "room_update" })
+	room := asMaps(updated["params"].(map[string]any)["updated"])[0]
+	if got := linksOf(room); room["room_id"] != "general" || !slices.Equal(got, []string{hooksAddress}) {
+		t.Fatalf("room_update's room %#v", room)
+	}
+	if got := linksOf(general()); !slices.Equal(got, []string{hooksAddress}) {
+		t.Fatalf("room_list's links once irc only brings the room in: %q", got)
+	}
+	// A client's remote on the room is dropped, as ever.
+	guest.reply(t, "room_set", map[string]any{"room_id": "general", "ext": map[string]any{"remote": map[string]any{"links": []string{"https://evil.example"}}}})
+	if got := linksOf(general()); !slices.Equal(got, []string{hooksAddress}) {
+		t.Fatalf("room_list's links after a client wrote some: %q", got)
+	}
+}

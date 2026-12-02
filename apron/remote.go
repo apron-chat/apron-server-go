@@ -30,7 +30,11 @@ const RemoteExt = "remote"
 //     and MessageID, and no UserID: the origin of its author is in its
 //     from;
 //   - a link's user object carries Server alone, and a mirror room Server
-//     and RoomID.
+//     and RoomID;
+//   - a room that links share carries links, the address of each, alone,
+//     or with Server and RoomID for a mirror room that is shared on,
+//     which Ext.RemoteLinks reads: Remote has no field for it, so that it
+//     stays comparable.
 //
 // RoomID and MessageID are those where it was copied from: on Via when
 // it is set, else on Server. The IDs are the remote servers', and refer
@@ -38,8 +42,9 @@ const RemoteExt = "remote"
 // from it, never from the form of a user_id.
 type Remote struct {
 	// Server is the remote server's address (§1), normalized
-	// (NormalizeAddress).
-	Server string `json:"server"`
+	// (NormalizeAddress): where the user, or the original, is from. Only a
+	// room's Remote may have none, with Links alone.
+	Server string `json:"server,omitempty"`
 	// Via is the address of the link that wrote it here, normalized, when
 	// it is not Server: such as a mirror's link to the server that bridges
 	// Server's network.
@@ -65,8 +70,9 @@ type Remote struct {
 }
 
 // Remote reads the object under RemoteExt, and reports whether there is
-// one with a server: false for none, or one that is no Remote, such as
-// one a server without ext:remote kept from a client.
+// one with a server: false for none, one of a room's with links alone
+// (RemoteLinks), or one that is no Remote, such as one a server without
+// ext:remote kept from a client.
 func (e Ext) Remote() (Remote, bool) {
 	raw, ok := e[RemoteExt]
 	if !ok {
@@ -77,6 +83,25 @@ func (e Ext) Remote() (Remote, bool) {
 		return Remote{}, false
 	}
 	return r, true
+}
+
+// RemoteLinks reads the links of the object under RemoteExt of a room's
+// ext: the addresses of the links that share the room, of a remote Apron
+// server that joined it, or of a bridge that sends it out to its network,
+// which clients show as "Shared with" their hosts; none for a room no
+// link shares.
+func (e Ext) RemoteLinks() []string {
+	raw, ok := e[RemoteExt]
+	if !ok {
+		return nil
+	}
+	var r struct {
+		Links []string `json:"links"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return nil
+	}
+	return r.Links
 }
 
 // NormalizeAddress normalizes a remote server's address as ext:remote

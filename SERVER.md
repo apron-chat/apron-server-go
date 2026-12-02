@@ -3055,6 +3055,17 @@ message index, so `Link.Find` and `Link.Remotes` still find it, and a
 resend of it answers the message. The live text of a link's Actor is
 marked the same way.
 
+A room that links send out (`LinkOut` or `LinkBoth`) carries
+`ext.remote.links`, the address of each, sorted, on every room record the
+server sends: `room_list`'s, `room_update`'s, and `history`'s, which a
+client shows as "Shared with" their hosts, as the draft has it, rather
+than reading it from the room's members, as a bridge's link is none.
+The server computes it from its links as it sends the record (Go clients
+read it with `apron.Ext.RemoteLinks`), drops `remote` from a client's
+`room_set` as ever, and announces the room again (`room_update`
+`updated`) to those who see it when a binding changes which links send
+it out. A room a link only brings in (`LinkIn`) is not marked.
+
 A link's message pings only the members of its room (or of a room it is
 a thread of): mentions of others are dropped from `body.mentions`, as a
 mention reaches anyone who sees the room, and a network's user, or a

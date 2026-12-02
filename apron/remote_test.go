@@ -1,6 +1,7 @@
 package apron_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -74,5 +75,28 @@ func TestExtRemote(t *testing.T) {
 		if got, ok := ext.Remote(); ok {
 			t.Errorf("%v: Remote() = %+v", ext, got)
 		}
+	}
+}
+
+// A room's remote may have links alone, which RemoteLinks reads, and
+// Remote does not take for a user's or a message's origin; a remote user
+// relayed by a link has via.
+func TestRemoteLinksAndVia(t *testing.T) {
+	ext := apron.Ext{}.With(apron.RemoteExt, map[string]any{"links": []string{"https://slack.com", "irc://libera.chat"}})
+	if got := ext.RemoteLinks(); !slices.Equal(got, []string{"https://slack.com", "irc://libera.chat"}) {
+		t.Fatalf("RemoteLinks = %q", got)
+	}
+	if _, ok := ext.Remote(); ok {
+		t.Fatal("a room's links are a Remote")
+	}
+	if got := (apron.Ext{}).RemoteLinks(); got != nil {
+		t.Fatalf("RemoteLinks of none = %q", got)
+	}
+	relayed := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "irc://libera.chat", Via: "wss://a.example/ws", UserID: "alice"})
+	if string(relayed[apron.RemoteExt]) != `{"server":"irc://libera.chat","via":"wss://a.example/ws","user_id":"alice"}` {
+		t.Fatalf("encoded %s", relayed[apron.RemoteExt])
+	}
+	if remote, ok := relayed.Remote(); !ok || remote.Via != "wss://a.example/ws" {
+		t.Fatalf("Remote = %+v, %v", remote, ok)
 	}
 }
