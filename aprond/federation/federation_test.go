@@ -2,6 +2,7 @@ package federation
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -809,4 +810,55 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	find(t, w.carol, w.ownerRoom, withText("from B while it slept"))
+}
+
+// A second /remote connect of a room this server mirrors is refused.
+func TestConnectTwice(t *testing.T) {
+	w := setUp(t, false)
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	if _, err := w.dave.Command("general", "/remote connect "+invite); err == nil || !strings.Contains(err.Error(), "mirrored here already") {
+		t.Fatalf("a second connect: %v", err)
+	}
+	if _, err := w.dave.Command("general", "/remote connect https://link.apron.chat/#server=wss://a.example/ws&room="+w.ownerRoom+"&token=nope"); err == nil {
+		t.Fatal("a wrong token connected")
+	}
+}
+
+// When the owner's history no longer holds the mirror's place, the
+// mirror reads from where it starts: what lies between is lost.
+func TestHistoryBound(t *testing.T) {
+	w := &world{t: t, storeB: store.NewMemory()}
+	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
+	f.Settings.Self, f.Settings.Linger = addressA, aprond.None
+	config := aprond.DefaultConfig()
+	config.HistoryRecords = 10
+	w.a, w.fa = aprondtest.Serve(t, config, f), f
+	w.carol = w.a.Member("carol", aprond.RoleAdmin)
+	w.ownerRoom, _ = w.carol.CreateRoom("Ops", false)
+	w.b, w.fb = serve(t, addressB, w.storeB, addressA+"="+w.a.WebSocketURL())
+	w.dave = w.b.Member("dave", aprond.RoleAdmin)
+	w.mirrorRoom = w.share(w.ownerRoom)
+	if err := w.b.Shutdown(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	var last apron.LogID
+	for i := range 30 {
+		last, _ = w.carol.Post(w.ownerRoom, fmt.Sprintf("message %d", i))
+	}
+	w.a.RetainHistory()
+	b, _ := serve(t, addressB, w.storeB, addressA+"="+w.a.WebSocketURL())
+	dave := b.Member("dave2", aprond.RoleAdmin)
+	if err := dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+		t.Fatal(err)
+	}
+	find(t, dave, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == last.String() })
+	for _, m := range messages(t, dave, w.mirrorRoom) {
+		if m.Body.Text == "message 0" {
+			t.Fatal("a message the owner's history let go of was copied")
+		}
+	}
 }
