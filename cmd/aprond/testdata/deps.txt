@@ -176,7 +176,6 @@ reflect
 regexp
 regexp/syntax
 runtime
-runtime/cgo
 runtime/debug
 runtime/pprof
 runtime/trace
