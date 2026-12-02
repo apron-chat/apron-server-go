@@ -9,14 +9,15 @@ import (
 // Delegation: who may act as a user. A principal acts as users other
 // than itself, its subjects. It is an extension today, which acts as its
 // bots itself, and through each of its links (Link) as the remote users
-// that link owns and the people who granted it. A federation link, an
-// account an operator binds to a remote Apron server
-// (recipes/trusted_federation.md), would be another kind of principal,
-// owning its remote users and holding its grants the same way, and would
-// act as them from the network, with ext.remote.user_id, which the acting
-// path (backend.serve, actingClient) would resolve as it resolves an
-// extension's in-process requests. mayActAsLocked is the only place that
-// decides, for each request an Actor sends and each Session it opens.
+// that link owns, the people who granted it, and, in the rooms it
+// mirrors (LinkRoom.Hosted), anyone who writes there. A link with an
+// account (Link.Account), which a remote Apron server signs in as
+// (recipes/trusted_federation.md), acts as its remote users from the
+// network too, with ext.remote.user_id, which the acting path
+// (backend.serveIn, linkActing) resolves as it resolves an extension's
+// in-process requests, as the link's principal. mayActAsLocked is the only
+// place that decides, for each request an Actor sends, each Session it
+// opens, and each request a link's account sends as a remote user.
 //
 // What an act may do follows from the delegation it is made by, and only
 // from that, in delegation's methods: acting as anyone but itself, the
