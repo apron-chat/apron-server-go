@@ -65,7 +65,7 @@ test-race:
 test-budget:
 	go test -run '^TestBudget' -timeout $(GO_TIMEOUT) $$(git grep -l '^func TestBudget' -- '*_test.go' | sed 's,/[^/]*$$,,; s,^,./,' | sort -u)
 
-# Every test, and the slow ones, which build only with the slow tag: measurements at scale, such as examples/federation's
+# Every test, and the slow ones, which build only with the slow tag: measurements at scale, such as aprond/federation's
 # TestScale..., which every merge need not run (DEVELOPMENT.md). CI runs them nightly and on demand (ci-slow.yml).
 test-slow:
 	go test -race -tags slow -timeout 20m $(go_pkgs)
