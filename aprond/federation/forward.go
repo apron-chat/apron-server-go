@@ -466,15 +466,13 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 		return nil
 	}
 	m := s.m
-	kv := f.host.Store()
 	queued := false
 	for _, member := range record.Members {
 		u, ok := f.host.User(member.User.UserID)
 		if !ok || strings.HasPrefix(u.ID, "~") || u.Remote.Server != "" {
 			continue
 		}
-		change := pending{User: u.ID, Room: s.OwnerRoom, Joined: member.Joined, LogID: record.LogID}
-		if err := kv.Put(m.key("pending", fmt.Sprintf("%020d", record.LogID), u.ID), change); err != nil {
+		if err := m.queueMembership(pending{User: u.ID, Room: s.OwnerRoom, Joined: member.Joined, LogID: record.LogID}); err != nil {
 			return err
 		}
 		queued = true
@@ -483,6 +481,12 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 		m.wakeUp()
 	}
 	return nil
+}
+
+// queueMembership keeps a join or a leave to send to the owner, in the
+// order of its log_id.
+func (m *mirror) queueMembership(change pending) error {
+	return m.f.host.Store().Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User), change)
 }
 
 // flush sends what waits for the owner: joins and leaves, in order, and

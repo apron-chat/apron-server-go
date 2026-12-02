@@ -313,6 +313,11 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	if err != nil {
 		return err
 	}
+	// The admin's join goes to the owner, which the log's follower may
+	// have passed over before the share was kept.
+	if err := m.queueMembership(pending{User: call.User.ID, Room: ownerRoom, Joined: true, LogID: f.host.LastLogID()}); err != nil {
+		return err
+	}
 	users := usersByID(listed.Users)
 	m.seed(ctx, mirrorRoom, room.Members, users)
 	m.seedThreads(ctx, conn, s)
