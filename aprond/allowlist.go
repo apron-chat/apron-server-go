@@ -172,6 +172,15 @@ func (a *Allowlist) Allow(principals ...Principal) error {
 	for _, p := range principals {
 		s.allowlist.principals[p] = true
 	}
+	if s.access.gate != nil {
+		// The access policy may let in, or in with another tier, an account
+		// the list names now (SignInGate).
+		for _, u := range s.users.All() {
+			if u.Account() {
+				s.gateLocked(u)
+			}
+		}
+	}
 	return nil
 }
 
@@ -234,8 +243,22 @@ func (s *Server) guestRefusalLocked() (string, *Error) {
 // principal owns, an extension's bot or a link's remote user, always may,
 // as the operator added the extension, and a remote user is acted as only
 // by its link; a guest
-// never may on a restricted server.
+// never may on a restricted server. An account the list admits the access
+// policy may still refuse (SignInGate).
 func (s *Server) admittedLocked(u *userState) bool {
+	if !s.listAdmitsLocked(u) {
+		return false
+	}
+	if s.access.gate != nil && u.Account() {
+		_, err := s.access.gate.SignIn(AccessUser{u, s})
+		return err == nil
+	}
+	return true
+}
+
+// listAdmitsLocked reports whether the allowlist lets the account sign in
+// (admittedLocked).
+func (s *Server) listAdmitsLocked(u *userState) bool {
 	switch {
 	case s.allowlist == nil, u.Owned():
 		return true
@@ -286,12 +309,29 @@ func (s *Server) listedLocked(u *userState) bool {
 	return false
 }
 
-// admitLocked refuses a sign-in to an account the list does not name.
+// admitLocked refuses a sign-in to an account the list does not name, or
+// that the access policy refuses, with the policy's reason; one it admits
+// signs in with the tier it gives (SignInGate).
 func (s *Server) admitLocked(u *userState) *Error {
-	if s.admittedLocked(u) {
-		return nil
+	if !s.listAdmitsLocked(u) {
+		return notAdmitted()
 	}
-	return notAdmitted()
+	if s.access.gate != nil && u.Account() {
+		return s.gateLocked(u)
+	}
+	return nil
+}
+
+// gateLocked asks the access policy whether the account u may sign in
+// (SignInGate), and stores the tier it gives (setTierLocked), else
+// returns its refusal.
+func (s *Server) gateLocked(u *userState) *Error {
+	tier, err := s.access.gate.SignIn(AccessUser{u, s})
+	if err != nil {
+		return asError(err, CodeDenied)
+	}
+	s.setTierLocked(u, tier)
+	return nil
 }
 
 // signUpLocked is the server's sign-up policy (authn.SignUp), which the
@@ -303,11 +343,11 @@ func (s *Server) admitLocked(u *userState) *Error {
 // whose refusal says why not. Whether an identity that names someone may
 // make an account is newAccountLocked's.
 func (s *Server) signUpLocked() authn.SignUp {
-	if !s.guestsOfferedLocked() {
-		return authn.SignUp{}
-	}
 	if _, err := s.admitNewcomerLocked(Newcomer{Scheme: passkey.Name}, CodeDenied); err != nil {
 		return authn.SignUp{Refusal: err.Message}
+	}
+	if !s.guestsOfferedLocked() {
+		return authn.SignUp{}
 	}
 	return authn.SignUp{Open: true}
 }
@@ -323,10 +363,11 @@ func (s *Server) admitsNewLocked(id authn.Identity) bool {
 // that someone signs up with, or why it may not be made: the list does not
 // name the identity, or the access policy refuses it (AccessPolicy.Admit).
 func (s *Server) newAccountRefusalLocked(id authn.Identity) (string, *Error) {
-	if s.allowlist != nil && !s.allowlist.principals[principalOf(id)] {
-		return "", notAdmitted()
+	tier, err := s.admitNewcomerLocked(s.newcomerLocked(id, nil), CodeDenied)
+	if err == nil && s.allowlist != nil && !s.allowlist.principals[principalOf(id)] {
+		err = notAdmitted()
 	}
-	return s.admitNewcomerLocked(s.newcomerLocked(id, nil), CodeDenied)
+	return tier, err
 }
 
 // startSignIn starts sign-in once the extensions are started, and every
@@ -341,13 +382,24 @@ func (s *Server) startSignIn() error {
 		return fmt.Errorf("restoring the stored state: %w", err)
 	}
 	s.access.offered = s.offeredLocked()
-	if !s.guestsAllowedLocked() && len(s.schemes) == 0 {
+	if len(s.schemes) == 0 && !s.guestsOfferedLocked() {
 		return errors.New("nobody can sign in: without guests, the server needs a sign-in scheme, such as passkeys, email sign-in, or an extension's external sign-in")
 	}
-	if s.allowlist != nil {
+	if len(s.schemes) == 0 && !s.guestsAllowedLocked() {
+		// The access policy admits no guest now, as it may later
+		// (AccessCore.OfferChanged).
+		s.logger.Warn("apron: nobody can sign in until the access policy admits guests: the server has no sign-in scheme, such as passkeys, email sign-in, or an extension's external sign-in")
+	}
+	if s.allowlist != nil || s.access.gate != nil {
 		for _, u := range s.users.All() {
-			if u.Account() && !s.admittedLocked(u) {
+			switch {
+			case !u.Account():
+			case !s.admittedLocked(u):
 				s.signOutLocked(u)
+			case s.access.gate != nil:
+				// The tier the policy gives it now, as when the policy
+				// changed while the server was down.
+				s.gateLocked(u)
 			}
 		}
 	}

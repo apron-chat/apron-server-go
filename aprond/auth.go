@@ -304,9 +304,10 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 	}
 	user := newUserState(s.assignGuestIDLocked(), normalizeName(name))
 	user.Tier = tier
+	s.refreshShownLocked(user)
 	s.users.Add(user)
 	s.arrivedLocked(user)
-	// A new guest joins the default room, so their room list is not empty.
+	// A new guest joins its home room, so their room list is not empty.
 	return s.signInAsLocked(c, reply, user, signInWith{}, true)
 }
 
@@ -457,10 +458,13 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 // reactions, read cursors, and rooms it created; the account arrives with
 // its own status. The guest's other connections become the account's too,
 // each told by `user` `you`. The account then joins, as itself, the rooms
-// the guest was in, so the person keeps their place. With session, the result carries a bearer token,
+// the guest was in, so the person keeps their place, and its home room
+// when the access policy gives it another than the guest's
+// (joinHomeLocked). With session, the result carries a bearer token,
 // which anyOrigin lets resume from any origin.
 func (s *Server) guestSignedUpLocked(c *client, reply server.Reply[apron.AuthResult], scheme authn.Scheme, proof authn.Proof, account *userState, session, anyOrigin bool) *Error {
 	guest := c.user
+	home := s.homeIDLocked(guest)
 	joined := slices.SortedFunc(maps.Values(guest.joined), func(a, b *roomState) int {
 		return cmp.Compare(a.Log().Created(), b.Log().Created())
 	})
@@ -478,6 +482,7 @@ func (s *Server) guestSignedUpLocked(c *client, reply server.Reply[apron.AuthRes
 	for _, r := range joined {
 		s.joinLocked(account, r)
 	}
+	s.joinHomeLocked(account, home)
 	return nil
 }
 
@@ -547,7 +552,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 // setGrantLocked sets the roles an account's identity of scheme grants it,
 // and reports whether they changed; grantRolesLocked then applies them.
 func (s *Server) setGrantLocked(u *userState, scheme string, roles []string) bool {
-	roles = grantableRoles(roles)
+	roles = s.grantableRoles(roles)
 	if slices.Equal(u.Granted[scheme], roles) {
 		return false
 	}

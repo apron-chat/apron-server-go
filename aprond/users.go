@@ -48,8 +48,10 @@ type userState struct {
 	// roles are the server roles (§3.3) the account holds, sorted, which
 	// grant it what they permit (hasRole); guests have none. They are
 	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
-	// not stored themselves. Its user objects show shownRoles.
-	roles []string
+	// not stored themselves. Its user objects show shownRoles: displayRoles,
+	// when the access policy shows roles of u besides (RoleShower), else
+	// roles.
+	roles, displayRoles []string
 	// view is the scope of the rooms the user may see: its own, Scope
 	// (scope.go), nil for no limit. Only viewChangedLocked changes it.
 	view *roomScope
@@ -268,19 +270,16 @@ func (u *userState) hasRole(role string) bool {
 }
 
 // shownRoles are the roles u's user objects carry (§3.3.4), labels for
-// display: those it holds, and those the server shows of it besides, which
-// say where it stands and grant nothing, none yet. Nothing may grant one
-// of those (reservedRoles). The caller does not modify them.
+// display: those it holds, and those the access policy shows of it
+// besides (RoleShower), which say where it stands and grant nothing, as
+// refreshShownLocked last took them. Nothing may grant one of those
+// (Server.reservedLocked). The caller does not modify them.
 func (u *userState) shownRoles() []string {
+	if u.displayRoles != nil {
+		return u.displayRoles
+	}
 	return u.roles
 }
-
-// reservedRoles are the roles nothing may grant, nor a store hold: those
-// the server only shows (shownRoles), none yet. Open refuses Config.Roles
-// and Invite InvitationOptions.Roles with one; an identity's proof, such
-// as an external Identity's Roles, and a grant stored before the role was
-// reserved, grant the others (grantableRoles, grantRolesLocked).
-var reservedRoles []string
 
 // normalizeRole is a role as every grant names it: lowercase, without
 // spaces around it.
@@ -288,11 +287,22 @@ func normalizeRole(role string) string {
 	return strings.ToLower(strings.TrimSpace(role))
 }
 
-// checkGrantable refuses a role nothing may grant (reservedRoles), which
+// reservedLocked reports a role nothing may grant, nor a store hold: one
+// the access policy only shows (RoleShower.ShowsRoles), none under
+// DefaultAccess. Open refuses Config.Roles and Invite
+// InvitationOptions.Roles with one; an identity's proof, such as an
+// external Identity's Roles, and a grant stored before the role was
+// reserved, grant the others (grantableRoles, grantRolesLocked). role is
+// normalized (normalizeRole).
+func (s *Server) reservedLocked(role string) bool {
+	return slices.Contains(s.access.reserved, role)
+}
+
+// checkGrantable refuses a role nothing may grant (reservedLocked), which
 // roles name normalized (normalizeRole).
-func checkGrantable(roles ...string) error {
+func (s *Server) checkGrantable(roles ...string) error {
 	for _, role := range roles {
-		if slices.Contains(reservedRoles, normalizeRole(role)) {
+		if s.reservedLocked(normalizeRole(role)) {
 			return fmt.Errorf("%q is a role only the server shows, which nothing grants", normalizeRole(role))
 		}
 	}
@@ -300,11 +310,9 @@ func checkGrantable(roles ...string) error {
 }
 
 // grantableRoles are roles normalized (normalizeRoles), without those
-// nothing may grant (reservedRoles), as a grant keeps them.
-func grantableRoles(roles []string) []string {
-	return slices.DeleteFunc(normalizeRoles(roles), func(role string) bool {
-		return slices.Contains(reservedRoles, role)
-	})
+// nothing may grant (reservedLocked), as a grant keeps them.
+func (s *Server) grantableRoles(roles []string) []string {
+	return slices.DeleteFunc(normalizeRoles(roles), s.reservedLocked)
 }
 
 // profile is the user's current object for user and users (§3.3), with
@@ -661,7 +669,7 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 		return invalidParams("avatar must be an https: URL or a data:image URL of at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)
 	}
 	if hasAvatar && avatar != "" && avatar != u.Avatar && !s.permitsLocked(u, CapAvatar, nil) {
-		return avatarRefusal()
+		return s.refusedLocked(u, CapAvatar, nil, avatarRefusal())
 	}
 	if hasStatus && !settableStatus(status) {
 		status = statusNone
@@ -729,9 +737,10 @@ func jsonEqual(a, b any) bool {
 // (authn.Proof.Roles), and "bot" for a bot, and reports whether they
 // changed. Guests hold no roles, and only ever have a guest_<n>;
 // assignAccountIDLocked never hands out a granted user_id that was never
-// used, so nobody can claim one and inherit its role. A role nothing may grant
-// (reservedRoles) is not held, as one a store granted before it was
-// reserved.
+// used, so nobody can claim one and inherit its role. A role nothing may
+// grant (reservedLocked) is not held, as one a store granted before it
+// was reserved. The roles the access policy shows of u are taken again
+// with them (refreshShownLocked), and a change of those is reported too.
 func (s *Server) grantRolesLocked(u *userState) bool {
 	var roles []string
 	if u.Account() {
@@ -753,13 +762,12 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 			roles = append(roles, "bot")
 		}
 		slices.Sort(roles)
-		roles = slices.DeleteFunc(slices.Compact(roles), func(role string) bool {
-			return slices.Contains(reservedRoles, role)
-		})
+		roles = slices.DeleteFunc(slices.Compact(roles), s.reservedLocked)
 	}
 	if slices.Equal(roles, u.roles) {
-		return false
+		return s.refreshShownLocked(u)
 	}
 	u.roles = roles
+	s.refreshShownLocked(u)
 	return true
 }

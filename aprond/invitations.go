@@ -121,7 +121,7 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 	if len(options.Rooms) > invitations.MaxRooms {
 		return Invitation{}, fmt.Errorf("apron: an invitation joins at most %d rooms", invitations.MaxRooms)
 	}
-	if err := checkGrantable(options.Roles...); err != nil {
+	if err := s.checkGrantable(options.Roles...); err != nil {
 		return Invitation{}, fmt.Errorf("apron: InvitationOptions.Roles: %w", err)
 	}
 	var data jsontext.Value

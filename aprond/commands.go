@@ -289,9 +289,13 @@ func (s *Server) seesARoomLocked(u *userState) bool {
 
 // visibleRoomsLocked lists the rooms u can see, as an extension's
 // Available sees them, in a stable order, so that it sees them the same
-// way on each listing: the default room, where a command without room_id
-// runs, first.
+// way on each listing: u's home room, where a command without room_id
+// runs (homeLocked), first.
 func (s *Server) visibleRoomsLocked(u *userState) []Room {
+	home := defaultRoomID
+	if r := s.homeLocked(u); r != nil {
+		home = r.ID()
+	}
 	var rooms []*roomState
 	for _, room := range s.rooms.All() {
 		if s.visibleLocked(u, room) {
@@ -299,7 +303,7 @@ func (s *Server) visibleRoomsLocked(u *userState) []Room {
 		}
 	}
 	rank := func(r *roomState) int {
-		if r.ID() == defaultRoomID {
+		if r.ID() == home {
 			return 0
 		}
 		return 1
@@ -368,7 +372,7 @@ func (s *Server) checkCommand(c *client, call *commands.Call) *Error {
 	p := &call.Params
 	roomID := p.RoomID
 	if roomID == "" {
-		roomID = defaultRoomID
+		roomID = s.defaultRoomFor(c)
 	}
 	replyID := replyIDOf(*p)
 	if call.Name == "embed-append" {
@@ -494,7 +498,7 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ s
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")
 	}
 	if !s.permitsLocked(c.user, CapAvatar, nil) {
-		return apron.CommandResult{}, avatarRefusal()
+		return apron.CommandResult{}, s.refusedLocked(c.user, CapAvatar, nil, avatarRefusal())
 	}
 	if err := s.admitPostLocked(c.user); err != nil {
 		return apron.CommandResult{}, err

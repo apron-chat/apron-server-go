@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/internal/authn"
 )
 
@@ -97,6 +99,67 @@ type AccessPolicy interface {
 // before it runs.
 type Arriver interface {
 	Arrived(ctx context.Context, u User)
+}
+
+// The optional parts of a policy: an AccessPolicy that has one of these
+// methods decides more than AccessPolicy does. Each runs as the policy's
+// other methods do, holding the server's lock, and is asked only of a
+// policy other than DefaultAccess.
+
+// Homer is an AccessPolicy that gives a user a room of its own to start
+// in. Home is the room_id of u's home room, "" for the server's default
+// room (general), and so is a room that does not exist: the room a new
+// user joins (§3.2), that a request without room_id addresses (§3.5.1),
+// that ext:command_list asks about first, and whose description is the
+// server frame's when no other is set (§3.1); u is zero for someone who
+// has not signed in. When SetTier, or a guest's sign-up, changes a user's
+// home room to one it sees and is not in, it joins it, and room_list
+// lists in full for a latest_log_id from before the join (§4.2.1).
+type Homer interface {
+	Home(u AccessUser) string
+}
+
+// RoleShower is an AccessPolicy that shows roles of its own beside the
+// roles users hold (§3.3.4): labels, such as of a user's tier, that grant
+// nothing. ShowsRoles are all the roles it may show, which nothing may
+// grant: Open refuses Config.Roles with one, Server.Invite an invitation,
+// and an identity's proof grants the others. ShownRoles are those it
+// shows of u. The server takes them again when what they may depend on
+// changes: u's tier (AccessCore.SetTier), its roles, and
+// AccessCore.Changed; and tells of a change as of any change of u
+// (§3.3.3).
+type RoleShower interface {
+	ShowsRoles() []string
+	ShownRoles(u AccessUser) []string
+}
+
+// Refuser is an AccessPolicy that says why it refuses (AccessPolicy.May):
+// Refusal is the error the server replies with when the policy refused u
+// c in r, denied unless it is an *Error, or nil for the server's own.
+type Refuser interface {
+	Refusal(u AccessUser, c Capability, r AccessRoom) error
+}
+
+// Mover is an AccessPolicy that decides moves across rooms (§4.3.1)
+// beyond the server's checks, which come first: MayMove returns why u may
+// not move a message from one room to another, denied unless it is an
+// *Error, or nil to let it.
+type Mover interface {
+	MayMove(u AccessUser, from, to AccessRoom) error
+}
+
+// SignInGate is an AccessPolicy that decides each sign-in to an account
+// that exists (§3.2), after the server's own checks (the allowlist): every
+// scheme's, a session's, device's, or service token's resume, a webhook's
+// call token (§4.9.4), and whether email sign-in mails a code to its
+// address. SignIn returns the tier the account signs in with, u.Tier() to
+// keep its own, which the server stores as SetTier does, or why it may
+// not sign in, denied unless it is an *Error. The server also asks it as
+// it starts, and signs out the accounts it refuses then, as when the
+// policy changed while the server was down; and as Allowlist.Allow names
+// someone new, taking a tier it returns then.
+type SignInGate interface {
+	SignIn(u AccessUser) (tier string, err error)
 }
 
 // Capability is an action that a policy grants (AccessPolicy.May), such as
@@ -194,7 +257,9 @@ func cloneCapabilities(m map[string][]Capability) map[string][]Capability {
 // roles grant. A policy may embed it, and override some of its methods.
 type DefaultAccess struct {
 	// Tiers are the capabilities of each tier, DefaultTiers when nil. A
-	// user of a tier it does not list has none but its roles'.
+	// tier stored with a user that it does not list, such as one another
+	// policy stored before the server changed policies, is read as none
+	// (Tier).
 	Tiers map[string][]Capability
 	// Roles are the capabilities each role adds to its holders' tier's,
 	// DefaultRoles when nil.
@@ -206,11 +271,8 @@ func (DefaultAccess) Visible(AccessUser, AccessRoom) bool { return true }
 
 // May grants u what its tier (Tier) and its roles do, in any room.
 func (d DefaultAccess) May(u AccessUser, c Capability, _ AccessRoom) bool {
-	tiers, roles := d.Tiers, d.Roles
-	if tiers == nil {
-		tiers = defaultTiers
-	}
-	if slices.Contains(tiers[d.Tier(u)], c) {
+	roles := d.Roles
+	if slices.Contains(d.tiers()[d.Tier(u)], c) {
 		return true
 	}
 	if u.u == nil || len(u.u.roles) == 0 {
@@ -227,6 +289,14 @@ func (d DefaultAccess) May(u AccessUser, c Capability, _ AccessRoom) bool {
 	return false
 }
 
+// tiers is Tiers, or DefaultTiers when nil.
+func (d DefaultAccess) tiers() map[string][]Capability {
+	if d.Tiers == nil {
+		return defaultTiers
+	}
+	return d.Tiers
+}
+
 // Admit lets in every newcomer the server's own checks admit, with no tier
 // stored.
 func (DefaultAccess) Admit(Newcomer) (string, error) { return "", nil }
@@ -235,11 +305,15 @@ func (DefaultAccess) Admit(Newcomer) (string, error) { return "", nil }
 func (DefaultAccess) Bind(*AccessCore) {}
 
 // Tier is u's tier as DefaultAccess reads it: the one stored with u, if
-// any, else TierGuest for a guest, or someone who has not signed in, and
-// TierMember for an account.
-func (DefaultAccess) Tier(u AccessUser) string {
+// Tiers lists it, else TierGuest for a guest, or someone who has not
+// signed in, and TierMember for an account. So a server that drops a
+// policy, such as one whose tiers held some users back, lets them do what
+// everyone does, and keeps their tiers for when it takes the policy back.
+func (d DefaultAccess) Tier(u AccessUser) string {
 	if tier := u.Tier(); tier != "" {
-		return tier
+		if _, listed := d.tiers()[tier]; listed {
+			return tier
+		}
 	}
 	if u.Account() {
 		return TierMember
@@ -249,7 +323,10 @@ func (DefaultAccess) Tier(u AccessUser) string {
 
 // AccessUser is a user as an AccessPolicy sees it, during the call that it
 // is passed to. The zero AccessUser is someone who has not signed in.
-type AccessUser struct{ u *userState }
+type AccessUser struct {
+	u *userState
+	s *Server
+}
 
 // SignedIn reports a user, false for someone who has not signed in.
 func (u AccessUser) SignedIn() bool { return u.u != nil }
@@ -293,6 +370,18 @@ func (u AccessUser) Roles() []string {
 		return nil
 	}
 	return u.u.roles
+}
+
+// Named reports an account the operator names, by its user_id or an
+// identity: on an extension's allowlist (Registrar.RestrictSignIn), or
+// granted a role by Config.Roles.
+func (u AccessUser) Named() bool {
+	return u.u != nil && u.s != nil && u.u.Account() && u.s.vouchedLocked(u.u)
+}
+
+// Joined reports whether the user has joined the room roomID.
+func (u AccessUser) Joined(roomID string) bool {
+	return u.u != nil && u.u.joined[roomID] != nil
 }
 
 // User is a copy of the user as extensions see it, which the policy may
@@ -378,10 +467,11 @@ type AccessCore struct{ s *Server }
 // writes into them, and gets room_update left; room_list lists in full for
 // a latest_log_id from before (§4.2.1); its connections get room_update
 // updated with the threads of its rooms that it sees, which they may know
-// already; its unread count is taken again (§4.9); its webhooks stop
-// calling if it may no longer have them; and every connection gets a new
-// server frame if what it offers changed, such as guests (§3.1). An ID of
-// no user is skipped.
+// already; its unread count is taken again (§4.9); the roles the policy
+// shows of it are taken again (RoleShower), and a change of them told
+// (§3.3.3); its webhooks stop calling if it may no longer have them; and
+// every connection gets a new server frame if what it offers changed, such
+// as guests (§3.1), as OfferChanged sends it. An ID of no user is skipped.
 //
 // It takes the server's lock, so it may be called from any goroutine, such
 // as a policy's timer, or an extension's command or Host.Go, but never
@@ -397,9 +487,32 @@ func (a *AccessCore) Changed(userIDs ...string) {
 	}
 	for _, id := range userIDs {
 		if u := s.users.Get(id); u != nil {
+			before := u.views()
+			if s.refreshShownLocked(u) {
+				s.notifyProfileLocked(u, nil, before)
+			}
 			s.accessChangedLocked(u, nil)
 		}
 	}
+	s.offerChangedLocked()
+}
+
+// OfferChanged applies a change of what the policy offers newcomers, who
+// have not signed in, alone: whether it admits a guest, and an account
+// that someone signs up for (AccessPolicy.Admit). Every connection gets a
+// new server frame if that changed (§3.1), and the server frame of a
+// connection that signs in follows. It takes the server's lock, as
+// Changed does.
+func (a *AccessCore) OfferChanged() {
+	s := a.s
+	s.mu.Lock()
+	defer s.unlock()
+	s.offerChangedLocked()
+}
+
+// offerChangedLocked sends every connection a new server frame if what
+// the frames offer newcomers changed (offeredLocked).
+func (s *Server) offerChangedLocked() {
 	if offered := s.offeredLocked(); offered != s.access.offered {
 		s.access.offered = offered
 		s.announceFramesLocked(everyView)
@@ -408,9 +521,10 @@ func (a *AccessCore) Changed(userIDs ...string) {
 
 // SetTier stores a user's tier, "" for none, which the policy reads as
 // its default, and applies what changes with it, as Changed does, but
-// announcing only the threads that the user sees now and did not before.
-// It returns once the tier is stored. A guest's tier lasts as long as the
-// guest. It takes the server's lock, as Changed does.
+// announcing only the threads that the user sees now and did not before;
+// a home room that changes with it it joins (Homer). It returns once the
+// tier is stored. A guest's tier lasts as long as the guest. It takes the
+// server's lock, as Changed does.
 func (a *AccessCore) SetTier(ctx context.Context, userID, tier string) error {
 	s := a.s
 	s.mu.Lock()
@@ -419,14 +533,146 @@ func (a *AccessCore) SetTier(ctx context.Context, userID, tier string) error {
 		s.unlock()
 		return errors.New("apron: no such user")
 	}
-	if u.Tier != tier {
-		saw := s.seenThreadsLocked(u)
-		u.Tier = tier
-		s.accessChangedLocked(u, saw)
-	}
+	s.setTierLocked(u, tier)
 	f := s.newFenceLocked()
 	s.unlock()
 	return f.Wait(ctx)
+}
+
+// Users calls fn with each user the server has, guests and bots included,
+// holding the server's lock for reading: fn is as quick as a policy's
+// methods, and calls nothing that takes the lock, as they may not
+// (AccessPolicy). A policy that acts on some users, such as at start,
+// notes which, and acts once Users returns.
+func (a *AccessCore) Users(fn func(u AccessUser)) {
+	s := a.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.users.All() {
+		fn(AccessUser{u, s})
+	}
+}
+
+// setTierLocked stores u's tier, and applies what changes with it
+// (AccessCore.SetTier): the roles the policy shows of u, told as any
+// change of u; what u sees, telling it of the threads it sees now; and its
+// home room, which it joins when that changed to one it sees and is not
+// in, after which room_list lists in full (joinHomeLocked).
+func (s *Server) setTierLocked(u *userState, tier string) {
+	if u.Tier == tier {
+		return
+	}
+	before, saw, home := u.views(), s.seenThreadsLocked(u), s.homeIDLocked(u)
+	u.Tier = tier
+	if s.refreshShownLocked(u) {
+		s.notifyProfileLocked(u, nil, before)
+	}
+	s.accessChangedLocked(u, saw)
+	s.joinHomeLocked(u, home)
+}
+
+// refreshShownLocked takes again the roles the access policy shows of u
+// besides those it holds (RoleShower), and reports whether its user
+// objects change with them (shownRoles); never under a policy that shows
+// none, as DefaultAccess.
+func (s *Server) refreshShownLocked(u *userState) bool {
+	if s.access.shower == nil {
+		return false
+	}
+	before := u.shownRoles()
+	var display []string
+	if shown := s.access.shower.ShownRoles(AccessUser{u, s}); len(shown) > 0 {
+		display = slices.Clone(u.roles)
+		for _, role := range normalizeRoles(shown) {
+			if s.reservedLocked(role) && !slices.Contains(display, role) {
+				display = append(display, role)
+			}
+		}
+		slices.Sort(display)
+	}
+	u.displayRoles = display
+	return !slices.Equal(before, u.shownRoles())
+}
+
+// homeIDLocked is the room_id the access policy names as u's home room
+// (Homer), "" for general; u is nil for someone who has not signed in.
+func (s *Server) homeIDLocked(u *userState) string {
+	if s.access.homer == nil {
+		return ""
+	}
+	if u == nil {
+		return s.access.homer.Home(AccessUser{})
+	}
+	return s.access.homer.Home(AccessUser{u, s})
+}
+
+// homeLocked is u's home room (Homer), where it starts, and what requests
+// without room_id address: the server's default room unless the access
+// policy names another that exists. u is nil for someone who has not
+// signed in.
+func (s *Server) homeLocked(u *userState) *roomState {
+	if id := s.homeIDLocked(u); id != "" {
+		if r := s.rooms.Get(id); r != nil {
+			return r
+		}
+	}
+	return s.rooms.Get(defaultRoomID)
+}
+
+// defaultRoomFor is the room_id a request of c's addresses without one
+// (§3.5.1): its user's home room (homeLocked). The caller does not hold
+// s.mu.
+func (s *Server) defaultRoomFor(c *client) string {
+	if s.access.homer == nil {
+		return defaultRoomID
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if r := s.homeLocked(c.user); r != nil {
+		return r.ID()
+	}
+	return defaultRoomID
+}
+
+// joinHomeLocked joins u to its home room when the policy's name for it
+// is no longer before, as a tier changed it (setTierLocked) or a guest's
+// sign-up did: when it sees the room and is not in it, it joins, and a
+// room_list with a latest_log_id from before then, its join included,
+// lists in full, with the top-level rooms it sees now (§4.2.1).
+func (s *Server) joinHomeLocked(u *userState, before string) {
+	if s.homeIDLocked(u) == before {
+		return
+	}
+	r := s.homeLocked(u)
+	if r == nil || u.joined[r.ID()] != nil || !s.visibleLocked(u, r) {
+		return
+	}
+	s.joinLocked(u, r)
+	u.ViewChanged = s.log.LastIssued()
+	s.users.Touch(u.id)
+}
+
+// refusedLocked is the error that refuses u c in r: the access policy's
+// own (Refuser), else fallback.
+func (s *Server) refusedLocked(u *userState, c Capability, r *roomState, fallback *Error) *Error {
+	if s.access.refuser != nil {
+		if err := s.access.refuser.Refusal(AccessUser{u, s}, c, AccessRoom{r}); err != nil {
+			return asError(err, CodeDenied)
+		}
+	}
+	return fallback
+}
+
+// moveRefusalLocked is why the access policy does not let u move a
+// message from one room to another (Mover), nil when it does.
+func (s *Server) moveRefusalLocked(u *userState, from, to *roomState) *Error {
+	if s.access.mover == nil {
+		return nil
+	}
+	if err := s.access.mover.MayMove(AccessUser{u, s}, AccessRoom{from}, AccessRoom{to}); err != nil {
+		return asError(err, CodeDenied)
+	}
+	return nil
 }
 
 // accessState is the server's access policy (Config.Access).
@@ -437,6 +683,15 @@ type accessState struct {
 	// and asks May without going through the interface.
 	plain bool
 	def   DefaultAccess
+	// The policy's optional parts, nil for those it does not have, and for
+	// DefaultAccess, which has none; reserved are the roles shower shows,
+	// normalized (normalizeRole), which nothing may grant.
+	homer    Homer
+	shower   RoleShower
+	refuser  Refuser
+	mover    Mover
+	gate     SignInGate
+	reserved []string
 	// offered is what the server frames offer newcomers as of the last
 	// frames sent to every connection (offeredLocked), from when the
 	// server opened or the policy last changed it (AccessCore.Changed).
@@ -448,11 +703,13 @@ type accessState struct {
 type offered struct {
 	guests bool
 	signUp authn.SignUp
+	// signup lists the schemes that make an account (serverParams).
+	signup string
 }
 
 // offeredLocked is what the server frames offer newcomers now.
 func (s *Server) offeredLocked() offered {
-	return offered{guests: s.guestsAllowedLocked(), signUp: s.signUpLocked()}
+	return offered{guests: s.guestsAllowedLocked(), signUp: s.signUpLocked(), signup: strings.Join(s.signupSchemesLocked(s.authSchemesLocked()), " ")}
 }
 
 // setAccess takes the server's policy, DefaultAccess for nil, and binds it.
@@ -467,6 +724,14 @@ func (s *Server) setAccess(policy AccessPolicy) {
 	default:
 		s.access = accessState{policy: p}
 		s.rooms.Reveals = s.revealsLocked
+		s.access.homer, _ = p.(Homer)
+		s.access.refuser, _ = p.(Refuser)
+		s.access.mover, _ = p.(Mover)
+		s.access.gate, _ = p.(SignInGate)
+		if shower, ok := p.(RoleShower); ok {
+			s.access.shower = shower
+			s.access.reserved = normalizeRoles(shower.ShowsRoles())
+		}
 	}
 	s.access.policy.Bind(&AccessCore{s: s})
 }
@@ -475,7 +740,7 @@ func (s *Server) setAccess(policy AccessPolicy) {
 // has not signed in, see r, beside the server's own checks of who may
 // (visibleLocked).
 func (s *Server) policyShowsLocked(u *userState, r *roomState) bool {
-	return s.access.plain || s.access.policy.Visible(AccessUser{u}, AccessRoom{r})
+	return s.access.plain || s.access.policy.Visible(AccessUser{u, s}, AccessRoom{r})
 }
 
 // visibleLocked reports whether u may see r: the server shows it to u
@@ -543,9 +808,9 @@ func restricted(r *roomState) bool {
 // nil r, on the server (AccessPolicy.May).
 func (s *Server) permitsLocked(u *userState, c Capability, r *roomState) bool {
 	if s.access.plain {
-		return s.access.def.May(AccessUser{u}, c, AccessRoom{r})
+		return s.access.def.May(AccessUser{u, s}, c, AccessRoom{r})
 	}
-	return s.access.policy.May(AccessUser{u}, c, AccessRoom{r})
+	return s.access.policy.May(AccessUser{u, s}, c, AccessRoom{r})
 }
 
 // admitNewcomerLocked asks the policy whether a newcomer may come in, after the
@@ -556,20 +821,45 @@ func (s *Server) admitNewcomerLocked(n Newcomer, code int) (string, *Error) {
 	if err == nil {
 		return tier, nil
 	}
+	return "", asError(err, code)
+}
+
+// asError is a policy's refusal as the server replies with it: as it is
+// if it is an *Error, else with code and its text.
+func asError(err error, code int) *Error {
 	if e, ok := errors.AsType[*Error](err); ok {
-		return "", e
+		return e
 	}
-	return "", &Error{Code: code, Message: err.Error()}
+	return &Error{Code: code, Message: err.Error()}
 }
 
 // newcomerLocked is a newcomer of an identity a scheme proved, from a
 // guest's sign-up when from is not nil, as the policy sees it.
 func (s *Server) newcomerLocked(id authn.Identity, from *userState) Newcomer {
-	n := Newcomer{Scheme: id.Scheme, Identity: principalOf(id), Named: s.namedLocked(id), From: AccessUser{from}}
+	n := Newcomer{Scheme: id.Scheme, Identity: principalOf(id), Named: s.namedLocked(id), From: AccessUser{from, s}}
 	if id == (authn.Identity{}) {
 		n.Identity = Principal{}
 	}
 	return n
+}
+
+// vouchedLocked reports whether the operator names an account, by its
+// user_id or an identity: on the allowlist, or granted a role by
+// Config.Roles (AccessUser.Named).
+func (s *Server) vouchedLocked(u *userState) bool {
+	if s.allowlist != nil && s.listedLocked(u) {
+		return true
+	}
+	holders := []Principal{UserID(u.id)}
+	for scheme, subject := range u.Identities {
+		holders = append(holders, principalOf(authn.Identity{Scheme: scheme, Subject: subject}))
+	}
+	for _, granted := range s.roleHolders {
+		if slices.ContainsFunc(granted, func(p Principal) bool { return slices.Contains(holders, p) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // namedLocked reports whether the operator names an identity: on the
@@ -694,6 +984,76 @@ func (h *Host) Join(ctx context.Context, userID, roomID string) error {
 	f := s.newFenceLocked()
 	s.unlock()
 	return f.Wait(ctx)
+}
+
+// SeedRoom makes sure a top-level room with the room_id roomID exists,
+// as a policy that gives users a room of their own needs (Homer): it
+// creates one, public and titled title, with a logged room record, as the
+// server creates general, unless one exists, which it leaves as it is. It
+// returns the room, and once a room it created is stored.
+func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error) {
+	if !validID(roomID) {
+		return Room{}, fmt.Errorf("apron: %q is no room_id", roomID)
+	}
+	s := h.s
+	s.mu.Lock()
+	r := s.rooms.Get(roomID)
+	if r != nil {
+		room := s.roomViewLocked(r)
+		s.unlock()
+		return room, nil
+	}
+	r = s.rooms.Create(roomID, nil, false, "", roomlog.RoomRecord{Title: title})
+	room := s.roomViewLocked(r)
+	f := s.newFenceLocked()
+	s.unlock()
+	return room, f.Wait(ctx)
+}
+
+// UserIDUsed reports whether the user_id id was ever assigned, to a user
+// that exists or to a guest that is gone (§3.3), whose user_id the server
+// never assigns again.
+func (h *Host) UserIDUsed(id string) bool {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	return h.s.ids.Used(id)
+}
+
+// Disconnect closes each connection the user userID has open with err, an
+// error about the connection as a whole (§1.1), without id: denied unless
+// it is an *Error, which a client does not reconnect after. A notice sent
+// before (Notice) arrives first. A guest whose last connection closes is
+// gone, as any (§3.2). It reports whether any connection was closed.
+func (h *Host) Disconnect(userID string, err error) bool {
+	e := asError(err, CodeDenied)
+	s := h.s
+	s.mu.Lock()
+	defer s.unlock()
+	u := s.users.Get(userID)
+	if u == nil {
+		return false
+	}
+	closed := false
+	for c := range u.clients {
+		if !c.answer {
+			c.closeWithError(e)
+			closed = true
+		}
+	}
+	return closed
+}
+
+// Schemes lists the names of the sign-in schemes the server offers, such
+// as webauthn and email (§3.2), as the server frame's auth does, but for
+// token and guest.
+func (h *Host) Schemes() []string {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	names := make([]string, 0, len(h.s.schemes))
+	for _, scheme := range h.s.schemes {
+		names = append(names, scheme.Name())
+	}
+	return names
 }
 
 var _ AccessPolicy = DefaultAccess{}

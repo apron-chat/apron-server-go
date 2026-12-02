@@ -230,12 +230,14 @@ func (s *Server) addMemberLocked(u *userState, r *roomState) (apron.Membership, 
 	return membership, true
 }
 
-// joinDefaultRoomLocked joins a new identity to the default room, so its
-// room list is not empty. Like any join, its connections receive
-// room_update joined with the membership (§4.2.3), after the auth result
-// (§3.2).
+// joinDefaultRoomLocked joins a new identity to its home room, the default
+// room unless the access policy gives it another (homeLocked), so its room
+// list is not empty. Like any join, its connections receive room_update
+// joined with the membership (§4.2.3), after the auth result (§3.2).
 func (s *Server) joinDefaultRoomLocked(u *userState) {
-	s.joinLocked(u, s.rooms.Get(defaultRoomID))
+	if r := s.homeLocked(u); r != nil {
+		s.joinLocked(u, r)
+	}
 }
 
 // joinLocked joins u to r: the room's other members receive the membership,
@@ -426,7 +428,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 			return invalidParams("Unknown room %q", roomID)
 		}
 		if !s.permitsLocked(u, CapEditRoom, existing) {
-			return Denied(fmt.Sprintf("You may not edit %s", existing.Title()))
+			return s.refusedLocked(u, CapEditRoom, existing, Denied(fmt.Sprintf("You may not edit %s", existing.Title())))
 		}
 		parent = existing.Parent()
 		keptExt = existing.Record().Ext
@@ -468,14 +470,17 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		// A thread created without private takes its parent's (§4.2.4).
 		private = parent.Private()
 	}
-	// The server description may be the default room's.
+	// The server description may be the default room's, or, for some, the
+	// home room's the access policy gives them (frameView.home).
 	serverDescription, _ := s.profileValueLocked("description")
 	// Room updates precede the result, so the room is known when it arrives.
 	if updating {
 		r := s.rooms.Get(roomID)
+		roomDescription := r.Record().Description
 		s.rooms.Update(r, fields)
 		s.announceRoomLocked(r, u)
-		if description, _ := s.profileValueLocked("description"); description != serverDescription {
+		description, _ := s.profileValueLocked("description")
+		if description != serverDescription || s.access.homer != nil && r.Record().Description != roomDescription {
 			s.announceServerLocked()
 		}
 		_ = reply.Send(apron.RoomSetResult{RoomID: r.ID()})
@@ -668,7 +673,7 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Join %s before adding others to it", r.Title())}
 		}
 		if !s.permitsLocked(u, CapAddMembers, r) {
-			return Denied(fmt.Sprintf("You may not add others to %s", r.Title()))
+			return s.refusedLocked(u, CapAddMembers, r, Denied(fmt.Sprintf("You may not add others to %s", r.Title())))
 		}
 		if target = s.users.Get(targetID); target == nil {
 			return invalidParams("Unknown user %q", targetID)
@@ -868,7 +873,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 	roomID := p.RoomID
 	if roomID == "" {
-		roomID = defaultRoomID
+		roomID = s.defaultRoomFor(c)
 	}
 	typing := p.Typing
 	readID, hasRead := "", p.ReadMessageID != 0

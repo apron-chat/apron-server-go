@@ -25,13 +25,13 @@ func TestDefaultAccessCapabilities(t *testing.T) {
 	for _, u := range []*userState{admin, moderator, bot} {
 		u.Identities = map[string]string{"email": u.id + "@example.com"}
 	}
-	if d.Tier(AccessUser{guest}) != TierGuest || d.Tier(AccessUser{member}) != TierMember || d.Tier(AccessUser{}) != TierGuest {
+	if d.Tier(AccessUser{u: guest}) != TierGuest || d.Tier(AccessUser{u: member}) != TierMember || d.Tier(AccessUser{}) != TierGuest {
 		t.Fatal("the derived tiers are wrong")
 	}
 	everyone := []Capability{CapWrite, CapCreateRoom, CapCreateThread, CapEditRoom, CapAddMembers, CapAvatar, CapPush, CapEmoji}
 	for _, u := range []*userState{guest, member, admin, moderator, bot} {
 		for _, c := range everyone {
-			if !d.May(AccessUser{u}, c, AccessRoom{}) {
+			if !d.May(AccessUser{u: u}, c, AccessRoom{}) {
 				t.Errorf("%s may not %s", u.id, c)
 			}
 		}
@@ -44,21 +44,21 @@ func TestDefaultAccessCapabilities(t *testing.T) {
 		CapWebhooks:       {bot},
 	} {
 		for _, u := range []*userState{guest, member, admin, moderator, bot} {
-			if got, want := d.May(AccessUser{u}, c, AccessRoom{}), slices.Contains(holders, u); got != want {
+			if got, want := d.May(AccessUser{u: u}, c, AccessRoom{}), slices.Contains(holders, u); got != want {
 				t.Errorf("%s may %s: %v, want %v", u.id, c, got, want)
 			}
 		}
 	}
-	// A tier of the policy's own, which the table does not list, grants
-	// nothing but its roles'.
+	// A tier the table does not list, such as one another policy stored,
+	// is read as none: a member's, then, and the roles' on top.
 	admin.Tier, member.Tier = "waiting", "waiting"
-	if d.May(AccessUser{member}, CapWrite, AccessRoom{}) || !d.May(AccessUser{admin}, CapRemoveMembers, AccessRoom{}) || d.May(AccessUser{admin}, CapWrite, AccessRoom{}) {
-		t.Fatal("an unlisted tier grants more than its roles")
+	if d.Tier(AccessUser{u: member}) != TierMember || !d.May(AccessUser{u: member}, CapWrite, AccessRoom{}) || !d.May(AccessUser{u: admin}, CapRemoveMembers, AccessRoom{}) {
+		t.Fatal("an unlisted tier is not read as none")
 	}
 	tiers := DefaultTiers()
 	tiers["waiting"] = []Capability{CapWrite}
 	d.Tiers = tiers
-	if !d.May(AccessUser{member}, CapWrite, AccessRoom{}) || d.May(AccessUser{member}, CapAvatar, AccessRoom{}) {
+	if !d.May(AccessUser{u: member}, CapWrite, AccessRoom{}) || d.May(AccessUser{u: member}, CapAvatar, AccessRoom{}) {
 		t.Fatal("an added tier's capabilities are not granted")
 	}
 	if !slices.Equal(DefaultTiers()[TierGuest], everyone) {

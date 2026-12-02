@@ -197,9 +197,9 @@ func (s *Server) mayCreateRoomLocked(u *userState, parent *roomState) *Error {
 	}
 	switch {
 	case parent == nil && !s.permitsLocked(u, CapCreateRoom, nil):
-		return Denied("You may not start a room on this server")
+		return s.refusedLocked(u, CapCreateRoom, nil, Denied("You may not start a room on this server"))
 	case parent != nil && !s.permitsLocked(u, CapCreateThread, parent):
-		return Denied(fmt.Sprintf("You may not start a thread in %s", parent.Title()))
+		return s.refusedLocked(u, CapCreateThread, parent, Denied(fmt.Sprintf("You may not start a thread in %s", parent.Title())))
 	}
 	return nil
 }

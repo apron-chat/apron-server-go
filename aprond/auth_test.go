@@ -113,16 +113,32 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 	}
 }
 
-// A role only the server shows (reservedRoles) is granted by nothing:
+// shownRolePolicy shows the role waiting of the users named in waiting
+// (RoleShower).
+type shownRolePolicy struct {
+	DefaultAccess
+	waiting map[string]bool
+}
+
+func (p *shownRolePolicy) ShowsRoles() []string { return []string{"Waiting"} }
+
+func (p *shownRolePolicy) ShownRoles(u AccessUser) []string {
+	if p.waiting[u.ID()] {
+		return []string{"waiting", "admin"}
+	}
+	return nil
+}
+
+// A role only the access policy shows (RoleShower) is granted by nothing:
 // Open refuses Config.Roles with one, in any case, and Invite an
 // invitation's; an identity's proof grants the others, and stores none of
 // it; and a grant stored before the role was reserved grants nothing.
-// What a user holds is what its user objects show (shownRoles).
+// What a user holds is what its user objects show (shownRoles), with the
+// reserved roles the policy shows of it, and no other.
 func TestReservedRolesAreNotGranted(t *testing.T) {
-	reserved := reservedRoles
-	reservedRoles = []string{"waiting"}
-	t.Cleanup(func() { reservedRoles = reserved })
+	policy := &shownRolePolicy{waiting: map[string]bool{}}
 	config := DefaultConfig()
+	config.Access = policy
 	config.Roles = map[string][]string{" Waiting ": {"ada"}}
 	if bad, err := Open(config); err == nil {
 		_ = bad.Shutdown(context.Background())
@@ -150,6 +166,13 @@ func TestReservedRolesAreNotGranted(t *testing.T) {
 		t.Fatalf("held %v, shown %v", u.roles, u.shownRoles())
 	}
 	if roles := u.profile().Roles; !slices.Equal(roles, u.roles) {
+		t.Fatalf("profile roles %v", roles)
+	}
+	policy.waiting["ada"] = true
+	if !app.refreshShownLocked(u) || !slices.Equal(u.shownRoles(), []string{"admin", "moderator", "staff", "waiting"}) || !slices.Equal(u.roles, []string{"admin", "moderator", "staff"}) {
+		t.Fatalf("held %v, shown %v", u.roles, u.shownRoles())
+	}
+	if roles := u.profile().Roles; !slices.Equal(roles, u.shownRoles()) {
 		t.Fatalf("profile roles %v", roles)
 	}
 }

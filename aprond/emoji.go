@@ -238,7 +238,7 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: emojiNeedHTTPS}
 		}
 		if !s.permitsLocked(u, CapEmoji, nil) {
-			return apron.CommandResult{}, Denied("You may not add custom emoji on this server")
+			return apron.CommandResult{}, s.refusedLocked(u, CapEmoji, nil, Denied("You may not add custom emoji on this server"))
 		}
 		if existing != nil && !s.mayReplaceEmojiLocked(existing, u.id) {
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is taken; only who added it or an admin can replace it", key)}
@@ -258,7 +258,7 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _
 		return e.writeResult(), nil
 	case "remove":
 		if !s.permitsLocked(u, CapManageEmoji, nil) {
-			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can remove custom emoji"}
+			return apron.CommandResult{}, s.refusedLocked(u, CapManageEmoji, nil, &Error{Code: CodeDenied, Message: "Only an admin can remove custom emoji"})
 		}
 		if existing == nil {
 			return apron.CommandResult{}, invalidParams("There is no custom emoji %s", key)

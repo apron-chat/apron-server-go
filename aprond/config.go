@@ -241,7 +241,10 @@ type Config struct {
 	// come in, beyond private rooms, scopes, DisableGuests, and an
 	// extension's allowlist, which it may only narrow (AccessPolicy); nil
 	// is DefaultAccess, which narrows nothing, and grants each user what
-	// its tier and roles do.
+	// its tier and roles do. A policy that is also an Extension, such as
+	// package lobby's, starts first of the extensions, without being listed
+	// in Extensions, so that it may register its commands and keep state
+	// (SERVER.md Access policy).
 	Access AccessPolicy
 	// Title, Description, and Avatar show people which server this is
 	// (§3.1): a plain display name, CommonMark saying in a few words what
@@ -258,8 +261,8 @@ type Config struct {
 	// email:ada@example.com or external:github:583231, or by a bare user_id
 	// or email address, which names the account with that user_id, and with
 	// that address when it is one. Open refuses a holder that is none of
-	// these, and a role only the server shows, which nothing grants (none
-	// yet). Roles are
+	// these, and a role only the access policy shows (RoleShower), which
+	// nothing grants, such as lobby mode's waiting and welcomed. Roles are
 	// shown beside names; "admin" and "moderator" may also remove others
 	// from rooms (§4.2.2), and "admin" may replace and remove any custom
 	// emoji (ext:emoji) and set the server's title, description, and avatar

@@ -133,6 +133,20 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	if d.Err() == nil && !s.offersKind(kind) {
 		d.Fail(invalidParams("Unknown push kind %q; this server offers %s", kind, strings.Join(s.offeredKinds(), " and ")))
 	}
+	if d.Err() == nil && kind != push.Webhook {
+		// One the access policy refuses push is told so before the rest of
+		// its registration is checked, which it could not use; and again
+		// below, as the policy may change meanwhile.
+		s.mu.RLock()
+		var refusal *Error
+		if !s.permitsLocked(c.user, CapPush, nil) {
+			refusal = s.refusedLocked(c.user, CapPush, nil, Denied("You may not register for push on this server"))
+		}
+		s.mu.RUnlock()
+		if refusal != nil {
+			return refusal
+		}
+	}
 	endpoint := d.String("url", required)
 	if err := paramError(d.Err()); err != nil {
 		return err
@@ -197,7 +211,7 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	}
 	u := c.user
 	if !s.permitsLocked(u, CapPush, nil) {
-		return Denied("You may not register for push on this server")
+		return s.refusedLocked(u, CapPush, nil, Denied("You may not register for push on this server"))
 	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)

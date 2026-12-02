@@ -1776,7 +1776,7 @@ func (s *Server) webhookCommand(c *client, r *roomState, body *apron.Body, args,
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only a bot or an admin can see or change webhooks"}
 	}
 	if target != c.user && !s.permitsLocked(c.user, CapManageWebhooks, nil) {
-		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"}
+		return apron.CommandResult{}, s.refusedLocked(c.user, CapManageWebhooks, nil, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"})
 	}
 	hooks := s.webhooksOfLocked(target.id)
 	switch action {

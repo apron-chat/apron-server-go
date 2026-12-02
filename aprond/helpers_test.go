@@ -764,3 +764,13 @@ func asList(value any) []any {
 	list, _ := value.([]any)
 	return list
 }
+
+// expectJoined reads the room_update that joins userID to roomID.
+func expectJoined(t *testing.T, c *testClient, roomID, userID string) {
+	t.Helper()
+	frame := c.read(t)
+	if record := joinedRecord(t, frame, userID); record["room_id"] != roomID {
+		t.Fatalf("joined %#v, want %s", record, roomID)
+	}
+	checkMembership(t, membershipOf(t, frame), roomID, userID, true)
+}
