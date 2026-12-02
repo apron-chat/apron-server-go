@@ -690,7 +690,7 @@ func TestThirdServerUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := link.User(ctx, "alice", aprond.RemoteUserOptions{Name: "Alice"})
+	alice, err := link.User(ctx, aprond.RemoteUserKey{ID: "alice"}, aprond.RemoteUserOptions{Name: "Alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,7 +742,7 @@ func TestBridgedOnBoth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := link.User(ctx, "alice", aprond.RemoteUserOptions{Name: "Alice"})
+	alice, err := link.User(ctx, aprond.RemoteUserKey{ID: "alice"}, aprond.RemoteUserOptions{Name: "Alice"})
 	if err != nil {
 		t.Fatal(err)
 	}

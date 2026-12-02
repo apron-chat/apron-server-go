@@ -811,7 +811,7 @@ const (
 	// fromRelayed is a remote user of the owner's of a third server
 	// (another mirror, or a network the owner bridges), whose
 	// ext.remote names its server: a remote user here too, of that
-	// server, relayed by the link to the owner (RemoteUserOptions.Server).
+	// server, relayed by the link to the owner (RemoteUserKey.Server).
 	fromRelayed
 	// fromElsewhere is a user of a third server whose server the owner
 	// does not name, and fromSystem a system identity: neither is
@@ -820,29 +820,31 @@ const (
 	fromSystem
 )
 
-// originOf is where the owner's user u is from, and its ID there, as the
-// recipe maps them: by ext.remote, and else by the form of the user_id;
-// and, for a user relayed from a third server, that server's address.
-func (m *mirror) originOf(u apron.User) (from origin, id, server string) {
+// originOf is where the owner's user u is from, and who it is there, as
+// the recipe maps them: by ext.remote, and else by the form of the
+// user_id. The key is its ID there, with, for a user relayed from a third
+// server, that server's address, the key of its remote user here
+// (aprond.Link.User).
+func (m *mirror) originOf(u apron.User) (from origin, key aprond.RemoteUserKey) {
 	if strings.HasPrefix(u.UserID, "~") {
-		return fromSystem, "", ""
+		return fromSystem, aprond.RemoteUserKey{}
 	}
 	if remote, ok := u.Ext.Remote(); ok {
 		switch {
 		case remote.Server == m.f.self:
-			return fromHere, remote.UserID, ""
+			return fromHere, aprond.RemoteUserKey{ID: remote.UserID}
 		case remote.UserID != "" && remote.Server != m.p.address && remote.Via != m.f.self:
-			return fromRelayed, remote.UserID, remote.Server
+			return fromRelayed, aprond.RemoteUserKey{Server: remote.Server, ID: remote.UserID}
 		}
-		return fromElsewhere, "", ""
+		return fromElsewhere, aprond.RemoteUserKey{}
 	}
 	if id, host, ok := strings.Cut(u.UserID, "@"); ok {
 		if mine, _ := apron.RemoteUserID(id, m.f.self); strings.EqualFold(mine, id+"@"+host) {
-			return fromHere, id, ""
+			return fromHere, aprond.RemoteUserKey{ID: id}
 		}
-		return fromElsewhere, "", ""
+		return fromElsewhere, aprond.RemoteUserKey{}
 	}
-	return fromOwner, u.UserID, ""
+	return fromOwner, aprond.RemoteUserKey{ID: u.UserID}
 }
 
 // remoteUser is the Actor of the remote user here of the owner's user u,
@@ -853,13 +855,13 @@ func (m *mirror) originOf(u apron.User) (from origin, id, server string) {
 // such as a user of an IRC network both servers bridge, whose own link
 // here posts its users: the mirror logs it, and skips its records.
 func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, error) {
-	from, id, server := m.originOf(u)
+	from, key := m.originOf(u)
 	if from != fromOwner && from != fromRelayed {
 		return nil, nil
 	}
-	actor, err := m.p.link.User(ctx, id, aprond.RemoteUserOptions{Name: u.Name, Server: server})
+	actor, err := m.p.link.User(ctx, key, aprond.RemoteUserOptions{Name: u.Name})
 	if from == fromRelayed && err != nil && ctx.Err() == nil {
-		m.f.host.Logger().Warn("not mirroring a user the owner relays", "user", u.UserID, "server", server, "error", err)
+		m.f.host.Logger().Warn("not mirroring a user the owner relays", "user", u.UserID, "server", key.Server, "error", err)
 		return nil, nil
 	}
 	return actor, err
@@ -886,7 +888,7 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	}
 	link := m.p.link
 	ownerID := msg.MessageID.String()
-	from, id, _ := m.originOf(msg.From)
+	from, key := m.originOf(msg.From)
 	linked, found := link.Find(s.OwnerRoom, ownerID)
 	if found && from == fromHere && !msg.Deleted {
 		// Every edit of this server's user's message on the owner came
@@ -905,7 +907,7 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 		return nil
 	}
 	if from == fromHere {
-		return m.recordOwn(ctx, s, msg, id)
+		return m.recordOwn(ctx, s, msg, key.ID)
 	}
 	actor, err := m.remoteUser(ctx, msg.From)
 	if actor == nil || err != nil {
@@ -1089,11 +1091,11 @@ func setReactions(ctx context.Context, actor *aprond.Actor, id apron.LogID, emoj
 // applyProfile updates the name of the owner's user u, if it is a remote
 // user here already.
 func (m *mirror) applyProfile(ctx context.Context, u apron.User) error {
-	from, id, server := m.originOf(u)
+	from, key := m.originOf(u)
 	if from != fromOwner && from != fromRelayed || u.Name == "" {
 		return nil
 	}
-	userID, ok := m.p.link.UserID(id, server)
+	userID, ok := m.p.link.UserID(key)
 	if !ok {
 		return nil
 	}

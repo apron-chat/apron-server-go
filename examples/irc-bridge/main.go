@@ -325,7 +325,7 @@ func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error 
 	if account != "" {
 		actor, _, err = b.claims.Actor(ctx, b.fold(account), options)
 	} else {
-		actor, err = b.link.User(ctx, b.nickID(nick), options)
+		actor, err = b.link.User(ctx, aprond.RemoteUserKey{ID: b.nickID(nick)}, options)
 	}
 	if err != nil {
 		return err

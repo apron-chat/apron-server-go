@@ -81,6 +81,15 @@ func TestClaims(t *testing.T) {
 	if actor, person, err := claims.Actor(ctx, "ada_irc", aprond.RemoteUserOptions{}); !person || err != nil || actor.UserID() != "ada" {
 		t.Fatalf("once granted: %v, %v, %v", actor, person, err)
 	}
+	// A claim is of the ID on the link's own network: the same ID of a
+	// server the link relays is another user, which it does not reach.
+	relayed, err := l.link.User(ctx, aprond.RemoteUserKey{Server: "wss://c.example/ws", ID: "ada_irc"}, aprond.RemoteUserOptions{})
+	if err != nil || relayed.UserID() != "ada_irc@c.example" {
+		t.Fatalf("a relayed user of the claimed ID: %v, %v", relayed, err)
+	}
+	if userID, ok := l.link.UserID(aprond.RemoteUserKey{ID: "ada_irc"}); !ok || userID == "ada" || userID == relayed.UserID() {
+		t.Fatalf("the network's own user of the claimed ID: %q, %v", userID, ok)
+	}
 	// A proof the bridge made itself, such as the network's account of
 	// the ID, of someone who granted the link already, asks nothing more;
 	// a release of one of two claims keeps the grant.

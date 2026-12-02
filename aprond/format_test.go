@@ -163,7 +163,7 @@ func TestStoreUpgradeRemotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := links[ircAddress].User(ctx, "alice", RemoteUserOptions{})
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

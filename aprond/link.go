@@ -739,6 +739,21 @@ func (l *Link) mayActLocked(roomID string, want Direction) bool {
 // server holds on what the link writes.
 func (l *Link) Address() string { return l.address }
 
+// RemoteUserKey is who a remote user is (Link.User, Link.UserID): the
+// server or network it is from, and its exact ID there, together. Two
+// keys of one ID and two servers are two users.
+type RemoteUserKey struct {
+	// Server is the address of the server or network the user is from,
+	// when it is not the link's: a user the link's remote server relays
+	// from another, such as a user of an IRC network that a remote Apron
+	// server bridges, which the link mirrors. "" is the link's own, as is
+	// its address. A server that another link of this server's links to
+	// is refused: its users are that link's.
+	Server string
+	// ID is the user's exact ID on Server, as Link.User says.
+	ID string
+}
+
 // RemoteUserOptions describe a remote user when it is made.
 type RemoteUserOptions struct {
 	// Name and Avatar are the user's display name and avatar when it is
@@ -750,14 +765,6 @@ type RemoteUserOptions struct {
 	// as the recipe lets a server give one, so that clients show it as
 	// one. It is not the extension's bot, which Registrar.Bot makes.
 	Bot bool
-	// Server is the address of the server or network the user is from,
-	// when it is not the link's: a user the link's remote server relays
-	// from another, such as a user of an IRC network that a remote Apron
-	// server bridges, which the link mirrors. "" is the link's own.
-	// Unlike the rest of the options, it is part of who the user is, and
-	// is never ignored (Link.User). A server that another link of this
-	// server's links to is refused: its users are that link's.
-	Server string
 }
 
 // maxRemoteIDBytes bounds a remote user's exact ID (Link.User), and the
@@ -894,50 +901,48 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 	return "", fmt.Errorf("apron: %d remote users' IDs map to the user_id of %q", maxRemoteSuffix, id)
 }
 
-// User returns the Actor of the link's remote user with the exact ID id,
-// the user's ID on the remote network, such as an IRC account, or a
-// Slack workspace's and user's IDs, T0123:U0456: a user that stands for
-// a user of the remote server, so that what they say there is posted
-// here as theirs. The first call with an id makes the user, with
+// User returns the Actor of the link's remote user key: a user that
+// stands for a user of the remote server, so that what they say there is
+// posted here as theirs. The first call with a key makes the user, with
 // options, and returns once it is stored; later calls, at this start or a
 // later one, return the same user, and ignore options. One that Forget
 // retired is made again, with options.
 //
-// id is the network's own, opaque: at most 256 bytes of UTF-8, without
-// control characters, compared exactly, case and all, so that the
-// network's users are told apart as the network tells them. A bridge
-// names a user by an ID the network authenticates, such as an IRC
-// account rather than a nick, which anyone may take, so that no one
-// becomes another here by taking their name there; and folds an ID that
-// the network compares ignoring case itself. ext.remote.user_id holds
-// id.
+// key.ID is the user's exact ID on the remote network, such as an IRC
+// account, or a Slack workspace's and user's IDs, T0123:U0456: the
+// network's own, opaque, at most 256 bytes of UTF-8, without control
+// characters, compared exactly, case and all, so that the network's
+// users are told apart as the network tells them. A bridge names a user
+// by an ID the network authenticates, such as an IRC account rather than
+// a nick, which anyone may take, so that no one becomes another here by
+// taking their name there; and folds an ID that the network compares
+// ignoring case itself. ext.remote.user_id holds it.
 //
-// The server derives the user's user_id from id, as ext:remote says:
-// id, its case kept, with each character a mention does not hold
+// The server derives the user's user_id from key.ID, as ext:remote says:
+// the ID, its case kept, with each character a mention does not hold
 // (Appendix A.3) as _, @, and the host of the link's address with its
 // port, if any, such as alice@irc.libera.chat (apron.RemoteUserID).
 // user_ids are told apart ignoring case, so that no one passes for
 // another: when that user_id is taken, ignoring case, by a user of
 // another exact ID, such as IRC's foo[bar for foo_bar, or Alice for
 // alice, or by anyone else, it adds -2, -3, and so on, the first that is
-// free, such as foo_bar-2@irc.libera.chat. The same id maps to the same
+// free, such as foo_bar-2@irc.libera.chat. The same key maps to the same
 // user_id for good, across restarts, as the user keeps it (UserID).
 //
 // A link may relay users of other servers than its own, which its remote
-// server relays (RemoteUserOptions.Server), such as a remote Apron
-// server's users that are bridged there from an IRC network: such a
-// user's user_id ends with the host of the server it is from, where it
-// is from, not the link that writes for it, and its ext.remote has that
-// server, with via the link's address. A user is its server and its
-// exact ID together.
+// server relays (RemoteUserKey.Server), such as a remote Apron server's
+// users that are bridged there from an IRC network: such a user's
+// user_id ends with the host of the server it is from, where it is from,
+// not the link that writes for it, and its ext.remote has that server,
+// with via the link's address.
 //
 // A remote user is owned by the link that made it (User.Owner,
 // User.Remote), and is its alone: no other link or extension gets its
-// Actor, and User of another link for its identity, such as a second path
-// to the same network, is refused (ErrRemoteUserTaken). Two exceptions
-// make the direct path win, as ext:remote says. A link relays no user of
-// a server that another link here links to (ErrRemoteUserTaken), so that
-// a remote Apron server cannot take the users of a network this server
+// Actor, and User of another link for its key, such as a second path to
+// the same network, is refused (ErrRemoteUserTaken). Two exceptions make
+// the direct path win, as ext:remote says. A link relays no user of a
+// server that another link here links to (ErrRemoteUserTaken), so that a
+// remote Apron server cannot take the users of a network this server
 // bridges itself. And the link to a server takes over a user of it that
 // another link relayed before, such as before the link was bound: the
 // user keeps its user_id, and is the link's from then on, without via
@@ -951,19 +956,16 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // it and nobody signs in as it, by any scheme or token, and its user_id
 // is never assigned to anyone else. It shows offline, as its link acts
 // as it, and is not it. Its user objects, current and recorded, and its
-// messages carry ext.remote with the link's server and id, which the
-// server sets. It joins no room until it joins one.
-func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (*Actor, error) {
+// messages carry ext.remote with its server and ID, which the server
+// sets. It joins no room until it joins one.
+func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOptions) (*Actor, error) {
+	id := key.ID
 	if err := checkRemoteID(id); err != nil {
 		return nil, err
 	}
-	origin := l.address
-	if options.Server != "" {
-		normalized, err := apron.NormalizeAddress(options.Server)
-		if err != nil {
-			return nil, err
-		}
-		origin = normalized
+	origin, err := l.origin(key)
+	if err != nil {
+		return nil, err
 	}
 	if options.Avatar != "" && !validAvatar(options.Avatar) {
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
@@ -979,8 +981,7 @@ func (l *Link) User(ctx context.Context, id string, options RemoteUserOptions) (
 		s.unlock()
 		return nil, fmt.Errorf("%w: this server links to %s itself, which extension %s holds", ErrRemoteUserTaken, origin, other.host.name)
 	}
-	key := remoteKey{server: origin, id: id}
-	u := s.remoteUserLocked(key, true)
+	u := s.remoteUserLocked(remoteKey{server: origin, id: id}, true)
 	takeOver := u != nil && !l.ownsLocked(u) && origin == l.address && u.Remote.Via != ""
 	switch {
 	case u != nil && !l.ownsLocked(u) && !takeOver:
@@ -1055,23 +1056,26 @@ func (l *Link) ownsLocked(u *userState) bool {
 	return u.IsRemote() && u.OwnedBy(l.acting.principal.id()) && u.Remote.Link() == l.address
 }
 
-// UserID returns the user_id of the link's remote user with the exact ID
-// id (User), and reports whether the link made one, forgotten since or
-// not: of the link's own server, or of server, for a user it relays
-// from there (RemoteUserOptions.Server), which is otherwise "".
-func (l *Link) UserID(id, server string) (string, bool) {
-	origin := l.address
-	if server != "" {
-		normalized, err := apron.NormalizeAddress(server)
-		if err != nil {
-			return "", false
-		}
-		origin = normalized
+// origin is the address of the server of the remote user key, normalized:
+// the link's own for none.
+func (l *Link) origin(key RemoteUserKey) (string, error) {
+	if key.Server == "" {
+		return l.address, nil
+	}
+	return apron.NormalizeAddress(key.Server)
+}
+
+// UserID returns the user_id of the link's remote user key (User), and
+// reports whether the link made one, forgotten since or not.
+func (l *Link) UserID(key RemoteUserKey) (string, bool) {
+	origin, err := l.origin(key)
+	if err != nil {
+		return "", false
 	}
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	u := s.remoteUserLocked(remoteKey{server: origin, id: id}, false)
+	u := s.remoteUserLocked(remoteKey{server: origin, id: key.ID}, false)
 	if u == nil {
 		return "", false
 	}

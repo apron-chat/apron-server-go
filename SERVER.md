@@ -2999,14 +2999,17 @@ an extension restricts admits it, as the operator let the extension in;
 and no other principal acts as it.
 
 A **remote user** stands for a user of the link's remote network, such as
-an IRC account: `Link.User(ctx, id, RemoteUserOptions{Name, Avatar,
-Bot})` makes it the first time, and returns the same user, and the same
-Actor, at every later call with the same `id`, across restarts too. `id`
-is the user's exact ID on the network, opaque to the server: at most 256
-bytes of UTF-8 without control characters, compared exactly, case and
-all, such as an IRC account, Slack's `T0123:U0456` (a user ID is unique
-only in its workspace), or a webhook network's user; `ext.remote.user_id`
-holds it. A bridge names a user by an ID the network authenticates, such
+an IRC account: `Link.User(ctx, RemoteUserKey{ID: id},
+RemoteUserOptions{Name, Avatar, Bot})` makes it the first time, and
+returns the same user, and the same Actor, at every later call with the
+same key, across restarts too, ignoring the options. The key is who the
+user is: `ID`, the user's exact ID on the network, and `Server`, the
+network it is from, which is the link's own when it is `""` (see
+**ext:remote** below for users of other servers). `id` is opaque to the
+server: at most 256 bytes of UTF-8 without control characters, compared
+exactly, case and all, such as an IRC account, Slack's `T0123:U0456` (a
+user ID is unique only in its workspace), or a webhook network's user;
+`ext.remote.user_id` holds it. A bridge names a user by an ID the network authenticates, such
 as an IRC account rather than a nick, which anyone can take once its
 holder leaves, so that no one becomes another here by taking their name
 there, and folds an ID the network compares ignoring case itself, as the
@@ -3022,15 +3025,15 @@ lowercased, so no one passes for another: when the derived `user_id` is
 taken, ignoring case, by a user of another exact ID, such as IRC's
 `foo[bar` for `foo_bar`, `Alice` for `alice`, or by anyone else, the
 server adds `-2`, `-3`, and so on, the first that is free, such as
-`foo_bar-2@libera.chat`. The same `id` keeps its `user_id` for good, as
+`foo_bar-2@libera.chat`. The same key keeps its `user_id` for good, as
 the user keeps it, whatever order IDs come in after a restart.
-`Link.UserID(id, server)` returns the `user_id` of a remote user the link made.
+`Link.UserID(key)` returns the `user_id` of a remote user the link made.
 A remote user belongs to the link that made it, which alone writes as
 it: another link's `User` for it is refused (`ErrRemoteUserTaken`, which
 is `ErrMayNotAct`), such as an extension that binds the address after
 another one made its users. Two exceptions make the direct path win, as
 `ext:remote` says: no link relays a user of a server that this server
-links to itself (`User` with that `RemoteUserOptions.Server` is
+links to itself (`User` of a key with that `Server` is
 `ErrRemoteUserTaken`, so a federation peer cannot take the users of a
 network bridged here), and the link to a server takes over a user of it
 that another link relayed before it was bound: the user keeps its
@@ -3069,7 +3072,7 @@ same `user_id`.
 messages, carries `ext.remote`, `{"server": <the link's address>,
 "user_id": <id>}`. `server` is where the user is from: a link may relay
 users of another server than its own, which its remote server relays
-from there (`RemoteUserOptions.Server`), such as a remote Apron server's
+from there (`RemoteUserKey.Server`), such as a remote Apron server's
 users that it bridges from an IRC network, whose `user_id` ends with the
 host of the server they are from, not the link's, and whose `ext.remote`
 has that server, with `via`, the link's address (`{"server":
@@ -3323,7 +3326,8 @@ has the parts the examples share.
    (`Host.MoveLink` moves them, should it change). A bridge that links
    rooms at run time binds them again at each start, from its store.
 2. **Post the network's users as remote users.** For each message from
-   the network, `Link.User` the sender's exact ID, one the network
+   the network, `Link.User` the sender's exact ID
+   (`RemoteUserKey{ID: <id>}`, of the link's own network), one the network
    authenticates, and post as it, with `WithRemote(apron.Remote{RoomID:
    <channel>, MessageID: <the network's id, if any>, At: <its time>})`:
    its first post joins it to the room, and a message the network sends

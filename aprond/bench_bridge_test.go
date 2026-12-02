@@ -249,7 +249,7 @@ func BenchmarkBridgeInbound(b *testing.B) {
 				if err := x.bot.Join(ctx, plain); err != nil {
 					b.Fatal(err)
 				}
-				alice, err := w.links[0].User(ctx, "alice", RemoteUserOptions{Name: "Alice"})
+				alice, err := w.links[0].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice"})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -456,7 +456,7 @@ func BenchmarkBridgeMemory(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			u, err := link.User(w.bs.ctx, "alice", RemoteUserOptions{})
+			u, err := link.User(w.bs.ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -490,7 +490,7 @@ func BenchmarkBridgeMemory(b *testing.B) {
 		w.st.reset()
 		before := heapInUse()
 		for i := range n {
-			if _, err := w.links[0].User(w.bs.ctx, "user"+strconv.Itoa(i), RemoteUserOptions{Name: "User " + strconv.Itoa(i)}); err != nil {
+			if _, err := w.links[0].User(w.bs.ctx, RemoteUserKey{ID: "user" + strconv.Itoa(i)}, RemoteUserOptions{Name: "User " + strconv.Itoa(i)}); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -502,7 +502,7 @@ func BenchmarkBridgeMemory(b *testing.B) {
 		// its rooms (leaveUnlinkedLocked visits every user).
 		w.unlimitAll()
 		for i := range n {
-			u, _ := w.links[0].User(w.bs.ctx, "user"+strconv.Itoa(i), RemoteUserOptions{})
+			u, _ := w.links[0].User(w.bs.ctx, RemoteUserKey{ID: "user" + strconv.Itoa(i)}, RemoteUserOptions{})
 			if _, err := u.Post(w.bs.ctx, w.rooms[0][0], "hi"); err != nil {
 				b.Fatal(err)
 			}
@@ -535,7 +535,7 @@ func BenchmarkBridgeRestore(b *testing.B) {
 				w := newBridgeWorld(b, x, memory, 1, 1)
 				ctx := w.bs.ctx
 				room := w.rooms[0][0]
-				alice, err := w.links[0].User(ctx, "alice", RemoteUserOptions{})
+				alice, err := w.links[0].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -722,7 +722,7 @@ func BenchmarkBridgeDelegatedPost(b *testing.B) {
 				if kind == "person" {
 					actor, err = l.Actor(ctx, id)
 				} else {
-					actor, err = l.User(ctx, "alice", RemoteUserOptions{})
+					actor, err = l.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
 				}
 				if err != nil {
 					b.Fatal(err)

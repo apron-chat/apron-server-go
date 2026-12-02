@@ -57,7 +57,7 @@ The recipe's link sends `message`, `reactions`, and `me` with
 {"id": "bob:1724803600000", "result": {"message_id": "1724803600042"}}
 ```
 
-The owner carries it out as `Link.User(ctx, "bob", ...)` and then
+The owner carries it out as `Link.User(ctx, RemoteUserKey{ID: "bob"}, ...)` and then
 `Actor.Call(method, params)`: so the link's scope (`not_joined` outside
 the shared rooms), the remote user's joining on its first write, its
 `removed` state, the author's rules, its limits, and the index of the
@@ -77,7 +77,7 @@ the dial on, so that none is lost between the two, nor applied twice). A
 room shared while the session runs rewinds the read to that room's start:
 the other rooms' records, read again, change nothing.
 
-- a message of A's user: `Link.User(ctx, "carol", {Name})`, then
+- a message of A's user: `Link.User(ctx, {ID: "carol"}, {Name})`, then
   `Post` with `WithRemote{RoomID: <owner room>, MessageID: <A's id>, At}`
   (and `WithoutPush` during catch-up): `carol@a.example`'s copy carries
   `ext.remote {server, user_id, room_id, message_id, at}`. A post read
@@ -86,8 +86,8 @@ the other rooms' records, read again, change nothing.
   replies map through the index;
 - a message of a user A relays from a third server, such as a user of an
   IRC network A bridges, whose `ext.remote` names that server: the same,
-  as a relayed user of B's link to A (`Link.User(ctx, "alice", {Name,
-  Server: "ircs://irc.example"})`), `alice@irc.example`, whose user
+  as a relayed user of B's link to A (`Link.User(ctx, {Server: "ircs://irc.example",
+  ID: "alice"}, {Name})`), `alice@irc.example`, whose user
   objects and copies carry `ext.remote {server: "ircs://irc.example", via:
   "wss://a.example/ws", user_id: "alice"}` (`TestThirdServerUsers`); a
   user of a network B links to itself is its own link's, which no other
@@ -295,7 +295,7 @@ is this extension.
     (`TestRename`). `Registrar.OnProfile`, or `user` records in `Follow`.
 11. **Users of third servers, B to A** (example, S). A's users of third
     servers (another mirror, an IRC network A bridges) are relayed users
-    on B (`RemoteUserOptions.Server`, `ext.remote.via`); a user of A's
+    on B (`RemoteUserKey.Server`, `ext.remote.via`); a user of A's
     whose user object names no server, only a user_id of another host, is
     still skipped. B's remote users of its other links (IRC, Slack) who
     write in the mirror room are not sent to A yet: `federation.act` would

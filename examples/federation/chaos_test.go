@@ -1509,7 +1509,7 @@ func TestMisbehavingMirror(t *testing.T) {
 		c.owner.mu.Lock()
 		link := c.owner.peers[mirrorAddress].link
 		c.owner.mu.Unlock()
-		if userID, _ := link.UserID("Bob", ""); userID != "Bob-2@b.example" {
+		if userID, _ := link.UserID(aprond.RemoteUserKey{ID: "Bob"}); userID != "Bob-2@b.example" {
 			t.Errorf("user_id Bob is %q here", userID)
 		}
 		for _, m := range messages(t, c.carol, c.ownerRoom) {
