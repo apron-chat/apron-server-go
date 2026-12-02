@@ -196,6 +196,9 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		return connectionClosing()
 	}
 	u := c.user
+	if !s.permitsLocked(u, CapPush, nil) {
+		return Denied("You may not register for push on this server")
+	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)
 	s.makeRoomForPushLocked(u, endpoint)
@@ -453,7 +456,7 @@ func (s *Server) wakeLocked(m *messageState, snapshot, previous *roomlog.Message
 	record := records[len(records)-1]
 	for _, id := range slices.Sorted(maps.Keys(reasons)) {
 		u := s.users.Get(id)
-		if u == nil || s.pushes.Count(id) == 0 || !r.VisibleTo(u) {
+		if u == nil || s.pushes.Count(id) == 0 || !s.visibleLocked(u, r) {
 			continue
 		}
 		why := reasons[id]

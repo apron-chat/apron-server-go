@@ -914,22 +914,7 @@ type Room struct {
 	MemberCount int
 }
 
-func (s *Server) roomViewLocked(r *roomState) Room {
-	if r == nil {
-		return Room{}
-	}
-	// Restricted as audience() would say, without copying its members:
-	// a private room on the way up makes the room one some users see.
-	restricted := false
-	for room := r; room != nil && !restricted; room = room.Parent() {
-		restricted = room.Private()
-	}
-	room := Room{ID: r.ID(), Title: r.Title(), Restricted: restricted, MemberCount: r.MemberCount()}
-	if r.Parent() != nil {
-		room.ParentID = r.Parent().ID()
-	}
-	return room
-}
+func (s *Server) roomViewLocked(r *roomState) Room { return roomViewOf(r) }
 
 // User returns the user with this user_id, if there is one.
 func (h *Host) User(id string) (User, bool) {
@@ -961,14 +946,15 @@ func (h *Host) Rooms() []Room {
 }
 
 // Visible reports whether u may see the room and its messages: a room that
-// is not restricted, or whose private rooms all have u as a member. An
-// extension that shows messages to people checks it, so that it never
-// shows anyone a private room's.
+// is not restricted, or whose private rooms all have u as a member, in u's
+// scope, and that the access policy shows u (Config.Access). An extension
+// that shows messages to people checks it, so that it never shows anyone a
+// private room's.
 func (h *Host) Visible(u User, roomID string) bool {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
 	r, user := h.s.rooms.Get(roomID), h.s.users.Get(u.ID)
-	return r != nil && user != nil && r.VisibleTo(user)
+	return r != nil && user != nil && h.s.visibleLocked(user, r)
 }
 
 // HistoryLogID is the room's history_log_id (§4.3.3): where its retained
@@ -1001,14 +987,15 @@ func (h *Host) Public(roomID string) bool {
 
 // newcomerSeesLocked reports whether a newcomer sees r: someone who signs
 // in as a guest, which the server lets anyone do (Config.DisableGuests,
-// Registrar.RestrictSignIn), and then sees a room that is not restricted,
-// in the scope the policy limits a newcomer to (policyScopeLocked).
+// Registrar.RestrictSignIn, AccessPolicy.Admit), and then sees a room that
+// is not restricted, and that the access policy shows someone who has not
+// signed in (AccessPolicy.Visible).
 func (s *Server) newcomerSeesLocked(r *roomState) bool {
 	if !s.guestsAllowedLocked() {
 		return false
 	}
 	everyone, _ := r.Audience()
-	return everyone && r.InScope(s.policyScopeLocked(nil))
+	return everyone && s.policyShowsLocked(nil, r)
 }
 
 // RoomNotice posts a ~room notice (Appendix A.1), logged, to the room's

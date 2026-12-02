@@ -50,9 +50,8 @@ type userState struct {
 	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
 	// not stored themselves. Its user objects show shownRoles.
 	roles []string
-	// view is the scope of the rooms the user may see: its own, Scope, met
-	// with the one the server's policy limits it to (scope.go), nil for no
-	// limit. Only viewChangedLocked changes it.
+	// view is the scope of the rooms the user may see: its own, Scope
+	// (scope.go), nil for no limit. Only viewChangedLocked changes it.
 	view *roomScope
 	// avatarEmbed is the hosted /avatar upload behind Avatar, if any.
 	avatarEmbed *embedState
@@ -167,8 +166,7 @@ func newUserState(id, name string) *userState {
 }
 
 // restoredUser returns the state of a user that is kept as stored. Its
-// view is its own scope, as it was applied before it was stored; the
-// server then applies the policy's (viewChangedLocked).
+// view is its own scope, as it was applied before it was stored.
 func restoredUser(id string, stored users.User) *userState {
 	return &userState{
 		id:      id,
@@ -579,13 +577,17 @@ func (s *Server) notifyProfileLocked(u *userState, except *client, before userVi
 }
 
 // rolesChangedLocked follows a change to the roles u holds
-// (grantRolesLocked): the change goes out as notifyProfileLocked sends it,
-// and what u sees is computed again, as a policy may decide it by u's roles
-// (viewChangedLocked); without the role bot, its webhooks' call tokens no
-// longer sign in (webhookRolesChangedLocked).
+// (grantRolesLocked): the change goes out as notifyProfileLocked sends it;
+// what u sees is applied again, as an access policy other than
+// DefaultAccess may decide it by u's roles (accessChangedLocked), which
+// announces every thread of u's rooms that it sees, since what it saw
+// before is not known; and without a role that lets it have webhooks, its
+// webhooks' call tokens no longer sign in (webhookRolesChangedLocked).
 func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
 	s.notifyProfileLocked(u, except, before)
-	s.viewChangedLocked(u)
+	if !s.access.plain {
+		s.accessChangedLocked(u, nil)
+	}
 	s.webhookRolesChangedLocked(u)
 }
 
@@ -657,6 +659,9 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 			return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("An avatar data: URL is at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)}
 		}
 		return invalidParams("avatar must be an https: URL or a data:image URL of at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)
+	}
+	if hasAvatar && avatar != "" && avatar != u.Avatar && !s.permitsLocked(u, CapAvatar, nil) {
+		return avatarRefusal()
 	}
 	if hasStatus && !settableStatus(status) {
 		status = statusNone

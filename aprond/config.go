@@ -237,6 +237,12 @@ type Config struct {
 	// DisableGuests stops offering guest sign-in (§3.2), so only accounts
 	// sign in: by passkey, email, or an extension's external sign-in.
 	DisableGuests bool
+	// Access decides who may see which rooms, who may do what, and who may
+	// come in, beyond private rooms, scopes, DisableGuests, and an
+	// extension's allowlist, which it may only narrow (AccessPolicy); nil
+	// is DefaultAccess, which narrows nothing, and grants each user what
+	// its tier and roles do.
+	Access AccessPolicy
 	// Title, Description, and Avatar show people which server this is
 	// (§3.1): a plain display name, CommonMark saying in a few words what
 	// the server is about, and a square icon URL that follows the rules

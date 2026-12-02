@@ -329,7 +329,7 @@ func (s *Server) writeAllowedLocked(e *embedState) bool {
 		return true
 	}
 	r := s.rooms.Get(roomID)
-	return r != nil && r.VisibleTo(u)
+	return r != nil && s.visibleLocked(u, r)
 }
 
 // endWritesLocked ends u's outstanding writes that keep refuses, or all of

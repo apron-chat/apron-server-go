@@ -254,7 +254,11 @@ func (t *Table[U, M]) Snapshot(m *Message, snapshot *roomlog.Message, logID int6
 	if moved {
 		source := t.rooms[m.room]
 		rooms = []*Room[U]{source, destination}
-		if !destination.RevealsTo(source) {
+		reveals := (*Room[U]).RevealsTo
+		if t.Reveals != nil {
+			reveals = t.Reveals
+		}
+		if !reveals(destination, source) {
 			snapshot.PrevRoomID = m.room
 		}
 	}

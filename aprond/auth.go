@@ -145,9 +145,13 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 	// A scheme this document defines but the server does not offer is
 	// unsupported (§3.2), whatever else the request holds.
 	scheme := s.schemeLocked(name)
+	var guestRefusal *Error
+	if name == "guest" {
+		_, guestRefusal = s.guestRefusalLocked()
+	}
 	switch {
-	case name == "guest" && !s.guestsAllowedLocked():
-		err = &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
+	case guestRefusal != nil:
+		err = guestRefusal
 	case name == "token" && len(s.schemes) == 0 && !presentsServiceToken(reply) && !presentsWebhookToken(reply) && !s.presentsSessionLocked(reply):
 		err = &Error{Code: CodeUnsupported, Message: "This server has no sign-in sessions; use guest"}
 	case name == "guest", name == "token", scheme != nil:
@@ -294,8 +298,14 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 		_ = reply.Send(result)
 		return nil
 	}
+	tier, err := s.guestRefusalLocked()
+	if err != nil {
+		return err
+	}
 	user := newUserState(s.assignGuestIDLocked(), normalizeName(name))
+	user.Tier = tier
 	s.users.Add(user)
+	s.arrivedLocked(user)
 	// A new guest joins the default room, so their room list is not empty.
 	return s.signInAsLocked(c, reply, user, signInWith{}, true)
 }
@@ -381,6 +391,11 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	case account.Identities[id.Scheme] != "" && account.Identities[id.Scheme] != id.Subject:
 		return &Error{Code: CodeDenied, Message: "This account has another " + label + " already"}
 	case !s.admittedWithLocked(account, id):
+		if !account.Account() {
+			if _, err := s.guestSignUpLocked(account, id); err != nil {
+				return err
+			}
+		}
 		return notAdmitted()
 	}
 	if _, manages := scheme.(authn.Credentials); manages && account.Identities[id.Scheme] != "" && !s.config.AddCredentialWithoutReauth {
@@ -394,6 +409,12 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	// Only a guest's first identity counts as proof of the account: it is
 	// the account's only one.
 	wasGuest := !account.Account()
+	var tier string
+	if wasGuest {
+		if tier, err = s.guestSignUpLocked(account, id); err != nil {
+			return err
+		}
+	}
 	record, err := s.commit(proof)
 	if err != nil {
 		return err
@@ -403,7 +424,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 		// for: the user_id by the connection, never by the scheme, on this
 		// request, else on the one that began it, which a ceremony such as
 		// a passkey's carries as the proof's; and the name by the proof.
-		account = s.newAccountLocked(newAccount{userID: cmp.Or(requested, proof.UserID), name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account})
+		account = s.newAccountLocked(newAccount{userID: cmp.Or(requested, proof.UserID), name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account, tier: tier})
 		return s.guestSignedUpLocked(c, reply, scheme, proof, account, session, anyOrigin)
 	}
 	before := account.views()
@@ -493,17 +514,18 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 	}
 	owner := s.users.ByIdentity(id)
 	if owner == nil {
-		switch {
-		case !create:
+		if !create {
 			return nil, false, &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to no account"}
-		case !s.admitsNewLocked(id):
-			return nil, false, notAdmitted()
+		}
+		tier, err := s.newAccountRefusalLocked(id)
+		if err != nil {
+			return nil, false, err
 		}
 		record, err := s.commit(proof)
 		if err != nil {
 			return nil, false, err
 		}
-		user := s.newAccountLocked(newAccount{userID: proof.UserID, name: proof.Name, id: id, record: record, roles: proof.Roles})
+		user := s.newAccountLocked(newAccount{userID: proof.UserID, name: proof.Name, id: id, record: record, roles: proof.Roles, tier: tier})
 		return user, true, nil
 	}
 	if err := s.admitLocked(owner); err != nil {
@@ -563,6 +585,10 @@ type newAccount struct {
 	now   time.Time
 	owner string
 	bot   bool
+	// tier is the tier the access policy gave it when it admitted it
+	// (AccessPolicy.Admit), "" for none, as for an account a principal
+	// owns, which no policy admits.
+	tier string
 }
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
@@ -587,7 +613,7 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 		name = cmp.Or(name, a.guest.Name)
 	}
 	u := newUserState(userID, name)
-	u.Owner, u.Bot = a.owner, a.bot
+	u.Owner, u.Bot, u.Tier = a.owner, a.bot, a.tier
 	if g := a.guest; g != nil {
 		u.Presence.Chosen, u.Ext = g.Presence.Chosen, maps.Clone(g.Ext)
 		if g.avatarEmbed == nil {
@@ -606,6 +632,9 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 		s.setGrantLocked(u, invitationGrant, a.inv.Roles)
 	}
 	s.grantRolesLocked(u)
+	if a.owner == "" {
+		s.arrivedLocked(u)
+	}
 	return u
 }
 

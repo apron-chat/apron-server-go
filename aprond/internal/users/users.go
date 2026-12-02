@@ -78,6 +78,10 @@ type User struct {
 	// Enrolled is what the invitation that made the account left with it,
 	// nil if none did.
 	Enrolled *invitations.Enrollment
+	// Tier is the user's class as the server's access policy reads it
+	// (aprond.AccessPolicy), "" for none, which the policy reads as its
+	// default; nothing but the policy interprets it.
+	Tier string
 	// Scope limits the rooms the account may see, nil for none.
 	// ViewChanged is the log_id last issued when what the user may see
 	// last changed, 0 for never: a room_list's latest_log_id up to it may
@@ -359,6 +363,9 @@ type Stored struct {
 	Forgotten bool   `json:"forgotten,omitzero"`
 	// Enrolled is what the invitation that made the account left with it.
 	Enrolled *invitations.Enrollment `json:"enrolled,omitzero"`
+	// Tier is the account's tier, absent for none, as in stores from
+	// before tiers were kept.
+	Tier string `json:"tier,omitzero"`
 	// Scope is the rooms the account is limited to, and ViewChanged the
 	// log_id when what it may see last changed.
 	Scope       *storedScope `json:"scope,omitzero"`
@@ -395,6 +402,7 @@ func storedOf(u *User, avatarEmbed string, now time.Time) Stored {
 		Email: u.Identities[email.Name], External: u.Identities[external.Name],
 		Passkey: u.Records[passkey.Name], Granted: u.Granted[external.Name],
 		Enrolled: u.Enrolled, Consents: u.Consents, Delegations: u.Delegations, Asks: u.Asks, Removed: u.Removed, ViewChanged: u.ViewChanged,
+		Tier: u.Tier,
 	}
 	if u.Scope != nil {
 		s.Scope = &storedScope{Rooms: u.Scope.Rooms(), Threads: u.Scope.Threads()}
@@ -482,7 +490,7 @@ func (t *Table[U]) Restore(entries map[string]jsontext.Value, user func(id strin
 		if s.Scope != nil {
 			restored.Scope = rooms.NewScope(s.Scope.Rooms, s.Scope.Threads)
 		}
-		restored.ViewChanged = s.ViewChanged
+		restored.ViewChanged, restored.Tier = s.ViewChanged, s.Tier
 		restored.Enrolled, restored.Consents, restored.Delegations, restored.Asks = s.Enrolled, s.Consents, s.Delegations, s.Asks
 		restored.Removed = s.Removed
 		if s.LeftAt != nil {

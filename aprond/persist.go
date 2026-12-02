@@ -334,6 +334,11 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 			}
 			s.grantRolesLocked(u)
 			s.viewChangedLocked(u)
+			if !s.access.plain {
+				// An access policy other than DefaultAccess may decide
+				// otherwise than it did before the restart.
+				s.accessChangedLocked(u, nil)
+			}
 			s.users.ScheduleMutes(u)
 		}
 	}

@@ -297,6 +297,9 @@ type Listing struct {
 	// Limit bounds the unjoined rooms listed, the most recently active;
 	// the joined are never truncated.
 	Limit int
+	// Hidden, if not nil, reports an unjoined room, by room_id, that the
+	// user does not see, though Room.VisibleTo would show it.
+	Hidden func(id string) bool
 }
 
 // List sorts rooms for u as l selects them: the rooms u joined, the
@@ -319,7 +322,7 @@ func List[U Member](u U, rooms []*Room[U], l Listing, leftAt func(id string) int
 			left = append(left, r)
 		}
 		// A private room is listed only to its members.
-		if l.NotJoined && (l.Threads || r.parent == nil) && r.VisibleTo(u) {
+		if l.NotJoined && (l.Threads || r.parent == nil) && r.VisibleTo(u) && (l.Hidden == nil || !l.Hidden(r.id)) {
 			notJoined = append(notJoined, r)
 		}
 	}
@@ -477,6 +480,11 @@ type Table[U Member, M MessageHolder] struct {
 	// restoring are the stored members of each room, from Restore until
 	// RestoreMembers.
 	restoring map[string][]string
+	// Reveals reports whether a record in r that names to would reach
+	// someone who cannot see to, which a move's prev_room_id must not
+	// (Snapshot); nil is Room.RevealsTo. The server sets it once, before
+	// the table is used, to add its own rules of who sees a room.
+	Reveals func(r, to *Room[U]) bool
 }
 
 // NewTable returns an empty table whose records go to log, which keeps

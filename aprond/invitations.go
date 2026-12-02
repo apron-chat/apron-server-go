@@ -277,6 +277,9 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	if s.users.ByIdentity(id) != nil {
 		return &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to an account"}
 	}
+	if _, err := s.invitedLocked(id); err != nil {
+		return err
+	}
 	record, err := s.commit(proof)
 	if err != nil {
 		return err
@@ -294,14 +297,25 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	return nil
 }
 
+// invitedLocked is the tier of the account an invitation makes for an
+// identity, or the access policy's refusal of it (AccessPolicy.Admit),
+// which the allowlist does not refuse.
+func (s *Server) invitedLocked(id authn.Identity) (string, *Error) {
+	n := s.newcomerLocked(id, nil)
+	n.Invited = true
+	return s.admitNewcomerLocked(n, CodeDenied)
+}
+
 // enrollAccountLocked makes the account that the invitation of token makes
 // for an identity, with the record its scheme keeps and the name, user_id,
-// and roles its proof asked for, else the invitation's name and user_id
-// (newAccountLocked), and uses the invitation up.
+// and roles its proof asked for, else the invitation's name and user_id,
+// and the tier the access policy gives it (newAccountLocked), and uses the
+// invitation up. The caller has asked the policy already (invitedLocked).
 func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, now time.Time) *userState {
+	tier, _ := s.invitedLocked(id)
 	user := s.newAccountLocked(newAccount{
 		userID: cmp.Or(proof.UserID, inv.UserID), name: cmp.Or(proof.Name, inv.Name),
-		id: id, record: record, roles: proof.Roles, inv: inv, now: now,
+		id: id, record: record, roles: proof.Roles, inv: inv, now: now, tier: tier,
 	})
 	s.invitations.Use(token)
 	return user
@@ -312,7 +326,7 @@ func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Ide
 func (s *Server) joinInvitedLocked(user *userState, inv *invitation) {
 	for _, roomID := range inv.Rooms {
 		r := s.rooms.Get(roomID)
-		if r == nil || (r.Parent() != nil && !r.Parent().VisibleTo(user)) {
+		if r == nil || (r.Parent() != nil && !s.visibleLocked(user, r.Parent())) {
 			continue
 		}
 		s.joinLocked(user, r)

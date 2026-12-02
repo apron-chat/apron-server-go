@@ -334,7 +334,10 @@ type Server struct {
 	// allowlist is who may sign in, once an extension restricts sign-in
 	// (allowlist.go); nil lets in anyone.
 	allowlist *allowlist
-	logger    *slog.Logger
+	// access is the access policy (access.go), set before the state is
+	// restored, and never changed.
+	access accessState
+	logger *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
 	// MaxConnections does not bound; remoteUsers counts the links' remote
 	// users that are not forgotten (Link.User, Link.Forget).
@@ -527,6 +530,8 @@ func Open(config Config) (*Server, error) {
 		}
 		s.externalBy = "Config.ExternalIssuer"
 	}
+	// The policy decides what the restored users see.
+	s.setAccess(config.Access)
 	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes, s.logger)
 	s.faults.logger = s.logger
 	s.store = durable.Start(config.Store, s.logger, func(err error) {

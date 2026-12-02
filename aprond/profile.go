@@ -102,7 +102,7 @@ const serverAvatarNeedHTTPS = "The server avatar needs an https address" + setPu
 func (s *Server) refuseServerAvatarLocked(e *embedState) (int, string) {
 	u := s.users.Get(e.ServerAvatarBy)
 	switch {
-	case u == nil || !u.hasRole("admin"):
+	case u == nil || !s.permitsLocked(u, CapServerProfile, nil):
 		return http.StatusForbidden, "Only an admin can set the server avatar"
 	case !clientsLoad(e.BaseURL):
 		return http.StatusForbidden, serverAvatarNeedHTTPS
@@ -128,7 +128,7 @@ const serverUsage = "Usage: /server to show the server's title, description, and
 // for the title, the description, and a cleared avatar, and when the
 // upload's write finishes for a new avatar.
 func (s *Server) serverCommand(c *client, r *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
-	if !c.user.hasRole("admin") {
+	if !s.permitsLocked(c.user, CapServerProfile, nil) {
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can see and change the server's title, description, and avatar"}
 	}
 	field, value := cutWord(args)

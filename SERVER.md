@@ -3593,6 +3593,22 @@ The scope is stored with the account, and lifted with a nil scope. It
 limits what the account sees, not who sees the account: its profile still
 reaches the members of the rooms it is in.
 
+### Access policy
+
+`Config.Access` (an `AccessPolicy`, nil for `DefaultAccess`) decides what
+the server leaves to policy: whether a user sees a room beyond what its
+scope and private rooms allow (`Visible`, which only narrows), whether it
+may take an action (`May`, by `Capability`), and whether a newcomer is
+admitted, and with what tier (`Admit`). The tier is a string stored with
+the account (`tier`, absent in older stores, where `DefaultAccess` derives
+`guest` or `member`); `DefaultAccess` grants each tier its capabilities
+from `Tiers` and each role its own from `Roles`, which with the defaults
+is what is described above. A policy that changes its mind tells the
+server through the `AccessCore` it is bound to: `Changed(userIDs...)`
+applies a change of what users see as a scope change does, and
+`SetTier` stores a tier. A policy that is an `Arriver` hears of each new
+guest or account once it is stored.
+
 ### Service accounts
 
 A bot's client outside the server's process, such as an agent in another
