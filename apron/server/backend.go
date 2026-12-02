@@ -74,7 +74,10 @@ type EditHandler interface {
 // User becomes the connection's (Conn.SetIdentity) as Send queues it. The
 // backend tells the user's other connections, and those who share a room
 // with the user, itself (§3.3.3), with Server.PublishUser, c its Except.
-// ApplyMe makes the request's changes, and User.Complete the result:
+// ApplyMe makes the request's changes, and User.CompleteWith the result,
+// with the fields the server publishes, here name and roles, so that a
+// user without roles has "roles": [] (User.Complete, for a server that
+// publishes no field a user may have empty):
 //
 //	func (b *Backend) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 //		b.mu.Lock()
@@ -86,7 +89,7 @@ type EditHandler interface {
 //		}
 //		// Everyone shares the one room: shares is nil.
 //		b.srv.PublishUser(server.UserChange{Before: old, After: cur, Except: c}, nil)
-//		return reply.Send(cur.Complete(old))
+//		return reply.Send(cur.CompleteWith(old, "name", "roles"))
 //	}
 type ProfileHandler interface {
 	Me(ctx context.Context, c *Conn, p apron.MeParams, reply Reply[apron.CurrentUser]) error
