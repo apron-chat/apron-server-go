@@ -762,9 +762,15 @@ func raceWrites(t *testing.T, c *chaos, n int) {
 	}
 	c.b.Settle()
 	c.a.Settle()
-	got := c.converge(c.carol, c.bob)
-	if len(got) != 2*n {
-		t.Fatalf("A's room: %d messages, want %d: %q", len(got), 2*n, got)
+	// Tombstones are not compared: a message Bob deleted before B's
+	// follower read the log as far as his post is never sent, as the event
+	// of the post carries its tombstone by then (a deletion redacts the
+	// earlier records), so A never has it, as B never has a message posted
+	// and deleted on A while B was away. Under load (CI) this happens to
+	// one of the deleted messages now and then.
+	got := c.convergeRooms(c.carol, c.bob, c.ownerRoom, c.mirrorRoom, true)
+	if live := (n + n - (n+2)/3); len(got) < live {
+		t.Fatalf("A's room: %d messages, want at least %d: %q", len(got), live, got)
 	}
 	for i := range n {
 		want := fmt.Sprintf("bob %d v2", i)
