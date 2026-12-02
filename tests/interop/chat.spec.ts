@@ -25,13 +25,13 @@ import {
 	waitForMessage
 } from './test-helpers';
 
-// The tests tagged @slow check what the web client does on its own, such as
-// its tab title, its jump bar, and its emoji picker, with no request of the
-// server's that the others leave out. Every merge runs the rest (make
+// The tests tagged @slow check how the web client shows what it is sent,
+// such as in its tab title, its jump bar, and its emoji picker: the requests
+// they make, the others make too. Every merge runs the rest (make
 // test-interop-fast); the whole suite runs nightly, on demand, and on a pull
 // request that changes the web client or these tests (ci-slow.yml).
 test.describe('chat protocol interoperability', () => {
-	test('previews thread descriptions, falls back to the latest message, and edits shared thread titles', { tag: '@slow' }, async ({ browser }) => {
+	test('previews thread descriptions, falls back to the latest message, and edits shared thread titles', async ({ browser }) => {
 		const owner = await browser.newContext();
 		const reader = await browser.newContext();
 		try {
