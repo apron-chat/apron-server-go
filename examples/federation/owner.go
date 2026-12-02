@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -357,21 +359,71 @@ const maxActed = 1024
 func (p *peer) acted(key string) bool {
 	p.actedMu.Lock()
 	defer p.actedMu.Unlock()
-	return slices.Contains(p.actedIDs, key)
+	_, ok := p.actedSlots[key]
+	return ok
 }
 
-// keepActed keeps key, the latest maxActed of them, in the store too.
+// actedEntry is an act the store keeps in a slot of the ring: its
+// number, which tells the latest slot after a restart, and its ID.
+type actedEntry struct {
+	Seq int64  `json:"seq"`
+	ID  string `json:"id"`
+}
+
+// keepActed keeps key, the latest maxActed of them, in the store too:
+// in the ring's next slot, in place of the oldest, one key written for
+// each act.
 func (p *peer) keepActed(kv aprond.KV, key string) error {
 	p.actedMu.Lock()
 	defer p.actedMu.Unlock()
-	if slices.Contains(p.actedIDs, key) {
+	if _, ok := p.actedSlots[key]; ok {
 		return nil
 	}
-	p.actedIDs = append(p.actedIDs, key)
-	if len(p.actedIDs) > maxActed {
-		p.actedIDs = slices.Delete(p.actedIDs, 0, len(p.actedIDs)-maxActed)
+	p.keepActedLocked(p.actedSeq, key)
+	p.actedSeq++
+	slot := p.actedSlots[key]
+	return kv.Put(actedKey(p.address)+" "+strconv.Itoa(slot), actedEntry{Seq: p.actedSeq - 1, ID: key})
+}
+
+// keepActedLocked puts key, the act numbered seq, in its slot.
+func (p *peer) keepActedLocked(seq int64, key string) {
+	if p.actedRing == nil {
+		p.actedRing, p.actedSlots = make([]string, maxActed), make(map[string]int)
 	}
-	return kv.Put(actedKey(p.address), p.actedIDs)
+	slot := int(seq % maxActed)
+	if old := p.actedRing[slot]; old != "" && p.actedSlots[old] == slot {
+		delete(p.actedSlots, old)
+	}
+	p.actedRing[slot], p.actedSlots[key] = key, slot
+}
+
+// loadActed reads the ring of acts from the store, and moves those that
+// a store before kept in one list to it.
+func (p *peer) loadActed(kv aprond.KV) error {
+	p.actedMu.Lock()
+	var entries []actedEntry
+	for _, key := range kv.Keys(actedKey(p.address) + " ") {
+		var e actedEntry
+		if found, err := kv.Get(key, &e); err == nil && found && e.ID != "" {
+			entries = append(entries, e)
+		}
+	}
+	slices.SortFunc(entries, func(a, b actedEntry) int { return cmp.Compare(a.Seq, b.Seq) })
+	for _, e := range entries {
+		p.keepActedLocked(e.Seq, e.ID)
+		p.actedSeq = e.Seq + 1
+	}
+	p.actedMu.Unlock()
+	var listed []string
+	if found, err := kv.Get(actedKey(p.address), &listed); err != nil || !found {
+		return err
+	}
+	for _, key := range listed {
+		if err := p.keepActed(kv, key); err != nil {
+			return err
+		}
+	}
+	return kv.Delete(actedKey(p.address))
 }
 
 // unavailable is the error of an act the owner could not carry out, not

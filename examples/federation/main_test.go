@@ -7,6 +7,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -757,5 +758,53 @@ func TestBridgedOnBoth(t *testing.T) {
 	}
 	if _, ok := w.mirror.host.User("alice@irc.example"); ok {
 		t.Fatal("the mirror made the network's user")
+	}
+}
+
+// storeOnly is an extension that hands its tests its store.
+type storeOnly struct{ kv aprond.KV }
+
+func (*storeOnly) Name() string                     { return "acted" }
+func (x *storeOnly) Init(r *aprond.Registrar) error { x.kv = r.Store(); return nil }
+
+// The owner keeps the latest maxActed acts of a mirror's link, a key for
+// each slot of their ring, written once for each act; a restart reads
+// them back, and moves those a store before kept in one list.
+func TestActedRing(t *testing.T) {
+	x := &storeOnly{}
+	aprondtest.Serve(t, aprond.DefaultConfig(), x)
+	p := &peer{address: mirrorAddress}
+	const n = maxActed + 10
+	for i := range n {
+		if err := p.keepActed(x.kv, "bob:"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if keys := x.kv.Keys(actedKey(mirrorAddress) + " "); len(keys) != maxActed {
+		t.Fatalf("%d keys, want %d", len(keys), maxActed)
+	}
+	again := &peer{address: mirrorAddress}
+	if err := again.loadActed(x.kv); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []*peer{p, again} {
+		if q.acted("bob:9") || !q.acted("bob:10") || !q.acted("bob:"+strconv.Itoa(n-1)) {
+			t.Fatal("the ring keeps other acts than the latest")
+		}
+	}
+	// The next act takes the oldest one's slot.
+	if err := again.keepActed(x.kv, "bob:next"); err != nil || again.acted("bob:10") || !again.acted("bob:next") {
+		t.Fatalf("after the next act: %v", err)
+	}
+
+	if err := x.kv.Put(actedKey(ownerAddress), []string{"carol:1", "carol:2"}); err != nil {
+		t.Fatal(err)
+	}
+	listed := &peer{address: ownerAddress}
+	if err := listed.loadActed(x.kv); err != nil || !listed.acted("carol:1") || !listed.acted("carol:2") {
+		t.Fatalf("the list a store before kept: %v", err)
+	}
+	if found, _ := x.kv.Get(actedKey(ownerAddress), new([]string)); found {
+		t.Fatal("the list stays")
 	}
 }

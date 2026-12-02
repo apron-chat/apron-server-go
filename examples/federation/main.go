@@ -109,10 +109,14 @@ type peer struct {
 	// minute. Guarded by newUsersMu.
 	newUsersMu sync.Mutex
 	newUsers   []time.Time
-	// actedIDs are the latest edits and deletions the link carried out,
-	// as <user_id>:<id> (actParams.ID). Guarded by actedMu.
-	actedMu  sync.Mutex
-	actedIDs []string
+	// acted are the latest edits and deletions the link carried out, as
+	// <user_id>:<id> (actParams.ID), each in its slot of a ring of
+	// maxActed, which the store keeps a key each of (keepActed), and by
+	// their IDs; actedSeq numbers the next. Guarded by actedMu.
+	actedMu    sync.Mutex
+	actedRing  []string
+	actedSlots map[string]int
+	actedSeq   int64
 
 	// Mirror role, nil when this server mirrors none of the peer's rooms.
 	mirror *mirror
@@ -150,7 +154,9 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 		p := f.peer(normalized)
 		_, _ = r.Store().Get(ownerKey(normalized), &p.ownerRooms)
 		_, _ = r.Store().Get(ownerTokenKey(normalized), &p.linkToken)
-		_, _ = r.Store().Get(actedKey(normalized), &p.actedIDs)
+		if err := p.loadActed(r.Store()); err != nil {
+			return err
+		}
 		p.bot, err = r.Bot(botID(normalized), aprond.BotOptions{
 			Name:  "Link to " + hostOf(normalized),
 			Scope: &aprond.RoomScope{Rooms: p.ownerRooms},
@@ -298,8 +304,10 @@ func ownerKey(address string) string { return ownerPrefix + address }
 // address.
 func ownerTokenKey(address string) string { return ownerPrefix + "token " + address }
 
-// actedKey(address) holds the latest edits and deletions the link of the
-// mirror at address carried out.
+// actedKey(address) starts the keys of the latest edits and deletions
+// the link of the mirror at address carried out, one key for each slot
+// of their ring (keepActed). A store before held them all in one list
+// under it, which loadActed moves to the slots.
 func actedKey(address string) string { return ownerPrefix + "acted " + address }
 
 // waitFor bounds how long an outbound write waits for the owner's
