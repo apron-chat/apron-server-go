@@ -58,6 +58,12 @@ type Record struct {
 	// any other (Log.Writer); LinkRoom is the room on the link's remote
 	// network the act was for, "" for none or not known (Log.LinkRoom).
 	Link, LinkRoom string
+	// Redacted is set on a message snapshot that a later snapshot of its
+	// message, its deletion, redacted (Redact): an earlier record of the
+	// message, not the deletion's own. It is not stored: a restore
+	// derives it again (rooms' restoreMessage), from the message's
+	// records.
+	Redacted bool
 }
 
 // New encodes value as a record. Values hold only JSON-decoded data and
@@ -164,8 +170,12 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 // (§4.4): without body, and deleted, and with no ext (§4.13), remote
 // (ext:remote) included: where the message came from, or the copies it
 // has on remote networks, is the server's to keep, in its message index,
-// not the tombstone's to tell.
-func (l *Log) Redact(record *Record) {
+// not the tombstone's to tell. It sets Redacted on a snapshot before the
+// deletion, earlier, and not on the deletion's own.
+func (l *Log) Redact(record *Record, earlier bool) {
+	if earlier {
+		record.Redacted = true
+	}
 	var fields map[string]jsontext.Value
 	if json.Unmarshal(record.Raw, &fields) != nil {
 		return

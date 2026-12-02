@@ -66,6 +66,53 @@ func TestSnapshots(t *testing.T) {
 	}
 }
 
+// A deletion's Redact marks the message's records before it Redacted, and
+// not its own; a restore, which the store does not tell, marks them again,
+// and none of a message that is not deleted.
+func TestRedactedRestored(t *testing.T) {
+	table := newTable()
+	ada := &user{id: "ada"}
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	deleted, edited := table.NewMessage("1", ada.from(), "ada"), table.NewMessage("2", ada.from(), "ada")
+	snapshot(table, deleted, general.ID(), "hi")
+	snapshot(table, deleted, general.ID(), "hi, edited")
+	logID := table.log.NextID()
+	table.Snapshot(deleted, &roomlog.Message{MessageID: "1", LogID: roomlog.FormatID(logID), RoomID: general.ID(), From: deleted.From(), Deleted: true}, logID)
+	table.Redact(deleted)
+	snapshot(table, edited, general.ID(), "there")
+	snapshot(table, edited, general.ID(), `"deleted":true, it says`)
+	redacted := func(m *Message) []bool {
+		var marks []bool
+		for _, record := range m.Records() {
+			marks = append(marks, record.Redacted)
+		}
+		return marks
+	}
+	if got := redacted(deleted); !slices.Equal(got, []bool{true, true, false}) {
+		t.Fatalf("Redacted of the deleted message's records: %v", got)
+	}
+
+	entries := map[string]jsontext.Value{}
+	records := map[int64]*roomlog.Record{}
+	for _, m := range []*Message{deleted, edited} {
+		entries[m.ID()] = MessageEntry(m).Value
+		for _, record := range m.Records() {
+			// As the store keeps it: without Redacted.
+			records[record.ID] = &roomlog.Record{ID: record.ID, Kind: record.Kind, Raw: record.Raw, Rooms: record.Rooms}
+		}
+	}
+	again := newTable()
+	if err := again.RestoreMessages(entries, records); err != nil {
+		t.Fatal(err)
+	}
+	if got := redacted(again.Message("1")); !slices.Equal(got, []bool{true, true, false}) {
+		t.Errorf("Redacted of the deleted message's records restored: %v", got)
+	}
+	if got := redacted(again.Message("2")); !slices.Equal(got, []bool{false, false}) {
+		t.Errorf("Redacted of the edited message's records restored: %v", got)
+	}
+}
+
 // Reaction sets replace each other, are logged in the message's room, and
 // are stored with the message.
 func TestReactions(t *testing.T) {

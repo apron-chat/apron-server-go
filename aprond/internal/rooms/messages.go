@@ -1,6 +1,7 @@
 package rooms
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -270,12 +271,13 @@ func (t *Table[U, M]) Snapshot(m *Message, snapshot *roomlog.Message, logID int6
 }
 
 // Redact rewrites every snapshot of a deleted message into a tombstone at
-// its original log_id (§4.4). At an equal log_id a tombstone wins (§2.3),
-// so a client that kept one of them as it was replaces it with the
-// redacted one it reads later.
+// its original log_id (§4.4), each but the last, the deletion's own,
+// Redacted. At an equal log_id a tombstone wins (§2.3), so a client that
+// kept one of them as it was replaces it with the redacted one it reads
+// later.
 func (t *Table[U, M]) Redact(m *Message) {
-	for _, record := range m.records {
-		t.log.Redact(record)
+	for i, record := range m.records {
+		t.log.Redact(record, i < len(m.records)-1)
 	}
 }
 
@@ -419,8 +421,21 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 	if len(m.records) == 0 {
 		return nil, nil
 	}
+	// A deleted message's records before its deletion are the ones it
+	// redacted (Redact), which the store does not mark: a message of one
+	// record, as most are, or whose last is no tombstone, has none.
+	if n := len(m.records); n > 1 && bytes.Contains(m.records[n-1].Raw, deletedKey) {
+		if last := roomlog.DecodeMessage(m.records[n-1].Raw); last != nil && last.Deleted {
+			for _, record := range m.records[:n-1] {
+				record.Redacted = true
+			}
+		}
+	}
 	return m, nil
 }
+
+// deletedKey is in the encoded snapshot of a deleted message.
+var deletedKey = []byte(`"deleted":true`)
 
 // loggedReactions is a reactions record of a message: its log_id, and the
 // sets it logged.

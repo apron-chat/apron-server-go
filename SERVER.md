@@ -2829,9 +2829,14 @@ rest of the server does:
   `Disallow` names it.
 - Events are the log's records in `log_id` order, as clients receive them,
   every room's, each with the address of the link whose act wrote it, if
-  any (`Event.Link`). A deletion's tombstone is an event; the records it
-  redacts are not sent again. `Follow` keeps one place in the log across
-  restarts; `FollowBy` keeps one for each partition of the log that a
+  any (`Event.Link`). A deletion's tombstone is an event. The message's
+  earlier records it redacts are rewritten in place, as tombstones at
+  their own `log_id`s: one read again after the deletion, as `FollowBy`
+  and `Follow` read the log again after a restart, and a partition behind
+  as it catches up, comes as that tombstone, marked `Event.Redacted`,
+  which is no deletion of its own (the deletion's event follows), and
+  which `Link.Outbound` sends nowhere. `Follow` keeps one place in the
+  log across restarts; `FollowBy` keeps one for each partition of the log that a
   function names, such as each remote room an event goes out to, so that
   an event the extension cannot handle yet, or waits on, holds up only
   its partition: an event goes to each partition named for it, the
@@ -3390,9 +3395,11 @@ has the parts the examples share.
    event with the remote room it goes to, each remote room's in order,
    holding up no other, and skips what the link's own acts wrote for that
    remote room (`Event.Link`, `Event.LinkRoom`): those came from the
-   network, whatever they carry,
-   such as a link's edit of a person's message, which has no
-   `ext.remote`. Only the server sets `Event.Link` and writes
+   network, whatever they carry, such as a link's edit of a person's
+   message, which has no `ext.remote`. It skips too a message's record
+   that a later deletion redacted (`Event.Redacted`), which `FollowBy`
+   hands again after a restart, as a tombstone, before the deletion's
+   own event: the deletion's event deletes the copies. Only the server sets `Event.Link` and writes
    `ext.remote`, so no one here can make the bridge take their message
    for the network's and drop it, nor make it send the network's back.
    Do not test the bridge's own key in `ext`, or the sender's `user_id`:

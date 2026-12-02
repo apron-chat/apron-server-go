@@ -2139,7 +2139,9 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 // link's remote users, whoever wrote it; or one of a kind the network
 // does not show (LinkOptions.Capabilities): an edit without CapEdits, a
 // deletion without CapDeletes, reactions without CapReactions, a join or
-// a leave without CapMemberships, and a room's record. It is FollowBy's
+// a leave without CapMemberships, and a room's record; or a message's
+// record that a later deletion redacted (Event.Redacted), which the
+// deletion's own event follows. It is FollowBy's
 // partition for a bridge, which so sends each remote room its events in
 // order, and holds up no remote room for another's, and is handed the
 // remote room with each event:
@@ -2166,6 +2168,7 @@ func (l *Link) Outbound(e Event) []string {
 // Moved reports whether the event e, which Outbound sends out to the
 // remote room remote, moves a message out of the link's room of remote:
 // the bridge deletes the message's copies there, as it does a deletion's.
+// It is false for an event Outbound sends nowhere, such as a Redacted one.
 func (l *Link) Moved(e Event, remote string) bool {
 	for _, out := range l.outbound(e) {
 		if out.remote == remote {
@@ -2195,7 +2198,7 @@ type recordOrigin struct {
 // event moves a message out of its room: that of the room it is of, or a
 // message moved to, and that of the room a message moved out of.
 func (l *Link) outbound(e Event) []outRoom {
-	if len(e.Rooms) == 0 {
+	if len(e.Rooms) == 0 || e.Redacted {
 		return nil
 	}
 	s := l.host.s

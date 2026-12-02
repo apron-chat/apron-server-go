@@ -438,9 +438,11 @@ func TestLinkTokenRevoked(t *testing.T) {
 
 // TestRedactedPostAgain: FollowBy hands an event again after a restart (at
 // least once), and the post of a message deleted meanwhile comes redacted,
-// as its tombstone: handing it to the mirror again asks for the deletion,
-// the same request as the deletion's, which the owner takes as a duplicate
-// rather than refusing the post's request id with other params.
+// as its tombstone (Event.Redacted): Link.Outbound sends it to no
+// partition, so the mirror asks for nothing, as the deletion's own event
+// follows. A tombstone that is no redacted post, the deletion's, handed
+// again is the same request as before, which the owner takes as a
+// duplicate rather than refusing.
 func TestRedactedPostAgain(t *testing.T) {
 	w := setUp(t)
 	id, err := w.bob.Post(w.mirrorRoom, "soon gone")
@@ -457,7 +459,11 @@ func TestRedactedPostAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := aprond.Event{Kind: aprond.EventMessage, LogID: id, Rooms: []string{w.mirrorRoom}, Record: tombstone}
+	e := aprond.Event{Kind: aprond.EventMessage, LogID: id, Rooms: []string{w.mirrorRoom}, Record: tombstone, Redacted: true}
+	if partitions := w.mirror.partition(e); len(partitions) != 0 {
+		t.Fatalf("the redacted post goes out to %q", partitions)
+	}
+	e.Redacted = false
 	partitions := w.mirror.partition(e)
 	if len(partitions) != 1 {
 		t.Fatalf("partitions: %q", partitions)

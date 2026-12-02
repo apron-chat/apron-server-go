@@ -910,6 +910,139 @@ func TestFollowBy(t *testing.T) {
 	}
 }
 
+// A post, and its edit, that a later deletion redacted are Redacted when
+// they are read again, live or after a restart, which derives it again,
+// and Link.Outbound sends them nowhere: a bridge's FollowBy that had not
+// handled them is handed the deletion alone, and its partition function
+// sees the earlier records as tombstones, Redacted. What was read before
+// the deletion is not.
+func TestRedactedEvents(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	var stuck atomic.Bool
+	type seen struct {
+		logID    apron.LogID
+		redacted bool
+		deleted  bool
+		out      int
+	}
+	var mu sync.Mutex
+	var partitioned, handled []seen
+	var bot *Bot
+	var link *Link
+	open := func() *Server {
+		config := extensionConfig(testExtension{"bridge", func(r *Registrar) error {
+			var err error
+			if link, err = r.Remote(ircAddress, generalLink); err != nil {
+				return err
+			}
+			bot, err = r.Bot("bridge", BotOptions{})
+			r.FollowBy(func(e Event) []string {
+				out := link.Outbound(e)
+				if m, ok := DecodeMessage(e); ok && e.Kind == EventMessage {
+					mu.Lock()
+					partitioned = append(partitioned, seen{e.LogID, e.Redacted, m.Deleted, len(out)})
+					mu.Unlock()
+				}
+				return out
+			}, func(_ context.Context, remote string, e Event) error {
+				if stuck.Load() {
+					return errors.New("stuck")
+				}
+				m, _ := DecodeMessage(e)
+				mu.Lock()
+				handled = append(handled, seen{e.LogID, e.Redacted, m.Deleted, len(link.Outbound(e))})
+				mu.Unlock()
+				if link.Moved(e, remote) {
+					return SkipEvent(errors.New("a redacted event moved a message"))
+				}
+				return nil
+			})
+			return err
+		}})
+		config.Store = memory
+		return openServer(t, config, 10*time.Second)
+	}
+	// read waits for FollowBy to read n of the message's events.
+	read := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			mu.Lock()
+			got := len(partitioned)
+			mu.Unlock()
+			if got >= n {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("FollowBy read %d events, want %d", got, n)
+			}
+		}
+	}
+	app := open()
+	stuck.Store(true)
+	id, err := bot.Post(ctx, "general", "soon gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(1)
+	if err := bot.Edit(ctx, id, "soon gone, edited"); err != nil {
+		t.Fatal(err)
+	}
+	read(2)
+	if err := bot.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	read(3)
+	if err := app.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Live: the records before the deletion are Redacted now.
+	app.mu.RLock()
+	var live []seen
+	for _, r := range app.log.Records() {
+		if e := eventOf(r); e.Kind == EventMessage {
+			m, _ := DecodeMessage(e)
+			if m.MessageID == id {
+				live = append(live, seen{e.LogID, e.Redacted, m.Deleted, len(link.Outbound(e))})
+			}
+		}
+	}
+	app.mu.RUnlock()
+	if len(live) != 3 {
+		t.Fatalf("the message's events: %+v", live)
+	}
+	deletion := live[2].logID
+	if want := []seen{{id, true, true, 0}, {live[1].logID, true, true, 0}, {deletion, false, true, 1}}; !slices.Equal(live, want) {
+		t.Fatalf("the message's events read again: %+v, want %+v", live, want)
+	}
+	// Read before the deletion, the post and the edit went out.
+	mu.Lock()
+	before := slices.Clone(partitioned)
+	partitioned = nil
+	mu.Unlock()
+	if want := []seen{{id, false, false, 1}, {live[1].logID, false, false, 1}, {deletion, false, true, 1}}; !slices.Equal(before, want) {
+		t.Fatalf("the events as FollowBy read them first: %+v, want %+v", before, want)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// After a restart, FollowBy reads them again, as it handled none.
+	stuck.Store(false)
+	app = open()
+	if err := app.settle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(partitioned, live) {
+		t.Fatalf("the events FollowBy read again: %+v, want %+v", partitioned, live)
+	}
+	if want := []seen{{deletion, false, true, 1}}; !slices.Equal(handled, want) {
+		t.Fatalf("handed %+v, want %+v", handled, want)
+	}
+}
+
 // Partitions behind share one reading of the log: with every partition
 // held up past the budget, the events they let go of are read again
 // once for all of them, not once for each, and what they keep in memory

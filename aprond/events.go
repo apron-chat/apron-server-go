@@ -52,7 +52,7 @@ type Event struct {
 	// Record is the record as clients receive it, in history and as it is
 	// broadcast, which PROTOCOL.md defines. A deletion redacts the
 	// message's earlier records (§4.4): an event read after it carries the
-	// redacted record.
+	// redacted record (Redacted).
 	//
 	// Rooms and Record are the follower's own copies, which it may keep
 	// and change: they are copied for each follower, off the requests'
@@ -74,12 +74,25 @@ type Event struct {
 	// to no remote room it came from (Link.Outbound), but may send it to
 	// another.
 	LinkRoom string
+	// Redacted is set on an event of a message snapshot that a later
+	// deletion of the message rewrote, in place, as its tombstone (§4.4):
+	// an earlier record of the message, read after the deletion, which is
+	// an event of its own that follows, at its own log_id. Its Record is
+	// the tombstone, deleted and without body, but it deletes nothing
+	// itself: the deletion's event does. A follower reads such a record when it reads
+	// the log again, as Follow and FollowBy do after a restart, and
+	// FollowBy's partitions behind as they catch up, which hand an event
+	// at least once, and OnEventFrom from an earlier log_id. A bridge
+	// sends nothing of it (Link.Outbound). An event read before the
+	// deletion, of the record as it was, is not Redacted.
+	Redacted bool
 }
 
 // eventOf is a follower's event of a record: its own copy of the record's
-// rooms and bytes.
+// rooms and bytes, and whether a later deletion redacted it, which the
+// record keeps (roomlog.Record.Redacted).
 func eventOf(r *roomlog.Record) Event {
-	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw), Link: r.Link, LinkRoom: r.LinkRoom}
+	return Event{Kind: eventKinds[r.Kind], LogID: apron.LogID(r.ID), Rooms: slices.Clone(r.Rooms), Record: slices.Clone(r.Raw), Link: r.Link, LinkRoom: r.LinkRoom, Redacted: r.Redacted}
 }
 
 // LastLogID is the log_id of the latest record, 0 for none.
