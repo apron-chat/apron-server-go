@@ -184,12 +184,13 @@ func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[str
 }
 
 // outbound sends a message posted or edited in the room to the channel,
-// which the link's Outbound picked: not one from IRC, which the bridge's
-// link wrote (Event.Link). IRC has no edits, so an edit that changes the
-// text is sent as a line of its own, with EditSuffix, and a deletion is
-// not sent. Each line waits for the flood limit, and while the bridge is
-// disconnected, it fails, and FollowBy sends the event again later.
-func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
+// which the link's Outbound picked, and names: not one from IRC, which
+// the bridge's link wrote (Event.Link). IRC has no edits, so an edit that
+// changes the text is sent as a line of its own, with EditSuffix, and a
+// deletion is not sent. Each line waits for the flood limit, and while
+// the bridge is disconnected, it fails, and FollowBy sends the event
+// again later.
+func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
 	if !ok || strings.HasPrefix(m.From.UserID, "~") || m.Deleted || b.link.Moved(e) {
 		return nil
@@ -225,11 +226,11 @@ func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 			if part == "" {
 				continue
 			}
-			err := b.outbox.Send(ctx, b.Settings.Channel, func(context.Context) error {
+			err := b.outbox.Send(ctx, channel, func(context.Context) error {
 				if nick != "" {
-					return conn.send("RELAYMSG", b.Settings.Channel, nick, part)
+					return conn.send("RELAYMSG", channel, nick, part)
 				}
-				return conn.send("PRIVMSG", b.Settings.Channel, prefix+part)
+				return conn.send("PRIVMSG", channel, prefix+part)
 			})
 			if err != nil {
 				return err

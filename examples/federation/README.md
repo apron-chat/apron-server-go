@@ -105,9 +105,9 @@ the other rooms' records, read again, change nothing.
 - a `user` notification: the remote user's name (`SetProfile`).
 
 B's users' writes in the mirror room are committed on B first: aprond has
-no way for an extension to take over a request. `FollowBy(link.Outbound,
-...)` hands each one (but those of the link's own acts, so nothing
-echoes) to the mirror, which sends it as `federation.act` with the
+no way for an extension to take over a request. `FollowBy`, partitioned
+by the owner's address and `link.Outbound`, the owner's room, hands each
+one (but those of the link's own acts, so nothing echoes) to the mirror, which sends it as `federation.act` with the
 request id `<user_id>:<message_id or log_id>` (a SHA-256 past 128 bytes)
 and `Link.Record`s the owner's message_id from the result. Whichever of the
 result and the owner's record comes first records it; both are

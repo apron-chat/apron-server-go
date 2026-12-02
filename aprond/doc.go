@@ -66,8 +66,8 @@
 //   - followers of the log ([Registrar.OnEvent], [Registrar.OnEventFrom],
 //     [Registrar.Follow], which keeps its place across restarts, and
 //     [Registrar.FollowBy], which keeps one for each partition, such as
-//     each room a link sends out, [Link.Outbound]), with [DecodeMessage]
-//     to read messages;
+//     each remote room a link sends out to, [Link.Outbound]), with
+//     [DecodeMessage] to read messages;
 //   - external sign-in, such as OAuth or OpenID Connect, on the server's own
 //     OAuth authorization page ([Registrar.ExternalSignIn]);
 //   - an allowlist of who may sign in, with no guests, which signs out

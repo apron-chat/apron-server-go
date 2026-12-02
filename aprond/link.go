@@ -1525,44 +1525,51 @@ func (s *Server) relayTypingLocked(d delegation, u *userState, r *roomState, typ
 	}
 }
 
-// Outbound is the room of the link's that the event e goes out to the
-// remote network from, as a bridge sends it there, or "" for one the
-// link does not send: it is a record of a room the link does not send
-// out (LinkOptions.Rooms, LinkOut), or one the link's own act wrote
-// (Event.Link), which came from the network, or one of a kind the
-// network does not show (LinkOptions.Capabilities): an edit without
-// CapEdits, a deletion without CapDeletes, reactions without
-// CapReactions, a join or a leave without CapMemberships, and a room's
-// record. It is FollowBy's
-// partition for a bridge, which so sends each room in order, and holds
-// up no room for another's:
+// Outbound is the rooms on the remote network that the event e goes out
+// to, as a bridge sends it there, none for one the link does not send:
+// it is a record of a room the link does not send out
+// (LinkOptions.Rooms, LinkOut), or one the link's own act wrote for the
+// remote room it would go out to (Event.Link, Event.LinkRoom), which
+// came from there, or one of a kind the network does not show
+// (LinkOptions.Capabilities): an edit without CapEdits, a deletion
+// without CapDeletes, reactions without CapReactions, a join or a leave
+// without CapMemberships, and a room's record. A room here goes out to
+// one remote room today (LinkOptions.Rooms), so Outbound names one at
+// most. It is FollowBy's partition for a bridge, which so sends each
+// remote room its events in order, and holds up no remote room for
+// another's, and is handed the remote room with each event:
 //
 //	r.FollowBy(link.Outbound, b.send)
 //
-// A record of a thread is the thread's, and a move the room the message
-// moved to, where it is new, which needs no capability. A move out of the
-// link's rooms, to a room it does not send out, goes out from the room
-// the message left, as a deletion does (it needs CapDeletes): the message
-// is gone from there, and the bridge deletes its copies on the network
-// (Remotes), as it does a deletion's.
+// A record of a thread is the thread's room's, and a move the room the
+// message moved to, where it is new, which needs no capability. A move
+// out of the link's rooms, to a room it does not send out, goes out to
+// the remote room of the room the message left, as a deletion does (it
+// needs CapDeletes): the message is gone from there, and the bridge
+// deletes its copies on the network (Remotes), as it does a deletion's.
 // It tells one by the message's room_id (DecodeMessage), which is not
-// the room Outbound names, nor a thread of it: Moved reports it.
-func (l *Link) Outbound(e Event) string {
-	roomID, _ := l.outbound(e)
-	return roomID
+// the room here of the remote room Outbound names, nor a thread of it:
+// Moved reports it.
+func (l *Link) Outbound(e Event) []string {
+	remote, _ := l.outbound(e)
+	if remote == "" {
+		return nil
+	}
+	return []string{remote}
 }
 
-// Moved reports whether the event e, which Outbound sends from a room,
-// is a move of a message out of the link's rooms: the bridge deletes the
-// message's copies on the network, as it does a deletion's.
+// Moved reports whether the event e, which Outbound sends out, is a move
+// of a message out of the link's rooms: the bridge deletes the message's
+// copies on the network, as it does a deletion's.
 func (l *Link) Moved(e Event) bool {
-	roomID, left := l.outbound(e)
-	return roomID != "" && left
+	remote, left := l.outbound(e)
+	return remote != "" && left
 }
 
-// outbound is Outbound, and whether the event is a move out of the
-// link's rooms, which goes out from the room the message left.
-func (l *Link) outbound(e Event) (roomID string, left bool) {
+// outbound is the remote room that Outbound names, if any, and whether
+// the event is a move out of the link's rooms, which goes out to the
+// remote room of the room the message left.
+func (l *Link) outbound(e Event) (remote string, left bool) {
 	if len(e.Rooms) == 0 {
 		return "", false
 	}
@@ -1615,10 +1622,10 @@ func (l *Link) outbound(e Event) (roomID string, left bool) {
 		if echo(room) {
 			return "", false
 		}
-		return roomID, false
+		return room.Remote, false
 	}
 	if room, ok := l.outRoomLocked(from); ok && from != "" && l.options.Capabilities&CapDeletes != 0 && !echo(room) {
-		return from, true
+		return room.Remote, true
 	}
 	return "", false
 }

@@ -2823,9 +2823,11 @@ rest of the server does:
   any (`Event.Link`). A deletion's tombstone is an event; the records it
   redacts are not sent again. `Follow` keeps one place in the log across
   restarts; `FollowBy` keeps one for each partition of the log that a
-  function names, such as each room, so that an event the extension
-  cannot handle yet holds up only its partition: each partition's events
-  are handled in order, on a goroutine of its own, and after a restart
+  function names, such as each remote room an event goes out to, so that
+  an event the extension cannot handle yet holds up only its partition:
+  an event goes to each partition named for it, the function that
+  handles it is told which, each partition's events are handled in
+  order, on a goroutine of its own, and after a restart
   the log is read again from below the earliest place, each partition
   skipping what it handled. A partition that falls behind keeps at most
   1,024 of its events in memory, and reads the rest from the log again
@@ -2900,8 +2902,9 @@ asks to delegate. A link's options are:
   `CapEdits`, `CapDeletes` (deletions, and moves out of the link's rooms),
   `CapReactions`, `CapMemberships`, and `CapTyping`, each on its own, so
   that a bridge that shows edits its own way, such as IRC's line of the
-  new text, is not handed deletions it would drop. The server sends the link nothing else: `Link.Outbound(e)`
-  is the room an event goes out to the network from, or `""` for one of a
+  new text, is not handed deletions it would drop. The server sends the
+  link nothing else: `Link.Outbound(e)` is the remote rooms an event goes
+  out to (one at most, while a room goes out to one), or none for one of a
   room it does not send out, of a kind its network does not show, or that
   its own act wrote for the remote room it would go out to, which came
   from there. The server records, with each record of a link's act, the
@@ -2909,11 +2912,13 @@ asks to delegate. A link's options are:
   link's room it is in, as the link's rooms were when it was written),
   so that what came from one remote room is not sent back there, but
   would go to another: once a room here goes out to another remote room,
-  say, what came from the first goes out to it. A bridge follows the log with
-  `r.FollowBy(link.Outbound, send)`, so each room goes out in order, and
-  holds up no other. A message moved out of the link's rooms goes out from
-  the room it left, as a move away (`Link.Moved(e)`), so that the bridge
-  deletes its copies there, as it does a deletion's. `Link.OnTyping` gets the typing of its rooms that it
+  say, what came from the first goes out to it. A bridge follows the log
+  with `r.FollowBy(link.Outbound, send)`, whose `send(ctx, remoteRoom,
+  e)` is handed the remote room, so each remote room is sent its events
+  in order, and holds up no other. A message moved out of the link's
+  rooms goes out to the remote room of the room it left, as a move away
+  (`Link.Moved(e)`), so that the bridge deletes its copies there, as it
+  does a deletion's. `Link.OnTyping` gets the typing of its rooms that it
   sends out, but its own, with `CapTyping`; typing that falls behind is
   dropped.
 
@@ -3257,9 +3262,11 @@ has the parts the examples share.
    anything the network sends about it, so `Link.Remotes` finds them for
    its edits and deletion.
 6. **Send the room's records to the network, but its own.** Follow the
-   log with `r.FollowBy(link.Outbound, send)`, which sends each room in
-   order, holding up no other, and skips what the link's own acts wrote
-   (`Event.Link`): those came from the network, whatever they carry,
+   log with `r.FollowBy(link.Outbound, send)`, which hands `send` each
+   event with the remote room it goes to, each remote room's in order,
+   holding up no other, and skips what the link's own acts wrote for that
+   remote room (`Event.Link`, `Event.LinkRoom`): those came from the
+   network, whatever they carry,
    such as a link's edit of a person's message, which has no
    `ext.remote`. Only the server sets `Event.Link` and writes
    `ext.remote`, so no one here can make the bridge take their message

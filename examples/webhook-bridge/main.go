@@ -232,12 +232,13 @@ func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Ac
 }
 
 // outbound POSTs a message posted, edited, or deleted in the room to the
-// network, which the link's Outbound picked: not one from the network,
-// which the bridge's link wrote (Event.Link). A message moved out of the
-// room is gone from it, and is sent as deleted. A new message is sent
-// once, through the outbox, which records the network's ID of it; a
-// failed call fails the event, which FollowBy sends again later.
-func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
+// network's channel, which the link's Outbound picked, and names: not one
+// from the network, which the bridge's link wrote (Event.Link). A message
+// moved out of the room is gone from it, and is sent as deleted. A new
+// message is sent once, through the outbox, which records the network's
+// ID of it; a failed call fails the event, which FollowBy sends again
+// later.
+func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) error {
 	m, ok := aprond.DecodeMessage(e)
 	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
@@ -248,12 +249,12 @@ func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 		out.Text = ""
 	}
 	if m.PrevLogID != 0 {
-		return b.outbox.Send(ctx, b.Settings.Channel, func(ctx context.Context) error {
+		return b.outbox.Send(ctx, channel, func(ctx context.Context) error {
 			_, err := b.call(ctx, out)
 			return err
 		})
 	}
-	return b.outbox.Post(ctx, b.Settings.Channel, m.MessageID, []string{m.Body.Text}, func(ctx context.Context, _ int, _ string) (string, error) {
+	return b.outbox.Post(ctx, channel, m.MessageID, []string{m.Body.Text}, func(ctx context.Context, _ int, _ string) (string, error) {
 		return b.call(ctx, out)
 	})
 }

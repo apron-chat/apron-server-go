@@ -150,17 +150,23 @@ const (
 )
 
 // FollowBy is Follow with a place for each partition of the log, which
-// partition names for each event, such as its room (Link.Outbound): fn
-// is called with the events of each partition in order, on a goroutine
-// of the partition's own, so that an event fn cannot handle yet, such as
-// one for a remote channel that is down, holds up only its partition's
-// later events, while the others go on. An event partition names ""
-// for is skipped. partition must be quick and safe for concurrent use:
-// it may read the server (Host, Link), but not wait. It is called in log
-// order as the log is read, and again for a partition that fell behind,
-// as it reads the log again (below), so it names the same partition for
-// an event each time, but as the extension's own changes say, such as a
-// link's rooms.
+// partition names for each event, such as the remote rooms it goes out
+// to (Link.Outbound): fn is called with the events of each partition in
+// order, with the partition's name, on a goroutine of the partition's
+// own, so that an event fn cannot handle yet, such as one for a remote
+// channel that is down, holds up only its partition's later events,
+// while the others go on. An event goes to each partition partition
+// names for it, once each, in no order between them, so that one sent
+// to two remote rooms goes to each in turn with that room's other
+// events; one it names none for is skipped, as is the name "".
+// partition must be quick and safe for concurrent use: it may read the
+// server (Host, Link), but not wait. It is called in log order as the
+// log is read, and again for a partition that fell behind, as it reads
+// the log again (below), so it names the same partitions for an event
+// each time, but as the extension's own changes say, such as a link's
+// rooms. Partitions are the extension's, one namespace for all of its
+// links: an extension that follows several links names each link's
+// apart, such as by its address.
 //
 // Each partition's place is kept in the store, and so is a floor below
 // which every event is handled, so that each event is handled at least
@@ -174,7 +180,7 @@ const (
 // latest record the first time the extension follows the log, and from
 // Follow's place for an extension that followed it with Follow before.
 // An extension follows the log at most once, with Follow or FollowBy.
-func (r *Registrar) FollowBy(partition func(Event) string, fn func(ctx context.Context, e Event) error) {
+func (r *Registrar) FollowBy(partition func(Event) []string, fn func(ctx context.Context, partition string, e Event) error) {
 	if r.following {
 		r.errs = append(r.errs, errors.New("an extension follows the log once"))
 		return
@@ -222,8 +228,8 @@ var followBacklog = 1024
 type partitioned struct {
 	h         *Host
 	kv        KV
-	partition func(Event) string
-	fn        func(ctx context.Context, e Event) error
+	partition func(Event) []string
+	fn        func(ctx context.Context, partition string, e Event) error
 	position  *follower
 
 	mu     sync.Mutex
@@ -273,10 +279,14 @@ func (f *partitioned) run(ctx context.Context) {
 			}
 		}
 		for _, e := range batch {
-			name := f.partition(e)
+			names := partitionsOf(f.partition, e)
 			f.mu.Lock()
 			f.read = int64(e.LogID)
-			if p := f.places[name]; name != "" && (p == nil || p.at < int64(e.LogID)) {
+			for _, name := range names {
+				p := f.places[name]
+				if p != nil && p.at >= int64(e.LogID) {
+					continue
+				}
 				if p == nil {
 					p = &place{}
 					f.places[name] = p
@@ -302,6 +312,21 @@ func (f *partitioned) run(ctx context.Context) {
 	}
 }
 
+// partitionsOf is the partitions partition names for e, each once, and
+// none "", without changing the slice partition returns, which may be
+// the extension's.
+func partitionsOf(partition func(Event) []string, e Event) []string {
+	names := partition(e)
+	switch {
+	case len(names) == 0:
+		return nil
+	case len(names) == 1 && names[0] != "":
+		return names
+	}
+	names = slices.Compact(slices.Sorted(slices.Values(names)))
+	return slices.DeleteFunc(names, func(name string) bool { return name == "" })
+}
+
 // handle calls fn with each event of the partition's queue, in order,
 // until it is empty, and keeps its place in the store; when the
 // partition is behind, it reads its events from the log again.
@@ -323,7 +348,8 @@ func (f *partitioned) handle(ctx context.Context, name string, p *place) {
 		}
 		e := p.queue[0]
 		f.mu.Unlock()
-		if !f.h.deliver(ctx, "FollowBy", fault, f.fn, e) {
+		deliver := func(ctx context.Context, e Event) error { return f.fn(ctx, name, e) }
+		if !f.h.deliver(ctx, "FollowBy", fault, deliver, e) {
 			return
 		}
 		if f.kv.put(followPartitionPrefix+name, int64(e.LogID)) != nil {
@@ -374,7 +400,7 @@ func (f *partitioned) catchUp(ctx context.Context, name string, p *place) bool {
 			if len(queue) == followBacklog {
 				break
 			}
-			if f.partition(e) == name {
+			if slices.Contains(partitionsOf(f.partition, e), name) {
 				queue = append(queue, e)
 			}
 			cursor = int64(e.LogID)

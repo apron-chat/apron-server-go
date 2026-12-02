@@ -596,11 +596,11 @@ func TestLinkCapabilities(t *testing.T) {
 	eventsMu.Lock()
 	var toIRC, toHooks []string
 	for _, e := range events {
-		if room := irc.Outbound(e); room != "" {
+		if len(irc.Outbound(e)) > 0 {
 			m, _ := DecodeMessage(e)
 			toIRC = append(toIRC, string(e.Kind)+" "+m.Body.Text)
 		}
-		if room := hooks.Outbound(e); room != "" {
+		if len(hooks.Outbound(e)) > 0 {
 			m, _ := DecodeMessage(e)
 			toHooks = append(toHooks, string(e.Kind)+" "+m.Body.Text)
 		}
@@ -627,7 +627,7 @@ func TestLinkCapabilities(t *testing.T) {
 	for _, e := range events {
 		if m, ok := DecodeMessage(e); ok && m.Deleted {
 			deletions++
-			if irc.Outbound(e) != "" || hooks.Outbound(e) != "general" {
+			if len(irc.Outbound(e)) > 0 || !slices.Equal(hooks.Outbound(e), []string{"#general"}) {
 				t.Errorf("the deletion goes out to irc %q, to hooks %q", irc.Outbound(e), hooks.Outbound(e))
 			}
 		}
@@ -815,27 +815,35 @@ func newRoom(t *testing.T, ctx context.Context, a *Actor, title string) string {
 
 // FollowBy keeps a place for each partition: an event its function
 // cannot handle yet holds up only its partition, and after a restart each
-// partition gets what it had not handled, and nothing it had.
+// partition gets what it had not handled, and nothing it had. An event
+// goes to each of its partitions, which fn is told.
 func TestFollowBy(t *testing.T) {
 	ctx := testContext(t)
 	memory := store.NewMemory()
 	var stuck sync.Map // room_id -> true while its events fail
-	handled := make(chan string, 64)
+	handled, every := make(chan string, 64), make(chan string, 64)
 	var bot *Bot
 	open := func() *Server {
 		config := extensionConfig(testExtension{"follower", func(r *Registrar) error {
 			var err error
 			bot, err = r.Bot("follower", BotOptions{})
-			r.FollowBy(func(e Event) string {
+			r.FollowBy(func(e Event) []string {
 				if e.Kind != EventMessage {
-					return ""
+					return nil
 				}
-				return e.Rooms[0]
-			}, func(_ context.Context, e Event) error {
+				return []string{e.Rooms[0], "every", "", e.Rooms[0]}
+			}, func(_ context.Context, partition string, e Event) error {
+				m, _ := DecodeMessage(e)
+				if partition == "every" {
+					every <- m.Body.Text
+					return nil
+				}
+				if partition != e.Rooms[0] {
+					return SkipEvent(fmt.Errorf("partition %q of an event of %s", partition, e.Rooms[0]))
+				}
 				if _, ok := stuck.Load(e.Rooms[0]); ok {
 					return errors.New("stuck")
 				}
-				m, _ := DecodeMessage(e)
 				handled <- m.Body.Text
 				return nil
 			})
@@ -877,6 +885,14 @@ func TestFollowBy(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"g3", "s1", "s2"}; !slices.Equal(got, want) {
 		t.Fatalf("after the restart: %q, want %q", got, want)
+	}
+	close(every)
+	got = nil
+	for text := range every {
+		got = append(got, text)
+	}
+	if want := []string{"s1", "g1", "s2", "g2", "g3"}; !slices.Equal(got, want) {
+		t.Fatalf("the partition of every event: %q, want %q", got, want)
 	}
 }
 
@@ -974,12 +990,12 @@ func TestOutboundMoves(t *testing.T) {
 	defer eventsMu.Unlock()
 	var got []string
 	for _, e := range events {
-		if room := hooks.Outbound(e); room != "" && e.Kind == EventMessage {
+		if rooms := hooks.Outbound(e); len(rooms) > 0 && e.Kind == EventMessage {
 			m, _ := DecodeMessage(e)
-			got = append(got, fmt.Sprintf("%s %s %v", room, m.Body.Text, hooks.Moved(e)))
+			got = append(got, fmt.Sprintf("%s %s %v", strings.Join(rooms, ","), m.Body.Text, hooks.Moved(e)))
 		}
 	}
-	if want := []string{"general moving false", "general moved out true", "general moved back false"}; !slices.Equal(got, want) {
+	if want := []string{"#general moving false", "#general moved out true", "#general moved back false"}; !slices.Equal(got, want) {
 		t.Fatalf("sent %q, want %q", got, want)
 	}
 	// Message reads a message of a room the link sends out, and no other.
@@ -1009,12 +1025,12 @@ func TestFollowByBounded(t *testing.T) {
 		var err error
 		host = r.Host
 		bot, err = r.Bot("follower", BotOptions{})
-		r.FollowBy(func(e Event) string {
+		r.FollowBy(func(e Event) []string {
 			if e.Kind != EventMessage {
-				return ""
+				return nil
 			}
-			return e.Rooms[0]
-		}, func(ctx context.Context, e Event) error {
+			return []string{e.Rooms[0]}
+		}, func(ctx context.Context, _ string, e Event) error {
 			if e.Rooms[0] == stuckRoom.Load() {
 				select {
 				case <-release:
@@ -1200,8 +1216,8 @@ func TestLinkPrivateThreads(t *testing.T) {
 		if e.Kind != EventMessage || len(e.Rooms) == 0 {
 			continue
 		}
-		if room := irc.Outbound(e); room != "" {
-			sent[room] = true
+		if m, _ := DecodeMessage(e); len(irc.Outbound(e)) > 0 {
+			sent[m.RoomID] = true
 		}
 	}
 	eventsMu.Unlock()
@@ -1383,7 +1399,7 @@ func TestLinkRooms(t *testing.T) {
 		return Event{}
 	}
 	e := find("from #a")
-	if e.Link != ircAddress || e.LinkRoom != "#a" || irc.Outbound(e) != "" {
+	if e.Link != ircAddress || e.LinkRoom != "#a" || len(irc.Outbound(e)) > 0 {
 		t.Fatalf("the link's post: link %q, room %q, out to %q", e.Link, e.LinkRoom, irc.Outbound(e))
 	}
 	// general goes out to #b now: what came from #a goes there.
@@ -1391,13 +1407,13 @@ func TestLinkRooms(t *testing.T) {
 	if _, err := hosts["irc"].Remote(ircAddress, options); err != nil {
 		t.Fatal(err)
 	}
-	if irc.Outbound(e) != "general" {
-		t.Fatalf("the post from #a goes out to %q, once general is #b's", irc.Outbound(e))
+	if got := irc.Outbound(e); !slices.Equal(got, []string{"#b"}) {
+		t.Fatalf("the post from #a goes out to %q, once general is #b's", got)
 	}
 	// An older record of the link's, which names no remote room, is not
 	// sent out.
 	e.LinkRoom = ""
-	if irc.Outbound(e) != "" {
+	if len(irc.Outbound(e)) > 0 {
 		t.Fatal("a record of the link's of no remote room goes out")
 	}
 

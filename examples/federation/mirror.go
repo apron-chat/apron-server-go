@@ -1025,10 +1025,13 @@ func (m *mirror) applyProfile(ctx context.Context, u apron.User) error {
 	return actor.SetProfile(ctx, apron.MeParams{Name: apron.To(u.Name)})
 }
 
-// outboundRoom is the mirror room an event goes out to its owner from,
-// or "" (FollowBy's partition): one of a mirror room's, but those the
-// link's own acts wrote, which came from the owner (Link.Outbound).
-func (f *Federation) outboundRoom(e aprond.Event) string {
+// outboundRooms are the partitions of the shared rooms an event goes out
+// to on their owners (FollowBy's), each the owner's address and its
+// room_id: of a mirror room's events, but those the link's own acts
+// wrote, which came from the owner (Link.Outbound), which names the
+// owner's room. The owner's address keeps two owners' rooms of one
+// room_id apart.
+func (f *Federation) outboundRooms(e aprond.Event) []string {
 	f.mu.Lock()
 	var links []*aprond.Link
 	for _, p := range f.peers {
@@ -1037,46 +1040,49 @@ func (f *Federation) outboundRoom(e aprond.Event) string {
 		}
 	}
 	f.mu.Unlock()
+	var rooms []string
 	for _, link := range links {
-		if room := link.Outbound(e); room != "" {
-			return room
+		for _, room := range link.Outbound(e) {
+			rooms = append(rooms, link.Address()+" "+room)
 		}
 	}
-	return ""
+	return rooms
 }
+
+// memberships is the partition of memberships (FollowBy's), which no
+// outbound room's is, as an address has no space.
+const memberships = "~memberships"
 
 // partition is FollowBy's: memberships, which tell when a link account
 // leaves a shared room (owner role), and the events of each mirror room
 // that go out to its owner (mirror role), each mirror room apart, so that
 // one waiting on its owner holds up no other.
-func (f *Federation) partition(e aprond.Event) string {
+func (f *Federation) partition(e aprond.Event) []string {
 	if e.Kind == aprond.EventMembership {
-		return "~memberships"
+		return []string{memberships}
 	}
-	return f.outboundRoom(e)
+	return f.outboundRooms(e)
 }
 
 // follow handles the events FollowBy hands it, by their partition.
-func (f *Federation) follow(ctx context.Context, e aprond.Event) error {
-	if e.Kind == aprond.EventMembership {
+func (f *Federation) follow(ctx context.Context, partition string, e aprond.Event) error {
+	if partition == memberships {
 		return f.followLinks(ctx, e)
 	}
-	return f.outbound(ctx, e)
+	return f.outbound(ctx, partition, e)
 }
 
 // outbound sends a write of this server's user in a mirror room to the
-// owner. A failed send fails the event, which FollowBy hands again.
-func (f *Federation) outbound(ctx context.Context, e aprond.Event) error {
-	room := f.outboundRoom(e)
+// owner and its room that partition names. A failed send fails the
+// event, which FollowBy hands again.
+func (f *Federation) outbound(ctx context.Context, partition string, e aprond.Event) error {
+	address, room, _ := strings.Cut(partition, " ")
 	f.mu.Lock()
 	var m *mirror
 	var s share
-	for _, p := range f.peers {
-		if p.mirror == nil {
-			continue
-		}
+	if p := f.peers[address]; p != nil && p.mirror != nil {
 		for _, candidate := range p.mirror.shares {
-			if candidate.MirrorRoom == room {
+			if candidate.OwnerRoom == room {
 				m, s = p.mirror, *candidate
 			}
 		}

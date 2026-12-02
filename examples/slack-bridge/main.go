@@ -683,9 +683,10 @@ func tsMillis(ts string) int64 {
 // Outbound.
 
 // outbound sends to Slack a message posted, edited, or deleted in the
-// room, or its reactions, which the link's Outbound picked: not what
-// came from Slack, which the bridge's link wrote (Event.Link).
-func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
+// room, or its reactions, which the link's Outbound picked, and the
+// channel it goes to, the bridge's one: not what came from Slack, which
+// the bridge's link wrote (Event.Link).
+func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) error {
 	if e.Kind == aprond.EventReactions {
 		return b.sendReactions(ctx, e)
 	}
@@ -693,7 +694,6 @@ func (b *Bridge) outbound(ctx context.Context, e aprond.Event) error {
 	if !ok || strings.HasPrefix(m.From.UserID, "~") {
 		return nil
 	}
-	channel := b.Settings.Channel
 	var parts []apron.Remote
 	for _, remote := range b.link.Remotes(m.MessageID) {
 		if remote.RoomID == channel {
