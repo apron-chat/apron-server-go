@@ -1969,6 +1969,7 @@ func removedError(roomID string) *Error {
 // anyone who sees the room, even one who has not joined it (§4.9), so a
 // network's user, or a bridge's mistake, would otherwise ping anyone here.
 // A mention in the text is no mention (§3.5.5): body.mentions alone pings.
+// Another Apron server's mentions stand (federatedLocked).
 func (s *Server) linkMentionsLocked(body *apron.Body, r *roomState) {
 	if len(body.Mentions) == 0 {
 		return
@@ -1984,6 +1985,25 @@ func (s *Server) linkMentionsLocked(body *apron.Body, r *roomState) {
 	if len(body.Mentions) == 0 {
 		body.Omit(apron.BodyMentions)
 	}
+}
+
+// federatedLocked reports whether what the link at address writes in r
+// is another Apron server's, whose mentions are its users' and stand as
+// they are: the link has an account, which that server signs in as, or r
+// is a room the link mirrors (LinkRoom.Hosted), whose owner wrote them.
+// A remote user of such a link mentions whom it likes, as a user here
+// does, and the IDs of users of the remote server that are no users here
+// ping no one.
+func (s *Server) federatedLocked(address string, r *roomState) bool {
+	l := s.links[address]
+	if l == nil {
+		return false
+	}
+	if l.accountLocked() != nil {
+		return true
+	}
+	room, ok := l.roomLocked(r)
+	return ok && room.Hosted
 }
 
 // noPushKey is the context key of a post that pushes nothing

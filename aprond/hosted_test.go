@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -78,5 +79,58 @@ func TestHostedRooms(t *testing.T) {
 	}
 	if err := link.UpdateRoom(ctx, "general", apron.To("Taken"), apron.Change[string]{}); err == nil {
 		t.Fatal("the link renamed a room that is not its own")
+	}
+}
+
+// Another Apron server's mentions stand: a mirror's copy, and an owner's
+// remote user's message, mention whom they mention, members or not, where
+// a bridge's mentions of non-members are dropped.
+func TestFederatedMentionsStand(t *testing.T) {
+	const owner = "wss://a.example/ws"
+	var link *Link
+	var host *Host
+	config := extensionConfig(testExtension{"mirror", func(r *Registrar) error {
+		host = r.Host
+		var err error
+		link, err = r.Remote(owner, LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn, Hosted: true}}})
+		return err
+	}})
+	_, httpServer := newTestServer(t, config)
+	ctx := testContext(t)
+	ada := dialTestClient(t, httpServer)
+	carol, err := link.User(ctx, RemoteUserKey{ID: "carol"}, RemoteUserOptions{Name: "Carol"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.Post(ctx, "general", "@zed@c.example @nobody", Mention("zed@c.example", "nobody")); err != nil {
+		t.Fatal(err)
+	}
+	var copied map[string]any
+	for copied == nil || copied["from"].(map[string]any)["user_id"] != "carol@a.example" {
+		copied = notificationParams(t, skipMemberships(t, ada), "message")
+	}
+	if mentions := copied["body"].(map[string]any)["mentions"]; !slices.Equal(asList(mentions), []any{"zed@c.example", "nobody"}) {
+		t.Fatalf("mentions %#v", copied["body"])
+	}
+	// Bridged, not hosted: dropped.
+	if _, err := host.Remote(owner, LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.Post(ctx, "general", "@nobody", Mention("nobody")); err != nil {
+		t.Fatal(err)
+	}
+	copied = notificationParams(t, skipMemberships(t, ada), "message")
+	if mentions, ok := copied["body"].(map[string]any)["mentions"]; ok {
+		t.Fatalf("a bridge's mentions of non-members: %#v", mentions)
+	}
+}
+
+// skipMemberships reads c's next frame that is no room_update.
+func skipMemberships(t *testing.T, c *testClient) map[string]any {
+	t.Helper()
+	for {
+		if frame := c.read(t); frame["method"] != "room_update" {
+			return frame
+		}
 	}
 }

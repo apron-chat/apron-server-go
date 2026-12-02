@@ -289,7 +289,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if body.Embeds = embeds; len(embeds) == 0 {
 			body.Omit(apron.BodyEmbeds)
 		}
-		if c.delegation.link() != "" {
+		if c.delegation.link() != "" && !s.federatedLocked(c.delegation.link(), destination) {
 			s.linkMentionsLocked(body, destination)
 		}
 	}
