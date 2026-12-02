@@ -19,8 +19,11 @@ go run ./cmd/aprond
 ```
 
 The server listens on `127.0.0.1:8080` with a WebSocket endpoint at `/ws`.
-Point the [Apron web client](https://github.com/apron-chat/apron-web) at it, or
-build both and serve them together:
+Opening `http://localhost:8080/` in a browser redirects to
+`https://link.apron.chat/#server=ws://localhost:8080/ws`, where you pick an
+Apron app to open the server in. Point the
+[Apron web client](https://github.com/apron-chat/apron-web) at it, or build
+both and serve them together:
 
 ```sh
 make install   # fetch the web client and its dependencies
@@ -57,6 +60,15 @@ External sign-in, such as with GitHub or an OpenID Connect provider, is an
 extension's: aprond is the OAuth authorization server apps sign in with,
 and hands its page to the extension; see the [sso example](examples/sso)
 and [External sign-in](SERVER.md#external-sign-in).
+
+You don't need to deploy a frontend for people to use your server. Without
+`--static-dir`, aprond sends a browser that opens its root to
+`https://link.apron.chat/#server=wss://chat.example/ws`, which lets each
+visitor open the server in the Apron app they prefer. Share that link
+rather than hosting a copy of a web client yourself: the `server` stays in
+the fragment, so link.apron.chat never receives it. Use `--client-url` to
+send visitors to another page, or `--client-url=` to answer the root with
+`404`.
 
 Run `aprond --help` for every flag, or `aprond --print-config > aprond.toml`
 to start a config file.

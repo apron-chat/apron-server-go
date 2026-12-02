@@ -51,6 +51,11 @@ const (
 // viewer.
 const DefaultTerminalViewerURL = "https://terminal.apron.chat/"
 
+// DefaultClientURL is where a browser that opens the server's root is sent
+// by default when it serves no frontend (Config.ClientURL): Apron's link
+// page, which lets its visitor choose an Apron app to open the server in.
+const DefaultClientURL = "https://link.apron.chat/"
+
 // Config configures a Server: who may connect and sign in, its limits, what
 // it tells clients about itself, where it keeps state, and its extensions.
 // Start from DefaultConfig. Open uses the default for any limit, size,
@@ -65,6 +70,12 @@ type Config struct {
 	AllowAnyOrigin bool
 	// StaticDir serves a built frontend from the HTTP root when non-empty.
 	StaticDir string
+	// ClientURL is a page that opens an Apron server in a client, such as
+	// https://link.apron.chat/: without StaticDir, a browser that opens the
+	// server's root is sent there, with #server=<this server's WebSocket
+	// URL> (link.apron.chat SPEC.md, PROTOCOL.md Appendix A.4). Empty
+	// answers the root with 404, as it does any other unknown path.
+	ClientURL string
 	// ReadLimit bounds one frame a client sends, in bytes.
 	ReadLimit int64
 
@@ -317,6 +328,7 @@ func DefaultConfig() Config {
 		LiveTextMaxDuration:   defaultLiveTextMaxDuration,
 		TerminalKeepBytes:     defaultTerminalKeepBytes,
 		TerminalViewerURL:     DefaultTerminalViewerURL,
+		ClientURL:             DefaultClientURL,
 		AppendMaxBytes:        defaultAppendMaxBytes,
 		MaxListedMembers:      defaultMaxListedMembers,
 	}
