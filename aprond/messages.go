@@ -190,7 +190,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// An edit that names a remote ID alone keeps the remote room the
 		// message has.
 		if key != (rooms.RemoteID{}) && named.RoomID == "" {
-			if stored, ok := current.Current().Ext.Remote(); ok {
+			if stored, _ := current.Current().Ext.Remote(); stored.Server != "" {
 				key.Room = stored.RoomID
 			}
 		}
