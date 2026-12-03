@@ -25,8 +25,9 @@ Then, through client connections, as people would in an app:
    sends his message to A, which writes it as `bob@localhost:8402`. B
    answers Bob with the copy of A's record.
 
-It prints what each server shows. The admins are bots with a token, as
-`aprond --admin-token-file` makes them, whom `Config.Roles` makes admins.
+It prints what each server shows. Each admin is a bot with a token,
+which `Config.Roles` makes an admin: `aproncmd.AdminToken`, the extension
+behind `aprond --admin-token-file`, makes both.
 
 ## Running it
 

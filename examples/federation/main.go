@@ -46,6 +46,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
 	"github.com/apron-chat/apron-server-go/aprond/federation"
@@ -148,7 +149,6 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 	remote := federation.New()
 	remote.Settings.Self = address
 	remote.Settings.Linger = linger
-	admin := &admin{}
 	db, err := store.Open("sqlite:" + filepath.Join(dir, "aprond.db"))
 	if err != nil {
 		listener.Close()
@@ -159,14 +159,17 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 	config.Store = db
 	config.UploadDir = filepath.Join(dir, "uploads")
 	config.Logger = logger.With("server", name)
-	config.Roles = map[string][]string{aprond.RoleAdmin: {adminUser}}
-	config.Extensions = []aprond.Extension{admin, remote}
+	config.Extensions = []aprond.Extension{remote}
+	// An account, admin, which Token signs in as, as aprond's
+	// --admin-token-file makes it.
+	admin := &aproncmd.AdminToken{}
+	admin.AddTo(&config)
 	app, err := aprond.Open(config)
 	if err != nil {
 		listener.Close()
 		return nil, err
 	}
-	s := &server{Name: name, Address: address, Token: admin.token, App: app, host: host}
+	s := &server{Name: name, Address: address, Token: admin.Token, App: app, host: host}
 	s.http = &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go s.http.Serve(listener)
 	return s, nil
@@ -178,26 +181,6 @@ func (s *server) Close() {
 	defer cancel()
 	_ = s.App.Shutdown(ctx)
 	_ = s.http.Shutdown(ctx)
-}
-
-// adminUser is the user_id of each server's admin.
-const adminUser = "admin"
-
-// admin is an extension that makes the account each server's admin signs
-// in as, as aprond's --admin-token-file does: a bot, which Config.Roles
-// makes an admin, with a service token.
-type admin struct{ token string }
-
-func (*admin) Name() string { return "demo" }
-
-func (a *admin) Init(r *aprond.Registrar) error {
-	bot, err := r.Bot(adminUser, aprond.BotOptions{Name: "Admin"})
-	if err != nil {
-		return err
-	}
-	token, err := bot.IssueToken(r.Context(), aprond.ServiceTokenOptions{Name: "the federation demo"})
-	a.token = token.Token
-	return err
 }
 
 // ---- The demo ----
