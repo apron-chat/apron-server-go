@@ -312,12 +312,7 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		if err != nil {
 			return fail(err)
 		}
-		// A room's ext.remote may have links alone, which Remote does not
-		// take for an origin.
-		remote, ok := room.Ext.Remote()
-		if !ok {
-			remote.Links = room.Ext.RemoteLinks()
-		}
+		remote, _ := room.Ext.Remote()
 		fmt.Fprintf(out, "\nOn %s, room %s (%q), as %s sees it:\n", side.s.Name, room.RoomID, room.Title, side.p.UserID())
 		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(remote), sharedLabel(remote))
 		for _, m := range messages {

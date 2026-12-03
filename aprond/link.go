@@ -1838,8 +1838,8 @@ func remoteOf(c *client, u *userState, previous *roomlog.Message, named apron.Re
 	var remote apron.Remote
 	switch {
 	case previous != nil && !previous.Deleted:
-		stored, ok := previous.Ext.Remote()
-		if !ok || c.delegation.link() == "" {
+		stored, _ := previous.Ext.Remote()
+		if stored.Server == "" || c.delegation.link() == "" {
 			return apron.Remote{}, false
 		}
 		remote = stored

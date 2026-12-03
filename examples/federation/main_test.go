@@ -49,8 +49,8 @@ func TestShare(t *testing.T) {
 	if remote, _ := bob.Ext.Remote(); remote.Server != b.Address || remote.UserID != "bob" {
 		t.Fatalf("Bob's message's ext.remote on A: %+v", remote)
 	}
-	if links := mustRoom(t, d.Carol, d.Ops).Ext.RemoteLinks(); !slices.Equal(links, []string{b.Address}) {
-		t.Fatalf("Ops's links on A: %v", links)
+	if remote, ok := mustRoom(t, d.Carol, d.Ops).Ext.Remote(); !ok || !remote.Equal(apron.Remote{Links: []string{b.Address}}) {
+		t.Fatalf("Ops's ext.remote on A: %+v, %v", remote, ok)
 	}
 
 	// B: copies of both, which name A's room and messages, Carol's as her

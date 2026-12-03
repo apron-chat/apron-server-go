@@ -186,7 +186,7 @@ func (m *mirror) skipRefusal(err error, what string) error {
 // ext.remote, or, for a user object without it, by the form of its
 // user_id.
 func (m *mirror) ownUser(u apron.User) (string, bool) {
-	if remote, ok := u.Ext.Remote(); ok {
+	if remote, _ := u.Ext.Remote(); remote.Server != "" {
 		if remote.Server == m.f.self && remote.Via == "" && remote.UserID != "" {
 			return remote.UserID, true
 		}
@@ -201,8 +201,8 @@ func (m *mirror) ownUser(u apron.User) (string, bool) {
 // isLink reports whether a user object of the owner's is a link's
 // account, whose ext.remote names a server alone.
 func isLink(u apron.User) bool {
-	remote, ok := u.Ext.Remote()
-	return ok && remote.Server != "" && remote.UserID == ""
+	remote, _ := u.Ext.Remote()
+	return remote.Server != "" && remote.UserID == ""
 }
 
 // remoteUser is the Actor here of the owner's user u, and its user_id
@@ -246,7 +246,7 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 // name.
 func (m *mirror) userKey(u apron.User) (aprond.RemoteUserKey, bool) {
 	key := aprond.RemoteUserKey{ID: u.UserID}
-	if remote, ok := u.Ext.Remote(); ok && remote.UserID != "" {
+	if remote, _ := u.Ext.Remote(); remote.Server != "" && remote.UserID != "" {
 		key.ID = remote.UserID
 		if remote.Server != m.p.address {
 			key.Server = remote.Server

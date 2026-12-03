@@ -3228,8 +3228,8 @@ from the room's members, as a bridge's link is none. A room a link only
 brings in is shared too, such as a federation owner's room that the link
 to its mirror writes in. A thread carries its room's links, but a private
 one, which no link acts in. The server computes it from its links as it
-sends the record (Go clients read it with `apron.Ext.RemoteLinks`, or as
-`apron.Remote.Links`), so a
+sends the record (Go clients read it with `apron.Ext.Remote`, which
+reports a room's `remote` with links alone too, as `apron.Remote.Links`), so a
 room record of the log, in `history` or a webhook's call, carries the
 links of now, not of when it was logged; it drops `remote` from a
 client's `room_set` as ever, and announces the room again, and its
