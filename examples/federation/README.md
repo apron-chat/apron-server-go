@@ -19,15 +19,24 @@ Then, through client connections, as people would in an app:
    token of A's link account for B.
 2. B's admin runs `/remote connect <invite>`. B signs in to A as the link,
    checks that it is B's, and makes a mirror room of Ops.
-3. Carol, a guest of A's, posts in Ops. B copies it into the mirror room,
-   from `carol@localhost:8401`.
-4. Bob, a guest of B's, replies in the mirror room and mentions her. B
-   sends his message to A, which writes it as `bob@localhost:8402`. B
-   answers Bob with the copy of A's record.
+3. Carol signs in to A with email, which makes her account, `carol`, and
+   posts in Ops. B copies it into the mirror room, from
+   `carol@localhost:8401`.
+4. Bob signs in to B with email, joins the mirror room, replies, and
+   mentions her. B sends his message to A, which writes it as
+   `bob@localhost:8402`. B answers Bob with the copy of A's record.
 
 It prints what each server shows. Each admin is a bot with a token,
 which `Config.Roles` makes an admin: `aproncmd.AdminToken`, the extension
 behind `aprond --admin-token-file`, makes both.
+
+Carol and Bob sign in as people with accounts would, with email
+(PROTOCOL.md §4.11): `apron/client`'s `Conn.AuthEmail` proposes signing
+in as the address, and approves with the code the server emails. Each
+server's `Config.EmailSender` is a mailbox of the demo's, which hands
+the code to the sign-in that waits for it. Accounts, unlike guests, stay
+when their connections close, so with `--keep` both stay members of the
+rooms, and sign in again in an app.
 
 ## Running it
 
@@ -50,8 +59,8 @@ A's admin, in Ops: /remote invite ws://localhost:8402/ws
 B's admin: /remote connect <the invite>
   > Connected: room `1796254542277` mirrors Ops of localhost:8401 from now on.
 
-Carol, on A, in Ops: The deploy is out.
-Bob, on B, in the mirror room, replying: Thanks @carol@localhost:8401, it looks good here.
+Carol, signed in to A with email (carol@example.com), in Ops: The deploy is out.
+Bob, signed in to B with email (bob@example.com), in the mirror room, replying: Thanks @carol@localhost:8401, it looks good here.
 
 On A, room 1796254542274 ("Ops"), as carol sees it:
   ext.remote {"links":["ws://localhost:8402/ws"]}: Shared host · with localhost:8402
@@ -110,8 +119,11 @@ With `--keep`, it also prints a link for each server, such as
 It opens the room in an Apron app, such as the hosted web client at
 `https://web.apron.chat`, signed in as that server's admin. Open both,
 in two browser profiles or windows, and write on either side. To sign
-in as a guest, open `http://localhost:8401/` or `http://localhost:8402/`,
-which send the browser to link.apron.chat to choose an app. The hosted
+in as someone else, open `http://localhost:8401/` or
+`http://localhost:8402/`, which send the browser to link.apron.chat to
+choose an app, and sign in as a guest, or with email, such as
+`carol@example.com` on A or `bob@example.com` on B: the demo prints the
+codes the servers email, as `A emails carol@example.com: 418092`. The hosted
 client may connect by default (`--client-origin`), and most browsers
 let an https page open `ws://localhost`. A local client (`make dev-web`) works
 too.
@@ -140,10 +152,13 @@ Then, as above:
 3. On B, add people to the new mirror room, as to any room.
 
 `/remote list` shows what each server shares and mirrors, and whether
-the mirror is connected, asleep, or refused; `/remote unshare` and `/remote revoke <address>` stop it. For a real
-deployment, use `wss://` addresses, which are what the users' IDs keep:
-`--remote.self wss://chat.example/ws`. `--remote.dial` dials a server
-somewhere else than its address, such as behind a proxy.
+the mirror is connected, asleep, or refused; `/remote unshare` and
+`/remote revoke <address>` stop it. People sign in to each as guests,
+or, with `--email.enable --email.sender log`, with email, whose codes
+each server logs. For a real deployment, use `wss://` addresses, which
+are what the users' IDs keep: `--remote.self wss://chat.example/ws`.
+`--remote.dial` dials a server somewhere else than its address, such as
+behind a proxy.
 
 ## How it works
 
