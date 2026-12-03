@@ -3560,8 +3560,12 @@ rooms with `/remote`, which only they may run:
   room, which stops the mirror room; in a room this server shares, every
   mirror's account leaves it. The owner's admin also stops sharing a room
   by removing the link's account from it, or from one of its threads.
-- `/remote list` lists the rooms shared with each server, and the rooms
-  mirrored of each, with whether they still mirror.
+- `/remote list` lists the rooms shared with each server, and whether its
+  mirror is connected, asleep, with a webhook that wakes it, or not
+  connected (`Link.AccountConnected`); and the rooms mirrored of each,
+  with whether they still mirror, and whether this server is connected
+  to the owner, connecting, asleep until the owner wakes it, or refused,
+  its token revoked (`Federation.Mirroring`).
 - `/remote revoke <address>` revokes the tokens of the link's account for
   that server, which then connects no more until a new invite; and, for an
   owner this server mirrors, forgets its token, until a new `/remote

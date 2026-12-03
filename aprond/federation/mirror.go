@@ -107,13 +107,73 @@ type mirror struct {
 	// running is set once the goroutine runs; flushing while flush
 	// runs, and flushAgain when it is to run again then.
 	running, flushing, flushAgain bool
+	// state is the connection's, as /remote list shows it.
+	state MirrorState
 }
 
 func newMirror(f *Federation, p *peer) *mirror {
 	return &mirror{
 		f: f, p: p, shares: make(map[string]*share), wake: make(chan struct{}, 1),
 		slots: make(chan struct{}, 4), pace: rate.NewLimiter(10, 10), connected: make(chan struct{}),
+		state: MirrorConnecting,
 	}
+}
+
+// MirrorState is the state of a mirror's connection to the owner of the
+// rooms it mirrors, as /remote list shows it.
+type MirrorState string
+
+const (
+	// MirrorConnecting is a mirror that connects: at a start, or again
+	// after its connection ended, after a wait that grows from a second
+	// to 30.
+	MirrorConnecting MirrorState = "connecting"
+	// MirrorConnected is one connected, which has the owner's records
+	// live.
+	MirrorConnected MirrorState = "connected"
+	// MirrorAsleep is one that closed its connection after the linger with
+	// nothing to do. It connects again when the owner calls its webhook,
+	// for its users' writes, and every ten minutes.
+	MirrorAsleep MirrorState = "asleep"
+	// MirrorRefused is one whose token the owner refused, or that /remote
+	// revoke forgot. It tries again as one asleep does, and connects once
+	// a /remote connect gives it a token the owner takes.
+	MirrorRefused MirrorState = "refused"
+)
+
+// Mirroring is the state of this server's connection to the owner at the
+// address owner, whose rooms it mirrors, and false when it mirrors none,
+// and never did, of that owner's.
+func (f *Federation) Mirroring(owner string) (MirrorState, bool) {
+	address, err := apron.NormalizeAddress(owner)
+	if err != nil {
+		return "", false
+	}
+	f.mu.Lock()
+	p := f.peers[address]
+	var m *mirror
+	if p != nil {
+		m = p.mirror
+	}
+	f.mu.Unlock()
+	if m == nil {
+		return "", false
+	}
+	return m.connState(), true
+}
+
+// connState is the state of the mirror's connection.
+func (m *mirror) connState() MirrorState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state
+}
+
+// setState sets the state of the mirror's connection.
+func (m *mirror) setState(state MirrorState) {
+	m.mu.Lock()
+	m.state = state
+	m.mu.Unlock()
 }
 
 // key is a store key of the mirror's: kind, the owner's address, and the
@@ -560,13 +620,16 @@ func (m *mirror) run(ctx context.Context) {
 		case ctx.Err() != nil:
 			return
 		case errors.Is(err, errIdle):
+			m.setState(MirrorAsleep)
 			asleep, backoff = true, m.f.least
 			continue
 		case errors.Is(err, errRefused):
 			logger.Warn("the owner refuses the mirror's link", "owner", m.p.address, "error", err)
+			m.setState(MirrorRefused)
 			asleep = true
 			continue
 		}
+		m.setState(MirrorConnecting)
 		asleep = false
 		logger.Info("the mirror's connection to its owner ended", "owner", m.p.address, "error", err)
 		if time.Since(began) > 30*time.Second {
@@ -658,6 +721,7 @@ func (m *mirror) setConn(conn *client.Conn, q *frameQueue) {
 	m.conn, m.queue, m.applied = conn, q, 0
 	m.active = time.Now()
 	if conn != nil {
+		m.state = MirrorConnected
 		close(m.connected)
 	} else {
 		m.connected = make(chan struct{})

@@ -124,6 +124,8 @@ type server struct {
 	// ws://localhost:8401/ws; Token signs in as its admin.
 	Name, Address, Token string
 	App                  *aprond.Server
+	// Remote is its trusted federation, the extension remote.
+	Remote *federation.Federation
 
 	host string
 	http *http.Server
@@ -169,7 +171,7 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 		listener.Close()
 		return nil, err
 	}
-	s := &server{Name: name, Address: address, Token: admin.Token, App: app, host: host}
+	s := &server{Name: name, Address: address, Token: admin.Token, App: app, Remote: remote, host: host}
 	s.http = &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go s.http.Serve(listener)
 	return s, nil
@@ -321,6 +323,19 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(remote))
 			}
 		}
+	}
+
+	// What each server shares and mirrors, and whether B is connected.
+	fmt.Fprintln(out)
+	for _, admin := range []struct {
+		name string
+		p    *person
+	}{{"A", d.AdminA}, {"B", d.AdminB}} {
+		notice, err := admin.p.command(ctx, "", "/remote list")
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(out, "%s's admin: /remote list\n%s\n", admin.name, indent(notice))
 	}
 	return d, nil
 }

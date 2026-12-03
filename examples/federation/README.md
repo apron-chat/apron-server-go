@@ -65,6 +65,11 @@ On B, room 1796254542277 ("Ops"), as bob sees it:
                            ext.remote {"server":"ws://localhost:8401/ws","user_id":"carol","room_id":"1796254542274","message_id":"1796254542283","at":"1796254542283"}
   bob                      Thanks @carol@localhost:8401, it looks good here.
                            ext.remote {"server":"ws://localhost:8401/ws","room_id":"1796254542274","message_id":"1796254542286","at":"1796254542286"}
+
+A's admin: /remote list
+  > - Shared with localhost:8402 (ws://localhost:8402/ws): Ops (`1796254542274`); connected
+B's admin: /remote list
+  > - Ops (`1796254542277`) mirrors room `1796254542274` of localhost:8401: mirroring, connected
 ```
 
 What to read in it:
@@ -84,6 +89,10 @@ What to read in it:
   of A's record.
 - **Mentions and replies.** Bob mentioned `@carol@localhost:8401`; A has
   `@carol`, and its message replies to Carol's original.
+- **The link.** `/remote list` shows what each server shares and
+  mirrors, and whether B is connected to A. After the linger, both say
+  it is asleep, until A wakes it; a Go program reads B's side with
+  `Federation.Mirroring`, and A's with `Link.AccountConnected`.
 
 Flags: `--linger` (default 30s) is `--remote.linger`, how long B's
 connection to A stays open with nothing to do, before A's webhook wakes
@@ -130,8 +139,8 @@ Then, as above:
 2. On B, in any room: `/remote connect <the invite>`.
 3. On B, add people to the new mirror room, as to any room.
 
-`/remote list` shows what each server shares and mirrors;
-`/remote unshare` and `/remote revoke <address>` stop it. For a real
+`/remote list` shows what each server shares and mirrors, and whether
+the mirror is connected, asleep, or refused; `/remote unshare` and `/remote revoke <address>` stop it. For a real
 deployment, use `wss://` addresses, which are what the users' IDs keep:
 `--remote.self wss://chat.example/ws`. `--remote.dial` dials a server
 somewhere else than its address, such as behind a proxy.
@@ -231,7 +240,7 @@ needed. Where each stands now:
 | 11 | Users of third servers | A to B, done: users A relays are relayed users on B (`via`). B to A, open: B's remote users of its other links, such as IRC, are not sent to A, as a link's writes are never taken over. |
 | 12 | Mentions and links in text | Done: `bridge.MapMentions` and `WithServer`, outside Markdown code, both ways. |
 | 13 | Uploads and embeds | Open in part: A's embeds become a line with their title and link, not re-hosted uploads. B refuses its users' messages with uploads or live text, so they post a link. |
-| 14 | Webhooks and sleeping mirrors | Done: `--remote.linger` and link webhooks, as above. |
+| 14 | Webhooks and sleeping mirrors | Done: `--remote.linger` and link webhooks, as above. `/remote list` says whether a mirror is connected or asleep, on both sides. |
 | 15 | An outbox for networks that deduplicate | Not needed: B keeps no outbox of its users' writes. A write that cannot reach A gets `retry_after`, and the client sends it again with the same id, which A takes as the same request. |
 | 16 | Waiting and failing visibly | Done: the writer waits for A, and gets A's error, or `retry_after`, as the request's reply. |
 | 17 | History retention gaps | Open: a gap past A's lower bound is logged, not shown in the room. |
@@ -254,5 +263,6 @@ not mapped.
 `main_test.go` runs the demo's flow and checks that both rooms converge:
 the same messages, in the same order, with each server's IDs, mentions,
 replies, and `ext.remote`, and the rooms' `ext.remote`. With a short
-linger, it then waits for B's connection to A to close, posts on A, and
-checks that A's webhook woke B for it. It takes about a second.
+linger, it then waits for B's mirror to sleep, as `Federation.Mirroring`
+and `/remote list` say, posts on A, and checks that A's webhook woke B
+for it. It takes about a second.

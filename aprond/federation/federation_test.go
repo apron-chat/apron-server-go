@@ -809,14 +809,43 @@ func TestCommandRefusals(t *testing.T) {
 	if _, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressA); err == nil {
 		t.Fatal("shared with itself")
 	}
-	notices, err := w.dave.Command("general", "/remote list")
-	if err != nil || len(notices) != 1 || !strings.Contains(notices[0], "mirrors room `"+w.ownerRoom+"` of a.example: mirroring") {
-		t.Fatalf("/remote list: %q, %v", notices, err)
+}
+
+// /remote list shows the rooms each side shares and mirrors, and whether
+// the mirror is connected, on both sides, as Mirroring says on the
+// mirror's; a mirror whose token the owner revoked is refused.
+func TestRemoteList(t *testing.T) {
+	w := setUp(t, false)
+	list := func(c *aprondtest.Client, want string) {
+		t.Helper()
+		eventually(t, "/remote list says "+want, func() bool {
+			notices, err := c.Command("general", "/remote list")
+			return err == nil && len(notices) == 1 && strings.Contains(notices[0], want)
+		})
 	}
-	notices, err = w.carol.Command("general", "/remote list")
-	if err != nil || len(notices) != 1 || !strings.Contains(notices[0], "Shared with b.example") {
-		t.Fatalf("/remote list on A: %q, %v", notices, err)
+	mirroring := func(want MirrorState) {
+		t.Helper()
+		eventually(t, "the mirror is "+string(want), func() bool {
+			state, ok := w.fb.Mirroring(addressA)
+			return ok && state == want
+		})
 	}
+	mirroring(MirrorConnected)
+	list(w.dave, "Ops (`"+w.mirrorRoom+"`) mirrors room `"+w.ownerRoom+"` of a.example: mirroring, connected")
+	list(w.carol, "- Shared with b.example (wss://b.example/ws): Ops (`"+w.ownerRoom+"`); connected")
+	if state, ok := w.fb.Mirroring("wss://c.example/ws"); ok || state != "" {
+		t.Fatalf("Mirroring of no owner: %q, %v", state, ok)
+	}
+	if _, ok := w.fa.Mirroring(addressB); ok {
+		t.Fatal("A mirrors B")
+	}
+
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	mirroring(MirrorRefused)
+	list(w.dave, "of a.example: mirroring, not connected: a.example refused its token, or /remote revoke forgot it")
+	list(w.carol, "Ops (`"+w.ownerRoom+"`); not connected")
 }
 
 // A room shared while the mirror reads the owner's log already is read
@@ -885,6 +914,13 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 	hooks := w.fa.host.Webhooks("link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-"))
 	if len(hooks) != 1 || hooks[0].State != "on" {
 		t.Fatalf("the link's webhook on A: %+v", hooks)
+	}
+	eventually(t, "Mirroring says it sleeps", func() bool { state, _ := w.fb.Mirroring(addressA); return state == MirrorAsleep })
+	if notices, err := w.dave.Command("general", "/remote list"); err != nil || !strings.Contains(notices[0], "of a.example: mirroring, asleep, until a.example wakes it") {
+		t.Fatalf("/remote list on B: %q, %v", notices, err)
+	}
+	if notices, err := w.carol.Command("general", "/remote list"); err != nil || !strings.Contains(notices[0], "Ops (`"+w.ownerRoom+"`); asleep, until a change here wakes it") {
+		t.Fatalf("/remote list on A: %q, %v", notices, err)
 	}
 	id, _ := w.carol.Post(w.ownerRoom, "wake up")
 	find(t, w.dave, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })

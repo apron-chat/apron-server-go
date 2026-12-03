@@ -4,6 +4,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 )
 
 // linkB is the address of the remote server the tests' link is bound to.
@@ -11,8 +14,28 @@ const linkB = "wss://b.example/ws"
 
 // linkAccountServer serves an extension that binds a link to linkB with
 // an account, link-b, and returns the link and the account's service
-// token.
+// token, with a guest, ada, signed in, and a connection signed in as the
+// account.
 func linkAccountServer(t *testing.T) (*Server, *httptest.Server, *Link, string, *testClient) {
+	t.Helper()
+	app, httpServer, link, token := serveLinkAccount(t)
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	linkConn, _ := dialRaw(t, httpServer)
+	you := linkConn.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})["you"].(map[string]any)
+	if you["user_id"] != "link-b" || remoteOfObject(you)["server"] != linkB || remoteOfObject(you)["user_id"] != nil {
+		t.Fatalf("the link signs in as %#v", you)
+	}
+	linkConn.drain(t)
+	return app, httpServer, link, token, ada
+}
+
+// serveLinkAccount serves an extension that binds a link to linkB with
+// an account, link-b, and returns the link and the account's service
+// token.
+func serveLinkAccount(t *testing.T) (*Server, *httptest.Server, *Link, string) {
 	t.Helper()
 	var link *Link
 	var token string
@@ -30,17 +53,27 @@ func linkAccountServer(t *testing.T) (*Server, *httptest.Server, *Link, string, 
 		return err
 	}})
 	app, httpServer := newTestServer(t, config)
-	ada, _ := dialRaw(t, httpServer)
-	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
-	ada.userID = "ada"
-	ada.drain(t)
-	linkConn, _ := dialRaw(t, httpServer)
-	you := linkConn.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})["you"].(map[string]any)
-	if you["user_id"] != "link-b" || remoteOfObject(you)["server"] != linkB || remoteOfObject(you)["user_id"] != nil {
-		t.Fatalf("the link signs in as %#v", you)
+	return app, httpServer, link, token
+}
+
+// AccountConnected reports whether a connection is signed in as the link's
+// account: not one that has yet to sign in, and not once it closed.
+func TestLinkAccountConnected(t *testing.T) {
+	_, httpServer, link, token := serveLinkAccount(t)
+	c, _ := dialRaw(t, httpServer)
+	if link.AccountConnected() {
+		t.Fatal("connected before signing in")
 	}
-	linkConn.drain(t)
-	return app, httpServer, link, token, ada
+	c.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})
+	if !link.AccountConnected() {
+		t.Fatal("not connected once signed in")
+	}
+	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+	for deadline := time.Now().Add(ioTimeout); link.AccountConnected(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still connected once closed")
+		}
+	}
 }
 
 // remoteOfObject is the ext.remote of a user object or a record.
