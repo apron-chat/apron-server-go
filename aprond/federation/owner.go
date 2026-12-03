@@ -141,7 +141,8 @@ func (f *Federation) unshare(ctx context.Context, call *aprond.CommandCall) erro
 }
 
 // list is /remote list: the rooms this server shares with each mirror,
-// and the rooms it mirrors of each owner.
+// and whether the mirror is connected, and the rooms it mirrors of each
+// owner, and whether it is connected to the owner.
 func (f *Federation) list() string {
 	f.mu.Lock()
 	peers := make([]*peer, 0, len(f.peers))
@@ -163,14 +164,14 @@ func (f *Federation) list() string {
 			if len(names) == 0 {
 				names = []string{"no rooms"}
 			}
-			lines = append(lines, fmt.Sprintf("- Shared with %s (%s): %s", p.host, p.address, strings.Join(names, ", ")))
+			lines = append(lines, fmt.Sprintf("- Shared with %s (%s): %s; %s", p.host, p.address, strings.Join(names, ", "), f.mirrorState(p)))
 		}
 		if m := p.mirror; m != nil {
 			for _, s := range m.sharesList() {
 				if s.Parent != "" {
 					continue
 				}
-				state := "mirroring"
+				state := "mirroring, " + m.describeState()
 				if s.Stopped {
 					state = "stopped"
 				}
@@ -186,6 +187,35 @@ func (f *Federation) list() string {
 		return "This server shares no room with another server, and mirrors none."
 	}
 	return strings.Join(lines, "\n")
+}
+
+// mirrorState says whether the mirror p, of rooms of this server's, is
+// connected: signed in as its link's account, asleep, with a webhook that
+// wakes it, or neither.
+func (f *Federation) mirrorState(p *peer) string {
+	if p.link.AccountConnected() {
+		return "connected"
+	}
+	id, _ := p.link.AccountID()
+	for _, hook := range f.host.Webhooks(id) {
+		if hook.State == "on" {
+			return "asleep, until a change here wakes it"
+		}
+	}
+	return "not connected"
+}
+
+// describeState says whether the mirror is connected to its owner.
+func (m *mirror) describeState() string {
+	switch m.connState() {
+	case MirrorConnected:
+		return "connected"
+	case MirrorAsleep:
+		return "asleep, until " + m.p.host + " wakes it"
+	case MirrorRefused:
+		return "not connected: " + m.p.host + " refused its token, or /remote revoke forgot it"
+	}
+	return "connecting"
 }
 
 // revoke is /remote revoke <address>: as an owner, the tokens of the

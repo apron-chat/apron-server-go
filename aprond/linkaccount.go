@@ -103,6 +103,17 @@ func (l *Link) AccountID() (string, bool) {
 	return "", false
 }
 
+// AccountConnected reports whether a connection is signed in as the link's
+// account now: whether its remote server is connected, as it signs in as
+// the account.
+func (l *Link) AccountConnected() bool {
+	s := l.host.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u := s.linkAccounts[l.address]
+	return u != nil && len(u.clients) > 0
+}
+
 // Share joins the link's account to the room roomID, public or private,
 // and to its threads that every member of it sees, so that the link
 // shares it, as an admin who adds the account does. It is refused for a

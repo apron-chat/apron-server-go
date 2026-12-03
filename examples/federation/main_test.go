@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/federation"
 )
 
 // The demo's flow: A shares Ops with B, Carol and Bob post on each side,
@@ -26,7 +27,11 @@ func TestShare(t *testing.T) {
 	}
 	t.Cleanup(d.Close)
 	hostA, hostB := hostOf(a.Address), hostOf(b.Address)
-	for _, want := range []string{"Shared host · with " + hostB, "Shared remote · hosted by " + hostA, "bob@" + hostB, "carol@" + hostA} {
+	for _, want := range []string{
+		"Shared host · with " + hostB, "Shared remote · hosted by " + hostA, "bob@" + hostB, "carol@" + hostA,
+		// B is connected, unless the short linger has passed already.
+		"of " + hostA + ": mirroring, ", "Shared with " + hostB + " (" + b.Address + "): Ops (`" + d.Ops + "`); ",
+	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output has no %q:\n%s", want, out.String())
 		}
@@ -82,8 +87,13 @@ func TestShare(t *testing.T) {
 
 	// With nothing to do for the linger, B's connection to A closes; A's
 	// webhook call wakes it for Carol's next message.
-	connected := a.App.Stats().SignedIn
-	eventually(t, "B's mirror sleeps", func() bool { return a.App.Stats().SignedIn == connected-1 })
+	eventually(t, "B's mirror sleeps", func() bool {
+		state, _ := b.Remote.Mirroring(a.Address)
+		return state == federation.MirrorAsleep
+	})
+	if notice, err := d.AdminB.command(ctx, "", "/remote list"); err != nil || !strings.Contains(notice, "mirroring, asleep, until "+hostA+" wakes it") {
+		t.Fatalf("/remote list on B: %q, %v", notice, err)
+	}
 	posted, err := d.Carol.Post(ctx, apron.MessageParams{RoomID: d.Ops, Body: apron.Body{Text: "Are you awake?"}})
 	if err != nil {
 		t.Fatal(err)
