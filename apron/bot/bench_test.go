@@ -21,9 +21,7 @@ func BenchmarkBotEchoStorm(b *testing.B) {
 	var seen, echoed atomic.Int64
 	done := make(chan struct{}, 1)
 	var target atomic.Int64
-	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}, OnFrame: onFrame})
-	}, bot.Options{OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
+	echo, err := bot.Start(chat.Server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}}), bot.Options{OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 		if b.Addressed(m) {
 			if _, err := b.Reply(ctx, m, "You said: "+m.Body.Text); err == nil {
 				echoed.Add(1)
@@ -79,9 +77,7 @@ func BenchmarkBotEchoStorm(b *testing.B) {
 func BenchmarkBotMentioned(b *testing.B) {
 	chat := benchchat.New(server.Config{})
 	defer chat.Server.Shutdown(context.Background())
-	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
-		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo", Roles: []string{"bot"}, Ext: apron.Ext{"owner": []byte(`"ada"`)}}, OnFrame: onFrame})
-	}, bot.Options{})
+	echo, err := bot.Start(chat.Server.BotDialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo", Roles: []string{"bot"}, Ext: apron.Ext{"owner": []byte(`"ada"`)}}}), bot.Options{})
 	if err != nil {
 		b.Fatal(err)
 	}
