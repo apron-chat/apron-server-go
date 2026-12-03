@@ -398,7 +398,8 @@ func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) e
 	config.Logger = logger
 	config.Extensions = extensions
 	if options.AdminTokenFile != "" {
-		config.Extensions = append([]aprond.Extension{&adminToken{path: options.AdminTokenFile}}, extensions...)
+		// serverConfig made the account an admin.
+		config.Extensions = append([]aprond.Extension{&AdminToken{File: options.AdminTokenFile}}, extensions...)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

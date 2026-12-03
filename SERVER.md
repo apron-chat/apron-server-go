@@ -178,7 +178,9 @@ Flags (`aprond --help` lists them all):
   the account `admin`, with the roles `admin` and `bot`, and writes a
   [service token](#service-accounts) that signs in as it
   (`{"scheme": "token", "token": ...}`) to the file at each start; a start
-  replaces its oldest token once it holds nine.
+  replaces its oldest token once it holds nine. A program that runs
+  `aprond` itself makes the same account with `aproncmd.AdminToken`, which
+  keeps the token in memory, or writes it to a file.
 - `--remote.self <address>`, `--remote.linger <duration>`,
   `--remote.dial <address>=<url>`, and `--remote.mirror-messages <n>`
   turn on and configure
