@@ -1,7 +1,8 @@
 // Package client is a network client of any Apron server (PROTOCOL.md):
 // [Dial] opens a WebSocket to the server's address, reads its server frame
 // (§3.1), and signs in (§3.2), as [Connect] and [Conn.Auth] do one at a
-// time, and the [Conn] it returns makes requests, typed ([Conn.Post],
+// time, or [Conn.AuthEmail] with a code the server emails (§4.11), and
+// the [Conn] it returns makes requests, typed ([Conn.Post],
 // [Conn.History] and [Conn.HistoryPages], [Conn.RoomList],
 // [Conn.RoomJoin], [Conn.RoomLeave], [Conn.Me], [Conn.Command]) or raw
 // ([Conn.Call], [Conn.Notify]), and hands every frame the server sends but
@@ -285,6 +286,32 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Conn, error) {
 // webauthn's, is sent with Call.
 func (c *Conn) Auth(ctx context.Context, p apron.AuthParams) (apron.AuthResult, error) {
 	return call[apron.AuthResult](ctx, c, "auth", p)
+}
+
+// AuthEmail signs in with email (§4.11): it proposes signing in as the
+// address p.Email, with the scheme "email" whatever p.Scheme is, then
+// calls code for the temporary token the server emails, the code to type
+// or the token of the email's link, and approves with it, carrying p's
+// State, Name, UserID, and Agent, as the proposal does. It returns the
+// approval's result: You, and the Token to sign in with next time. On a
+// connection signed in, the proposal adds the address to the account
+// instead, and the result's You is the account (§4.11.3). A six-digit
+// code works on the proposing connection alone, or with the proposal's
+// State. code runs once the proposal's result has arrived, with
+// AuthEmail's ctx, and its error is returned; an error reply, such as
+// error/retry_after for a proposal too soon after another, or
+// error/denied for a wrong code, is an *apron.Error.
+func (c *Conn) AuthEmail(ctx context.Context, p apron.AuthParams, code func(ctx context.Context) (string, error)) (apron.AuthResult, error) {
+	p.Scheme, p.Token = "email", ""
+	if _, err := c.Auth(ctx, p); err != nil {
+		return apron.AuthResult{}, err
+	}
+	token, err := code(ctx)
+	if err != nil {
+		return apron.AuthResult{}, err
+	}
+	p.Email, p.Token = "", token
+	return c.Auth(ctx, p)
 }
 
 // abandon ends a connection that Dial does not return, without waiting

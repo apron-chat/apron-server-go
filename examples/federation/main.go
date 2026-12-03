@@ -6,8 +6,8 @@
 //
 //   - A's admin makes a room, Ops, and shares it with B: /remote invite;
 //   - B's admin mirrors it with the invite: /remote connect;
-//   - Carol, a guest of A's, posts in Ops; Bob, a guest of B's, replies in
-//     the mirror room, mentioning her;
+//   - Carol, who signs in to A with email, posts in Ops; Bob, who signs in
+//     to B with email, replies in the mirror room, mentioning her;
 //
 // and prints what each server shows: the rooms' and the messages'
 // ext.remote, and the users' IDs on each side. Everything goes through
@@ -18,7 +18,8 @@
 //
 // With --keep, the servers stay up until interrupted, and it prints links
 // that open each in an Apron app, such as apron-web, signed in as its
-// admin.
+// admin, and the codes of email sign-ins, such as Carol's and Bob's in an
+// app.
 package main
 
 import (
@@ -111,7 +112,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "  %s  https://link.apron.chat/#server=%s&room=%s&token=%s\n",
 			s.Name, bridge.LinkValue(s.Address), bridge.LinkValue(s.room), bridge.LinkValue(s.Token))
 	}
-	fmt.Fprintf(out, "\nor as a guest at http://%s/ and http://%s/.\n", a.host, b.host)
+	fmt.Fprintf(out, "\nor at http://%s/ and http://%s/, as a guest, or with email, such as %s on A or %s on B,\nwhose codes are printed here:\n\n", a.host, b.host, carolEmail, bobEmail)
+	a.mail.print(out)
+	b.mail.print(out)
 	<-ctx.Done()
 	return nil
 }
@@ -129,6 +132,7 @@ type server struct {
 
 	host string
 	http *http.Server
+	mail *mailbox
 }
 
 // start starts the server name, listening on listen, with its store in
@@ -161,6 +165,9 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 	config.Store = db
 	config.UploadDir = filepath.Join(dir, "uploads")
 	config.Logger = logger.With("server", name)
+	// Email sign-in, whose codes the demo's sign-ins get from the mailbox.
+	mail := &mailbox{name: name, logger: config.Logger, waiting: make(map[string]chan string)}
+	config.EmailSender = mail
 	config.Extensions = []aprond.Extension{remote}
 	// An account, admin, which Token signs in as, as aprond's
 	// --admin-token-file makes it.
@@ -171,10 +178,55 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 		listener.Close()
 		return nil, err
 	}
-	s := &server{Name: name, Address: address, Token: admin.Token, App: app, Remote: remote, host: host}
+	s := &server{Name: name, Address: address, Token: admin.Token, App: app, Remote: remote, host: host, mail: mail}
 	s.http = &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go s.http.Serve(listener)
 	return s, nil
+}
+
+// mailbox is a server's EmailSender: it hands the code of each sign-in
+// email to the demo's sign-in that waits for it, and logs the others, or,
+// once print is called, prints them, for a person signing in in an app.
+type mailbox struct {
+	name   string
+	logger *slog.Logger
+
+	mu      sync.Mutex
+	waiting map[string]chan string
+	out     io.Writer
+}
+
+func (m *mailbox) SendSignInCode(_ context.Context, message aprond.SignInEmail) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if code, ok := m.waiting[message.To]; ok {
+		delete(m.waiting, message.To)
+		code <- message.Code
+		return nil
+	}
+	if m.out != nil {
+		fmt.Fprintf(m.out, "  %s emails %s: %s\n", m.name, message.To, message.Code)
+		return nil
+	}
+	m.logger.Info("email sign-in code", "to", message.To, "code", message.Code)
+	return nil
+}
+
+// expect returns the code of the next email to address.
+func (m *mailbox) expect(address string) <-chan string {
+	code := make(chan string, 1)
+	m.mu.Lock()
+	m.waiting[address] = code
+	m.mu.Unlock()
+	return code
+}
+
+// print prints the codes of the emails that no sign-in of the demo's
+// waits for to out from now on.
+func (m *mailbox) print(out io.Writer) {
+	m.mu.Lock()
+	m.out = out
+	m.mu.Unlock()
 }
 
 // Close shuts the server down.
@@ -254,8 +306,9 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 	}
 	d.Mirror = mirror[1]
 
-	// Carol, a guest of A's, joins Ops and posts.
-	if d.Carol, err = signIn(ctx, a, apron.AuthParams{Scheme: "guest", Name: "Carol", UserID: "carol"}); err != nil {
+	// Carol signs in to A with email, which makes her account, carol, and
+	// joins Ops and posts.
+	if d.Carol, err = signIn(ctx, a, apron.AuthParams{Email: carolEmail, Name: "Carol", UserID: "carol"}); err != nil {
 		return fail(err)
 	}
 	if err := d.Carol.RoomJoin(ctx, apron.RoomJoinParams{RoomID: d.Ops}); err != nil {
@@ -265,12 +318,13 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(out, "Carol, on A, in Ops: The deploy is out.\n")
+	fmt.Fprintf(out, "Carol, signed in to A with email (%s), in Ops: The deploy is out.\n", carolEmail)
 
-	// Bob, a guest of B's, joins the mirror room, which B passes on to A,
+	// Bob signs in to B with email, joins the mirror room, which B passes
+	// on to A,
 	// and waits for Carol's message, which B copies as A's records
 	// arrive.
-	if d.Bob, err = signIn(ctx, b, apron.AuthParams{Scheme: "guest", Name: "Bob", UserID: "bob"}); err != nil {
+	if d.Bob, err = signIn(ctx, b, apron.AuthParams{Email: bobEmail, Name: "Bob", UserID: "bob"}); err != nil {
 		return fail(err)
 	}
 	if err := d.Bob.RoomJoin(ctx, apron.RoomJoinParams{RoomID: d.Mirror}); err != nil {
@@ -294,7 +348,7 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 	}); err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(out, "Bob, on B, in the mirror room, replying: %s\n", text)
+	fmt.Fprintf(out, "Bob, signed in to B with email (%s), in the mirror room, replying: %s\n", bobEmail, text)
 
 	// Both rooms now hold both messages, as each server's users see them.
 	if _, err := d.Carol.await(ctx, d.Ops, func(m apron.Message) bool { return strings.HasPrefix(m.Body.Text, "Thanks") }); err != nil {
@@ -389,12 +443,41 @@ type person struct {
 	notices []string
 }
 
-// signIn connects to s and signs in with auth.
+// The addresses Carol and Bob sign in with.
+const (
+	carolEmail = "carol@example.com"
+	bobEmail   = "bob@example.com"
+)
+
+// signIn connects to s and signs in with auth, or, with auth.Email, with
+// email (§4.11), with the code s emails, which makes an account the first
+// time, with auth's user_id and name.
 func signIn(ctx context.Context, s *server, auth apron.AuthParams) (*person, error) {
 	auth.Agent = "federation-demo"
 	p := &person{}
-	conn, err := client.Dial(ctx, s.Address, auth, client.OnFrame(p.frame))
+	conn, err := client.Connect(ctx, s.Address, client.OnFrame(p.frame))
 	if err != nil {
+		return nil, fmt.Errorf("connecting to %s: %w", s.Name, err)
+	}
+	var result apron.AuthResult
+	if auth.Email != "" {
+		mailed := s.mail.expect(auth.Email)
+		result, err = conn.AuthEmail(ctx, auth, func(ctx context.Context) (string, error) {
+			select {
+			case code := <-mailed:
+				return code, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		})
+	} else {
+		result, err = conn.Auth(ctx, auth)
+	}
+	if err == nil && result.You.UserID == "" {
+		err = errors.New("it signed nobody in")
+	}
+	if err != nil {
+		conn.Close()
 		return nil, fmt.Errorf("signing in to %s: %w", s.Name, err)
 	}
 	p.Conn = conn

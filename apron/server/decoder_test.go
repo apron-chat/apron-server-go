@@ -66,6 +66,8 @@ func TestParsers(t *testing.T) {
 		{"auth", `{"scheme":5}`, "scheme must be a string", errOf(parseAuth)},
 		{"auth", `{"scheme":"guest","name":5}`, "name must be a string", errOf(parseAuth)},
 		{"auth", `{"scheme":"guest","ext":[]}`, "ext must be an object", errOf(parseAuth)},
+		{"auth", `{"scheme":"email","email":5}`, "email must be a string", errOf(parseAuth)},
+		{"auth", `{"scheme":"email","state":[]}`, "state must be a string", errOf(parseAuth)},
 		{"auth", `{"scheme":"guest","user_id":"a b","credential":{}}`, "", errOf(parseAuth)},
 		{"me", `{"avatar":null}`, "avatar must be a string", errOf(parseMe)},
 		{"room_list", `{"filter":"some"}`, "filter must be joined", errOf(parseRoomList)},
@@ -90,6 +92,9 @@ func TestParsers(t *testing.T) {
 
 	p, err := parseAuth(req(`{"scheme":"token","token":"t","ext":{"x": [1, 2]}}`))
 	if err != nil || p.Scheme != "token" || p.Token != "t" || string(p.Ext["x"]) != "[1,2]" {
+		t.Fatalf("parseAuth: %+v %v", p, err)
+	}
+	if p, err := parseAuth(req(`{"scheme":"email","email":"ada@example.com","state":"s"}`)); err != nil || p.Email != "ada@example.com" || p.State != "s" {
 		t.Fatalf("parseAuth: %+v %v", p, err)
 	}
 	if p, err := parseReact(req(`{"message_id":"4","emojis":[]}`)); err != nil || p.Emojis == nil {

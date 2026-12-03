@@ -2612,7 +2612,15 @@ aprond --public-url https://chat.example.com \
 The SMTP sender requires STARTTLS unless `--email.smtp-insecure` is set, for
 a relay on the same host, or speaks TLS from the start to a relay on port
 465, and bounds each delivery, connection included, to 30 seconds. Embedding applications provide any other delivery by
-implementing `aprond.EmailSender`.
+implementing `aprond.EmailSender`, such as `aprondtest.Mailbox` in tests,
+which keeps the codes, or a sender of a demo's that hands them to its
+own sign-ins ([`examples/federation`](examples/federation)).
+
+A Go program signs in with `apron/client`: `Conn.AuthEmail` proposes
+with `apron.AuthParams`' `Email` (and `State`, if any), calls a function
+of the program's for the code or link token, and approves with it,
+returning the `you` and `token`; on a connection signed in, it adds the
+address instead.
 
 Invitation tokens that sign up several people
 ([PROTOCOL.md Appendix B](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-b--valid-scenarios-informative))
