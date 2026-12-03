@@ -761,14 +761,15 @@ rooms, and `admin` may replace and remove any
 avatar with [`/server`](#commands). Role names are lowercased, so `--role Admin=ada` grants `admin`.
 A role a user holds grants what it permits; the server's access policy
 may also show roles beside a user's, labels that grant nothing, which no
-`--role`, invitation, or external sign-in may grant: `waiting` on a waiting
-account and `welcomed` on a welcomed guest of lobby mode
-([Access modes](#access-modes)). They are reserved while a policy shows
-them ([Access policy](#access-policy)), so in lobby and private mode:
+`--role`, invitation, or external sign-in may grant: `guest` on every
+guest, so that a guest that takes a member's name does not pass for the
+member, `waiting` on a waiting account and `welcomed` on a welcomed guest
+of lobby mode ([Access modes](#access-modes)). They are reserved while a
+policy shows them ([Access policy](#access-policy)), `guest` always:
 `--role` naming one stops the server from starting, `Server.Invite`
 refuses an invitation that names one, and an identity's proof, such as an
 external sign-in's, grants the others it names.
-Guests hold no roles. A `user_id` granted a role but never used is reserved:
+Guests hold no roles but show `guest`. A `user_id` granted a role but never used is reserved:
 no guest or new account is given it, so nobody can claim it and then add a
 passkey or address to inherit the role. So a grant by `user_id` applies to
 accounts that already exist; grant a new admin by email address. Roles
@@ -1146,10 +1147,10 @@ moderator, or that `--role` or an allowlist names.
 User objects carry a role the policy's tiers show of where a user stands
 (`Tier.Shows`), which grants nothing, and which the store does not keep:
 `waiting` on a waiting account, in lobby and in private mode, and
-`welcomed` on a welcomed guest; a guest that is not welcomed has none, as
-before. Both are reserved while the policy is configured, in lobby and
-private mode: no `--role`,
-invitation, or identity grants them
+`guest` and `welcomed` on a welcomed guest; a guest that is not welcomed
+shows `guest`, as in public mode. `waiting` and `welcomed` are reserved
+while the policy is configured, in lobby and private mode, as `guest`
+always is: no `--role`, invitation, or identity grants them
 ([Identity and profiles](#identity-and-profiles)), and an extension's
 `User.Roles` leaves them out. Waiting accounts are never retired, like
 any account.
@@ -2309,7 +2310,7 @@ with the records that match its triggers. The server's policies:
   complete current objects of the users the call refers to but the
   account (`you`, complete too): every field the server publishes, `name`,
   `avatar`, `roles`, `status`, and `ext`, those empty as their empty
-  values, `"roles": []` for a guest too, so a bot reads the roles from
+  values, `"roles": ["guest"]` for a guest, so a bot reads the roles from
   `users`. A call stays within 256 KiB: to fit, `reply_to` goes bare, then
   `rooms` and `users` go, then the records are split over several calls; a
   record too large for any call is left out. A `thin` call carries
@@ -4025,7 +4026,8 @@ with:
   may not do, in place of the server's own.
 
 `Config.Tiers` defines tiers over `DefaultTiers`, which are `guest` and
-`member`: each may do what everyone may above, and sees every room. A user
+`member`: each may do what everyone may above, and sees every room, and
+`guest` shows the role `guest`. A user
 with no tier stored, or one stored that no tier defines, is in `guest` or
 `member`, as it is a guest or an account; so a server that drops a tier
 keeps its users' tiers for when it defines it again. The server derives

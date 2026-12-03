@@ -70,7 +70,7 @@ const Title = "Public Lobby"
 const (
 	// TierWaiting is the tier of an account that signed itself up in lobby
 	// mode, until someone welcomes it in. A guest waits in the guest tier
-	// (aprond.TierGuest), and shows nothing.
+	// (aprond.TierGuest), and shows guest, as every guest.
 	TierWaiting = "waiting"
 	// TierWelcomed is the tier of a guest that was welcomed, which becomes
 	// a member once it signs up.
@@ -151,8 +151,8 @@ const refusal = "In the " + Title + " you may not do that until an admin or mode
 // tiers are the policy's tiers. In lobby mode guests (aprond.TierGuest),
 // welcomed guests, and waiting accounts see the Lobby and its threads
 // alone, start there, and may write, and waiting accounts keep an avatar
-// and push registrations too; each shows where it stands, but a guest that
-// waits, which shows nothing, as every guest. In private mode a waiting
+// and push registrations too; each shows where it stands, guests the role
+// guest too, as every guest (aprond.RoleGuest). In private mode a waiting
 // account left from lobby mode shows that it waits, and its home is the
 // Lobby, so the change of tier that lets it in, once the operator names
 // it, joins it to general; there are no guests.
@@ -174,8 +174,8 @@ func (a *Access) tiers() map[string]aprond.Tier {
 		}
 	}
 	return map[string]aprond.Tier{
-		aprond.TierGuest: limited(nil, aprond.CapWrite),
-		TierWelcomed:     limited([]string{TierWelcomed}, aprond.CapWrite),
+		aprond.TierGuest: limited([]string{aprond.RoleGuest}, aprond.CapWrite),
+		TierWelcomed:     limited([]string{aprond.RoleGuest, TierWelcomed}, aprond.CapWrite),
 		TierWaiting:      limited([]string{TierWaiting}, aprond.CapWrite, aprond.CapAvatar, aprond.CapPush),
 	}
 }

@@ -86,6 +86,9 @@ const (
 	RoleModerator = "moderator"
 	// RoleBot marks an extension's bot (Registrar.Bot).
 	RoleBot = "bot"
+	// RoleGuest marks a guest (§3.2), as the default guest tier shows it
+	// (DefaultTiers). Nothing may grant it.
+	RoleGuest = "guest"
 )
 
 // Host is an extension's handle on its server, valid for as long as the

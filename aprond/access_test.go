@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -319,6 +320,10 @@ func TestSetTier(t *testing.T) {
 	if err := policy.core.SetTier(ctx, c.userID, "quiet"); err != nil {
 		t.Fatal(err)
 	}
+	// The guest tier's role goes with it (§3.3.3).
+	if you := c.notification(t, "user")["you"].(map[string]any); !reflect.DeepEqual(you["roles"], []any{}) {
+		t.Fatalf("you after SetTier: %#v", you)
+	}
 	c.expectQuiet(t)
 	for name, request := range map[string]struct {
 		method string
@@ -348,6 +353,9 @@ func TestSetTier(t *testing.T) {
 	}
 	if err := policy.core.SetTier(ctx, c.userID, ""); err != nil {
 		t.Fatal(err)
+	}
+	if you := c.notification(t, "user")["you"].(map[string]any); !reflect.DeepEqual(you["roles"], []any{RoleGuest}) {
+		t.Fatalf("you after SetTier back: %#v", you)
 	}
 	saveRoom(t, c, "after", map[string]any{"title": "Mine"})
 	if err := policy.core.SetTier(ctx, "nobody", "quiet"); err == nil {

@@ -89,7 +89,7 @@ func TestLobbyVisibility(t *testing.T) {
 	ada.drain(t)
 
 	guest, guestAuth := s.lobbyGuest(t)
-	if you := youOf(guestAuth); permissionsOf(you) != nil || you["roles"] != nil {
+	if you := youOf(guestAuth); permissionsOf(you) != nil || !reflect.DeepEqual(rolesOf(you), []any{aprond.RoleGuest}) {
 		t.Fatalf("a guest's you: %#v", you)
 	}
 	waiting, waitingAuth := s.emailSignUp(t, "wes@example.com", "wes", "lobby")

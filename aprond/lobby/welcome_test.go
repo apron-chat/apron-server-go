@@ -56,14 +56,14 @@ func TestLobbyWelcome(t *testing.T) {
 	if errorCode(reply) != 0 || len(before) != 2 {
 		t.Fatalf("/welcome guest = %#v after %#v", reply, before)
 	}
-	if user := notificationParams(t, before[0], "user")["new"].(map[string]any); !reflect.DeepEqual(rolesOf(user), []any{"welcomed"}) || permissionsOf(user) != nil {
+	if user := notificationParams(t, before[0], "user")["new"].(map[string]any); !reflect.DeepEqual(rolesOf(user), []any{aprond.RoleGuest, "welcomed"}) || permissionsOf(user) != nil {
 		t.Fatalf("others see the welcomed guest as %#v", user)
 	}
 	if text := noticeText(t, before[1]); text != "@"+guest.userID+" is welcomed: they become a member once they sign up, unless they leave first." {
 		t.Fatalf("the welcomer's notice %q", text)
 	}
 	you := youOf(notificationParams(t, guest.read(t), "user"))
-	if permissionsOf(you) != nil || !reflect.DeepEqual(rolesOf(you), []any{"welcomed"}) {
+	if permissionsOf(you) != nil || !reflect.DeepEqual(rolesOf(you), []any{aprond.RoleGuest, "welcomed"}) {
 		t.Fatalf("the welcomed guest's you: %#v", you)
 	}
 	if text := noticeText(t, guest.read(t)); text != "@ada welcomed you. Add a way to sign in to finish joining; until you do, closing this page ends your visit." {
@@ -264,7 +264,7 @@ func TestLobbyWelcomedGuestLeaves(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// A new guest is no one welcomed.
-	if _, result := s.lobbyGuest(t); youOf(result)["roles"] != nil {
+	if _, result := s.lobbyGuest(t); !reflect.DeepEqual(rolesOf(youOf(result)), []any{aprond.RoleGuest}) {
 		t.Fatalf("a new guest is %#v", youOf(result))
 	}
 }

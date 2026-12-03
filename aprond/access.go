@@ -91,11 +91,12 @@ const (
 // DefaultTiers returns the tiers the server defines unless Config.Tiers
 // defines them otherwise: TierGuest and TierMember, which may each write,
 // make rooms and threads, edit rooms, add others to them, set an avatar,
-// register for push, and add custom emoji, and see every room. It is a new
-// map each time.
+// register for push, and add custom emoji, and see every room. A guest
+// shows the role guest (RoleGuest), so that a guest that takes a member's
+// name does not pass for the member (§3.3.4). It is a new map each time.
 func DefaultTiers() map[string]Tier {
 	return map[string]Tier{
-		TierGuest:  {Capabilities: slices.Clone(everyoneMay)},
+		TierGuest:  {Capabilities: slices.Clone(everyoneMay), Shows: []string{RoleGuest}},
 		TierMember: {Capabilities: slices.Clone(everyoneMay)},
 	}
 }
