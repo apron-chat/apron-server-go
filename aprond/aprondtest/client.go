@@ -102,10 +102,7 @@ func (c *Client) SignInWithToken(token string) error {
 // sign in: Mailbox.Code says whether it did.
 func (c *Client) AskForCode(address string) error {
 	c.t.Helper()
-	_, err := c.Auth(struct {
-		Scheme string `json:"scheme"`
-		Email  string `json:"email"`
-	}{"email", address})
+	_, err := c.Auth(apron.AuthParams{Scheme: "email", Email: address})
 	return err
 }
 

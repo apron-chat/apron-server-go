@@ -72,3 +72,42 @@ func TestIdentities(t *testing.T) {
 		t.Errorf("IRC's = %+v", got)
 	}
 }
+
+func TestMapMentions(t *testing.T) {
+	mentioned := func(id string) bool { return id == "bob" || id == "carol@a.example" }
+	mapUser := func(id string) string { return "<" + id + ">" }
+	for _, c := range []struct {
+		text     string
+		markdown bool
+		want     string
+	}{
+		{"hi @bob and @dave", false, "hi @<bob> and @dave"},
+		{"@carol@a.example, @bob.", false, "@<carol@a.example>, @<bob>."},
+		{"mail@bob is no mention, @&bob a role", false, "mail@bob is no mention, @&bob a role"},
+		{"`@bob` and ```\n@bob\n``` then @bob", true, "`@bob` and ```\n@bob\n``` then @<bob>"},
+		{"`@bob` in plain text", false, "`@<bob>` in plain text"},
+		{"an open ` and @bob", true, "an open ` and @<bob>"},
+	} {
+		if got := bridge.MapMentions(c.text, c.markdown, mentioned, mapUser); got != c.want {
+			t.Errorf("MapMentions(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}
+
+func TestWithServer(t *testing.T) {
+	const server = "wss://a.example/ws"
+	for _, c := range []struct {
+		text     string
+		markdown bool
+		want     string
+	}{
+		{"see apron:?room=r1&message=5.", false, "see apron:?server=wss://a.example/ws&room=r1&message=5."},
+		{"https://link.apron.chat/#room=r1", false, "https://link.apron.chat/#server=wss://a.example/ws&room=r1"},
+		{"apron:?server=wss://b.example/ws&room=x", false, "apron:?server=wss://b.example/ws&room=x"},
+		{"`apron:?room=r1` and apron:?room=r1", true, "`apron:?room=r1` and apron:?server=wss://a.example/ws&room=r1"},
+	} {
+		if got := bridge.WithServer(c.text, c.markdown, server); got != c.want {
+			t.Errorf("WithServer(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}

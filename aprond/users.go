@@ -251,7 +251,7 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 // A remote user's ext, its remote, is shared by every record and message
 // that keeps it while it is the same, and is not to be changed.
 func (u *userState) from() roomlog.Author {
-	if !u.IsRemote() {
+	if !u.IsRemote() && u.Link == "" {
 		return roomlog.Author{UserID: u.id, Name: u.Name}
 	}
 	remote := u.remote()
@@ -574,6 +574,19 @@ func (u *userState) shownView() apron.User {
 func (s *Server) notifyProfileLocked(u *userState, except *client, before userViews) {
 	s.publishLocked(u)
 	s.publishUserLocked(u, except, before)
+	s.profileChangedLocked(u)
+}
+
+// profileChangedLocked tells the extensions' OnProfile functions that u's
+// profile may have changed, each on a goroutine of its own.
+func (s *Server) profileChangedLocked(u *userState) {
+	if len(s.profileHooks) == 0 || s.closed {
+		return
+	}
+	id := u.id
+	for _, fn := range s.profileHooks {
+		s.extensionWork.Go(func() { fn(s.extContext, id) })
+	}
 }
 
 // rolesChangedLocked follows a change to the roles u holds
@@ -591,7 +604,7 @@ func (s *Server) rolesChangedLocked(u *userState, except *client, before userVie
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
-	if u.IsRemote() {
+	if u.IsRemote() || u.Link != "" {
 		// ext:remote: every user object of a remote user carries its
 		// remote, a user notification's new too, also when only its name
 		// changed. The patch of a change leaves out what did not change,

@@ -98,22 +98,23 @@ func (e Ext) decodeRemote() (Remote, bool) {
 }
 
 // Remote reads the object under RemoteExt, and reports whether there is
-// one with a server: false for none, one of a room's with links alone
-// (RemoteLinks), or one that is no Remote, such as one a server without
-// ext:remote kept from a client.
+// one: an origin, with Server, or a room's with links alone, whose Links
+// it holds either way. A user's or a message's origin is its Server, which
+// only a room's may lack. It is false for none, and for one that is no
+// Remote: not an object of its fields, or one with neither a server nor
+// links, such as one a server without ext:remote kept from a client.
 func (e Ext) Remote() (Remote, bool) {
 	r, ok := e.decodeRemote()
-	if !ok || r.Server == "" {
+	if !ok || r.Server == "" && len(r.Links) == 0 {
 		return Remote{}, false
 	}
 	return r, true
 }
 
 // RemoteLinks reads the links of the object under RemoteExt of a room's
-// ext (Remote.Links), whether or not it has a server, which Remote does
-// not take for an origin: none for a room no link shares.
+// ext: Remote's Links, none for a room no link shares.
 func (e Ext) RemoteLinks() []string {
-	r, _ := e.decodeRemote()
+	r, _ := e.Remote()
 	return r.Links
 }
 

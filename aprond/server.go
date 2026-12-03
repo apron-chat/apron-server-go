@@ -116,6 +116,11 @@ type client struct {
 	// as the user it names (principal.go); its delegation names its
 	// principal.
 	delegation delegation
+	// sending is the request of a link's account, as the remote user this
+	// client is, whose result is to be kept (sent.go); viaAccount is set
+	// on such a client (linkActing).
+	sending    *sending
+	viaAccount bool
 	principal  bool
 	// request is the context of the request being processed, which the
 	// extension code it runs gets: canceled when the connection closes. It
@@ -302,9 +307,12 @@ type Server struct {
 	hookKeyDirty bool
 	hookTokens   *webhook.Tokens
 	hookClient   *webhook.Client
-	hookSlots    chan struct{}
-	hookCalls    push.Day
-	hookWork     sync.WaitGroup
+	// linkHookClient calls the webhooks of links' accounts, which are on
+	// their servers, internal addresses too (linkWebhookURL).
+	linkHookClient *webhook.Client
+	hookSlots      chan struct{}
+	hookCalls      push.Day
+	hookWork       sync.WaitGroup
 	// hookRetry and hookStopAfter are webhookRetryDelays and
 	// webhookStopAfter, which a test may shorten before any webhook is
 	// registered.
@@ -319,7 +327,11 @@ type Server struct {
 	advertised map[string]jsontext.Value
 	routes     []route
 	filters    []extensionFilter
-	extData    *kv.Values
+	// takeovers are the extensions' TakeOver functions, in order, and
+	// profileHooks their OnProfile functions.
+	takeovers    []takeover
+	profileHooks []func(ctx context.Context, userID string)
+	extData      *kv.Values
 	// extContext is canceled by Shutdown, which waits for extensionWork:
 	// Host.Go goroutines and event followers.
 	extContext    context.Context
@@ -349,8 +361,23 @@ type Server struct {
 	// room, sorted, by its room_id (roomLinksLocked), and sharedVersion
 	// counts their changes, which the rooms' records with their links
 	// are kept for (roomViewOfLocked).
-	sharedRooms   map[string][]string
+	sharedRooms map[string][]string
+	// hostedRooms are the rooms that mirror a room a link's server hosts
+	// (LinkRoom.Hosted), with that server and room, by room_id
+	// (roomRemoteLocked).
+	hostedRooms   map[string]apron.Remote
 	sharedVersion int64
+	// grants are what the links may apply as the people here in the rooms
+	// they mirror (apply.go), by the link's address, loaded as each is
+	// bound first.
+	grants map[string]grantSet
+	// sent are the results of the latest requests of the links' accounts
+	// as their remote users, kept past a restart (sent.go), by the link's
+	// address, loaded as each is bound first.
+	sent map[string]*sentRing
+	// lockedAs is the client whose request holds the lock (lockAs), until
+	// it is released (unlock).
+	lockedAs *client
 	// linkAliases are the addresses links moved from (Host.MoveLink), each
 	// to the address of the link it moved to, which the store keeps
 	// (linkAliasEntries); linkAliasesDirty is set while it has a change to
@@ -371,6 +398,9 @@ type Server struct {
 	// last: those of an address may have moved since, which its readers
 	// check (leaveUnlinkedLocked).
 	linkUsers map[string]map[string]*userState
+	// linkAccounts are the links' accounts (Link.Account) by the address
+	// of their link, bound or not.
+	linkAccounts map[string]*userState
 	// signedIn counts the clients signed in, and online the users with a
 	// client (attachLocked, detachLocked); pushStats counts the push
 	// deliveries answered, by kind (Stats).
@@ -451,6 +481,7 @@ func Open(config Config) (*Server, error) {
 	s.hooks = make(map[string]*webhookState)
 	s.hookTokens = webhook.NewTokens()
 	s.hookClient = webhook.NewClient(config.AllowInsecurePush)
+	s.linkHookClient = webhook.NewClient(true)
 	s.hookSlots = make(chan struct{}, maxConcurrentWebhookCalls)
 	s.hookRetry, s.hookStopAfter = webhookRetryDelays, webhookStopAfter
 	// Each record logged reaches the webhooks that wake for every record

@@ -98,6 +98,8 @@ func parseAuth(r *Request) (apron.AuthParams, error) {
 		Agent:  d.String("agent", Optional),
 		Token:  d.String("token", Optional),
 		Ext:    d.Ext("ext", Optional),
+		Email:  d.String("email", Optional),
+		State:  d.String("state", Optional),
 	}
 	if d.Err() == nil && p.Scheme == "" {
 		d.Fail(apron.Missing("scheme"))

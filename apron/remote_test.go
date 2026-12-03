@@ -71,23 +71,22 @@ func TestExtRemote(t *testing.T) {
 	if string(ext[apron.RemoteExt]) != `{"server":"ircs://irc.example","room_id":"#ops","message_id":"x1","at":"1700000000000"}` {
 		t.Fatalf("encoded %s", ext[apron.RemoteExt])
 	}
-	for _, ext := range []apron.Ext{nil, apron.Ext{}.With("remote", "x"), apron.Ext{}.With("remote", map[string]string{"user_id": "a"})} {
+	for _, ext := range []apron.Ext{nil, apron.Ext{}.With("remote", "x"), apron.Ext{}.With("remote", map[string]string{"user_id": "a"}), apron.Ext{}.With("remote", map[string]any{})} {
 		if got, ok := ext.Remote(); ok {
 			t.Errorf("%v: Remote() = %+v", ext, got)
 		}
 	}
 }
 
-// A room's remote may have links alone, which RemoteLinks reads, and
-// Remote does not take for a user's or a message's origin; a remote user
-// relayed by a link has via.
+// A room's remote may have links alone, which Remote reads, without a
+// server, and RemoteLinks too; a remote user relayed by a link has via.
 func TestRemoteLinksAndVia(t *testing.T) {
 	ext := apron.Ext{}.With(apron.RemoteExt, map[string]any{"links": []string{"https://slack.com", "irc://libera.chat"}})
 	if got := ext.RemoteLinks(); !slices.Equal(got, []string{"https://slack.com", "irc://libera.chat"}) {
 		t.Fatalf("RemoteLinks = %q", got)
 	}
-	if _, ok := ext.Remote(); ok {
-		t.Fatal("a room's links are a Remote")
+	if remote, ok := ext.Remote(); !ok || !remote.Equal(apron.Remote{Links: []string{"https://slack.com", "irc://libera.chat"}}) {
+		t.Fatalf("Remote = %+v, %v", remote, ok)
 	}
 	if got := (apron.Ext{}).RemoteLinks(); got != nil {
 		t.Fatalf("RemoteLinks of none = %q", got)
@@ -113,8 +112,8 @@ func TestRemoteRoomLinks(t *testing.T) {
 	if got := shared.RemoteLinks(); !slices.Equal(got, []string{"https://slack.com", "irc://libera.chat"}) {
 		t.Fatalf("RemoteLinks = %q", got)
 	}
-	if remote, ok := shared.Remote(); ok || !remote.Equal(apron.Remote{}) {
-		t.Fatalf("links alone are an origin: %+v, %v", remote, ok)
+	if remote, ok := shared.Remote(); !ok || remote.Server != "" || !slices.Equal(remote.Links, []string{"https://slack.com", "irc://libera.chat"}) {
+		t.Fatalf("Remote of links alone = %+v, %v", remote, ok)
 	}
 
 	const raw = `{"server":"wss://a.example/ws","room_id":"R1","links":["wss://c.example/ws"]}`

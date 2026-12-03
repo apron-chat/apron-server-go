@@ -1,7 +1,8 @@
 // Package client is a network client of any Apron server (PROTOCOL.md):
 // [Dial] opens a WebSocket to the server's address, reads its server frame
 // (§3.1), and signs in (§3.2), as [Connect] and [Conn.Auth] do one at a
-// time, and the [Conn] it returns makes requests, typed ([Conn.Post],
+// time, or [Conn.AuthEmail] with a code the server emails (§4.11), and
+// the [Conn] it returns makes requests, typed ([Conn.Post],
 // [Conn.History] and [Conn.HistoryPages], [Conn.RoomList],
 // [Conn.RoomJoin], [Conn.RoomLeave], [Conn.Me], [Conn.Command]) or raw
 // ([Conn.Call], [Conn.Notify]), and hands every frame the server sends but
@@ -138,8 +139,15 @@ type Conn struct {
 	ws     *websocket.Conn
 	prefix string
 	nextID atomic.Uint64
-	// frames are the frames waiting for OnFrame, or nil without one.
-	frames chan apron.Frame
+	// frames are the frames waiting for OnFrame, or nil without one;
+	// queued counts those put in it, and handed those OnFrame returned
+	// from, which a change of tells handedChanged's waiters
+	// (CallOrdered).
+	frames        chan apron.Frame
+	queued        atomic.Uint64
+	handed        atomic.Uint64
+	handedMu      sync.Mutex
+	handedChanged chan struct{}
 	// discard is set once the frames still waiting for OnFrame are not to
 	// be handed to it.
 	discard atomic.Bool
@@ -182,6 +190,9 @@ type pending struct {
 type reply struct {
 	result jsontext.Value
 	err    *apron.Error
+	// queued is how many frames had been queued for OnFrame when the
+	// reply arrived.
+	queued uint64
 }
 
 // Dial connects to the Apron server at url, its address, such as
@@ -275,6 +286,32 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Conn, error) {
 // webauthn's, is sent with Call.
 func (c *Conn) Auth(ctx context.Context, p apron.AuthParams) (apron.AuthResult, error) {
 	return call[apron.AuthResult](ctx, c, "auth", p)
+}
+
+// AuthEmail signs in with email (§4.11): it proposes signing in as the
+// address p.Email, with the scheme "email" whatever p.Scheme is, then
+// calls code for the temporary token the server emails, the code to type
+// or the token of the email's link, and approves with it, carrying p's
+// State, Name, UserID, and Agent, as the proposal does. It returns the
+// approval's result: You, and the Token to sign in with next time. On a
+// connection signed in, the proposal adds the address to the account
+// instead, and the result's You is the account (§4.11.3). A six-digit
+// code works on the proposing connection alone, or with the proposal's
+// State. code runs once the proposal's result has arrived, with
+// AuthEmail's ctx, and its error is returned; an error reply, such as
+// error/retry_after for a proposal too soon after another, or
+// error/denied for a wrong code, is an *apron.Error.
+func (c *Conn) AuthEmail(ctx context.Context, p apron.AuthParams, code func(ctx context.Context) (string, error)) (apron.AuthResult, error) {
+	p.Scheme, p.Token = "email", ""
+	if _, err := c.Auth(ctx, p); err != nil {
+		return apron.AuthResult{}, err
+	}
+	token, err := code(ctx)
+	if err != nil {
+		return apron.AuthResult{}, err
+	}
+	p.Email, p.Token = "", token
+	return c.Auth(ctx, p)
 }
 
 // abandon ends a connection that Dial does not return, without waiting
@@ -393,6 +430,7 @@ func (c *Conn) receive(payload []byte) {
 	}
 	select {
 	case c.frames <- apron.Frame(payload):
+		c.queued.Add(1)
 	default:
 		c.discard.Store(true)
 		c.shut(ErrFellBehind)
@@ -420,7 +458,7 @@ func (c *Conn) answer(id string, result jsontext.Value, e *apron.Error) {
 	}
 	c.mu.Unlock()
 	if waiting != nil {
-		waiting.reply <- reply{result, e}
+		waiting.reply <- reply{result, e, c.queued.Load()}
 	}
 }
 
@@ -450,6 +488,37 @@ func (c *Conn) deliver(onFrame func(apron.Frame)) {
 			return
 		}
 		onFrame(frame)
+		c.handed.Add(1)
+		c.handedMu.Lock()
+		if c.handedChanged != nil {
+			close(c.handedChanged)
+			c.handedChanged = nil
+		}
+		c.handedMu.Unlock()
+	}
+}
+
+// waitHanded waits until OnFrame has returned from n frames, the
+// connection has ended, or ctx is done.
+func (c *Conn) waitHanded(ctx context.Context, n uint64) error {
+	for {
+		c.handedMu.Lock()
+		if c.handed.Load() >= n {
+			c.handedMu.Unlock()
+			return nil
+		}
+		if c.handedChanged == nil {
+			c.handedChanged = make(chan struct{})
+		}
+		changed := c.handedChanged
+		c.handedMu.Unlock()
+		select {
+		case <-changed:
+		case <-c.done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -610,7 +679,38 @@ func (c *Conn) CallID(ctx context.Context, id, method string, params any) (jsont
 	return c.call(ctx, id, method, params)
 }
 
+// CallOrdered sends a request as CallID does, with id, or with one of the
+// Conn's own for "", and returns its result, or its error, only once
+// OnFrame has returned for each frame the server sent before the reply,
+// or the connection has ended: as a server sends a request's records
+// before its result (§1), a caller that applies what OnFrame hands it
+// has then applied them, such as a mirror that answers its user with the
+// copy of what the owner wrote (ext:remote). Without OnFrame, it is
+// CallID.
+func (c *Conn) CallOrdered(ctx context.Context, id, method string, params any) (jsontext.Value, error) {
+	if id == "" {
+		id = c.prefix + strconv.FormatUint(c.nextID.Add(1), 10)
+	}
+	if len(id) > core.MaxRequestIDBytes {
+		return nil, fmt.Errorf("client: a request id is 1 to %d bytes", core.MaxRequestIDBytes)
+	}
+	var queued uint64
+	result, err := c.callNoting(ctx, id, method, params, &queued)
+	if c.frames != nil && (err == nil || !errors.Is(err, apron.ErrClosed) && ctx.Err() == nil) {
+		if waitErr := c.waitHanded(ctx, queued); waitErr != nil {
+			return nil, waitErr
+		}
+	}
+	return result, err
+}
+
 func (c *Conn) call(ctx context.Context, id, method string, params any) (jsontext.Value, error) {
+	return c.callNoting(ctx, id, method, params, nil)
+}
+
+// callNoting is call, which sets *queued, if not nil, to how many frames
+// had been queued for OnFrame when the reply arrived.
+func (c *Conn) callNoting(ctx context.Context, id, method string, params any, queued *uint64) (jsontext.Value, error) {
 	frame := core.RequestFrame{ID: &id, Method: method}
 	var raw jsontext.Value
 	if params != nil {
@@ -625,7 +725,7 @@ func (c *Conn) call(ctx context.Context, id, method string, params any) (jsontex
 	if err != nil {
 		return nil, err
 	}
-	once := func() (jsontext.Value, error) { return c.roundTrip(ctx, id, method, payload) }
+	once := func() (jsontext.Value, error) { return c.roundTrip(ctx, id, method, payload, queued) }
 	if c.limits == nil {
 		return once()
 	}
@@ -635,7 +735,7 @@ func (c *Conn) call(ctx context.Context, id, method string, params any) (jsontex
 }
 
 // roundTrip sends a request's frame, and waits for its reply.
-func (c *Conn) roundTrip(ctx context.Context, id, method string, payload []byte) (jsontext.Value, error) {
+func (c *Conn) roundTrip(ctx context.Context, id, method string, payload []byte, queued *uint64) (jsontext.Value, error) {
 	waiting := &pending{method: method, reply: make(chan reply, 1)}
 	c.mu.Lock()
 	if c.err != nil {
@@ -659,11 +759,17 @@ func (c *Conn) roundTrip(ctx context.Context, id, method string, payload []byte)
 	}
 	select {
 	case r := <-waiting.reply:
+		if queued != nil {
+			*queued = r.queued
+		}
 		return r.result, r.unwrap()
 	case <-c.done:
 		// A reply that arrived just before the end is still the reply.
 		select {
 		case r := <-waiting.reply:
+			if queued != nil {
+				*queued = r.queued
+			}
 			return r.result, r.unwrap()
 		default:
 			return nil, c.Err()

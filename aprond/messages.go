@@ -156,7 +156,10 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if current == nil {
 			return invalidParams("Unknown message %q", messageID)
 		}
-		if current.Owner() != u.id {
+		// An admin or moderator deletes any message it sees, as it removes
+		// people from rooms; edits and moves stay the author's.
+		moderating := deleted && (u.hasRole(RoleAdmin) || u.hasRole(RoleModerator))
+		if current.Owner() != u.id && !moderating {
 			if deleted || !sharesText(current.Current(), u.id) {
 				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
 			}
@@ -187,7 +190,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// An edit that names a remote ID alone keeps the remote room the
 		// message has.
 		if key != (rooms.RemoteID{}) && named.RoomID == "" {
-			if stored, ok := current.Current().Ext.Remote(); ok {
+			if stored, _ := current.Current().Ext.Remote(); stored.Server != "" {
 				key.Room = stored.RoomID
 			}
 		}
@@ -286,7 +289,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if body.Embeds = embeds; len(embeds) == 0 {
 			body.Omit(apron.BodyEmbeds)
 		}
-		if c.delegation.link() != "" {
+		if c.delegation.link() != "" && !s.federatedLocked(c.delegation.link(), destination) {
 			s.linkMentionsLocked(body, destination)
 		}
 	}

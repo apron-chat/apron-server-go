@@ -66,9 +66,10 @@ import (
 // capability covers the shapes clients see, remote users and copies,
 // which a server that only bridges has too: a client with it shows where
 // a user or a message is from, and one without shows them as ordinary
-// users and messages. It has none of the recipe's link protocol: no link
-// accounts that remote Apron servers sign in as, invites, mirror rooms,
-// or webhooks for links.
+// users and messages. The recipe's link protocol is linkaccount.go's (a
+// link's account, which a remote Apron server signs in as) and
+// hosted.go's (the rooms a mirror's link mirrors); its invites, mirror
+// rooms, and the mirror's side are package aprond/federation's.
 
 // Link is an extension's binding to a remote server (Host.Remote), the
 // principal that writes for it: it makes and acts as the server's users
@@ -87,6 +88,9 @@ type Link struct {
 	options LinkOptions
 	rooms   map[string]LinkRoom
 	posts   *rate.Limiter
+	// accountPosts is the limit on the account's new messages
+	// (LinkOptions.AccountMessagesPerMinute), nil for none.
+	accountPosts *rate.Limiter
 	// typing is the link's feed of typing (OnTyping), nil until it has
 	// one; revoked its feed of revocations (OnRevoke), likewise.
 	typing  *typingFeed
@@ -127,6 +131,20 @@ type LinkOptions struct {
 	// (Config.MessagesPerMinute); 0 for no bound but theirs. A post beyond
 	// it is retry_after.
 	MessagesPerMinute int
+	// AccountMessagesPerMinute bounds likewise the new messages that the
+	// link's account (Link.Account) posts as the link's remote users, from
+	// the network, such as a trusted federation mirror's, together, beyond
+	// MessagesPerMinute and each user's own limit, so that a remote server
+	// that makes a new remote user for each message is held to it; 0 for
+	// none.
+	AccountMessagesPerMinute int
+	// NotRelayed are the addresses of servers whose users the link does
+	// not relay (Link.User with RemoteUserKey.Server), such as this
+	// server's own, as other servers dial it: a user of one is someone
+	// here, not the link's to write as. User refuses one with an error
+	// that is ErrMayNotAct, and a request of the link's account naming one
+	// is denied.
+	NotRelayed []string
 	// Capabilities are what the remote network shows of what happens here
 	// beyond new messages, which the server sends the link only of
 	// (Outbound, OnTyping).
@@ -141,6 +159,14 @@ type LinkOptions struct {
 type LinkRoom struct {
 	Room, Remote string
 	Direction    Direction
+	// Hosted marks a room here that mirrors its remote room, which the
+	// remote server hosts and is the authority for, as trusted
+	// federation's mirror room or thread is: the link acts there as
+	// anyone who writes in it, without a grant (Link.Actor), to apply what
+	// the remote server says of their writes, and the room's records
+	// carry ext.remote with the link's server and the remote room
+	// (room_id). It goes with LinkIn.
+	Hosted bool
 }
 
 // Direction is the way a link bridges a room (LinkRoom). Its zero value
@@ -260,6 +286,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		}
 	}
 	l := s.links[normalized]
+	fresh := l == nil
 	switch {
 	case l != nil && l.host != h:
 		return nil, fmt.Errorf("apron: extension %s links to %s already", l.host.name, normalized)
@@ -275,6 +302,8 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			s.links, s.linkHosts = make(map[string]*Link), make(map[string]*Link)
 		}
 		s.links[normalized], s.linkHosts[suffix] = l, l
+		s.loadGrantsLocked(l)
+		s.loadSentLocked(l)
 		if len(s.links) == 1 {
 			// The server has a link now: its frame lists ext:remote.
 			s.announceFramesLocked(everyView)
@@ -293,12 +322,39 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 			changed[id] = true
 		}
 	}
+	if fresh {
+		// The rooms its account has joined are its own from now on.
+		if u := l.accountLocked(); u != nil {
+			for id := range u.joined {
+				changed[id] = true
+			}
+		}
+	}
+	for id, room := range l.rooms {
+		if rooms[id] != room {
+			changed[id] = true
+		}
+	}
+	for id, room := range rooms {
+		if l.rooms[id] != room {
+			changed[id] = true
+		}
+	}
 	l.options, l.rooms = options, rooms
+	s.hostLocked(l)
 	s.shareLocked(l, changed)
 	s.announceSharedLocked(changed)
 	l.posts = nil
 	if limit := options.MessagesPerMinute; limit > 0 {
 		l.posts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
+	}
+	switch limit := options.AccountMessagesPerMinute; {
+	case limit <= 0:
+		l.accountPosts = nil
+	case l.accountPosts == nil || l.accountPosts.Burst() != limit:
+		// Kept as it is across binds of the same limit, which a
+		// remote server's flood would otherwise reset.
+		l.accountPosts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
 	}
 	s.leaveUnlinkedLocked(l)
 	return l, nil
@@ -535,6 +591,16 @@ func (l *Link) ownLocked(address string) bool {
 // links share a room announces the room again, and its threads, to those
 // who see them (room_update updated).
 
+// roomRemoteLocked is the ext.remote of the room roomID's records: the
+// links that share it (roomLinksLocked), and, for a room that mirrors one
+// a link's server hosts (LinkRoom.Hosted), that server and room; zero for
+// most rooms.
+func (s *Server) roomRemoteLocked(roomID string) apron.Remote {
+	remote := s.hostedRooms[roomID]
+	remote.Links = s.roomLinksLocked(roomID)
+	return remote
+}
+
 // roomLinksLocked are the addresses of the links that share the room
 // roomID, or the room it is a thread of, sorted, none for most: those
 // that list it or a room above it, up to a private one, as roomLocked
@@ -576,7 +642,7 @@ func (s *Server) shareLocked(l *Link, changed map[string]bool) {
 	for id := range changed {
 		links := slices.Clone(s.sharedRooms[id])
 		i, found := slices.BinarySearch(links, l.address)
-		_, lists := l.rooms[id]
+		lists := l.listsLocked(id)
 		switch {
 		case lists && !found:
 			links = slices.Insert(links, i, l.address)
@@ -592,13 +658,45 @@ func (s *Server) shareLocked(l *Link, changed map[string]bool) {
 	s.sharedVersion++
 }
 
+// hostLocked keeps hostedRooms as the link l's rooms are now: each of its
+// hosted rooms mirrors its remote room on l's server, and a room it hosted
+// before, and no longer does, mirrors nothing.
+func (s *Server) hostLocked(l *Link) {
+	for id, remote := range s.hostedRooms {
+		if remote.Server == l.address {
+			if room, ok := l.rooms[id]; !ok || !room.Hosted {
+				delete(s.hostedRooms, id)
+			}
+		}
+	}
+	for id, room := range l.rooms {
+		if room.Hosted {
+			if s.hostedRooms == nil {
+				s.hostedRooms = make(map[string]apron.Remote)
+			}
+			s.hostedRooms[id] = apron.Remote{Server: l.address, RoomID: room.Remote}
+		}
+	}
+	s.sharedVersion++
+}
+
+// hostsLocked reports whether the link hosts a room (LinkRoom.Hosted).
+func (l *Link) hostsLocked() bool {
+	for _, room := range l.rooms {
+		if room.Hosted {
+			return true
+		}
+	}
+	return false
+}
+
 // withRoomLinksLocked is the encoded room record raw of the room roomID
 // with the room's ext.remote.links of now, when links share it, and as
 // it is otherwise, without decoding it: a logged record, as history and
 // a webhook's call send it.
 func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext.Value {
-	links := s.roomLinksLocked(roomID)
-	if len(links) == 0 {
+	remote := s.roomRemoteLocked(roomID)
+	if remote.Equal(apron.Remote{}) {
 		return raw
 	}
 	var room map[string]jsontext.Value
@@ -609,7 +707,7 @@ func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext
 	if value, ok := room["ext"]; ok && json.Unmarshal(value, &ext) != nil {
 		return raw
 	}
-	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, apron.Remote{Links: links}))
+	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, remote))
 	return encodeJSON(room)
 }
 
@@ -668,7 +766,7 @@ func (l *Link) keepsLocked(r *roomState) bool {
 	if _, ok := l.roomLocked(r); ok {
 		return true
 	}
-	for id := range l.rooms {
+	for _, id := range l.roomIDsLocked() {
 		for above := l.host.s.rooms.Get(id); above != nil; above = above.Parent() {
 			if above == r {
 				return true
@@ -707,6 +805,9 @@ func (l *Link) Options() LinkOptions {
 // link acts only where they all do, so that nothing of it goes to the
 // remote network.
 func (l *Link) roomLocked(r *roomState) (LinkRoom, bool) {
+	if room, ok := l.accountRoomLocked(r); ok {
+		return room, true
+	}
 	for ; r != nil; r = r.Parent() {
 		if room, ok := l.rooms[r.ID()]; ok {
 			return room, true
@@ -964,6 +1065,9 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 	if err != nil {
 		return nil, err
 	}
+	if origin != l.address && l.notRelayed(origin) {
+		return nil, fmt.Errorf("%w: the link does not relay users of %s", ErrMayNotAct, origin)
+	}
 	if options.Avatar != "" && !validAvatar(options.Avatar) {
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
 	}
@@ -1046,6 +1150,20 @@ func (s *Server) takeOverRemoteLocked(l *Link, u *userState) {
 	if !u.Forgotten {
 		s.leaveRoomsLocked(u, l.keepsLocked)
 	}
+}
+
+// notRelayed reports whether the link may not relay the users of the
+// server at origin (LinkOptions.NotRelayed).
+func (l *Link) notRelayed(origin string) bool {
+	s := l.host.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, address := range l.options.NotRelayed {
+		if normalized, err := apron.NormalizeAddress(address); err == nil && normalized == origin {
+			return true
+		}
+	}
+	return false
 }
 
 // ownsLocked reports whether u is one of the link's remote users.
@@ -1665,6 +1783,10 @@ func (s *Server) mayDelegateFormLocked(c *client) bool {
 // remote is u's ext.remote, as its user objects and messages carry it,
 // or zero for a user that is no remote user.
 func (u *userState) remote() apron.Remote {
+	if u.Link != "" {
+		// A link's account: its server alone.
+		return apron.Remote{Server: u.Link}
+	}
 	if !u.IsRemote() {
 		return apron.Remote{}
 	}
@@ -1677,12 +1799,13 @@ func (u *userState) remote() apron.Remote {
 // key for itself.
 func (u *userState) userExt() extObject {
 	_, stale := u.Ext[apron.RemoteExt]
-	if !u.IsRemote() && !stale {
+	marked := u.IsRemote() || u.Link != ""
+	if !marked && !stale {
 		return maps.Clone(u.Ext)
 	}
 	ext := maps.Clone(u.Ext)
 	delete(ext, apron.RemoteExt)
-	if u.IsRemote() {
+	if marked {
 		ext = ext.With(apron.RemoteExt, u.remote())
 	}
 	if len(ext) == 0 {
@@ -1694,7 +1817,7 @@ func (u *userState) userExt() extObject {
 // recordedExt is the ext of u's recorded user objects (from): remote
 // alone, for a remote user, and none for anyone else.
 func (u *userState) recordedExt() extObject {
-	if !u.IsRemote() {
+	if !u.IsRemote() && u.Link == "" {
 		return nil
 	}
 	return extObject{}.With(apron.RemoteExt, u.remote())
@@ -1715,8 +1838,8 @@ func remoteOf(c *client, u *userState, previous *roomlog.Message, named apron.Re
 	var remote apron.Remote
 	switch {
 	case previous != nil && !previous.Deleted:
-		stored, ok := previous.Ext.Remote()
-		if !ok || c.delegation.link() == "" {
+		stored, _ := previous.Ext.Remote()
+		if stored.Server == "" || c.delegation.link() == "" {
 			return apron.Remote{}, false
 		}
 		remote = stored
@@ -1803,6 +1926,7 @@ func (s *Server) replayLocked(u *userState, roomID string, key rooms.RemoteID, r
 func (s *Server) lockAs(c *client) {
 	s.mu.Lock()
 	s.log.Writer = c.delegation.link()
+	s.lockedAs = c
 }
 
 // writingAsLocked runs fn, whose records name the link at address, if
@@ -1816,18 +1940,32 @@ func (s *Server) writingAsLocked(address string, fn func()) {
 	fn()
 }
 
-// admitLinkPostLocked applies the link's own limit on new messages
-// (LinkOptions.MessagesPerMinute) to a post by c, a link's act.
+// admitLinkPostLocked applies the link's own limits on new messages
+// (LinkOptions.MessagesPerMinute, and AccountMessagesPerMinute for its
+// account's) to a post by c, a link's act.
 func (s *Server) admitLinkPostLocked(c *client) *Error {
 	l := s.links[c.delegation.link()]
-	if l == nil || l.posts == nil {
+	if l == nil {
 		return nil
 	}
+	limiters := []*rate.Limiter{l.posts}
+	if c.viaAccount {
+		limiters = append(limiters, l.accountPosts)
+	}
 	now := time.Now()
-	reservation := l.posts.ReserveN(now, 1)
-	if delay := reservation.DelayFrom(now); delay > 0 {
-		reservation.CancelAt(now)
-		return RetryAfter("The link posts too many messages; slow down", delay)
+	var reserved []*rate.Reservation
+	for _, limiter := range limiters {
+		if limiter == nil {
+			continue
+		}
+		reservation := limiter.ReserveN(now, 1)
+		reserved = append(reserved, reservation)
+		if delay := reservation.DelayFrom(now); delay > 0 {
+			for _, r := range reserved {
+				r.CancelAt(now)
+			}
+			return RetryAfter("The link posts too many messages; slow down", delay)
+		}
 	}
 	return nil
 }
@@ -1891,6 +2029,7 @@ func removedError(roomID string) *Error {
 // anyone who sees the room, even one who has not joined it (§4.9), so a
 // network's user, or a bridge's mistake, would otherwise ping anyone here.
 // A mention in the text is no mention (§3.5.5): body.mentions alone pings.
+// Another Apron server's mentions stand (federatedLocked).
 func (s *Server) linkMentionsLocked(body *apron.Body, r *roomState) {
 	if len(body.Mentions) == 0 {
 		return
@@ -1906,6 +2045,25 @@ func (s *Server) linkMentionsLocked(body *apron.Body, r *roomState) {
 	if len(body.Mentions) == 0 {
 		body.Omit(apron.BodyMentions)
 	}
+}
+
+// federatedLocked reports whether what the link at address writes in r
+// is another Apron server's, whose mentions are its users' and stand as
+// they are: the link has an account, which that server signs in as, or r
+// is a room the link mirrors (LinkRoom.Hosted), whose owner wrote them.
+// A remote user of such a link mentions whom it likes, as a user here
+// does, and the IDs of users of the remote server that are no users here
+// ping no one.
+func (s *Server) federatedLocked(address string, r *roomState) bool {
+	l := s.links[address]
+	if l == nil {
+		return false
+	}
+	if l.accountLocked() != nil {
+		return true
+	}
+	room, ok := l.roomLocked(r)
+	return ok && room.Hosted
 }
 
 // noPushKey is the context key of a post that pushes nothing
@@ -1970,7 +2128,10 @@ func (s *Server) inScopeLocked(d delegation, u *userState, roomID string, want D
 	case !room.Direction.covers(want):
 		return Denied(fmt.Sprintf("The link does not bridge room %q that way", roomID))
 	}
-	if d.grant == grantDelegated {
+	switch {
+	case d.grant == grantHosted && !room.Hosted:
+		return Denied(fmt.Sprintf("The link applies writes as people only in the rooms it mirrors, and not in %q", roomID))
+	case d.grant == grantDelegated:
 		granted := u.Delegations[l.address].Rooms
 		for ; r != nil && !slices.Contains(granted, r.ID()); r = r.Parent() {
 		}
@@ -1999,6 +2160,11 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	u := c.user
+	if d.grant == grantHosted {
+		if err := s.appliedLocked(d, u, r.Method, fields); err != nil {
+			return err
+		}
+	}
 	messageRoom := func() (string, bool) {
 		id, _ := parseString(fields, "message_id", optional)
 		if m := s.visibleMessageLocked(u, id); m != nil {
