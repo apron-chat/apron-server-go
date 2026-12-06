@@ -2068,6 +2068,21 @@ func (s *Server) federatedLocked(address string, r *roomState) bool {
 	return ok && room.Hosted
 }
 
+// mirrorsLocked reports whether the link at address mirrors r
+// (LinkRoom.Hosted): what it writes there is a copy of the owner's
+// message, whose embeds the server keeps as the owner sent them
+// (resolveEmbedsLocked). Only the extension writes as the link there,
+// through its Actors, as no one signs in as a remote user, and the
+// people's own writes there are taken over (Registrar.TakeOver).
+func (s *Server) mirrorsLocked(address string, r *roomState) bool {
+	l := s.links[address]
+	if l == nil {
+		return false
+	}
+	room, ok := l.roomLocked(r)
+	return ok && room.Hosted
+}
+
 // noPushKey is the context key of a post that pushes nothing
 // (WithoutPush), which only an in-process caller sets.
 type noPushKey struct{}

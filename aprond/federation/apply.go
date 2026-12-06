@@ -3,9 +3,9 @@ package federation
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -346,11 +346,14 @@ func (m *mirror) copyKey(ownerMessage apron.LogID) string {
 
 // copied is what the mirror keeps of a copy: the owner's room that the
 // copy is indexed by (Link.Find), the room the message was in when it was
-// copied, so that a reply finds it in whatever room; and the copy here,
-// whose hide goes with it (retained).
+// copied, so that a reply finds it in whatever room; the copy here, whose
+// hide goes with it (retained); and the embed_id here of each of the
+// owner's embeds it carries, by the owner's, so that a save keeps,
+// adds, and removes the same embeds (§4.8.2).
 type copied struct {
-	Room string      `json:"room"`
-	Copy apron.LogID `json:"copy"`
+	Room   string            `json:"room"`
+	Copy   apron.LogID       `json:"copy"`
+	Embeds map[string]string `json:"embeds,omitempty"`
 }
 
 // findCopy is the copy here of the owner's message, by the room it was
@@ -419,7 +422,10 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 var errLeftOut = errors.New("left out")
 
 // postCopy posts the copy of a new message of the owner's, as its author
-// here.
+// here: its text as its author wrote it, and its embeds as embeds
+// (copyEmbeds), which the server keeps as given in a mirror room
+// (aprond.WithEmbed). One with nothing complete yet, only live text or a
+// pending upload, waits for the snapshot that completes it.
 func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live bool) error {
 	actor, own, err := m.actorOf(ctx, msg.From)
 	if err != nil {
@@ -428,8 +434,17 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 	if actor == nil {
 		return errLeftOut
 	}
-	text, mentions := m.localBody(msg.Body)
+	mentions := m.localMentions(msg.Body)
+	embeds, owners := copyEmbeds(msg.Body, nil, nil)
+	if msg.Body.Text == "" && len(embeds) == 0 {
+		// Only live text or a pending upload yet: the copy waits for the
+		// snapshot that completes it.
+		return errLeftOut
+	}
 	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID})}
+	for _, embed := range embeds {
+		options = append(options, aprond.WithEmbed(embed))
+	}
 	if msg.Body.Format == apron.Markdown {
 		options = append(options, aprond.Markdown())
 	}
@@ -444,7 +459,7 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 	if !live {
 		options = append(options, aprond.WithoutPush())
 	}
-	id, err := actor.Post(ctx, s.MirrorRoom, text, options...)
+	id, err := actor.Post(ctx, s.MirrorRoom, msg.Body.Text, options...)
 	if err != nil {
 		if own && notApplied(err) {
 			m.leftOut(actor.UserID(), "a new message "+msg.MessageID.String(), err)
@@ -452,7 +467,7 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 		}
 		return err
 	}
-	return m.f.host.Store().Put(m.copyKey(msg.MessageID), copied{Room: msg.RoomID, Copy: id})
+	return m.f.host.Store().Put(m.copyKey(msg.MessageID), copied{Room: msg.RoomID, Copy: id, Embeds: m.embedIDs(id, owners)})
 }
 
 // changeCopy applies a new snapshot of a message copied already, as the
@@ -476,13 +491,29 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 		}
 		return actor.Delete(ctx, linked.MessageID)
 	}
-	text, mentions := m.localBody(msg.Body)
-	body := map[string]any{"text": text}
+	// The embeds the copy has keep their embed_ids here; the others are
+	// new, and those the owner's snapshot has no more go.
+	kv := m.f.host.Store()
+	var record copied
+	if _, err := kv.Get(m.copyKey(msg.MessageID), &record); err != nil {
+		return err
+	}
+	has := make(map[string]bool)
+	if current, ok := m.p.link.Message(linked.MessageID); ok {
+		for _, raw := range current.Body.Embeds {
+			has[embedID(raw)] = true
+		}
+	}
+	embeds, owners := copyEmbeds(msg.Body, record.Embeds, has)
+	body := map[string]any{"text": msg.Body.Text}
 	if msg.Body.Format != "" {
 		body["format"] = msg.Body.Format
 	}
-	if len(mentions) > 0 {
+	if mentions := m.localMentions(msg.Body); len(mentions) > 0 {
 		body["mentions"] = mentions
+	}
+	if len(embeds) > 0 {
+		body["embeds"] = embeds
 	}
 	params := map[string]any{
 		"message_id": linked.MessageID, "room_id": dest.MirrorRoom, "body": body,
@@ -499,21 +530,105 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 			m.leftOut(linked.Author, "a save of "+msg.MessageID.String(), err)
 			return errLeftOut
 		}
+		return err
 	}
-	return err
+	if ids := m.embedIDs(linked.MessageID, owners); record.Copy != 0 || len(ids) > 0 {
+		record.Embeds = ids
+		if record.Copy == 0 {
+			// A copy from before the mirror kept its record.
+			record.Room, record.Copy = msg.RoomID, linked.MessageID
+		}
+		return kv.Put(m.copyKey(msg.MessageID), record)
+	}
+	return nil
 }
 
-// localBody is the text and the mentions of a copy of the owner's body:
-// its text as its author wrote it, which clients read relative to the
-// author's server, with a line for each embed, which is not copied, with
-// its link, if it has one; and the users it mentions by their IDs here.
-func (m *mirror) localBody(body apron.Body) (string, []string) {
-	text := body.Text
+// localMentions are the users a copy of the owner's body mentions, by
+// their IDs here. Its text is as its author wrote it, which clients read
+// relative to the author's server.
+func (m *mirror) localMentions(body apron.Body) []string {
+	return mapMentions(body.Mentions, m.localID)
+}
+
+// copyEmbeds are the embeds of a copy of the owner's body: each of its
+// embeds as the owner sent it, og and an upload's url, the owner's,
+// included, but for its embed_id, which is the copy's here of the same
+// embed where ids, the copy's embed_ids by the owner's, has one that the
+// copy has, and none for a new one; and owners is the owner's embed_id of
+// each. An embed whose content is still to come, a pending upload or live
+// text (§4.8.3), waits for the snapshot that completes it: the copy
+// carries live text once it ends, in body.text or a terminal's output.
+func copyEmbeds(body apron.Body, ids map[string]string, has map[string]bool) (embeds []jsontext.Value, owners []string) {
 	for _, raw := range body.Embeds {
-		text = strings.TrimRight(text, "\n") + "\n" + embedLine(raw)
+		var embed map[string]jsontext.Value
+		if !complete(raw) || json.Unmarshal(raw, &embed) != nil {
+			continue
+		}
+		owner := embedID(raw)
+		delete(embed, "embed_id")
+		delete(embed, "write_url")
+		if id := ids[owner]; id != "" && has[id] {
+			embed["embed_id"], _ = json.Marshal(id)
+		}
+		encoded, err := json.Marshal(embed, json.Deterministic(true))
+		if err != nil {
+			continue
+		}
+		embeds = append(embeds, encoded)
+		owners = append(owners, owner)
 	}
-	text = strings.TrimLeft(text, "\n")
-	return text, mapMentions(body.Mentions, m.localID)
+	return embeds, owners
+}
+
+// complete reports whether an embed's content is all there: no upload
+// without url, no append, whose text goes into body.text once it ends
+// (§4.8.5), and no terminal without output (§4.8.6).
+func complete(raw jsontext.Value) bool {
+	var embed struct {
+		Kind   string  `json:"kind"`
+		URL    *string `json:"url"`
+		Output *string `json:"output"`
+	}
+	if json.Unmarshal(raw, &embed) != nil {
+		return false
+	}
+	switch embed.Kind {
+	case "upload":
+		return embed.URL != nil
+	case "append":
+		return false
+	case "terminal":
+		return embed.Output != nil
+	}
+	return true
+}
+
+// embedID is an embed's embed_id, "" for none.
+func embedID(raw jsontext.Value) string {
+	var embed struct {
+		ID string `json:"embed_id"`
+	}
+	_ = json.Unmarshal(raw, &embed)
+	return embed.ID
+}
+
+// embedIDs are the copy's embed_ids by the owner's, of the embeds of the
+// copy id here, in the order of owners, the owner's embed_id of each.
+func (m *mirror) embedIDs(id apron.LogID, owners []string) map[string]string {
+	current, ok := m.p.link.Message(id)
+	if !ok {
+		return nil
+	}
+	var ids map[string]string
+	for i, raw := range current.Body.Embeds {
+		if i < len(owners) && owners[i] != "" {
+			if ids == nil {
+				ids = make(map[string]string)
+			}
+			ids[owners[i]] = embedID(raw)
+		}
+	}
+	return ids
 }
 
 // mapMentions is the IDs of mentions on the other server, mapID's, each
@@ -526,27 +641,6 @@ func mapMentions(mentions []string, mapID func(id string) string) []string {
 		}
 	}
 	return mapped
-}
-
-// embedLine names an embed that is not copied (§4.8): its title or kind,
-// with its link when it has an https or http one.
-func embedLine(raw []byte) string {
-	var embed struct {
-		Kind  string `json:"kind"`
-		Title string `json:"title"`
-		URL   string `json:"url"`
-		OG    struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-		} `json:"og"`
-	}
-	_ = json.Unmarshal(raw, &embed)
-	title := cmp.Or(embed.Title, embed.OG.Title, embed.Kind, "attachment")
-	link := cmp.Or(embed.OG.URL, embed.URL)
-	if strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "http://") {
-		return fmt.Sprintf("[%s: %s]", title, link)
-	}
-	return fmt.Sprintf("[%s, not mirrored]", title)
 }
 
 // ---- Reactions ----

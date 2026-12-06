@@ -105,7 +105,15 @@ func (e *embedState) fileURL() string {
 // server only describes media it hosts. A message has at most one append
 // embed (§4.8.5). The writes are u's, for the request of c that saves the
 // message.
-func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, current *roomlog.Message, body *apron.Body) ([]jsontext.Value, []apron.EmbedWrite, *Error) {
+//
+// copying is set for a copy of another server's message, which a link
+// writes in a room it mirrors (mirrorsLocked), as trusted federation's
+// mirror does: its embeds are the owner's, which the server hosts none
+// of, kept as given, og, an upload's url, and a terminal's output
+// included, each with an embed_id of the server's own; a new one reserves
+// no write. A copy carries only what is complete: an upload without url,
+// an append, or a terminal without output, live text, is invalid_params.
+func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, current *roomlog.Message, body *apron.Body, copying bool) ([]jsontext.Value, []apron.EmbedWrite, *Error) {
 	previous := make(map[string]embedObject)
 	if current != nil && current.Body != nil {
 		for _, raw := range current.Body.Embeds {
@@ -124,6 +132,9 @@ func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, 
 	kept := make(map[string]bool)
 	appends := 0
 	for i, embed := range submitted {
+		if copying && !complete(embed) {
+			return nil, nil, invalidParams("body.embeds[%d]: a copy carries no pending upload or live text", i)
+		}
 		raw, has := embed["embed_id"]
 		if !has {
 			if embed.Text("kind") == kindAppend {
@@ -154,9 +165,12 @@ func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, 
 		// The submitted object is this request's own, decoded for it.
 		if id, has := embed.Str("embed_id"); has {
 			embed["kind"] = previous[id]["kind"]
-			delete(embed, "og")
+			e := s.embeds.Get(id)
+			if e != nil || !copying {
+				delete(embed, "og")
+			}
 			delete(embed, "write_url")
-			if e := s.embeds.Get(id); e != nil {
+			if e != nil {
 				delete(embed, "url")
 				delete(embed, "output")
 				if e.Kind == kindTerminal && e.Owned != nil {
@@ -172,8 +186,14 @@ func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, 
 			embeds = append(embeds, embed.Encode())
 			continue
 		}
-		kind := embed.Text("kind")
 		id := s.embeds.NewID()
+		if copying {
+			delete(embed, "write_url")
+			embed.Set("embed_id", id)
+			embeds = append(embeds, embed.Encode())
+			continue
+		}
+		kind := embed.Text("kind")
 		alt := ogImageAlt(embed.Object("og"))
 		delete(embed, "og")
 		delete(embed, "write_url")
@@ -194,6 +214,23 @@ func (s *Server) resolveEmbedsLocked(c *client, u *userState, messageID string, 
 		embeds = append(embeds, embed.Encode())
 	}
 	return embeds, written, nil
+}
+
+// complete reports whether an embed is complete, as a copy carries it
+// (resolveEmbedsLocked): no upload without url, append, or terminal
+// without output, whose content is still to come.
+func complete(embed embedObject) bool {
+	switch embed.Text("kind") {
+	case "upload":
+		_, has := embed.Str("url")
+		return has
+	case kindAppend:
+		return false
+	case kindTerminal:
+		_, has := embed.Str("output")
+		return has
+	}
+	return true
 }
 
 func (e *embedState) writeURL() string {

@@ -281,7 +281,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if body != nil && !editor {
 		var embeds []jsontext.Value
 		var err *Error
-		embeds, written, err = s.resolveEmbedsLocked(c, u, messageID, previous, body)
+		copying := c.delegation.link() != "" && s.mirrorsLocked(c.delegation.link(), destination)
+		embeds, written, err = s.resolveEmbedsLocked(c, u, messageID, previous, body, copying)
 		if err != nil {
 			return err
 		}

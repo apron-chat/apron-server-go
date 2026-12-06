@@ -1,6 +1,8 @@
 package aprond
 
 import (
+	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -116,5 +118,57 @@ func skipMemberships(t *testing.T, c *testClient) map[string]any {
 		if frame := c.read(t); frame["method"] != "room_update" {
 			return frame
 		}
+	}
+}
+
+// A link's copy in a room it mirrors keeps the owner's embeds as given, og
+// and an upload's url included, with embed_ids of its own, and reserves
+// no write; it carries no pending upload or live text. A bridge's embeds
+// are a client's: og dropped, and an upload a write.
+func TestCopiedEmbeds(t *testing.T) {
+	const owner = "wss://a.example/ws"
+	var link *Link
+	var host *Host
+	config := extensionConfig(testExtension{"mirror", func(r *Registrar) error {
+		host = r.Host
+		var err error
+		link, err = r.Remote(owner, LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn, Hosted: true}}})
+		return err
+	}})
+	_, httpServer := newTestServer(t, config)
+	ctx := testContext(t)
+	ada := dialTestClient(t, httpServer)
+	carol, err := link.User(ctx, RemoteUserKey{ID: "carol"}, RemoteUserOptions{Name: "Carol"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	og := map[string]any{"title": "dots.png", "image": map[string]any{"url": "https://a.example/files/1/s/thumb", "type": "image/webp"}}
+	upload := map[string]any{"kind": "upload", "title": "dots.png", "url": "https://a.example/files/1/s", "og": og}
+	if _, err := carol.Post(ctx, "general", "", WithEmbed(upload), WithEmbed(map[string]any{"kind": "terminal", "title": "make", "output": "ok\r\n"})); err != nil {
+		t.Fatal(err)
+	}
+	var copied map[string]any
+	for copied == nil || copied["from"].(map[string]any)["user_id"] != "carol@a.example" {
+		copied = notificationParams(t, skipMemberships(t, ada), "message")
+	}
+	embeds := embedsOf(t, copied)
+	if len(embeds) != 2 || embeds[0]["embed_id"] == nil || embeds[0]["url"] != upload["url"] || !reflect.DeepEqual(embeds[0]["og"], any(og)) || embeds[1]["output"] != "ok\r\n" {
+		t.Fatalf("the copy's embeds: %#v", embeds)
+	}
+	for _, live := range []map[string]any{{"kind": "upload", "title": "pending"}, {"kind": "append"}, {"kind": "terminal", "title": "make"}} {
+		if _, err := carol.Post(ctx, "general", "live", WithEmbed(live)); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("a copy with %v: %v", live, err)
+		}
+	}
+	// Bridged, not hosted: a client's embeds.
+	if _, err := host.Remote(owner, LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.Post(ctx, "general", "bridged", WithEmbed(map[string]any{"kind": "iframe", "url": "https://a.example/t", "og": og})); err != nil {
+		t.Fatal(err)
+	}
+	copied = notificationParams(t, skipMemberships(t, ada), "message")
+	if embeds := embedsOf(t, copied); len(embeds) != 1 || embeds[0]["og"] != nil || embeds[0]["url"] != "https://a.example/t" {
+		t.Fatalf("a bridge's embeds: %#v", embeds)
 	}
 }
