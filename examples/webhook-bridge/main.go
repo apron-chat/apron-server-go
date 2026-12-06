@@ -52,7 +52,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -216,19 +215,14 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 // remote user's @id is the network's, @carol for carol@hooks.example,
 // and a person's, this server's, @carol@hooks.example.
 func (b *Bridge) mentions(text string, person bool) []string {
-	var mentions []string
 	host := apron.IDHost(b.link.Address())
-	bridge.MapMentions(text, false, func(id string) (string, bool) {
+	return bridge.AtMentions(text, func(id string) (string, bool) {
 		userID := id
 		if !person && !strings.Contains(id, "@") {
 			userID = id + "@" + host
 		}
-		if b.networkID(userID) != "" && !slices.Contains(mentions, userID) {
-			mentions = append(mentions, userID)
-		}
-		return "", false
+		return userID, b.networkID(userID) != ""
 	})
-	return mentions
 }
 
 // networkID is the user's ID on the network, of the user userID here: a

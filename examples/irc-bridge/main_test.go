@@ -292,14 +292,15 @@ func TestRelayMsg(t *testing.T) {
 
 	// Mentions: Ada's @id of Bob, who spoke lately, is his nick, which
 	// highlights him; another stays text. A line that addresses the nick
-	// Ada was relayed as mentions her, its text as said.
+	// Ada was relayed as stays as said, and mentions no one: IRC has no
+	// markup for mentions.
 	if _, err := ada.Post("general", "thanks @_bob@127.0.0.1, and @carol", aprond.Mention("_bob@127.0.0.1", "carol")); err != nil {
 		t.Fatal(err)
 	}
 	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron :thanks bob, and @carol")
 	irc.say <- ":bob!b@test PRIVMSG #apron :ada/apron: you're welcome"
 	m = ada.Message(func(m apron.Message) bool { return m.From.UserID != "ada" })
-	if m.Body.Text != "ada/apron: you're welcome" || len(m.Body.Mentions) != 1 || m.Body.Mentions[0] != "ada" {
+	if m.Body.Text != "ada/apron: you're welcome" || len(m.Body.Mentions) != 0 {
 		t.Fatalf("addressed: %+v", m.Body)
 	}
 	// Once Bob leaves, his nick is anyone's: no longer his mention.

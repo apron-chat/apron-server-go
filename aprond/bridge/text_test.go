@@ -93,3 +93,26 @@ func TestMapMentions(t *testing.T) {
 		}
 	}
 }
+
+func TestAtMentions(t *testing.T) {
+	user := func(name string) (string, bool) { return name + "@hooks.example", name == "bob" || name == "carol" }
+	got := bridge.AtMentions("@bob, @dave and @carol, and @bob again", user)
+	if want := []string{"bob@hooks.example", "carol@hooks.example"}; !slices.Equal(got, want) {
+		t.Errorf("AtMentions = %q, want %q", got, want)
+	}
+	if got := bridge.AtMentions("no one, mail@bob", user); got != nil {
+		t.Errorf("AtMentions = %q, want none", got)
+	}
+	// A bridge's own convention, as a Mentioner: whom an IRC line addresses.
+	var addressed bridge.Mentioner = func(text string, user func(string) (string, bool)) []string {
+		if name, _, ok := strings.Cut(text, ": "); ok {
+			if userID, ok := user(name); ok {
+				return []string{userID}
+			}
+		}
+		return nil
+	}
+	if got := addressed("bob: hi", user); !slices.Equal(got, []string{"bob@hooks.example"}) {
+		t.Errorf("addressed = %q", got)
+	}
+}
