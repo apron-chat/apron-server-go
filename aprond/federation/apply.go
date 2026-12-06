@@ -222,7 +222,7 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 	if !ok {
 		return nil, "", nil
 	}
-	options := aprond.RemoteUserOptions{Name: u.Name, Bot: slices.Contains(u.Roles, "bot")}
+	options := aprond.RemoteUserOptions{Name: u.Name, Bot: slices.Contains(u.Roles, aprond.RoleBot)}
 	actor, err := m.p.link.User(ctx, key, options)
 	if errors.Is(err, aprond.ErrMayNotAct) || err != nil && ctx.Err() == nil && !errors.Is(err, aprond.ErrServerClosed) {
 		m.f.host.Logger().Warn("the mirror does not write as a user of the owner's", "owner", m.p.address, "user", u.UserID, "error", err)
@@ -501,6 +501,19 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 // server naming the owner's; and a line for each embed, which is not
 // copied, with its link, if it has one.
 func (m *mirror) localBody(body apron.Body) (string, []string) {
+	text, mentions := mapText(body, m.localID, m.p.address)
+	for _, raw := range body.Embeds {
+		text = strings.TrimRight(text, "\n") + "\n" + embedLine(raw)
+	}
+	text = strings.TrimLeft(text, "\n")
+	return text, mentions
+}
+
+// mapText is the text and the mentions of body on the other server: the
+// users it mentions by their IDs there, mapID's, in its mentions and its
+// text (outside code in Markdown), and server, the address of the server
+// that wrote it, added to its links of Appendix A.4 that name none.
+func mapText(body apron.Body, mapID func(id string) string, server string) (string, []string) {
 	markdown := body.Format == apron.Markdown
 	mapped := make(map[string]string, len(body.Mentions))
 	var mentions []string
@@ -508,16 +521,11 @@ func (m *mirror) localBody(body apron.Body) (string, []string) {
 		if _, ok := mapped[id]; ok {
 			continue
 		}
-		mapped[id] = m.localID(id)
+		mapped[id] = mapID(id)
 		mentions = append(mentions, mapped[id])
 	}
 	text := bridge.MapMentions(body.Text, markdown, func(id string) bool { _, ok := mapped[id]; return ok }, func(id string) string { return mapped[id] })
-	text = bridge.WithServer(text, markdown, m.p.address)
-	for _, raw := range body.Embeds {
-		text = strings.TrimRight(text, "\n") + "\n" + embedLine(raw)
-	}
-	text = strings.TrimLeft(text, "\n")
-	return text, mentions
+	return bridge.WithServer(text, markdown, server), mentions
 }
 
 // embedLine names an embed that is not copied (§4.8): its title or kind,

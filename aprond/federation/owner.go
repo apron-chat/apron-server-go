@@ -1,7 +1,6 @@
 package federation
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -267,7 +266,7 @@ var errNotConnected = errors.New("federation: not connected to the owner")
 // unreachable is the error a mirror's user gets for a write that could not
 // reach the owner.
 func unreachable(host string) *aprond.Error {
-	return aprond.RetryAfter(cmp.Or("The room's owner, "+host+", cannot be reached; try again later", ""), 30*time.Second)
+	return aprond.RetryAfter("The room's owner, "+host+", cannot be reached; try again later", 30*time.Second)
 }
 
 // mirrors reports whether the room roomID is a mirror room or thread,

@@ -16,7 +16,6 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/bridge"
 )
 
 // Forwarding. A write of this server's user in a mirror room goes to the
@@ -209,11 +208,17 @@ func (m *mirror) awaitThread(ctx context.Context, ownerRoom string) (share, bool
 	}
 }
 
+// asUser is the ext of a request of the link's on the owner that acts
+// as this server's user userID there: ext.remote.user_id.
+func asUser(userID string) apron.Ext {
+	return apron.Ext{}.With(apron.RemoteExt, apron.Remote{UserID: userID})
+}
+
 // ownerParams are the params of a write of this server's user on the
 // owner: its rooms', messages', and users' IDs there, as the user's
 // remote user there (ext.remote.user_id).
 func (m *mirror) ownerParams(w *aprond.Write, shares []share) (map[string]any, error) {
-	params := map[string]any{"ext": map[string]any{apron.RemoteExt: map[string]any{"user_id": w.UserID}}}
+	params := map[string]any{"ext": asUser(w.UserID)}
 	ownerMessage := func(id apron.LogID) (string, error) {
 		if owner := m.ownerMessage(id); owner != "" {
 			return owner, nil
@@ -281,18 +286,7 @@ func (m *mirror) ownerBody(body apron.Body) (map[string]any, error) {
 			return nil, aprond.InvalidParams(fmt.Sprintf("%s, which hosts this room, takes no attachments from this server: post a link instead", m.p.host))
 		}
 	}
-	markdown := body.Format == apron.Markdown
-	mapped := make(map[string]string, len(body.Mentions))
-	var mentions []string
-	for _, id := range body.Mentions {
-		if _, ok := mapped[id]; ok {
-			continue
-		}
-		mapped[id] = m.ownerID(id)
-		mentions = append(mentions, mapped[id])
-	}
-	text := bridge.MapMentions(body.Text, markdown, func(id string) bool { _, ok := mapped[id]; return ok }, func(id string) string { return mapped[id] })
-	text = bridge.WithServer(text, markdown, m.f.self)
+	text, mentions := mapText(body, m.ownerID, m.f.self)
 	out := map[string]any{"text": text}
 	if body.Format != "" {
 		out["format"] = body.Format
@@ -433,7 +427,7 @@ func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID str
 	if own.Sent && own.Name == u.Name {
 		return nil
 	}
-	params := map[string]any{"ext": map[string]any{apron.RemoteExt: map[string]any{"user_id": localID}}}
+	params := map[string]any{"ext": asUser(localID)}
 	if u.Name != "" {
 		params["name"] = u.Name
 	}
@@ -576,7 +570,7 @@ func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
 		if change.Joined {
 			method = "room_join"
 		}
-		params := map[string]any{"room_id": change.Room, "ext": map[string]any{apron.RemoteExt: map[string]any{"user_id": change.User}}}
+		params := map[string]any{"room_id": change.Room, "ext": asUser(change.User)}
 		_, _, err := m.call(ctx, conn, requestID(change.User, method+":"+change.LogID.String()), method, params, false)
 		if err != nil && !refusal(err) {
 			return
