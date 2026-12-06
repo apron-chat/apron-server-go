@@ -132,11 +132,9 @@ func (w *world) share(ownerRoom string) string {
 // connected waits until the mirror is connected to the owner.
 func (w *world) connected() {
 	w.t.Helper()
-	m := w.mirror()
 	eventually(w.t, "the mirror connects", func() bool {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.conn != nil
+		state, _ := w.fb.Mirroring(addressA)
+		return state == MirrorConnected
 	})
 }
 

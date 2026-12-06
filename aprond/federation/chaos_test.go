@@ -445,11 +445,9 @@ func notices(c *aprondtest.Client) []string {
 // disconnected waits until the mirror has no connection to the owner.
 func (w *world) disconnected() {
 	w.t.Helper()
-	m := w.mirror()
 	eventually(w.t, "the mirror is disconnected", func() bool {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.conn == nil
+		state, _ := w.fb.Mirroring(addressA)
+		return state != MirrorConnected
 	})
 }
 
