@@ -163,3 +163,94 @@ func TestRemoteRoomLinks(t *testing.T) {
 		t.Error("no links are not none")
 	}
 }
+
+// IDHost is the host and port that a remote user_id ends with, as
+// apron-web's idHost reads it: the host lowercased, the port as written,
+// even the scheme's own.
+func TestIDHost(t *testing.T) {
+	for address, want := range map[string]string{
+		"wss://b.example/ws":          "b.example",
+		"WSS://B.Example:8443/ws":     "b.example:8443",
+		"wss://b.example:443/ws":      "b.example:443",
+		"ircs://irc.libera.chat:6697": "irc.libera.chat:6697",
+		"https://slack.com":           "slack.com",
+		"wss://b.example?x=1":         "b.example",
+		"ws://[::1]:8080/ws":          "[::1]:8080",
+		"ws://[::1]/ws":               "[::1]",
+	} {
+		if got := apron.IDHost(address); got != want {
+			t.Errorf("IDHost(%q) = %q; want %q", address, got, want)
+		}
+	}
+	for _, address := range []string{
+		"b.example", "mailto:bob@b.example", "wss://bob@b.example/ws", "wss:///ws", "",
+		"1wss://b.example", "wss://b.ex ample/ws", "wss://b.example /ws",
+	} {
+		if got := apron.IDHost(address); got != "" {
+			t.Errorf("IDHost(%q) = %q; want none", address, got)
+		}
+	}
+}
+
+// The recipe's example ("Reading text"): Bob of b.example writes "Done,
+// @carol@a.example and @dave." in a room a.example owns, mentioning Carol
+// of a.example and Dave of b.example, and c.example mirrors it too.
+func TestOriginMention(t *testing.T) {
+	type token struct{ id, want string }
+	for _, c := range []struct {
+		name     string
+		mentions []string
+		tokens   []token
+	}{
+		// On a.example, the owner: @carol@a.example is its own carol, as
+		// mentions lists carol and not carol@a.example; @dave is b.example's.
+		{"a.example", []string{"carol", "dave@b.example"}, []token{{"carol@a.example", "carol"}, {"dave", "dave@b.example"}}},
+		// On c.example, another mirror: a third server's user keeps its ID.
+		{"c.example", []string{"carol@a.example", "dave@b.example"}, []token{{"carol@a.example", "carol@a.example"}, {"dave", "dave@b.example"}}},
+		// y@h over y where mentions lists both.
+		{"both", []string{"carol", "carol@a.example"}, []token{{"carol@a.example", "carol@a.example"}}},
+		// Tokens that refer to no one mentions lists stay text.
+		{"unresolved", []string{"carol", "erin"}, []token{{"erin", ""}, {"dave@b.example", ""}}},
+		{"unresolved y@h", []string{"carol"}, []token{{"erin@a.example", ""}}},
+	} {
+		for _, tok := range c.tokens {
+			got, ok := apron.OriginMention(tok.id, "b.example", c.mentions)
+			if got != tok.want || ok != (tok.want != "") {
+				t.Errorf("%s: OriginMention(%q) = %q, %v; want %q", c.name, tok.id, got, ok, tok.want)
+			}
+		}
+	}
+	// An origin without a host as user_ids use it: @x refers to no one.
+	if got, ok := apron.OriginMention("dave", "", []string{"dave"}); ok || got != "" {
+		t.Errorf("no origin: %q, %v", got, ok)
+	}
+	// The origin's port as written.
+	if got, _ := apron.OriginMention("dave", "b.example:8443", []string{"dave@b.example:8443"}); got != "dave@b.example:8443" {
+		t.Errorf("with a port: %q", got)
+	}
+	if got, ok := apron.OriginMention("dave", "b.example", []string{"dave@b.example:8443"}); ok {
+		t.Errorf("another port: %q", got)
+	}
+	if got, _ := apron.OriginMention("carol@a.example:8443", "b.example", []string{"carol"}); got != "carol" {
+		t.Errorf("this server's own host with a port: %q", got)
+	}
+}
+
+// Message.Mentioned reads a remote author's text relative to its origin,
+// and a local author's as written.
+func TestMessageMentioned(t *testing.T) {
+	bob := apron.User{UserID: "bob@b.example", Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "wss://b.example/ws", UserID: "bob"})}
+	m := apron.Message{From: bob, Body: apron.Body{Text: "Done, @carol@a.example and @dave.", Mentions: []string{"carol", "dave@b.example"}}}
+	for id, want := range map[string]string{"carol@a.example": "carol", "dave": "dave@b.example", "carol": "", "dave@b.example": "dave@b.example", "erin": ""} {
+		if got, ok := m.Mentioned(id); got != want || ok != (want != "") {
+			t.Errorf("remote author: Mentioned(%q) = %q, %v; want %q", id, got, ok, want)
+		}
+	}
+	// On b.example, Bob is a local author.
+	m = apron.Message{From: apron.User{UserID: "bob"}, Body: apron.Body{Text: "Done, @carol@a.example and @dave.", Mentions: []string{"carol@a.example", "dave"}}}
+	for id, want := range map[string]string{"carol@a.example": "carol@a.example", "dave": "dave", "carol": "", "erin": ""} {
+		if got, ok := m.Mentioned(id); got != want || ok != (want != "") {
+			t.Errorf("local author: Mentioned(%q) = %q, %v; want %q", id, got, ok, want)
+		}
+	}
+}

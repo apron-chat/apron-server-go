@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // RemoteExt is the ext key (§4.13) of the draft extension ext:remote,
@@ -223,4 +224,106 @@ func RemoteUserID(userID, address string) (string, error) {
 		return "", errors.New("apron: the host of " + normalized + " cannot end a user_id that a mention holds")
 	}
 	return userID + "@" + host, nil
+}
+
+// Text written on another server (ext:remote, "Reading text"): servers
+// never rewrite a message's text, so a remote user's reads as their own
+// server, its origin, wrote it, with that server's IDs, while body.mentions
+// holds the users it mentions by their IDs here. IDHost, OriginMention,
+// and Message.Mentioned read it as apron-web's client does.
+
+// IDHost is the host of a server's address as the user_ids of its users
+// end with it (ext:remote, "Addresses"): the host, lowercased, and the
+// port as written, even the scheme's own, such as b.example:8443 for
+// wss://b.example:8443/ws. It is not the host a client shows
+// (DisplayHost), which leaves a default port out. It is "" for what is no
+// such address: without scheme:// and a host, or with user information.
+func IDHost(address string) string {
+	scheme, rest, ok := strings.Cut(address, "://")
+	if !ok || !validScheme(scheme) {
+		return ""
+	}
+	end := strings.IndexFunc(rest, func(r rune) bool { return r == '/' || r == '?' || r == '#' || r == '@' || isJSSpace(r) })
+	authority := rest
+	if end >= 0 {
+		if c := rest[end]; c != '/' && c != '?' && c != '#' {
+			return ""
+		}
+		authority = rest[:end]
+	}
+	if authority == "" {
+		return ""
+	}
+	return lowerHost(authority)
+}
+
+// validScheme reports whether scheme is a URL's scheme: a letter, then
+// letters, digits, +, ., and -.
+func validScheme(scheme string) bool {
+	for i, r := range scheme {
+		letter := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
+		if !letter && (i == 0 || !('0' <= r && r <= '9' || r == '+' || r == '.' || r == '-')) {
+			return false
+		}
+	}
+	return scheme != ""
+}
+
+// isJSSpace reports whether r is whitespace as a JavaScript regular
+// expression's \s matches it, so that IDHost reads an address as
+// apron-web's idHost does.
+func isJSSpace(r rune) bool {
+	return unicode.IsSpace(r) && r != 0x85 || r == 0xfeff
+}
+
+// OriginMention is who the @id in a remote user's text mentions here: the
+// user_id in mentions (§3.5.5) that it refers to, read relative to its
+// origin, the server of its author, whose host as user_ids use it is
+// origin (IDHost), "" for none. It returns "" and false when the token
+// refers to no one mentions lists, so that it stays text.
+//
+//   - @x, without @: the origin's user x, here x@<origin>.
+//   - @y@h: this server's user y where h is this server's own host, else
+//     y@h, as a third server's users have the same ID on every server.
+//     mentions tells which: y@h where it lists that, else y where it lists
+//     that. A server maps an ID that ends with its own host to its own
+//     user's, so it never lists y@h for one of its own, and a client need
+//     not know its server's host.
+func OriginMention(id, origin string, mentions []string) (string, bool) {
+	at := strings.LastIndexByte(id, '@')
+	if at < 0 {
+		if origin == "" {
+			return "", false
+		}
+		if there := id + "@" + origin; slices.Contains(mentions, there) {
+			return there, true
+		}
+		return "", false
+	}
+	if slices.Contains(mentions, id) {
+		return id, true
+	}
+	if local := id[:at]; slices.Contains(mentions, local) {
+		return local, true
+	}
+	return "", false
+}
+
+// Mentioned is who the @id in the message's text mentions here, the
+// user_id in its body.mentions, which alone mentions anyone (§3.5.5),
+// or "" and false for no one, so that the token stays text. The text of
+// an author whose user object has an origin in ext.remote, a remote user,
+// is read relative to that server (OriginMention); a local author's, as
+// without ext:remote: @id mentions id.
+func (m Message) Mentioned(id string) (string, bool) {
+	if r, ok := m.From.Ext.Remote(); ok && r.Server != "" {
+		if userID, ok := OriginMention(id, IDHost(r.Server), m.Body.Mentions); ok {
+			return userID, true
+		}
+		return "", false
+	}
+	if slices.Contains(m.Body.Mentions, id) {
+		return id, true
+	}
+	return "", false
 }
