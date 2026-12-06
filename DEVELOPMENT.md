@@ -74,6 +74,8 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   HEAD..FETCH_HEAD`) and, if so, move the pin in the same pull request,
   which then runs the browser tests.
 - `tests/interop`: Playwright tests against real clients and the Go backend.
+- `tests/federation`: trusted federation between real servers, Go and
+  Cloudflare in any mix, run on demand (`make test-federation`).
 - `testdata/apron`: a submodule of [shazow/apron](https://github.com/shazow/apron),
   pinned to the protocol version this server implements. Its
   `tests/fixtures/wire` holds portable JSON replay and session scenarios with
@@ -347,6 +349,12 @@ and the phone layouts, and `make test-perf`; and, nightly and on demand only,
 every case of every benchmark once (`make bench-sweep`). A pull request that
 changes `.apron-web` or `tests/interop` runs the browser tests there too.
 Run any of them locally with the same make target.
+
+`make test-federation` runs on demand only, never in CI: three servers on
+loopback, an owner and two mirrors, through 47 steps of trusted federation,
+for each pairing of Go and Cloudflare servers given (`PAIRINGS=all` for all
+six). Run it when a change touches federation; see
+[`tests/federation/README.md`](tests/federation/README.md).
 
 `make test` runs the Go tests and the session fixtures over real loopback
 WebSockets against the web client's `ChatClient`. Run the latter alone with

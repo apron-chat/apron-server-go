@@ -1,0 +1,12 @@
+{
+	"name": "@apron/federation-tests",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"scripts": {
+		"test": "./run.sh"
+	},
+	"devDependencies": {
+		"ws": "^8.21.0"
+	}
+}
