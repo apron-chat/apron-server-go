@@ -1966,7 +1966,7 @@ func (s *Server) admitLinkPostLocked(c *client) *Error {
 			for _, r := range reserved {
 				r.CancelAt(now)
 			}
-			return RetryAfter("The link posts too many messages; slow down", delay)
+			return RetryAfter("Too many messages from this link; slow down", delay)
 		}
 	}
 	return nil
