@@ -321,9 +321,8 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 	fmt.Fprintf(out, "Carol, signed in to A with email (%s), in Ops: The deploy is out.\n", carolEmail)
 
 	// Bob signs in to B with email, joins the mirror room, which B passes
-	// on to A,
-	// and waits for Carol's message, which B copies as A's records
-	// arrive.
+	// on to A, and waits for Carol's message, which B copies as A's
+	// records arrive.
 	if d.Bob, err = signIn(ctx, b, apron.AuthParams{Email: bobEmail, Name: "Bob", UserID: "bob"}); err != nil {
 		return fail(err)
 	}
@@ -394,18 +393,20 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 	return d, nil
 }
 
-// sharedLabel is how a client labels a room by its ext.remote: a room
-// another server hosts names its server, and one shared with other
-// servers, or networks, their hosts.
+// sharedLabel is how a client labels a room by its ext.remote, in the
+// recipe's suggested wording: a room another server hosts names its
+// server, and one shared with other servers, or networks, their hosts.
 func sharedLabel(remote apron.Remote) string {
+	var hosts []string
+	for _, link := range remote.Links {
+		hosts = append(hosts, hostOf(link))
+	}
 	switch {
+	case remote.Server != "" && len(hosts) > 0:
+		return "Shared remote · hosted by " + hostOf(remote.Server) + ", also with " + strings.Join(hosts, ", ")
 	case remote.Server != "":
 		return "Shared remote · hosted by " + hostOf(remote.Server)
-	case len(remote.Links) > 0:
-		var hosts []string
-		for _, link := range remote.Links {
-			hosts = append(hosts, hostOf(link))
-		}
+	case len(hosts) > 0:
 		return "Shared host · with " + strings.Join(hosts, ", ")
 	}
 	return "not shared"
