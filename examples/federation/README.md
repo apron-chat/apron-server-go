@@ -259,7 +259,7 @@ needed. Where each stands now:
 | 10 | Profile changes of local users | Done: `Registrar.OnProfile`. Names only. |
 | 11 | Users of third servers | A to B, done: users A relays are relayed users on B (`via`). B to A, open: B's remote users of its other links, such as IRC, are not sent to A, as a link's writes are never taken over. |
 | 12 | Mentions and links in text | Done: `mentions` map both ways, like every ID. Text is never rewritten: clients read its IDs and links relative to its author's server. |
-| 13 | Uploads and embeds | Open in part: A's embeds become a line with their title and link, not re-hosted uploads. B refuses its users' messages with uploads or live text, so they post a link. |
+| 13 | Uploads and embeds | A to B, done: A's embeds are embeds of B's copies, never text, as A sent them, `og` included, with B's own `embed_id`s, mapped from A's so that A's saves keep and remove the same ones. An upload is A's file, not re-hosted, and live text is carried once it ends. B to A, open: B refuses its users' messages with uploads or live text, so they post a link. |
 | 14 | Webhooks and sleeping mirrors | Done: `--remote.linger` and link webhooks, as above. `/remote list` says whether a mirror is connected or asleep, on both sides. |
 | 15 | An outbox for networks that deduplicate | Not needed: B keeps no outbox of its users' writes. A write that cannot reach A gets `retry_after`, and the client sends it again with the same id, which A takes as the same request. |
 | 16 | Waiting and failing visibly | Done: the writer waits for A, and gets A's error, or `retry_after`, as the request's reply. |
@@ -274,8 +274,9 @@ A's records reach B before their results. B maps its users' messages by
 A's records, not by naming its own messages to A. The invite carries the
 link's token itself.
 
-What `aprond` does not do yet, from SERVER.md: copies of A's uploads are
-links to them, not re-hosted uploads.
+What `aprond` does not do yet, from SERVER.md: a copy's uploads and `og`
+media are A's, not re-hosted or proxied on B, and B's users' uploads and
+live text are not sent to A.
 
 ## Test
 

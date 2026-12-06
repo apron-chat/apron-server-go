@@ -1041,7 +1041,12 @@ server owns (an upload's `url` and `og`, live text's `url`, a terminal's
 fields come from the save. An embed sent without `embed_id` is new, one
 left out is removed and its hosted content deleted, and an unknown
 `embed_id` is `invalid_params`. `og` sent by clients is dropped: the server
-describes only media it hosts.
+describes only media it hosts. A link's write in a room it mirrors, a
+copy of the owner's message, is the one exception: its embeds are kept
+as the owner sent them, `og` and an upload's `url` included, with
+`embed_id`s of this server's and no write URL, and one still to be
+written, a pending upload or live text, is `invalid_params`
+([Trusted federation](#trusted-federation)).
 
 New `upload`, `terminal`, and `append` embeds get a one-time write URL,
 listed in the `message` result as `embeds: [{embed_id, kind, write_url}]`,
@@ -3276,7 +3281,8 @@ message here (`Linked{MessageID, RoomID, Author, Deleted, Part, Kind}`),
 and `Link.Remotes(id)` its entries, `[]RemoteMessage`;
 `Link.Message(id)` returns the current snapshot of a message in a room the
 link sends out, such as the one a reply replies to, which a bridge quotes
-when its network has no copy of it. The
+when its network has no copy of it, or mirrors, such as a copy, with the
+`embed_id`s this server gave it. The
 entries are kept with their message, in its store entry, so they survive
 restarts and deletions, and history retention lets go of them with it. A
 post whose remote message the index has posts nothing, and answers the
@@ -3650,8 +3656,20 @@ the owner, whose mirror rooms and threads are its hosted rooms:
   is, and any other gets `@` and the owner's host). `body.text` is never
   rewritten: clients read its `@id`s, `#room`s, and links of Appendix
   A.4 relative to its author's server, the `ext.remote.server` of the
-  author's user object. Embeds are not copied: each becomes a line after
-  the text with its title and its link, if any.
+  author's user object. Each embed is carried as an embed of the copy,
+  never as text, as the owner sent it: its `kind`, `title`, `url`, `og`
+  with its media, and its kind's own fields, so that an upload is the
+  owner's file, the one `url` of an upload here that this server does not
+  host, and its `og.image` the owner's preview, which a client loads or
+  not by its own media origins (§4.8.1). The server keeps such embeds of a
+  link's write in a room it mirrors as given, with `embed_id`s of its
+  own and no write URL (`aprond.WithEmbed`); the mirror keeps the copy's
+  `embed_id` of each of the owner's, so that the owner's save keeps,
+  adds, and removes the same embeds on the copy. Live text, an `append`
+  or a terminal without `output`, and an upload not yet written wait for
+  the snapshot that completes them: an ended append's text is in
+  `body.text`, and a terminal's in `output`; a new message with nothing
+  else is copied once it has.
   A copy read with `history` after an outage pushes nothing.
 - Reactions: the set of each user the record carries replaces that
   user's set on the copy, leaving out only the keys this server refuses,
@@ -3720,14 +3738,16 @@ Without a linger, it removes the webhooks it registered before
 (`push_unregister` by `kind`), such as at a start with one.
 
 The mirror keeps a few store keys for each copy (the room it was copied
-in, its latest snapshot and reactions record applied, and a hide), and
-none for a message it never copied; once this server's history
+in, its latest snapshot and reactions record applied, a hide, and
+the copy's `embed_id` of each of the owner's embeds, and none for a
+message it never copied; once this server's history
 retention lets go of a copy, which the link's index then forgets, its
 keys go too (`Registrar.OnHistory`), and a later snapshot of the
 owner's message, such as an edit, is copied anew.
 
-What it does not do, yet: copies of the owner's uploads are links to
-them, not re-hosted uploads.
+What it does not do, yet: a copy's uploads, and `og` media, are the
+owner's, not re-hosted or proxied here; and this server's users' uploads
+and live text are not sent to the owner.
 
 ### Bridging a network
 
@@ -3773,6 +3793,19 @@ has the parts the examples share.
    once, then posts it in order, so that Slack, which waits three seconds,
    does not send it again; what it sends again all the same
    (`X-Slack-Retry-Num`) is the same message, by the index.
+   Write the text in the IDs of its author's origin, as clients read
+   text (the recipe's "Reading text"): a remote user's from the network,
+   `@x` for a user of the network and `@y@h` for anyone else, this
+   server's own users with this server's host; and a claimed person's
+   (step 4) from here, `@ada`, and a remote user's `user_id`. Set
+   `mentions` to whom it mentions, where the bridge knows. The Slack
+   bridge writes Slack's `<@U0456>` as `@T0123:U0456`, or, for a Slack
+   user that ada claimed, `@ada@<this server's host>`, the host of its
+   redirect URL, each in `mentions`. The IRC and webhook bridges post
+   the network's text as it came, and mention only whom they know: the
+   nick a line addresses (`bob: ...`), of those that spoke lately and
+   those the bridge relayed people here as, and the webhook network's
+   users that have remote users here.
 3. **Let people claim their IDs, with proof.** A person here proves that
    an ID on the network is theirs before the bridge acts as them: a code
    the bridge gives them to say there as the ID (`bridge.Claims.Start`
@@ -3857,7 +3890,13 @@ has the parts the examples share.
    `bridge.Split` cuts text to its length, each part recorded; a reply to
    a message the network has no copy of quotes it (`bridge.Quote`); and
    on a network without edits, an edit is sent as a new message ending
-   with `bridge.EditSuffix`.
+   with `bridge.EditSuffix`. Read a message's text as clients do,
+   relative to its author's origin, which matters for a remote author,
+   such as a federated mirror's user in a shared room:
+   `apron.Message.Mentioned` is whom an `@id` mentions, by `mentions`,
+   and `bridge.MapMentions` writes each in the network's form, such as
+   `<@U0456>` on Slack, a nick on IRC, or the network's ID on the webhook
+   network, and leaves the others as text.
 7. **Run it.** The operator lets the bridge act as people with
    `--delegation <extension>`; without it, the network's users still post
    as remote users, and `/delegate` is not offered. A bridge that keeps
