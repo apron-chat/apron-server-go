@@ -75,21 +75,20 @@ func TestIdentities(t *testing.T) {
 }
 
 func TestMapMentions(t *testing.T) {
-	mentioned := func(id string) bool { return id == "bob" || id == "carol@a.example" }
-	mapUser := func(id string) string { return "<" + id + ">" }
+	mapUser := func(id string) (string, bool) { return "<@" + id + ">", id == "bob" || id == "carol@a.example" }
 	for _, c := range []struct {
 		text     string
 		markdown bool
 		want     string
 	}{
-		{"hi @bob and @dave", false, "hi @<bob> and @dave"},
-		{"@carol@a.example, @bob.", false, "@<carol@a.example>, @<bob>."},
+		{"hi @bob and @dave", false, "hi <@bob> and @dave"},
+		{"@carol@a.example, @bob.", false, "<@carol@a.example>, <@bob>."},
 		{"mail@bob is no mention, @&bob a role", false, "mail@bob is no mention, @&bob a role"},
-		{"`@bob` and ```\n@bob\n``` then @bob", true, "`@bob` and ```\n@bob\n``` then @<bob>"},
-		{"`@bob` in plain text", false, "`@<bob>` in plain text"},
-		{"an open ` and @bob", true, "an open ` and @<bob>"},
+		{"`@bob` and ```\n@bob\n``` then @bob", true, "`@bob` and ```\n@bob\n``` then <@bob>"},
+		{"`@bob` in plain text", false, "`<@bob>` in plain text"},
+		{"an open ` and @bob", true, "an open ` and <@bob>"},
 	} {
-		if got := bridge.MapMentions(c.text, c.markdown, mentioned, mapUser); got != c.want {
+		if got := bridge.MapMentions(c.text, c.markdown, mapUser); got != c.want {
 			t.Errorf("MapMentions(%q) = %q, want %q", c.text, got, c.want)
 		}
 	}

@@ -9,6 +9,8 @@
 //     the user's remote user, such as carol@hooks.example, or as the
 //     person here who claimed the user and lets the bridge act as them: a
 //     copy whose ext.remote names the network, its channel, and the id.
+//     Its text is as the network sent it, in the network's IDs, @carol,
+//     and mentions those of its users the bridge has a remote user of.
 //     A message sent again, with the same id, is posted once. With
 //     "edited": true, it edits the message of its id, and with "deleted":
 //     true, deletes it; one of an id the bridge does not know is refused,
@@ -20,7 +22,9 @@
 //   - Each message posted, edited, or deleted in the room, but what came
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
-//     JSON, with the same header, and its message_id here as its id.
+//     JSON, with the same header, and its message_id here as its id, each
+//     @id of a network's user, as its author's origin reads
+//     (apron.Message.Mentioned), as their ID there, @carol.
 //     The network may answer a new message with {"id": "..."}, its own
 //     ID of it, which the bridge records (aprond.Link.Record): a message
 //     handed to the bridge again, such as after a restart, is not sent
@@ -48,6 +52,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -184,14 +189,15 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 		name = m.User
 	}
 	// A remote user's first post joins it to the room.
-	actor, _, err := b.claims.Actor(ctx, m.User, aprond.RemoteUserOptions{Name: name})
+	actor, person, err := b.claims.Actor(ctx, m.User, aprond.RemoteUserOptions{Name: name})
+	mentions := b.mentions(m.Text, person)
 	if err == nil && (m.Edited || m.Deleted) {
-		b.change(w, r, actor, m)
+		b.change(w, r, actor, m, mentions)
 		return
 	}
 	var messageID apron.LogID
 	if err == nil {
-		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}))
+		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}), aprond.Mention(mentions...))
 	}
 	if err != nil {
 		b.host.Logger().Error("posting from the network", "user", m.User, "error", err)
@@ -200,6 +206,60 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.MarshalWrite(w, map[string]string{"message_id": messageID.String()})
+}
+
+// mentions are the users that text from the network mentions, of the
+// person here who claimed its user (person) or not: its text is as the
+// network sent it, which is read relative to its author's origin
+// (recipes/trusted_federation.md, "Reading text"), and the bridge
+// mentions only the network's users it knows, its remote users here. A
+// remote user's @id is the network's, @carol for carol@hooks.example,
+// and a person's, this server's, @carol@hooks.example.
+func (b *Bridge) mentions(text string, person bool) []string {
+	var mentions []string
+	host := apron.IDHost(b.link.Address())
+	bridge.MapMentions(text, false, func(id string) (string, bool) {
+		userID := id
+		if !person && !strings.Contains(id, "@") {
+			userID = id + "@" + host
+		}
+		if b.networkID(userID) != "" && !slices.Contains(mentions, userID) {
+			mentions = append(mentions, userID)
+		}
+		return "", false
+	})
+	return mentions
+}
+
+// networkID is the user's ID on the network, of the user userID here: a
+// remote user's of the link, "" for anyone else.
+func (b *Bridge) networkID(userID string) string {
+	// user_ids are told apart ignoring case: Carol@hooks.example is
+	// carol's, but not Carol's, who is Carol-2.
+	if u, ok := b.host.User(userID); ok && u.ID == userID && u.Remote.Server == b.link.Address() && u.Remote.Via == "" {
+		return u.Remote.UserID
+	}
+	return ""
+}
+
+// hookText is the text of the message m on the network: each @id that
+// mentions a user of the network, by the reading of text by its author's
+// origin (apron.Message.Mentioned), is @ and their ID there, theirs or
+// the one a person here claimed; any other @id stays as it is.
+func (b *Bridge) hookText(m apron.Message) string {
+	return bridge.MapMentions(m.Body.Text, m.Body.Format == apron.Markdown, func(id string) (string, bool) {
+		userID, ok := m.Mentioned(id)
+		if !ok {
+			return "", false
+		}
+		if user := b.networkID(userID); user != "" {
+			return "@" + user, true
+		}
+		if claimed := b.claims.IDs(userID); len(claimed) > 0 {
+			return "@" + claimed[0], true
+		}
+		return "", false
+	})
 }
 
 // validUser reports whether user is a network's user ID that a remote
@@ -212,7 +272,7 @@ func validUser(user string) bool {
 // change edits or deletes the message of m's id as actor, the user who
 // sent it: one the link's index does not know is refused, never posted
 // as new, and one of another user's, too.
-func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Actor, m hookMessage) {
+func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Actor, m hookMessage, mentions []string) {
 	linked, ok := b.link.Find(b.Settings.Channel, m.ID)
 	if !ok {
 		http.Error(w, "no message has this id", http.StatusNotFound)
@@ -222,7 +282,7 @@ func (b *Bridge) change(w http.ResponseWriter, r *http.Request, actor *aprond.Ac
 	if m.Deleted {
 		err = actor.Delete(r.Context(), linked.MessageID)
 	} else {
-		err = actor.Edit(r.Context(), linked.MessageID, m.Text)
+		err = actor.Edit(r.Context(), linked.MessageID, m.Text, aprond.Mention(mentions...))
 	}
 	switch {
 	case errors.Is(err, aprond.ErrDenied):
@@ -248,7 +308,7 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 		return nil
 	}
 	deleted := m.Deleted || b.link.Moved(e, channel)
-	out := hookMessage{User: m.From.UserID, Name: m.From.Name, Text: m.Body.Text, ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !deleted, Deleted: deleted}
+	out := hookMessage{User: m.From.UserID, Name: m.From.Name, Text: b.hookText(m), ID: m.MessageID.String(), Edited: m.PrevLogID != 0 && !deleted, Deleted: deleted}
 	if deleted {
 		out.Text = ""
 	}

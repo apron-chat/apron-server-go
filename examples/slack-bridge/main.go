@@ -11,7 +11,12 @@
 //     workspace's and theirs, T0123:U0456 (aprond.Link.User), which
 //     ext.remote.user_id keeps, and whose user_id here the server
 //     derives from it, T0123:U0456@slack.com, with their name and avatar
-//     from users.info. A thread's reply replies here to the thread's
+//     from users.info. Its text is in the IDs of its author's origin, as
+//     clients read it (recipes/trusted_federation.md, "Reading text"):
+//     a Slack user's <@U0456> is @T0123:U0456, Slack's ID, or, for
+//     someone here who claimed the Slack user (below), @ada and this
+//     server's host; a claimed Slack user writes this server's IDs, @ada
+//     and @T0123:U0456@slack.com; and each is in mentions. A thread's reply replies here to the thread's
 //     first message; an edit that changes no text, such as Slack's for a
 //     link's preview, is none (bridge.Unchanged); and an event Slack sends
 //     again, as it does when it thinks one was lost (X-Slack-Retry-Num),
@@ -24,7 +29,9 @@
 //     reactions.add and reactions.remove: a message as its author, as
 //     their own Slack user if they connected their Slack account (below),
 //     or else as the app, by their name and avatar, which the app's
-//     chat:write.customize scope lets it set (bridge.Identities), in
+//     chat:write.customize scope lets it set (bridge.Identities), each
+//     @id of someone on Slack as a Slack mention, <@U0456>, as the text's
+//     author's origin reads (apron.Message.Mentioned), in
 //     parts of at most 4,000 bytes (bridge.Split), each of whose ts the
 //     bridge records against the message (bridge.Outbox,
 //     aprond.Link.Record), so that its edits and deletion reach them, and
@@ -484,7 +491,11 @@ func (b *Bridge) post(ctx context.Context, team string, e slackEvent) error {
 			options = append(options, aprond.ReplyTo(parent.MessageID))
 		}
 	}
-	_, err = actor.Post(ctx, b.Settings.Room, b.fromSlack(ctx, e.Text), options...)
+	text, mentions := b.fromSlack(team, e.Text, b.claimed(team, e.User))
+	if len(mentions) > 0 {
+		options = append(options, aprond.Mention(mentions...))
+	}
+	_, err = actor.Post(ctx, b.Settings.Room, text, options...)
 	return err
 }
 
@@ -498,16 +509,17 @@ func (b *Bridge) edit(ctx context.Context, team string, m slackEvent) error {
 	// One whose text is the message's here already is none, such as the
 	// bridge's own edit of a person's message without its metadata; and
 	// one of a part of a message sent in parts is not this message's.
-	text := b.fromSlack(ctx, m.Text)
+	team = cmp.Or(m.Team, team)
+	text, mentions := b.fromSlack(team, m.Text, b.claimed(team, m.User))
 	inParts := slices.ContainsFunc(b.link.Remotes(linked.MessageID), func(r aprond.RemoteMessage) bool { return r.Part > 0 })
 	if current, ok := b.link.Message(linked.MessageID); ok && current.Body.Text == text || inParts {
 		return nil
 	}
-	actor, err := b.actor(ctx, cmp.Or(m.Team, team), m.User)
+	actor, err := b.actor(ctx, team, m.User)
 	if err != nil {
 		return err
 	}
-	return actor.Edit(ctx, linked.MessageID, text)
+	return actor.Edit(ctx, linked.MessageID, text, aprond.Mention(mentions...))
 }
 
 // delete deletes the message ts of the Slack user user, as them.
@@ -627,22 +639,29 @@ func (b *Bridge) self(ctx context.Context) (slackSelf, error) {
 // channel, a special mention, or a link.
 var mrkdwnEntity = regexp.MustCompile(`<([^<>]+)>`)
 
-// fromSlack is a message's text from Slack as text here: its mentions
-// and links spelled out, and its &, <, and > unescaped. Nothing in it
-// pings anyone here, as text never does (§3.5.5).
-func (b *Bridge) fromSlack(ctx context.Context, text string) string {
+// fromSlack is the text and the mentions here of a message from Slack of
+// the workspace team: its links spelled out, its &, <, and > unescaped,
+// and its mentions of Slack users written as the reading of text by its
+// author's origin has it (recipes/trusted_federation.md, "Reading text"),
+// each in mentions, by its user_id here. A Slack user who claimed no one
+// here writes from Slack, the origin: @T0123:U0456 for a Slack user,
+// whose user_id here is T0123:U0456@slack.com, and @ada@<this server's
+// host> for one whom ada here claimed. A Slack user that a person here
+// claimed (person) writes as them, from here: @ada, and
+// @T0123:U0456@slack.com. A channel stays its name, and a special
+// mention, such as <!here>, plain text.
+func (b *Bridge) fromSlack(team, text string, person bool) (string, []string) {
+	var mentions []string
 	text = mrkdwnEntity.ReplaceAllStringFunc(text, func(entity string) string {
 		inner := entity[1 : len(entity)-1]
 		target, label, _ := strings.Cut(inner, "|")
 		switch {
 		case strings.HasPrefix(target, "@U"), strings.HasPrefix(target, "@W"):
-			if label != "" {
-				return "@" + label
+			token, userID := b.mention(team, target[1:], person)
+			if userID != "" && !slices.Contains(mentions, userID) {
+				mentions = append(mentions, userID)
 			}
-			if u, _, err := b.user(ctx, target[1:]); err == nil {
-				return "@" + u.name
-			}
-			return "@" + target[1:]
+			return token
 		case strings.HasPrefix(target, "#C"):
 			return "#" + cmp.Or(label, target[1:])
 		case strings.HasPrefix(target, "!"):
@@ -653,13 +672,80 @@ func (b *Bridge) fromSlack(ctx context.Context, text string) string {
 		}
 		return target
 	})
-	return html.UnescapeString(text)
+	return html.UnescapeString(text), mentions
+}
+
+// mention is how a message from Slack, of a person here or not (person),
+// writes a mention of the Slack user user of the workspace team
+// (fromSlack), and whom it mentions here: the person who claimed them,
+// while the link acts as them, or else their remote user.
+func (b *Bridge) mention(team, user string, person bool) (token, userID string) {
+	remote := remoteID(team, user)
+	userID, _ = b.link.UserID(aprond.RemoteUserKey{ID: remote})
+	if userID == "" {
+		userID, _ = apron.RemoteUserID(remote, address)
+	}
+	// The ID on Slack, the origin, of the remote user: what its user_id
+	// starts with.
+	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+apron.IDHost(address)), remote)
+	if owner, ok := b.claims.Owner(remote); ok && b.link.Delegated(owner) {
+		switch here := apron.IDHost(b.Settings.RedirectURL); {
+		case person:
+			token = "@" + owner
+		case here != "":
+			// Claims take the redirect URL, this server's.
+			token = "@" + owner + "@" + here
+		}
+		return token, owner
+	}
+	if person && userID != "" {
+		token = "@" + userID
+	}
+	return token, userID
+}
+
+// claimed reports whether the Slack user user of the workspace team posts
+// here as the person who claimed them (bridge.Claims.Actor).
+func (b *Bridge) claimed(team, user string) bool {
+	owner, ok := b.claims.Owner(remoteID(team, user))
+	return ok && b.link.Delegated(owner)
 }
 
 // toSlack escapes text for Slack, which reads &, <, and > as its own:
 // so that no one here writes a Slack mention, such as <!channel>.
 func toSlack(text string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text)
+}
+
+// slackText is the text of the message m on Slack, escaped (toSlack): each
+// @id that mentions a user on Slack, by the reading of text by its
+// author's origin (apron.Message.Mentioned), is a Slack mention of them,
+// <@U0456>, which notifies them there, and any other @id stays text.
+func (b *Bridge) slackText(m apron.Message) string {
+	return bridge.MapMentions(toSlack(m.Body.Text), m.Body.Format == apron.Markdown, func(id string) (string, bool) {
+		userID, ok := m.Mentioned(id)
+		if !ok {
+			return "", false
+		}
+		user, ok := b.slackUser(userID)
+		return "<@" + user + ">", ok
+	})
+}
+
+// slackUser is the Slack user ID of the user userID here, and whether
+// they have one: the Slack user's own, for one of the link's remote users,
+// or the first one a person here claimed.
+func (b *Bridge) slackUser(userID string) (string, bool) {
+	if u, ok := b.host.User(userID); ok && u.Remote.Server == b.link.Address() && u.Remote.Via == "" {
+		_, user, _ := strings.Cut(u.Remote.UserID, ":")
+		return user, user != ""
+	}
+	for _, id := range b.claims.IDs(userID) {
+		if _, user, _ := strings.Cut(id, ":"); user != "" {
+			return user, true
+		}
+	}
+	return "", false
 }
 
 // tsMillis is the time of a Slack ts, seconds and microseconds, in Unix
@@ -713,11 +799,11 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 // postOut posts a new message to the channel, as its author, in parts,
 // each once (Outbox.Post).
 func (b *Bridge) postOut(ctx context.Context, m apron.Message) error {
-	text, thread := m.Body.Text, ""
+	text, thread := b.slackText(m), ""
 	if !m.ReplyTo.IsZero() {
 		thread = b.thread(m.ReplyTo.MessageID)
 		if parent, ok := b.link.Message(m.ReplyTo.MessageID); ok && thread == "" {
-			text = bridge.Quote(parent, b.ids.Of(parent.From).Name, text)
+			text = toSlack(bridge.Quote(parent, b.ids.Of(parent.From).Name, "")) + text
 		}
 	}
 	send, done, err := b.poster(ctx, m, thread)
@@ -725,7 +811,7 @@ func (b *Bridge) postOut(ctx context.Context, m apron.Message) error {
 		return err
 	}
 	defer done()
-	return b.outbox.Post(ctx, b.Settings.Channel, m.MessageID, bridge.Split(toSlack(text), maxText), send)
+	return b.outbox.Post(ctx, b.Settings.Channel, m.MessageID, bridge.Split(text, maxText), send)
 }
 
 // poster returns what posts each part of the message m to the channel,
@@ -811,7 +897,7 @@ func (b *Bridge) thread(id apron.LogID) string {
 // there, or else as the app.
 func (b *Bridge) update(ctx context.Context, m apron.Message, parts []aprond.RemoteMessage) error {
 	channel := b.Settings.Channel
-	texts := bridge.Split(toSlack(m.Body.Text), maxText)
+	texts := bridge.Split(b.slackText(m), maxText)
 	for i, part := range parts {
 		var err error
 		if i < len(texts) {

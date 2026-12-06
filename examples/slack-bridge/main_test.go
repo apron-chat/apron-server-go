@@ -892,6 +892,50 @@ func expectNotice(t *testing.T, c *aprondtest.Client, want string) string {
 	return text
 }
 
+// Mentions are written as the reading of text by its author's origin
+// has it, each in mentions: from Slack, a Slack user's as their ID there,
+// and a person's who claimed one as their user_id and this server's host;
+// from a claimed Slack user, as this server's IDs. Out, an @id that
+// mentions someone on Slack is a Slack mention.
+func TestMentions(t *testing.T) {
+	b, slack, _, ada, events := start(t, aprond.DefaultConfig())
+	from := func(text string) apron.Message {
+		return ada.Message(func(m apron.Message) bool { return m.Body.Text == text || strings.HasPrefix(m.Body.Text, text) })
+	}
+	events.event(message("U3", "1700000001.000100", "here"), 0)
+	from("here")
+	events.event(message("U2", "1700000002.000100", "hi <@U3> and <@U2|carol> &amp; <!here>"), 0)
+	if m := from("hi "); m.Body.Text != "hi @T1:U3 and @T1:U2 & @here" || !slices.Equal(m.Body.Mentions, []string{"T1:U3@slack.com", "T1:U2@slack.com"}) {
+		t.Fatalf("from Slack: %q, %q", m.Body.Text, m.Body.Mentions)
+	}
+
+	// Ada claims U3, and lets the bridge act as her.
+	if err := b.claims.Confirm(context.Background(), "T1:U3", "ada", "general"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ada.Command("general", "/delegate "+address); err != nil {
+		t.Fatal(err)
+	}
+	events.event(message("U2", "1700000003.000100", "thanks <@U3>"), 0)
+	if m := from("thanks "); m.Body.Text != "thanks @ada@chat.example" || !slices.Equal(m.Body.Mentions, []string{"ada"}) {
+		t.Fatalf("a mention of a claimed user: %q, %q", m.Body.Text, m.Body.Mentions)
+	}
+	events.event(message("U3", "1700000004.000100", "sure <@U2>, ask <@U3>"), 0)
+	if m := from("sure "); m.From.UserID != "ada" || m.Body.Text != "sure @T1:U2@slack.com, ask @ada" || !slices.Equal(m.Body.Mentions, []string{"T1:U2@slack.com", "ada"}) {
+		t.Fatalf("from a claimed user: %+v", m)
+	}
+	slack.quiet(t)
+
+	// Out: Carol's and Ada's own @ids are Slack mentions, escaped text
+	// around them; others stay text, and so does code.
+	if _, err := ada.Post("general", "@T1:U2@slack.com & @ada, not @nobody or `@ada`", aprond.Mention("T1:U2@slack.com", "ada", "nobody"), aprond.Markdown()); err != nil {
+		t.Fatal(err)
+	}
+	if posted := slack.expect(t, "chat.postMessage"); posted.Get("text") != "<@U2> &amp; <@U3>, not @nobody or `@ada`" {
+		t.Fatalf("posted %q", posted.Get("text"))
+	}
+}
+
 func TestText(t *testing.T) {
 	for ts, want := range map[string]int64{"1700000001.000100": 1700000001000, "1700000001.5": 1700000001500, "x": 0} {
 		if got := tsMillis(ts); got != want {

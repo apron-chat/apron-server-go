@@ -91,10 +91,11 @@ func Unchanged(before, after string) bool {
 	return strings.TrimSpace(before) == strings.TrimSpace(after)
 }
 
-// Mentions and links in text, for a bridge that translates text between
-// two sides whose users and rooms have other IDs on each (PROTOCOL.md
-// Appendix A.3, A.4). Trusted federation does not: it maps the IDs of
-// mentions, and leaves text as its author wrote it.
+// Mentions in text, for a bridge that translates text into its
+// network's markup, whose users have other IDs there (PROTOCOL.md Appendix
+// A.3). Trusted federation does not: it maps the IDs of mentions, and
+// leaves text as its author wrote it, which clients, and bridges, read
+// relative to the author's server (apron.Message.Mentioned).
 
 // idChar reports a character an ID after a prefix may hold (Appendix
 // A.3): [A-Za-z0-9_.+@:-].
@@ -108,14 +109,16 @@ func idEdge(r byte) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_'
 }
 
-// MapMentions rewrites each @id in text whose ID mentioned lists to
-// @mapUser(id), by the grammar of Appendix A.3: the prefix is not
+// MapMentions is text with each @id replaced by what mapUser returns for
+// its ID, when it reports true: such as the network's form of the user
+// the @id mentions, <@U0456> on Slack, which apron.Message.Mentioned
+// reads, relative to the author's server. An @id that mapUser leaves
+// stays as it is, and so do a role (@&), and code in Markdown text
+// (markdown): a code span, or a fenced block, from a run of backticks to
+// the next run of as many. The @ids are Appendix A.3's: the prefix is not
 // preceded by a letter or a digit, and the ID is the longest run of ID
-// characters that starts and ends with a letter, a digit, or _. A role
-// (@&), and an @id that mentioned does not list, stay as they are, and so
-// does code in Markdown text (markdown): a code span, or a fenced block,
-// from a run of backticks to the next run of as many.
-func MapMentions(text string, markdown bool, mentioned func(id string) bool, mapUser func(id string) string) string {
+// characters that starts and ends with a letter, a digit, or _.
+func MapMentions(text string, markdown bool, mapUser func(id string) (string, bool)) string {
 	if !strings.Contains(text, "@") {
 		return text
 	}
@@ -144,13 +147,17 @@ func MapMentions(text string, markdown bool, mentioned func(id string) bool, map
 			end--
 		}
 		id := text[start:end]
-		if id == "" || !idEdge(id[0]) || !mentioned(id) {
+		mapped, ok := "", id != "" && idEdge(id[0])
+		if ok {
+			mapped, ok = mapUser(id)
+		}
+		if !ok {
 			out.WriteByte('@')
 			previous = '@'
 			i = start
 			continue
 		}
-		out.WriteString("@" + mapUser(id))
+		out.WriteString(mapped)
 		previous = rune(text[end-1])
 		i = end
 	}
