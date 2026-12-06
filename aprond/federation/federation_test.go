@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -934,6 +935,69 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	find(t, w.carol, w.ownerRoom, withText("from B while it slept"))
+}
+
+// A mirror that starts again with no linger removes the webhook it
+// registered on the owner (push_unregister by kind); and one whose token
+// /remote revoke forgot answers the owner's next call with 410, which
+// removes its webhook there.
+func TestMirrorWebhookGoes(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfB := "ws://" + listener.Addr().String() + "/ws"
+	// The listener passes the owner's calls on to B as it is now.
+	var target atomic.Pointer[url.URL]
+	proxy := &http.Server{Handler: &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target.Load()) }}}
+	go proxy.Serve(listener)
+	t.Cleanup(func() { _ = proxy.Close() })
+	a, fa := serve(t, addressA, nil)
+	carol := a.Member("carol", aprond.RoleAdmin)
+	room, _ := carol.CreateRoom("Ops", false)
+	storeB := store.NewMemory()
+	start := func(linger time.Duration) (*aprondtest.Server, *Federation) {
+		f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
+		f.Settings.Self, f.Settings.Linger = selfB, linger
+		f.Settings.Dial = []string{addressA + "=" + a.WebSocketURL()}
+		config := aprond.DefaultConfig()
+		config.Store = storeB
+		b := aprondtest.Serve(t, config, f)
+		parsed, _ := url.Parse(b.URL)
+		target.Store(parsed)
+		return b, f
+	}
+	account := "link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-")
+	hooks := func() int { return len(fa.host.Webhooks(account)) }
+	b, fb := start(300 * time.Millisecond)
+	dave := b.Member("dave", aprond.RoleAdmin)
+	notices, err := carol.Command(room, "/remote invite "+selfB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	if notices, err := dave.Command("general", "/remote connect "+invite); err != nil || !strings.HasPrefix(notices[0], "Connected") {
+		t.Fatalf("/remote connect: %q, %v", notices, err)
+	}
+	eventually(t, "the mirror sleeps", func() bool { state, _ := fb.Mirroring(addressA); return state == MirrorAsleep })
+	if hooks() != 1 {
+		t.Fatalf("the link's webhooks on A: %+v", fa.host.Webhooks(account))
+	}
+	if err := b.Shutdown(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = start(aprond.None)
+	eventually(t, "the mirror that stays connected removes its webhook", func() bool { return hooks() == 0 })
+	if err := b.Shutdown(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	b, fb = start(300 * time.Millisecond)
+	eventually(t, "the mirror sleeps again", func() bool { state, _ := fb.Mirroring(addressA); return state == MirrorAsleep && hooks() == 1 })
+	if _, err := b.Member("dave2", aprond.RoleAdmin).Command("general", "/remote revoke "+addressA); err != nil {
+		t.Fatal(err)
+	}
+	carol.Post(room, "is anyone there?")
+	eventually(t, "the forgotten mirror's webhook goes", func() bool { return hooks() == 0 })
 }
 
 // A second /remote connect of a room this server mirrors is refused.

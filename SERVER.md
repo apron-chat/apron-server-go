@@ -3701,11 +3701,17 @@ webhook on the owner, of kind `webhook`, trigger `records`, and mode
 `thin`, at `<https or http>://<its host>/remote/wake/<key>`, where it
 answers the owner's verification with the owner's `signature_keys` and
 the registration's `endpoint_id`, checks each call's signature, answers
-204, and connects again; a URL it no longer serves answers 410. It
-closes its connection once it has had nothing to do for the linger, and
-connects again for a call, for its users' writes, and every ten minutes,
-in case a call was lost. Without a webhook from the owner, it stays
+204, and connects again; a URL it no longer serves answers 410, as does
+the URL of an owner whose token `/remote revoke` forgot, which removes
+the registration there. It registers whatever triggers the owner's
+`server.push.webhook` lists, as an owner that lets only links use
+`records` need not list it. It closes its connection once it has had
+nothing to do for the linger, and connects again for a call, for its
+users' writes, and every ten minutes, in case a call was lost. Without a
+webhook from the owner, or when the owner refuses it, it stays
 connected, and reconnects after an end, waiting from a second up to 30.
+Without a linger, it removes the webhooks it registered before
+(`push_unregister` by `kind`), such as at a start with one.
 
 The mirror keeps a few store keys for each copy (the room it was copied
 in, its latest snapshot and reactions record applied, and a hide), and
