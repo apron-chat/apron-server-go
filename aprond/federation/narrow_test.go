@@ -46,9 +46,10 @@ func reactionSets(t *testing.T, c interface {
 
 // The owner's records of the mirror's own users change the mirror room
 // only when the mirror sent the request that made them, or when they
-// change a copy of that user's message: a compromised owner cannot post
-// or react as Dave, B's admin, nor edit or delete another's copy as him,
-// while Bob's own writes, and the owner's moderation of them, go on.
+// change a copy of that user's message without new words: a compromised
+// owner cannot post or react as Dave, B's admin, nor edit or delete
+// another's copy as him, nor edit Bob's copy as Bob, while Bob's own
+// writes, and the owner's moderation of them, go on.
 func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 	w := setUp(t, false)
 	ctx := testContext(t)
@@ -83,6 +84,7 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 		{MessageID: hers, LogID: hers + 1, RoomID: w.ownerRoom, From: dave, Body: apron.Body{Text: "hijacked by dave"}},
 		{MessageID: bobsOnA.MessageID, LogID: bobsOnA.LogID + 1, RoomID: w.ownerRoom, From: dave, Deleted: true},
 		{MessageID: bobsOnA.MessageID, LogID: bobsOnA.LogID + 2, RoomID: w.ownerRoom, From: carol, Body: apron.Body{Text: "hijacked by carol"}},
+		{MessageID: bobsOnA.MessageID, LogID: bobsOnA.LogID + 3, RoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "hijacked as bob"}},
 	}
 	for i := range forged {
 		if err := m.apply(ctx, record{logID: forged[i].LogID, message: &forged[i]}, true); err != nil {

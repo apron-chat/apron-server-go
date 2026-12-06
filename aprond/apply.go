@@ -1,16 +1,19 @@
 package aprond
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 )
@@ -25,14 +28,15 @@ import (
 // Users):
 //
 //   - it completes a write the server took over in such a room, once: a
-//     new message, or a reactions set, which the server grants the link
-//     as it hands the write to the extension, and keeps, across restarts
-//     too, until the link completes it, or for grantLifetime; a write the
-//     extension leaves to the server, or refuses, grants nothing
-//     (takeOver);
+//     new message, a save of a message, or a reactions set, which the
+//     server grants the link as it hands the write to the extension, and
+//     keeps, across restarts too, until the link completes it, or for
+//     grantLifetime; a write the extension leaves to the server, or
+//     refuses, grants nothing (takeOver);
 //   - it saves a message of the user's that is a copy indexed to the
-//     link (Link.Find), such as the owner's moderator's deletion, a
-//     restore, or an edit there of a message the mirror sent.
+//     link (Link.Find) without new words, such as the owner's moderator's
+//     deletion, a restore, or a move to another room: a save that changes
+//     the copy's words (sameWords) needs a grant of the user's save.
 //
 // Link.ApplyAs is the Actor that does so (grantHosted); the server checks
 // each of its requests against these rules (appliedLocked), and refuses
@@ -52,8 +56,8 @@ const (
 )
 
 // hostedGrant lets a link complete a write of User's, taken over in a room
-// the link mirrors: a new message in Room, or a reactions set on Message,
-// here.
+// the link mirrors: a new message in Room, or a save (method message) or
+// a reactions set of Message, here.
 type hostedGrant struct {
 	ID      string    `json:"-"`
 	Link    string    `json:"link"`
@@ -75,7 +79,7 @@ type grantSet map[string][]*hostedGrant
 
 // errNotApplied is the error of what a link's ApplyAs Actor may not do.
 func errNotApplied() *Error {
-	return Denied("The link applies as this user only the writes the user sent through it, and saves only the copies of the user's messages")
+	return Denied("The link applies as this user only the writes the user sent through it, and changes the copies of the user's messages without new words")
 }
 
 // loadGrantsLocked reads the grants of the link l from its extension's
@@ -107,8 +111,9 @@ func (s *Server) loadGrantsLocked(l *Link) {
 }
 
 // grantFor is the grant of a write w of u's, which the extension of h
-// takes over: a new message, or reactions, in a room a link of h's
-// mirrors, made and stored, nil for any other. A resend of a request, with
+// takes over: a new message, a save of a message but for a deletion, or
+// reactions, in a room a link of h's mirrors, made and stored, nil for any
+// other. A resend of a request, with
 // its request id, is granted what it was, once.
 func (s *Server) grantFor(ctx context.Context, h *Host, u *userState, w *Write) *hostedGrant {
 	if len(w.Rooms) == 0 {
@@ -118,6 +123,8 @@ func (s *Server) grantFor(ctx context.Context, h *Host, u *userState, w *Write) 
 	switch {
 	case w.Method == "message" && w.Message.MessageID == 0:
 		g.Room = w.Rooms[0]
+	case w.Method == "message" && !w.Message.Deleted:
+		g.Message = w.Message.MessageID.String()
 	case w.Method == "reactions":
 		g.Message = w.Reactions.MessageID.String()
 	default:
@@ -188,7 +195,7 @@ func (s *Server) dropGrantLocked(l *Link, g *hostedGrant) {
 }
 
 // grantOfLocked is the oldest grant of the link at address that lets u's
-// write of method in room, or on message, nil for none.
+// write of method in room, or of message, nil for none.
 func (s *Server) grantOfLocked(address string, u *userState, method, room, message string) *hostedGrant {
 	now := time.Now()
 	for _, g := range s.grants[address][u.id] {
@@ -204,12 +211,15 @@ func (s *Server) grantOfLocked(address string, u *userState, method, room, messa
 // the link mirrors (LinkRoom.Hosted), records of the user's writes there,
 // and does nothing else: it completes, once, a write of the user's that
 // the server took over in one of those rooms (Registrar.TakeOver), a new
-// message in its room or a reactions set on its message, which the
-// server granted the link as it handed the write to the extension; and it
-// saves the user's messages that are copies indexed to the link (Find),
-// such as the remote server's moderator's deletion, a restore, or an edit
-// there. A new message as the user completes the user's oldest write of
-// one in its room, and a reactions set the oldest of one on its message.
+// message in its room, a save of its message, or a reactions set on its
+// message, which the server granted the link as it handed the write to
+// the extension; and it saves the user's messages that are copies indexed
+// to the link (Find) without new words, such as the remote server's
+// moderator's deletion, a restore, or a move. A new message as the user
+// completes the user's oldest write of one in its room, a save the
+// oldest of its message, and a reactions set the oldest of one on its
+// message; a save that changes a copy's text or embeds needs such a
+// write.
 // Each request is checked so, and what these do not allow is denied: so
 // a remote server cannot write as the people here through its records.
 // For a remote user of the link's own, ApplyAs is Actor: the link writes
@@ -272,7 +282,9 @@ func applying(ctx context.Context) bool {
 // by the hosted grant as u (Link.ApplyAs) that it may not make: a new
 // message in a room, or a reactions set on a message, that the link was
 // not granted (grantFor), a save of a message that is not u's, or not
-// indexed to the link, and anything else.
+// indexed to the link, one that changes its words that the link was not
+// granted, and anything else. A deletion, and a restore, which a
+// tombstone keeps no words to compare with, need no grant.
 func (s *Server) appliedLocked(d delegation, u *userState, method string, fields server.Fields) *Error {
 	address := d.link()
 	messageID, err := parseString(fields, "message_id", optional)
@@ -298,6 +310,25 @@ func (s *Server) appliedLocked(d delegation, u *userState, method string, fields
 		if m == nil || m.Owner() != u.id || !slices.ContainsFunc(m.Remotes(), func(r rooms.Remote) bool { return r.Link == address }) {
 			return errNotApplied()
 		}
+		dec := fields.Decoder()
+		deleted := dec.Bool("deleted", optional)
+		if err := paramError(dec.Err()); err != nil {
+			return err
+		}
+		current := m.Current()
+		if deleted || current.Deleted {
+			return nil
+		}
+		var body apron.Body
+		if raw, ok := fields.Get("body"); ok {
+			var perr error
+			if body, perr = apron.ParseBody(raw); perr != nil {
+				return paramError(perr)
+			}
+		}
+		if (current.Body == nil || !sameWords(current.Body.Body, body)) && s.grantOfLocked(address, u, "message", "", messageID) == nil {
+			return errNotApplied()
+		}
 		return nil
 	case "reactions":
 		if messageID == "" || s.grantOfLocked(address, u, "reactions", "", messageID) == nil {
@@ -310,8 +341,8 @@ func (s *Server) appliedLocked(d delegation, u *userState, method string, fields
 
 // completeLocked forgets the grant that a request of method with fields
 // of a link's act by the hosted grant as u completed, once the server
-// carried it out: the oldest of a new message in its room, or of a
-// reactions set on its message.
+// carried it out: the oldest of a new message in its room, of a save, but
+// a deletion, of its message, or of a reactions set on its message.
 func (s *Server) completeLocked(d delegation, u *userState, method string, fields server.Fields) {
 	messageID, _ := parseString(fields, "message_id", optional)
 	var g *hostedGrant
@@ -322,6 +353,10 @@ func (s *Server) completeLocked(d delegation, u *userState, method string, field
 			room = defaultRoomID
 		}
 		g = s.grantOfLocked(d.link(), u, "message", room, "")
+	case method == "message":
+		if !fields.Decoder().Bool("deleted", optional) {
+			g = s.grantOfLocked(d.link(), u, "message", "", messageID)
+		}
 	case method == "reactions":
 		g = s.grantOfLocked(d.link(), u, "reactions", "", messageID)
 	}
@@ -347,4 +382,13 @@ func grantRefused(err error) bool {
 		return false
 	}
 	return e.Code != CodeRetryAfter && e.Code != CodeInternalError
+}
+
+// sameWords reports whether a save of a message whose body is current,
+// with body, keeps its words: its text and its embeds, these as they are
+// sent, so that a save with an embed it changes, adds, or names by its
+// embed_id alone does not. A change of only its format or mentions, or of
+// its room, keeps them.
+func sameWords(current, body apron.Body) bool {
+	return current.Text == body.Text && slices.EqualFunc(current.Embeds, body.Embeds, func(a, b jsontext.Value) bool { return bytes.Equal(a, b) })
 }

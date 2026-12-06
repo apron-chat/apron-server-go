@@ -3491,17 +3491,20 @@ and in it alone the link applies, as someone here, a person, a guest, or
 a bot, what they sent through it, without their grant or `--delegation`
 (`Link.ApplyAs`), so that the extension writes their copies, and applies
 the owner's changes of them, such as a moderator's delete. Each `message`
-without a `message_id` and each `reactions` of theirs in the room that
-the extension takes over (below) grants the link one write of the kind,
-there (a message in the room, a set on the message), which the server
-keeps in its store for seven days, at most 64 per user, oldest first, so
-that a restart loses none; a request sent again with the same `id`
-grants nothing new, and one the extension refuses, or leaves to the
-server, grants none. An `ApplyAs` Actor posts a message, or sets
-reactions, only on such a grant, which it uses up; it edits, deletes, or
-restores only a message of the user's that is a copy the link's index
-keeps (`ext.remote` with the link's `server`); and anything else,
-another room, `room_leave`, a `Session`, is `denied`. `Link.Actor`, for
+and each `reactions` of theirs in the room that the extension takes over
+(below), but a deletion, grants the link one write of the kind, there (a
+message in the room, a save of the message, a set on the message), which
+the server keeps in its store for seven days, at most 64 per user,
+oldest first, so that a restart loses none; a request sent again with
+the same `id` grants nothing new, and one the extension refuses, or
+leaves to the server, grants none. An `ApplyAs` Actor posts a message,
+or sets reactions, only on such a grant, which it uses up; it saves only
+a message of the user's that is a copy the link's index keeps
+(`ext.remote` with the link's `server`), and one that changes its words,
+its `text` or `embeds`, only on a grant of the user's save, which it
+uses up, while a delete, a restore, a move, or a change of only `format`
+or `mentions` needs none; and anything else, another room, `room_leave`,
+a `Session`, is `denied`. `Link.Actor`, for
 a user here, needs the user's grant, as for any extension. What it
 writes as them is a copy: `ext.remote` with the link's `server`, and the
 `room_id`, `message_id`, and `at` that `WithRemote` names. `Link.CreateRoom(ctx,
@@ -3631,7 +3634,8 @@ the owner, whose mirror rooms and threads are its hosted rooms:
   users the owner relays from a third server as relayed users of the link
   (`via` the owner), and this server's own users', which the owner wrote
   as their remote users, as the users themselves, only what they sent
-  through the link, and edits of a copy only by its author: any other
+  through the link, and changes of a copy only by its author, with new
+  words only when the mirror sent them: any other
   record of this server's users, which a mistaken or compromised owner
   could send, is left out and logged (`Link.ApplyAs`). Each copy carries
   `ext.remote` with the owner's `room_id` and `message_id`, and `at`, the
