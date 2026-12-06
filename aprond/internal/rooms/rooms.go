@@ -100,7 +100,8 @@ func (r *Room[U]) ID() string { return r.id }
 // Parent is the room r is a thread of, nil for a top-level room.
 func (r *Room[U]) Parent() *Room[U] { return r.parent }
 
-// Children are r's threads, oldest first. The caller does not modify them.
+// Children are r's threads, oldest first, by when each was made, also one
+// that moved in later (Move). The caller does not modify them.
 func (r *Room[U]) Children() []*Room[U] { return r.children }
 
 // Private reports whether r is private (§4.2.4), which is fixed when it is
@@ -156,6 +157,16 @@ func (r *Room[U]) Title() string {
 		return r.record.Title
 	}
 	return r.id
+}
+
+// Within reports whether r is room or one of its threads, at any depth.
+func (r *Room[U]) Within(room *Room[U]) bool {
+	for ; r != nil; r = r.parent {
+		if r == room {
+			return true
+		}
+	}
+	return false
 }
 
 // Depth counts the rooms r is a thread of, at any depth.
@@ -568,7 +579,31 @@ func (t *Table[U, M]) Update(r *Room[U], fields roomlog.RoomRecord) {
 	t.commit(r, t.log.NextID(), fields)
 }
 
-func (t *Table[U, M]) commit(r *Room[U], logID int64, fields roomlog.RoomRecord) {
+// Move makes the thread r a thread of parent, and logs its room record,
+// holding the client fields of fields, in r's log and in the logs of the
+// room it was a thread of and of parent (§4.2.4, §4.3.1), whose
+// latest_log_id it becomes, as a move snapshot is logged in both of its
+// rooms. It returns the room r was a thread of. r keeps its room_id, its
+// members, and its log. Among parent's threads it takes its place by when
+// it was made, as Restore lists them. The caller checks that r is a
+// thread, and that parent is another room than its own and not r or one
+// of r's threads, which would make a cycle.
+func (t *Table[U, M]) Move(r, parent *Room[U], fields roomlog.RoomRecord) (from *Room[U]) {
+	from = r.parent
+	// New lists, as a caller may hold the old ones (Children).
+	from.children = slices.DeleteFunc(slices.Clone(from.children), func(child *Room[U]) bool { return child == r })
+	i, _ := slices.BinarySearchFunc(parent.children, r.log.Created(), func(child *Room[U], created int64) int {
+		return cmp.Compare(child.log.Created(), created)
+	})
+	parent.children = slices.Insert(slices.Clone(parent.children), i, r)
+	r.parent = parent
+	t.commit(r, t.log.NextID(), fields, from, parent)
+	return from
+}
+
+// commit logs a room record of r at logID in r's log, and in the logs of
+// also, for a move.
+func (t *Table[U, M]) commit(r *Room[U], logID int64, fields roomlog.RoomRecord, also ...*Room[U]) {
 	record := roomlog.RoomRecord{
 		RoomID: r.id, LogID: roomlog.FormatID(logID), Private: r.private,
 		Title: fields.Title, Description: fields.Description, Ext: fields.Ext,
@@ -581,7 +616,9 @@ func (t *Table[U, M]) commit(r *Room[U], logID int64, fields roomlog.RoomRecord)
 	}
 	r.record = record
 	r.recordLogID = logID
-	t.Append(roomlog.New(logID, roomlog.KindRoom, record), r)
+	// The room's own log first: history takes a room record's links from
+	// its first room.
+	t.Append(roomlog.New(logID, roomlog.KindRoom, record), append([]*Room[U]{r}, also...)...)
 }
 
 // Append adds a committed record to the log of each room it belongs to,

@@ -2210,14 +2210,24 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 		}
 		return nil
 	case "room_set":
+		// The room saved, or a new thread's parent: a new top-level room
+		// is no room of the link's. A save that moves a thread names the
+		// room it moves into, which is to be the link's too.
 		roomID, err := room("room_id")
-		if err == nil && roomID == "" {
-			roomID, err = room("parent_room_id")
-		}
 		if err != nil {
 			return err
 		}
-		return s.inScopeLocked(d, u, roomID, LinkIn)
+		parentID, err := room("parent_room_id")
+		if err != nil {
+			return err
+		}
+		if roomID == "" {
+			return s.inScopeLocked(d, u, parentID, LinkIn)
+		}
+		if err := s.inScopeLocked(d, u, roomID, LinkIn); err != nil || parentID == "" {
+			return err
+		}
+		return s.inScopeLocked(d, u, parentID, LinkIn)
 	case "history":
 		roomID, err := room("room_id")
 		if err != nil {
