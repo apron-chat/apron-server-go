@@ -3644,12 +3644,14 @@ the owner, whose mirror rooms and threads are its hosted rooms:
   later snapshot is an edit of the copy, a move between shared rooms a
   move, a move out of them a delete, a delete a delete, and a non-deleted
   snapshot of a deleted message a restore; one older than the latest
-  applied is skipped. Mentions and replies map through the users' and
-  the copies' IDs (an unseen owner ID by its form: ending with `@` and
-  this server's host is this server's user, another `@` stays as it is,
-  and any other gets `@` and the owner's host), outside code in Markdown,
-  and a link of Appendix A.4 without `server` gets the owner's. Embeds
-  are not copied: each becomes a line with its title and its link, if any.
+  applied is skipped. `mentions` and `reply_to` map through the users'
+  and the copies' IDs (an unseen owner ID by its form: ending with `@`
+  and this server's host is this server's user, another `@` stays as it
+  is, and any other gets `@` and the owner's host). `body.text` is never
+  rewritten: clients read its `@id`s, `#room`s, and links of Appendix
+  A.4 relative to its author's server, the `ext.remote.server` of the
+  author's user object. Embeds are not copied: each becomes a line after
+  the text with its title and its link, if any.
   A copy read with `history` after an outage pushes nothing.
 - Reactions: the set of each user the record carries replaces that
   user's set on the copy, leaving out only the keys this server refuses,
@@ -3671,11 +3673,11 @@ A user's `message`, `reactions`, or `room_set` in a mirror room is
 taken over (`Registrar.TakeOver`), nothing committed here first: it goes
 to the owner on the link's connection with `ext.remote.user_id`, with
 the request `id` `<user_id>:<id>` (a hash past 128 bytes, which a resend
-repeats), and its rooms', messages', and users' IDs mapped to the
-owner's (a user the owner has not seen yet is `<user_id>@<this server's
-host>`; a link without `server` gets this server's). Once the owner
-answers, the mirror waits for the records the owner sent before the
-result (`apron/client`'s `CallOrdered`), and answers its user with the
+repeats), and its rooms', messages', and users' IDs, in `mentions` too,
+mapped to the owner's (a user the owner has not seen yet is
+`<user_id>@<this server's host>`), its text as the user wrote it. Once
+the owner answers, the mirror waits for the records the owner sent
+before the result (`apron/client`'s `CallOrdered`), and answers its user with the
 copy, or the new mirror thread, which the owner's record became, reading
 on for up to ten seconds, past which it answers `retry_after`, which is
 safe, as a resend is a duplicate there, also after the owner restarts;
@@ -3725,8 +3727,7 @@ keys go too (`Registrar.OnHistory`), and a later snapshot of the
 owner's message, such as an edit, is copied anew.
 
 What it does not do, yet: copies of the owner's uploads are links to
-them, not re-hosted uploads; and the owner's custom emoji in text are
-not mapped.
+them, not re-hosted uploads.
 
 ### Bridging a network
 

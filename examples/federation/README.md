@@ -65,7 +65,8 @@ Bob, signed in to B with email (bob@example.com), in the mirror room, replying: 
 On A, room 1796254542274 ("Ops"), as carol sees it:
   ext.remote {"links":["ws://localhost:8402/ws"]}: Shared host · with localhost:8402
   carol                    The deploy is out.
-  bob@localhost:8402       Thanks @carol, it looks good here.
+  bob@localhost:8402       Thanks @carol@localhost:8401, it looks good here.
+                           mentions ["carol"]
                            ext.remote {"server":"ws://localhost:8402/ws","user_id":"bob"}
 
 On B, room 1796254542277 ("Ops"), as bob sees it:
@@ -73,6 +74,7 @@ On B, room 1796254542277 ("Ops"), as bob sees it:
   carol@localhost:8401     The deploy is out.
                            ext.remote {"server":"ws://localhost:8401/ws","user_id":"carol","room_id":"1796254542274","message_id":"1796254542283","at":"1796254542283"}
   bob                      Thanks @carol@localhost:8401, it looks good here.
+                           mentions ["carol@localhost:8401"]
                            ext.remote {"server":"ws://localhost:8401/ws","room_id":"1796254542274","message_id":"1796254542286","at":"1796254542286"}
 
 A's admin: /remote list
@@ -96,8 +98,11 @@ What to read in it:
   `ext.remote` names A's room and message, and `at` is when it was
   posted on A. Bob's own message is his, as he sent it, and still a copy
   of A's record.
-- **Mentions and replies.** Bob mentioned `@carol@localhost:8401`; A has
-  `@carol`, and its message replies to Carol's original.
+- **Mentions and replies.** Bob mentioned `carol@localhost:8401`; A's
+  `mentions` has `carol`, and its message replies to Carol's original.
+  The text stays as Bob wrote it on both: a client reads its IDs
+  relative to its author's server, B, where Carol is
+  `carol@localhost:8401`.
 - **The link.** `/remote list` shows what each server shares and
   mirrors, and whether B is connected to A. After the linger, both say
   it is asleep, until A wakes it; a Go program reads B's side with
@@ -253,7 +258,7 @@ needed. Where each stands now:
 | 9 | Memberships | Done: A's members join the mirror room at connect, A's membership records are copied, and B's users' joins and leaves go to A. |
 | 10 | Profile changes of local users | Done: `Registrar.OnProfile`. Names only. |
 | 11 | Users of third servers | A to B, done: users A relays are relayed users on B (`via`). B to A, open: B's remote users of its other links, such as IRC, are not sent to A, as a link's writes are never taken over. |
-| 12 | Mentions and links in text | Done: `bridge.MapMentions` and `WithServer`, outside Markdown code, both ways. |
+| 12 | Mentions and links in text | Done: `mentions` map both ways, like every ID. Text is never rewritten: clients read its IDs and links relative to its author's server. |
 | 13 | Uploads and embeds | Open in part: A's embeds become a line with their title and link, not re-hosted uploads. B refuses its users' messages with uploads or live text, so they post a link. |
 | 14 | Webhooks and sleeping mirrors | Done: `--remote.linger` and link webhooks, as above. `/remote list` says whether a mirror is connected or asleep, on both sides. |
 | 15 | An outbox for networks that deduplicate | Not needed: B keeps no outbox of its users' writes. A write that cannot reach A gets `retry_after`, and the client sends it again with the same id, which A takes as the same request. |
@@ -270,14 +275,13 @@ A's records, not by naming its own messages to A. The invite carries the
 link's token itself.
 
 What `aprond` does not do yet, from SERVER.md: copies of A's uploads are
-links to them, not re-hosted uploads, and A's custom emoji in text are
-not mapped.
+links to them, not re-hosted uploads.
 
 ## Test
 
 `main_test.go` runs the demo's flow and checks that both rooms converge:
-the same messages, in the same order, with each server's IDs, mentions,
-replies, and `ext.remote`, and the rooms' `ext.remote`. With a short
-linger, it then waits for B's mirror to sleep, as `Federation.Mirroring`
-and `/remote list` say, posts on A, and checks that A's webhook woke B
-for it. It takes about a second.
+the same messages, in the same order, with the same text, each server's
+IDs, mentions, replies, and `ext.remote`, and the rooms' `ext.remote`.
+With a short linger, it then waits for B's mirror to sleep, as
+`Federation.Mirroring` and `/remote list` say, posts on A, and checks
+that A's webhook woke B for it. It takes about a second.

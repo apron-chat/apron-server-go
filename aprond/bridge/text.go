@@ -91,9 +91,10 @@ func Unchanged(before, after string) bool {
 	return strings.TrimSpace(before) == strings.TrimSpace(after)
 }
 
-// Mentions and links in text, for a bridge between two servers that speak
-// Apron, such as trusted federation's mirror, whose users and rooms have
-// other IDs on each side (PROTOCOL.md Appendix A.3, A.4).
+// Mentions and links in text, for a bridge that translates text between
+// two sides whose users and rooms have other IDs on each (PROTOCOL.md
+// Appendix A.3, A.4). Trusted federation does not: it maps the IDs of
+// mentions, and leaves text as its author wrote it.
 
 // idChar reports a character an ID after a prefix may hold (Appendix
 // A.3): [A-Za-z0-9_.+@:-].

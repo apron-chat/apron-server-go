@@ -38,7 +38,8 @@ func TestShare(t *testing.T) {
 	}
 
 	// A: Carol's message, and Bob's as his remote user, bob@<B's host>,
-	// replying to hers, its mention hers on A.
+	// replying to hers, its mention hers on A, and its text as Bob wrote
+	// it.
 	onA, err := d.Carol.messages(ctx, d.Ops)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestShare(t *testing.T) {
 		t.Fatalf("A has %d messages: %+v", len(onA), onA)
 	}
 	carol, bob := onA[0], onA[1]
-	if carol.From.UserID != "carol" || bob.From.UserID != "bob@"+hostB || bob.Body.Text != "Thanks @carol, it looks good here." ||
+	if carol.From.UserID != "carol" || bob.From.UserID != "bob@"+hostB || bob.Body.Text != "Thanks @carol@"+hostA+", it looks good here." ||
 		!slices.Equal(bob.Body.Mentions, []string{"carol"}) || bob.ReplyTo.MessageID != carol.MessageID {
 		t.Fatalf("on A: %+v", onA)
 	}
@@ -115,7 +116,7 @@ func TestRun(t *testing.T) {
 	if err := run(t.Context(), []string{"--a", "127.0.0.1:0", "--b", "127.0.0.1:0"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "Connected: room") || !strings.Contains(out.String(), "Thanks @carol,") {
+	if !strings.Contains(out.String(), "Connected: room") || !strings.Contains(out.String(), `mentions ["carol"]`) {
 		t.Fatalf("the output:\n%s", out.String())
 	}
 }

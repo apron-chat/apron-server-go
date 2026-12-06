@@ -10,7 +10,8 @@
 //     to B with email, replies in the mirror room, mentioning her;
 //
 // and prints what each server shows: the rooms' and the messages'
-// ext.remote, and the users' IDs on each side. Everything goes through
+// ext.remote, and the users' IDs on each side, in mentions too, while
+// the text stays as its author wrote it. Everything goes through
 // client connections, as an app's would.
 //
 //	go run ./examples/federation
@@ -372,6 +373,9 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(remote), sharedLabel(remote))
 		for _, m := range messages {
 			fmt.Fprintf(out, "  %-24s %s\n", m.From.UserID, m.Body.Text)
+			if len(m.Body.Mentions) > 0 {
+				fmt.Fprintf(out, "  %-24s mentions %s\n", "", jsonOf(m.Body.Mentions))
+			}
 			if remote, ok := m.Ext.Remote(); ok {
 				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(remote))
 			}
@@ -411,7 +415,6 @@ func sharedLabel(remote apron.Remote) string {
 	}
 	return "not shared"
 }
-
 
 // jsonOf is v as JSON.
 func jsonOf(v any) string {

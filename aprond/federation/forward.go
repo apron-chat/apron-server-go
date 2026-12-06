@@ -274,9 +274,9 @@ func (m *mirror) ownerParams(w *aprond.Write, shares []share) (map[string]any, e
 	return params, nil
 }
 
-// ownerBody is a body of this server's user's as the owner takes it: the
-// users it mentions by their IDs there, and the links that name no server
-// naming this one's. Uploads and live text are not sent.
+// ownerBody is a body of this server's user's as the owner takes it: its
+// text as the user wrote it, and the users it mentions by their IDs
+// there. Uploads and live text are not sent.
 func (m *mirror) ownerBody(body apron.Body) (map[string]any, error) {
 	for _, raw := range body.Embeds {
 		var embed struct {
@@ -286,12 +286,11 @@ func (m *mirror) ownerBody(body apron.Body) (map[string]any, error) {
 			return nil, aprond.InvalidParams(fmt.Sprintf("%s, which hosts this room, takes no attachments from this server: post a link instead", m.p.host))
 		}
 	}
-	text, mentions := mapText(body, m.ownerID, m.f.self)
-	out := map[string]any{"text": text}
+	out := map[string]any{"text": body.Text}
 	if body.Format != "" {
 		out["format"] = body.Format
 	}
-	if len(mentions) > 0 {
+	if mentions := mapMentions(body.Mentions, m.ownerID); len(mentions) > 0 {
 		out["mentions"] = mentions
 	}
 	return out, nil

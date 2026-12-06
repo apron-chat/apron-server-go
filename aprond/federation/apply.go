@@ -12,7 +12,6 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/bridge"
 )
 
 // Applying the owner's records. Records flow one way, from the owner to
@@ -505,35 +504,28 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 }
 
 // localBody is the text and the mentions of a copy of the owner's body:
-// the owner's users' IDs as this server's, and the links that name no
-// server naming the owner's; and a line for each embed, which is not
-// copied, with its link, if it has one.
+// its text as its author wrote it, which clients read relative to the
+// author's server, with a line for each embed, which is not copied, with
+// its link, if it has one; and the users it mentions by their IDs here.
 func (m *mirror) localBody(body apron.Body) (string, []string) {
-	text, mentions := mapText(body, m.localID, m.p.address)
+	text := body.Text
 	for _, raw := range body.Embeds {
 		text = strings.TrimRight(text, "\n") + "\n" + embedLine(raw)
 	}
 	text = strings.TrimLeft(text, "\n")
-	return text, mentions
+	return text, mapMentions(body.Mentions, m.localID)
 }
 
-// mapText is the text and the mentions of body on the other server: the
-// users it mentions by their IDs there, mapID's, in its mentions and its
-// text (outside code in Markdown), and server, the address of the server
-// that wrote it, added to its links of Appendix A.4 that name none.
-func mapText(body apron.Body, mapID func(id string) string, server string) (string, []string) {
-	markdown := body.Format == apron.Markdown
-	mapped := make(map[string]string, len(body.Mentions))
-	var mentions []string
-	for _, id := range body.Mentions {
-		if _, ok := mapped[id]; ok {
-			continue
+// mapMentions is the IDs of mentions on the other server, mapID's, each
+// once. Text is not changed: the IDs in it are the author's server's.
+func mapMentions(mentions []string, mapID func(id string) string) []string {
+	var mapped []string
+	for _, id := range mentions {
+		if id = mapID(id); !slices.Contains(mapped, id) {
+			mapped = append(mapped, id)
 		}
-		mapped[id] = mapID(id)
-		mentions = append(mentions, mapped[id])
 	}
-	text := bridge.MapMentions(body.Text, markdown, func(id string) bool { _, ok := mapped[id]; return ok }, func(id string) string { return mapped[id] })
-	return bridge.WithServer(text, markdown, server), mentions
+	return mapped
 }
 
 // embedLine names an embed that is not copied (§4.8): its title or kind,

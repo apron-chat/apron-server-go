@@ -302,10 +302,10 @@ func TestMirrorToOwner(t *testing.T) {
 	find(t, w.carol, w.ownerRoom, func(m apron.Message) bool { return m.MessageID == onA.MessageID && m.Deleted })
 }
 
-// Mentions, replies, and links map both ways: users by their IDs on each
-// server, messages by their copies, and links without server name the
-// owner's.
-func TestMentionsRepliesAndLinks(t *testing.T) {
+// Mentions and replies map both ways, users by their IDs on each server,
+// messages by their copies, and text is never rewritten: its IDs and its
+// links without server are its author's server's, as clients read them.
+func TestMentionsRepliesAndText(t *testing.T) {
 	w := setUp(t, false)
 	id, err := w.carol.Post(w.ownerRoom, "first")
 	if err != nil {
@@ -321,19 +321,19 @@ func TestMentionsRepliesAndLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	onA := find(t, w.carol, w.ownerRoom, func(m apron.Message) bool { return strings.HasPrefix(m.Body.Text, "thanks") })
-	if onA.Body.Text != "thanks @carol and @hank@b.example" || !slices.Equal(onA.Body.Mentions, []string{"carol", "hank@b.example"}) || onA.ReplyTo.MessageID != id {
+	if onA.Body.Text != "thanks @carol@a.example and @hank" || !slices.Equal(onA.Body.Mentions, []string{"carol", "hank@b.example"}) || onA.ReplyTo.MessageID != id {
 		t.Fatalf("on A: %+v", onA)
 	}
 	if copy := find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == mine }); copy.Body.Text != "thanks @carol@a.example and @hank" || !slices.Equal(copy.Body.Mentions, []string{"carol@a.example", "hank"}) {
 		t.Fatalf("Bob's copy: %+v", copy.Body)
 	}
-	// Carol replies to Bob, mentioning him, users she has not seen by
-	// their forms, and a link without server, and one in code.
+	// Carol replies to Bob, mentioning him, and users B has not seen,
+	// mapped by their forms, with a link without server, and one in code.
 	if _, err := w.carol.Post(w.ownerRoom, "@bob@b.example @zed@c.example @quinn see apron:?room=r1 and `apron:?room=r2`", aprond.ReplyTo(onA.MessageID), aprond.Mention("bob@b.example", "zed@c.example", "quinn"), aprond.Markdown()); err != nil {
 		t.Fatal(err)
 	}
 	reply := find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return strings.Contains(m.Body.Text, "see apron") })
-	if reply.Body.Text != "@bob @zed@c.example @quinn@a.example see apron:?server=wss://a.example/ws&room=r1 and `apron:?room=r2`" ||
+	if reply.Body.Text != "@bob@b.example @zed@c.example @quinn see apron:?room=r1 and `apron:?room=r2`" ||
 		!slices.Equal(reply.Body.Mentions, []string{"bob", "zed@c.example", "quinn@a.example"}) || reply.ReplyTo.MessageID != mine {
 		t.Fatalf("Carol's reply on B: %+v", reply)
 	}
