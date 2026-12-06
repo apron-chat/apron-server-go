@@ -9,7 +9,9 @@ under consideration in
 [Appendix C](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-c--under-consideration):
 WebRTC, multiplexing, and the actions embed. With `--remote.self`, it
 implements the trusted federation recipe of the same commit, with the
-draft extension `ext:remote` ([Trusted federation](#trusted-federation)).
+changes of [shazow/apron#149](https://github.com/shazow/apron/pull/149),
+and the draft extension `ext:remote`
+([Trusted federation](#trusted-federation)).
 State is kept in a store, by default a SQLite database in the user data
 directory, so rooms, history, accounts, sessions, uploads, push
 registrations, and the status users choose survive a restart; see
@@ -3300,9 +3302,11 @@ link, one bound at run time too, as the capability covers the shapes
 clients see, remote users and copies, which a server that only bridges
 has: a client with it shows where a user or a message is from, and one
 without shows them as ordinary users and messages, as the draft says.
-The recipe's link protocol is not implemented: no link accounts that
-remote Apron servers sign in as (acting with `ext.remote.user_id`),
-invites, mirror rooms, or webhooks for links.
+The recipe's link protocol, a link's account that a remote Apron server
+signs in as (acting with `ext.remote.user_id`), its webhook, and the
+rooms a mirror's link hosts, is under
+[Link accounts and hosted rooms](#link-accounts-and-hosted-rooms), and
+its invites and both roles under [Trusted federation](#trusted-federation).
 
 **Delegation and consent.** A principal may act as the users it owns: an
 extension as its bots, and a link as its remote users. A link may act as
@@ -3526,7 +3530,9 @@ goroutine of its own.
 `aprond` shares rooms with other Apron servers that its admins trust, as
 the protocol's trusted federation recipe has it
 (`recipes/trusted_federation.md` as of apron commit 37d4040, protocol
-v11, with the draft extension `ext:remote`), in both of its roles: an
+v11, with the changes of
+[shazow/apron#149](https://github.com/shazow/apron/pull/149) and the
+draft extension `ext:remote`), in both of its roles: an
 **owner** hosts a room, and a **mirror** shows it to its own users and
 passes their writes to the owner. It is the extension `remote`, package
 [`aprond/federation`](aprond/federation), which `aprond` runs, and which is
