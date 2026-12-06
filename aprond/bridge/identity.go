@@ -73,8 +73,8 @@ func (ids Identities) Of(u apron.User) Identity {
 // as ext.remote says, which only the server writes, or else Local.
 func (ids Identities) Label(u apron.User) string {
 	if remote, _ := u.Ext.Remote(); remote.Server != "" {
-		if parsed, err := url.Parse(remote.Server); err == nil && parsed.Hostname() != "" {
-			return parsed.Hostname()
+		if host := apron.DisplayHost(remote.Server); host != "" {
+			return host
 		}
 	}
 	return ids.Local

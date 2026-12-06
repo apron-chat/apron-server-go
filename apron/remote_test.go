@@ -35,6 +35,25 @@ func TestNormalizeAddress(t *testing.T) {
 // A remote user's user_id is its ID, @, and the host of its server with
 // the port, if any; an ID with @, or a host a mention cannot end with, is
 // refused.
+func TestDisplayHost(t *testing.T) {
+	for address, want := range map[string]string{
+		"wss://a.example/ws":          "a.example",
+		"wss://A.example:443/ws":      "a.example",
+		"wss://a.example:8443/ws":     "a.example:8443",
+		"ws://localhost:8401/ws":      "localhost:8401",
+		"ws://localhost:80/ws":        "localhost",
+		"https://a.example:80":        "a.example:80",
+		"ircs://irc.libera.chat:6697": "irc.libera.chat",
+		"irc://irc.libera.chat:6697":  "irc.libera.chat:6697",
+		"slack://T0123":               "t0123",
+		"no address":                  "",
+	} {
+		if got := apron.DisplayHost(address); got != want {
+			t.Errorf("DisplayHost(%q) = %q, want %q", address, got, want)
+		}
+	}
+}
+
 func TestRemoteUserID(t *testing.T) {
 	for _, step := range []struct{ id, address, want string }{
 		{"carol", "wss://A.Example/ws", "carol@a.example"},

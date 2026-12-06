@@ -399,25 +399,19 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 func sharedLabel(remote apron.Remote) string {
 	var hosts []string
 	for _, link := range remote.Links {
-		hosts = append(hosts, hostOf(link))
+		hosts = append(hosts, apron.DisplayHost(link))
 	}
 	switch {
 	case remote.Server != "" && len(hosts) > 0:
-		return "Shared remote · hosted by " + hostOf(remote.Server) + ", also with " + strings.Join(hosts, ", ")
+		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server) + ", also with " + strings.Join(hosts, ", ")
 	case remote.Server != "":
-		return "Shared remote · hosted by " + hostOf(remote.Server)
+		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server)
 	case len(hosts) > 0:
 		return "Shared host · with " + strings.Join(hosts, ", ")
 	}
 	return "not shared"
 }
 
-// hostOf is the host and port of an address.
-func hostOf(address string) string {
-	_, rest, _ := strings.Cut(address, "://")
-	host, _, _ := strings.Cut(rest, "/")
-	return host
-}
 
 // jsonOf is v as JSON.
 func jsonOf(v any) string {

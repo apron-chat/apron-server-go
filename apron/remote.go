@@ -155,6 +155,33 @@ func NormalizeAddress(address string) (string, error) {
 	return normalized, nil
 }
 
+// DisplayHost is the host of address as clients show it beside a remote
+// user's name (ext:remote): lowercase, with its port unless the port is the
+// scheme's default, so that two servers on one host stay apart, such as
+// b.example:8443 for wss://b.example:8443/ws, and irc.libera.chat for
+// ircs://irc.libera.chat:6697. It is "" for what is no address.
+func DisplayHost(address string) string {
+	normalized, err := NormalizeAddress(address)
+	if err != nil {
+		return ""
+	}
+	u, err := url.Parse(normalized)
+	if err != nil {
+		return ""
+	}
+	if port := u.Port(); port != "" && port == defaultPorts[u.Scheme] {
+		return strings.ToLower(u.Hostname())
+	}
+	return strings.ToLower(u.Host)
+}
+
+// defaultPorts are the default ports of the schemes that links' addresses
+// use.
+var defaultPorts = map[string]string{
+	"ws": "80", "http": "80", "wss": "443", "https": "443",
+	"irc": "6667", "ircs": "6697",
+}
+
 // lowerHost lowercases a host, and keeps its port as written.
 func lowerHost(hostport string) string {
 	i := strings.LastIndexByte(hostport, ':')

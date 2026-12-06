@@ -26,7 +26,7 @@ func TestShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	hostA, hostB := hostOf(a.Address), hostOf(b.Address)
+	hostA, hostB := apron.DisplayHost(a.Address), apron.DisplayHost(b.Address)
 	for _, want := range []string{
 		"Shared host · with " + hostB, "Shared remote · hosted by " + hostA, "bob@" + hostB, "carol@" + hostA,
 		// B is connected, unless the short linger has passed already.
