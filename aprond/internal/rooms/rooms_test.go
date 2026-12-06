@@ -396,3 +396,72 @@ func TestListedMembersKept(t *testing.T) {
 		t.Fatalf("after a leave, listed %v", ids)
 	}
 }
+
+// A thread that moves keeps its room_id, members, and log; its record is
+// logged in its own log and in the logs of both rooms, and it takes its
+// place among the new room's threads by when it was made, as a restore
+// lists them, its own threads coming along.
+func TestMove(t *testing.T) {
+	table := newTable()
+	ada := &user{id: "ada"}
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{Title: "General"})
+	ops := table.Create("ops", nil, false, "", roomlog.RoomRecord{Title: "Ops"})
+	older := table.Create("", ops, false, "", roomlog.RoomRecord{Title: "Older"})
+	thread := table.Create("", general, false, "ada", roomlog.RoomRecord{Title: "Deploy"})
+	nested := table.Create("", thread, false, "ada", roomlog.RoomRecord{Title: "Nested"})
+	newer := table.Create("", ops, false, "", roomlog.RoomRecord{Title: "Newer"})
+	join(t, table, thread, ada)
+	created := thread.Record().LogID
+	if !nested.Within(thread) || !thread.Within(thread) || thread.Within(nested) || ops.Within(thread) {
+		t.Fatal("Within")
+	}
+	table.Entries()
+
+	if from := table.Move(thread, ops, roomlog.RoomRecord{Title: "Deploy"}); from != general {
+		t.Fatalf("moved from %v", from)
+	}
+	record := thread.Record()
+	if record.ParentRoomID != "ops" || record.PrevLogID != created || record.Title != "Deploy" {
+		t.Fatalf("the move's record %+v", record)
+	}
+	moved := thread.Log().Latest()
+	for _, r := range []*Room[*user]{thread, general, ops} {
+		if r.Log().Latest() != moved {
+			t.Errorf("room %s's latest_log_id %d, not the move's %d", r.ID(), r.Log().Latest(), moved)
+		}
+	}
+	if len(general.Children()) != 0 || !slices.Equal(ops.Children(), []*Room[*user]{older, thread, newer}) {
+		t.Fatalf("general's threads %v, ops' %v", general.Children(), ops.Children())
+	}
+	if thread.Parent() != ops || nested.Parent() != thread || thread.Member("ada") != ada || thread.Depth() != 1 || nested.Depth() != 2 {
+		t.Fatal("the thread lost its place, its members, or its threads")
+	}
+
+	// A restore lists the threads as they were.
+	entries := table.Entries()
+	if len(entries) != 3 {
+		t.Fatalf("%d entries for a move", len(entries))
+	}
+	values := make(map[string]jsontext.Value)
+	for _, r := range table.All() {
+		values[r.ID()] = Entry(r).Value
+	}
+	restored := newTable()
+	if err := restored.Restore(values); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(rooms []*Room[*user]) []string {
+		var ids []string
+		for _, r := range rooms {
+			ids = append(ids, r.ID())
+		}
+		return ids
+	}
+	if got, want := ids(restored.Get("ops").Children()), ids(ops.Children()); !slices.Equal(got, want) {
+		t.Errorf("restored threads of ops %v, want %v", got, want)
+	}
+	if len(restored.Get("general").Children()) != 0 || restored.Get(thread.ID()).Parent() != restored.Get("ops") ||
+		restored.Get(nested.ID()).Parent() != restored.Get(thread.ID()) {
+		t.Error("restored rooms are not where they moved")
+	}
+}

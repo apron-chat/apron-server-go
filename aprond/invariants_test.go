@@ -129,7 +129,8 @@ func sameState(tb testing.TB, want, got *Server) {
 }
 
 // Interleaved posts, edits, moves, deletions, reactions, joins and
-// leaves, and retention passes of a few records each, keep the
+// leaves, moves of a thread between the rooms, whose records are in three
+// rooms' logs, and retention passes of a few records each, keep the
 // invariants after every pass, and a restart restores what was kept.
 func TestRetentionInvariants(t *testing.T) {
 	t.Parallel()
@@ -137,18 +138,20 @@ func TestRetentionInvariants(t *testing.T) {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 0))
 			st := store.NewMemory()
-			bs := newBenchServer(t, Config{Store: st, HistoryRecords: 8, pace: retentionPace{Budget: 3}})
+			// member0, ada, is an admin, who may move threads.
+			bs := newBenchServer(t, Config{Store: st, HistoryRecords: 8, pace: retentionPace{Budget: 3}, Roles: map[string][]string{RoleAdmin: {"member0@example.com"}}})
 			// Accounts, which a restart keeps, as it retires guests.
 			_, adaToken := bs.member(0)
 			_, bobToken := bs.member(1)
 			ada, bob := bs.resume(adaToken, true), bs.resume(bobToken, true)
 			other := stringField(ada.call(t, "room_set", map[string]any{"title": "other"}), "room_id")
-			roomIDs := []string{defaultRoomID, other}
+			thread := stringField(ada.call(t, "room_set", map[string]any{"parent_room_id": defaultRoomID, "title": "thread"}), "room_id")
+			roomIDs := []string{defaultRoomID, other, thread}
 			var mine []string
 			var iv invariants
 			for step := range 400 {
-				room := roomIDs[rng.IntN(2)]
-				switch op := rng.IntN(10); {
+				room := roomIDs[rng.IntN(3)]
+				switch op := rng.IntN(11); {
 				case op < 4 || len(mine) == 0:
 					id := stringField(ada.call(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": fmt.Sprint("post ", step)}}), "message_id")
 					mine = append(mine, id)
@@ -162,6 +165,8 @@ func TestRetentionInvariants(t *testing.T) {
 					bob.reply(t, "room_join", map[string]any{"room_id": other})
 				case op == 8:
 					bob.reply(t, "room_leave", map[string]any{"room_id": other})
+				case op == 9:
+					ada.call(t, "room_set", map[string]any{"room_id": thread, "parent_room_id": roomIDs[rng.IntN(2)], "title": fmt.Sprint("moved ", step)})
 				default:
 					retainNow(bs.s, time.Now())
 					iv.check(t, bs.s)
