@@ -1,4 +1,4 @@
-.PHONY: install dev-web dev-server check check-files vuln test test-go test-race test-budget test-slow test-wire test-conformance test-interop test-interop-fast test-perf bench bench-smoke bench-sweep bench-compare profile build build-web serve run
+.PHONY: install dev-web dev-server check check-files vuln test test-go test-race test-budget test-slow test-wire test-conformance test-interop test-interop-fast test-federation test-perf bench bench-smoke bench-sweep bench-compare profile build build-web serve run
 
 # The web client lives in apron-chat/apron-web, pinned as a submodule. The
 # browser tests, dev-web, and run use it; check out another commit in it to
@@ -130,6 +130,12 @@ test-interop:
 SPECS ?=
 test-interop-fast:
 	npm --prefix tests/interop run test:fast -- $(SPECS)
+
+# Trusted federation between real servers, Go and Cloudflare in any mix (tests/federation/README.md). On demand only, not
+# in CI: a pairing takes minutes. PAIRINGS is go-go-go by default, or all six with PAIRINGS=all.
+PAIRINGS ?= go-go-go
+test-federation:
+	tests/federation/run.sh $(PAIRINGS)
 
 test-wire: $(FIXTURES)
 	npm --prefix tests/interop run test:wire

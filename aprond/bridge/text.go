@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -186,4 +187,29 @@ func codeEnd(text string, i int) int {
 // unreserved characters stay as they are.
 func LinkValue(value string) string {
 	return strings.NewReplacer("%3A", ":", "%2F", "/").Replace(url.QueryEscape(value))
+}
+
+// A Mentioner finds whom text from a network mentions, by a convention of
+// the network's: such as Appendix A.3's @ids (AtMentions), or IRC's
+// people addressing one another as "bob: ...". user is the bridge's own
+// way to find a user here by what the text names them, in its network's
+// terms, and reports whether it knows them. A Mentioner returns their
+// user_ids, each once, which the bridge posts as the message's mentions
+// (aprond.Mention), and leaves text as it is: trusted federation reads
+// text relative to its author's origin, and maps only mentions. A bridge
+// with none mentions no one, as irc-bridge does: a convention is a
+// network's guess, so each bridge chooses its own.
+type Mentioner func(text string, user func(name string) (userID string, ok bool)) []string
+
+// AtMentions is the Mentioner of @ids, Appendix A.3's, as MapMentions
+// finds them in plain text: the name is the ID after @.
+func AtMentions(text string, user func(name string) (string, bool)) []string {
+	var mentions []string
+	MapMentions(text, false, func(id string) (string, bool) {
+		if userID, ok := user(id); ok && !slices.Contains(mentions, userID) {
+			mentions = append(mentions, userID)
+		}
+		return "", false
+	})
+	return mentions
 }
