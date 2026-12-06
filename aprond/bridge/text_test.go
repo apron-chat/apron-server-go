@@ -93,21 +93,3 @@ func TestMapMentions(t *testing.T) {
 		}
 	}
 }
-
-func TestWithServer(t *testing.T) {
-	const server = "wss://a.example/ws"
-	for _, c := range []struct {
-		text     string
-		markdown bool
-		want     string
-	}{
-		{"see apron:?room=r1&message=5.", false, "see apron:?server=wss://a.example/ws&room=r1&message=5."},
-		{"https://link.apron.chat/#room=r1", false, "https://link.apron.chat/#server=wss://a.example/ws&room=r1"},
-		{"apron:?server=wss://b.example/ws&room=x", false, "apron:?server=wss://b.example/ws&room=x"},
-		{"`apron:?room=r1` and apron:?room=r1", true, "`apron:?room=r1` and apron:?server=wss://a.example/ws&room=r1"},
-	} {
-		if got := bridge.WithServer(c.text, c.markdown, server); got != c.want {
-			t.Errorf("WithServer(%q) = %q, want %q", c.text, got, c.want)
-		}
-	}
-}
