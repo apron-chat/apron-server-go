@@ -222,6 +222,18 @@ func TestBridge(t *testing.T) {
 	if m := expectReceived(t, received, "ada", ""); !m.Deleted {
 		t.Fatalf("the deletion: %+v", m)
 	}
+
+	// Mentions: text from the network is as sent, and mentions the
+	// network's users the bridge knows, by its IDs. Out, an @id of a
+	// network's user is its ID there.
+	hook("s3cret", hookMessage{User: "dave", Text: "hi @carol, @nobody and @ada", ID: "h5"})
+	if m := ada.Message(func(m apron.Message) bool { return strings.HasPrefix(m.Body.Text, "hi @carol") }); len(m.Body.Mentions) != 1 || m.Body.Mentions[0] != "carol@hooks.example" {
+		t.Fatalf("mentions from the network: %+v", m.Body)
+	}
+	if _, err := ada.Post("general", "thanks @carol@hooks.example and @dave", aprond.Mention("carol@hooks.example")); err != nil {
+		t.Fatal(err)
+	}
+	expectReceived(t, received, "ada", "thanks @carol and @dave")
 }
 
 func expectReceived(t *testing.T, received chan hookMessage, user, text string) hookMessage {

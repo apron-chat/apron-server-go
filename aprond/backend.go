@@ -130,6 +130,11 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 		if err := handle(acting); err != nil {
 			return err
 		}
+		if r != nil && acting.delegation.grant == grantHosted {
+			b.s.mu.Lock()
+			b.s.completeLocked(acting.delegation, acting.user, r.Method, r.Fields())
+			b.s.unlock()
+		}
 		return nil
 	case as != "":
 		return Denied("Only an extension's own connection acts as another user")
@@ -137,6 +142,42 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 		// A Session a link opened as its remote user.
 		if err := b.s.linkScope(c, r); err != nil {
 			return err
+		}
+	case r != nil && c.user != nil && c.user.Link != "":
+		// A link's account, which acts as a remote user it names
+		// (ext:remote), or else as itself.
+		acting, err := b.s.linkActing(ctx, c, r)
+		if err != nil {
+			return err
+		}
+		if acting != nil {
+			// A resend of a write answered before a restart is answered
+			// so again (sent.go).
+			replayed, err := b.s.replaySent(c.user.Link, r)
+			if err != nil {
+				return err
+			}
+			if replayed {
+				return nil
+			}
+			if err := b.s.linkScope(acting, r); err != nil {
+				return err
+			}
+			if sentMethods[r.Method] {
+				acting.sending = &sending{link: c.user.Link, r: r}
+			}
+			if err := handle(acting); err != nil {
+				return err
+			}
+			if acting.sending != nil {
+				b.s.mu.Lock()
+				b.s.keepSentLocked(acting.sending)
+				b.s.unlock()
+			}
+			return nil
+		}
+		if method == "room_set" {
+			return Denied("A link makes and saves threads as its remote users (ext.remote.user_id), and nothing as itself")
 		}
 	}
 	previous := c.request
@@ -296,7 +337,23 @@ func (b backend) RoomList(ctx context.Context, wc *server.Conn, p apron.RoomList
 }
 
 func (b backend) RoomSet(ctx context.Context, wc *server.Conn, p apron.RoomSetParams, reply server.Reply[apron.RoomSetResult]) error {
-	return b.serve(ctx, wc, reply.Request(), "room_set", func(c *client) *Error { return b.s.setRoom(c, p, reply) })
+	return b.serve(ctx, wc, reply.Request(), "room_set", func(c *client) *Error {
+		if room := cmp.Or(p.RoomID, p.ParentRoomID); room != "" {
+			if result, taken, err := b.s.takeOver(c, reply.Request().ID, &Write{Method: "room_set", Rooms: []string{room}, Room: p}, 0); taken {
+				if err != nil {
+					return err
+				}
+				_ = reply.Send(apron.RoomSetResult{RoomID: result.RoomID})
+				return nil
+			}
+		}
+		if c.delegation.link() != "" {
+			if err := b.s.linkRoomSetRefusal(&p); err != nil {
+				return err
+			}
+		}
+		return b.s.setRoom(c, p, reply)
+	})
 }
 
 // History (§4.3).
@@ -332,7 +389,16 @@ func (b backend) Activity(ctx context.Context, wc *server.Conn, p apron.Activity
 // Reactions (§4.7).
 
 func (b backend) Reactions(ctx context.Context, wc *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
-	return b.serveIn(ctx, wc, reply.Request(), "reactions", nil, p.MessageID, func(c *client) *Error { return b.s.react(c, p, reply) })
+	return b.serveIn(ctx, wc, reply.Request(), "reactions", nil, p.MessageID, func(c *client) *Error {
+		if _, taken, err := b.s.takeOver(c, reply.Request().ID, &Write{Method: "reactions", Reactions: p}, p.MessageID); taken {
+			if err != nil {
+				return err
+			}
+			_ = reply.Send(apron.OK{})
+			return nil
+		}
+		return b.s.react(c, p, reply)
+	})
 }
 
 // Messages (§3.5, §4.4) and commands (§4.1).
@@ -345,7 +411,17 @@ func (b backend) Message(ctx context.Context, wc *server.Conn, p apron.MessagePa
 // Edit saves an existing message: an edit, a move, or a deletion, as
 // saveMessage handles new ones.
 func (b backend) Edit(ctx context.Context, wc *server.Conn, p apron.EditParams, reply server.Reply[apron.MessageResult]) error {
-	return b.serveIn(ctx, wc, reply.Request(), "message", []string{cmp.Or(p.RoomID, defaultRoomID)}, p.MessageID, func(c *client) *Error { return b.s.saveMessage(c, p, reply) })
+	return b.serveIn(ctx, wc, reply.Request(), "message", []string{cmp.Or(p.RoomID, defaultRoomID)}, p.MessageID, func(c *client) *Error {
+		w := &Write{Method: "message", Rooms: []string{cmp.Or(p.RoomID, defaultRoomID)}, Message: p}
+		if result, taken, err := b.s.takeOver(c, reply.Request().ID, w, p.MessageID); taken {
+			if err != nil {
+				return err
+			}
+			_ = reply.Send(apron.MessageResult{MessageID: result.MessageID})
+			return nil
+		}
+		return b.s.saveMessage(c, p, reply)
+	})
 }
 
 // Command runs a command, which replies with its typed Reply.

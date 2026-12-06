@@ -1,350 +1,288 @@
-# federation: a prototype of trusted federation
+# federation: two servers sharing a room
 
-**This is a feasibility prototype**, not an implementation of the
-[trusted federation recipe](../../testdata/apron/recipes/trusted_federation.md).
-It asks one question: is the bridge API (links, remote users, copies,
-delegation, the message index, `Actor`, `FollowBy`, and
-[`aprond/bridge`](../../aprond/bridge)) enough to share a room between two
-Apron servers, with no change to `aprond`?
+A small, runnable demo of trusted federation as `aprond` implements it:
+the protocol's
+[trusted federation recipe](https://github.com/shazow/apron/blob/main/recipes/trusted_federation.md)
+with the draft extension `ext:remote`, in package
+[`aprond/federation`](../../aprond/federation) and the parts of `aprond`
+it stands on. [SERVER.md](../../SERVER.md#trusted-federation) is the
+reference. This example uses the library; it implements nothing of
+federation itself.
 
-For the data path, it is. One room's messages, edits, deletions, moves,
-reactions, and names go both ways, across restarts and reconnects, and a
-share stops cleanly from either side. Behaving as the recipe says is
-another matter, and needs core work: the recipe's wire, the owner's
-order, refusals answered as errors, and moderation (gaps 1 to 4 below).
-What the prototype does differently from the recipe, and what a real
-implementation needs, is below.
+`main.go` runs two `aprond` servers in one process, A and B, each on a
+loopback port with a SQLite store in a temporary directory, and with
+trusted federation on (`--remote.self`, set as `federation.Settings.Self`).
+Then, through client connections, as people would in an app:
+
+1. A's admin makes a room, Ops, and shares it with B: `/remote invite
+   ws://localhost:8402/ws`. The reply is an invite: a link that carries a
+   token of A's link account for B.
+2. B's admin runs `/remote connect <invite>`. B signs in to A as the link,
+   checks that it is B's, and makes a mirror room of Ops.
+3. Carol signs in to A with email, which makes her account, `carol`, and
+   posts in Ops. B copies it into the mirror room, from
+   `carol@localhost:8401`.
+4. Bob signs in to B with email, joins the mirror room, replies, and
+   mentions her. B sends his message to A, which writes it as
+   `bob@localhost:8402`. B answers Bob with the copy of A's record.
+
+It prints what each server shows. Each admin is a bot with a token,
+which `Config.Roles` makes an admin: `aproncmd.AdminToken`, the extension
+behind `aprond --admin-token-file`, makes both.
+
+Carol and Bob sign in as people with accounts would, with email
+(PROTOCOL.md §4.11): `apron/client`'s `Conn.AuthEmail` proposes signing
+in as the address, and approves with the code the server emails. Each
+server's `Config.EmailSender` is a mailbox of the demo's, which hands
+the code to the sign-in that waits for it. Accounts, unlike guests, stay
+when their connections close, so with `--keep` both stay members of the
+rooms, and sign in again in an app.
+
+## Running it
+
+```sh
+go run ./examples/federation --a localhost:8401 --b localhost:8402
+```
+
+Without `--a` and `--b`, each server takes a free port. The output, with
+the invite's token cut short:
+
+```text
+A is ws://localhost:8401/ws
+B is ws://localhost:8402/ws
+
+A's admin, in Ops: /remote invite ws://localhost:8402/ws
+  > This room is shared with localhost:8402 now. An admin there runs `/remote connect` with this invite, which signs in as this server's link for localhost:8402: keep it secret.
+  >
+  > `https://link.apron.chat/#server=ws://localhost:8401/ws&room=1796254542274&token=apron_service_rlNV…`
+
+B's admin: /remote connect <the invite>
+  > Connected: room `1796254542277` mirrors Ops of localhost:8401 from now on.
+
+Carol, signed in to A with email (carol@example.com), in Ops: The deploy is out.
+Bob, signed in to B with email (bob@example.com), in the mirror room, replying: Thanks @carol@localhost:8401, it looks good here.
+
+On A, room 1796254542274 ("Ops"), as carol sees it:
+  ext.remote {"links":["ws://localhost:8402/ws"]}: Shared host · with localhost:8402
+  carol                    The deploy is out.
+  bob@localhost:8402       Thanks @carol@localhost:8401, it looks good here.
+                           mentions ["carol"]
+                           ext.remote {"server":"ws://localhost:8402/ws","user_id":"bob"}
+
+On B, room 1796254542277 ("Ops"), as bob sees it:
+  ext.remote {"server":"ws://localhost:8401/ws","room_id":"1796254542274"}: Shared remote · hosted by localhost:8401
+  carol@localhost:8401     The deploy is out.
+                           ext.remote {"server":"ws://localhost:8401/ws","user_id":"carol","room_id":"1796254542274","message_id":"1796254542283","at":"1796254542283"}
+  bob                      Thanks @carol@localhost:8401, it looks good here.
+                           mentions ["carol@localhost:8401"]
+                           ext.remote {"server":"ws://localhost:8401/ws","room_id":"1796254542274","message_id":"1796254542286","at":"1796254542286"}
+
+A's admin: /remote list
+  > - Shared with localhost:8402 (ws://localhost:8402/ws): Ops (`1796254542274`); connected
+B's admin: /remote list
+  > - Ops (`1796254542277`) mirrors room `1796254542274` of localhost:8401: mirroring, connected
+```
+
+What to read in it:
+
+- **The rooms.** A's room carries `ext.remote.links`, the servers it is
+  shared with, which a client shows as "Shared with" their hosts. B's
+  mirror room carries `server` and `room_id`, the owner and its room,
+  which a client shows as hosted there.
+- **The users.** A server's address names it for good: its users are
+  `<user_id>@<host and port>` on the other server. Bob is
+  `bob@localhost:8402` on A, and Carol `carol@localhost:8401` on B. Their
+  `ext.remote` gives the server and the exact ID there.
+- **The messages.** On A, Bob's message is his remote user's, with
+  `ext.remote` `{server, user_id}`. On B, both messages are copies of A's:
+  `ext.remote` names A's room and message, and `at` is when it was
+  posted on A. Bob's own message is his, as he sent it, and still a copy
+  of A's record.
+- **Mentions and replies.** Bob mentioned `carol@localhost:8401`; A's
+  `mentions` has `carol`, and its message replies to Carol's original.
+  The text stays as Bob wrote it on both: a client reads its IDs
+  relative to its author's server, B, where Carol is
+  `carol@localhost:8401`.
+- **The link.** `/remote list` shows what each server shares and
+  mirrors, and whether B is connected to A. After the linger, both say
+  it is asleep, until A wakes it; a Go program reads B's side with
+  `Federation.Mirroring`, and A's with `Link.AccountConnected`.
+
+Flags: `--linger` (default 30s) is `--remote.linger`, how long B's
+connection to A stays open with nothing to do, before A's webhook wakes
+it; `-v` prints the servers' logs; and `--keep` keeps both servers
+running until interrupted.
+
+### With apron-web
+
+```sh
+go run ./examples/federation --keep --a localhost:8401 --b localhost:8402
+```
+
+With `--keep`, it also prints a link for each server, such as
+`https://link.apron.chat/#server=ws://localhost:8401/ws&room=…&token=…`.
+It opens the room in an Apron app, such as the hosted web client at
+`https://web.apron.chat`, signed in as that server's admin. Open both,
+in two browser profiles or windows, and write on either side. To sign
+in as someone else, open `http://localhost:8401/` or
+`http://localhost:8402/`, which send the browser to link.apron.chat to
+choose an app, and sign in as a guest, or with email, such as
+`carol@example.com` on A or `bob@example.com` on B: the demo prints the
+codes the servers email, as `A emails carol@example.com: 418092`. The hosted
+client may connect by default (`--client-origin`), and most browsers
+let an https page open `ws://localhost`. A local client (`make dev-web`) works
+too.
+
+## Two real servers
+
+The same, with two `aprond` processes, each with its own store and
+upload directory (two servers that share either lose data):
+
+```sh
+go run ./cmd/aprond --addr localhost:8401 --store sqlite:a.db --upload.dir a-uploads \
+  --remote.self ws://localhost:8401/ws --admin-token-file a.token
+go run ./cmd/aprond --addr localhost:8402 --store sqlite:b.db --upload.dir b-uploads \
+  --remote.self ws://localhost:8402/ws --admin-token-file b.token
+```
+
+`--remote.self` turns federation on: it is the address the other server
+dials, and what its users' IDs end with there. Sign in to each as its
+admin, with the token in its file, such as with apron-web's token
+sign-in, or a link that carries it:
+`https://link.apron.chat/#server=ws://localhost:8401/ws&token=$(cat a.token)`.
+Then, as above:
+
+1. On A, in a room: `/remote invite ws://localhost:8402/ws`.
+2. On B, in any room: `/remote connect <the invite>`.
+3. On B, add people to the new mirror room, as to any room.
+
+`/remote list` shows what each server shares and mirrors, and whether
+the mirror is connected, asleep, or refused; `/remote unshare` and
+`/remote revoke <address>` stop it. People sign in to each as guests,
+or, with `--email.enable --email.sender log`, with email, whose codes
+each server logs. For a real deployment, use `wss://` addresses, which
+are what the users' IDs keep: `--remote.self wss://chat.example/ws`.
+`--remote.dial` dials a server somewhere else than its address, such as
+behind a proxy.
 
 ## How it works
 
-One extension, `federation`, plays both roles. Each server runs it with
-its own address, `--federation.self`.
+Everything here is `aprond`'s and `aprond/federation`'s; the demo only
+drives it.
 
-**Owner (A).** `--federation.mirror wss://b.example/ws` names a mirror the
-owner trusts. For it, the extension makes a bot, `link-b.example`, which
-stands in for the recipe's link account, and binds a link
-(`Host.Remote("wss://b.example/ws", ...)`), whose remote users are the
-mirror's users, such as `bob@b.example`. An admin's
-`/federation invite wss://b.example/ws` in a room shares it: the room
-becomes one of the link's rooms (`LinkIn`), the bot's scope and
-membership take it in, and the admin gets an invite, an Appendix A.4 link
-(`server`, `room`, and, for a mirror that has no link token yet, `token`)
-in a code span.
+**Link accounts.** For each mirror server, the owner binds a link to its
+address (`Host.Remote`), and `/remote invite` makes the link's account
+(`Link.Account`), `link-<host>`: a bot whose user object carries
+`ext.remote.server`, the mirror's address. B checks that at `/remote
+connect`, so an invite meant for another server is refused. The rooms the
+account has joined (`Link.Share`) are the link's rooms. It joins their
+threads that every member sees, and removing it, or `Link.Unshare`,
+stops the share. The invite's token is a service token of the account's,
+which lasts ten years; the account keeps its four newest.
+`aprond/linkaccount.go`.
 
-An invite's token lasts a week, and only lets the mirror connect: the
-mirror then exchanges it for the link token (`federation.token`), the one
-the owner keeps for each mirror, which it rotates (`Bot.RotateToken`)
-when the mirror asks again, past half its year. Later invites carry no
-token, as the mirror connects to their rooms with the link token. So the
-bot holds few tokens, of the 10 a bot may.
+**Act-as.** B signs in to A as the account, and sends its users' writes
+there with `ext.remote.user_id`: `message`, `reactions`, `me`,
+`room_join`, `room_leave`, and `room_set`. A writes each as the remote
+user, `bob@localhost:8402`, made at its first request, and only in the
+link's rooms: elsewhere it is `denied` with `not_joined`. A removed user
+gets `removed`. The requests are served on the account's own connection,
+so a request's records reach B before its result.
 
-To stop sharing a room, the owner's admin runs `/federation unshare` in
-it, or removes the link's bot from it, as the recipe has it: the room
-leaves the link's rooms (its remote users leave it, not as removals) and
-the bot's scope, and the bot leaves it, which tells the mirror.
+**Hosted rooms and mirrors.** B's mirror rooms are hosted rooms of its
+link to A (`LinkRoom.Hosted`): A is their authority. B made them with
+`Link.CreateRoom`, with A's title, description, and privacy, and their
+records carry `ext.remote` naming A and its room. B reads A's log, every
+shared room at once, from its place, and writes each record there
+through the link: A's users as remote users, and B's own users as
+themselves (`Link.ApplyAs`), but only what they sent through it.
 
-The recipe's link sends `message`, `reactions`, and `me` with
-`ext.remote.user_id`. Here it sends one method of the extension's,
-`federation.act`, which only the mirror's bot may call:
+**`TakeOver`.** B commits nothing of its users' writes in a mirror room
+first. `Registrar.TakeOver` hands B each `message`, `reactions`, and
+`room_set` before the server saves it. B sends it to A as the link, with
+the request id `<user_id>:<id>`, and answers its user with the copy of
+A's record, or with A's error as it is, such as `removed`. So both rooms
+keep A's order. When A cannot be reached, the user gets `retry_after`.
 
-```jsonc
-// -> on the bot's connection to A, id <user_id>:<id>
-{"method": "federation.act", "id": "bob:1724803600000", "params": {
-  "user_id": "bob", "name": "Bob", "method": "message",
-  "params": {"room_id": "ops", "body": {"text": "The deploy is done."},
-             "ext": {"remote": {"room_id": "<mirror room>", "message_id": "1724803600000", "at": "1724803600000"}}}}}
-// <-
-{"id": "bob:1724803600000", "result": {"message_id": "1724803600042"}}
-```
+**`CallOrdered`.** `apron/client`'s `Conn.CallOrdered` returns a result
+only once the connection's `OnFrame` has handled every frame that came
+before it. B applies A's records in `OnFrame`, so by the result it has
+the copy to answer with. The demo uses it too, so that a command's
+notices have arrived when it returns.
 
-The owner carries it out as `Link.User(ctx, RemoteUserKey{ID: "bob"}, ...)` and then
-`Actor.Call(method, params)`: so the link's scope (`not_joined` outside
-the shared rooms), the remote user's joining on its first write, its
-`removed` state, the author's rules, its limits, and the index of the
-messages it posts all hold as for any bridged network.
+**`OnProfile`.** B sends each of its users' names to A as a `me` request,
+before the user's first write and after each change, which
+`Registrar.OnProfile` tells it of. Avatars are not sent.
 
-**Mirror (B).** An admin's `/federation connect <invite>` in a room of B's
-makes it the mirror room (refused in a public room for a private owner
-room). B signs in to A, keeps the owner room's `latest_log_id` as the
-share's start, and binds a link to A's address with the mirror room
-(`LinkBoth`, `CapEdits | CapDeletes | CapReactions`). A session per owner
-(`bridge.Reconnect`) lists the link's rooms (`room_list`), and stops the
-mirror rooms whose room the link is no longer in, or that are public for
-a now private room. It then reads the owner's log from its one cursor,
-every shared room as one, with `history` without `room_id`, as the
-recipe says, and then applies the frames that arrived live (queued from
-the dial on, so that none is lost between the two, nor applied twice). A
-room shared while the session runs rewinds the read to that room's start:
-the other rooms' records, read again, change nothing.
+**Webhook wakes.** With a linger, B registers a webhook on A on each
+connection (§4.9.4, trigger `records`, mode `thin`), at
+`/remote/wake/<key>` on its own address. It closes the connection once it
+has had nothing to do for the linger. A calls the webhook when a shared
+room changes, and B connects and reads on. A link's webhook may only be
+on its own server's host and port, `https`, or `http` on a loopback host,
+as here. B also connects for its users' writes, and every ten minutes.
 
-- a message of A's user: `Link.User(ctx, {ID: "carol"}, {Name})`, then
-  `Post` with `WithRemote{RoomID: <owner room>, MessageID: <A's id>, At}`
-  (and `WithoutPush` during catch-up): `carol@a.example`'s copy carries
-  `ext.remote {server, user_id, room_id, message_id, at}`. A post read
-  again posts nothing (the index). Edits and deletions find the copy with
-  `Link.Find` and `Edit` or `Delete` it as its author (`Link.Actor`);
-  replies map through the index;
-- a message of a user A relays from a third server, such as a user of an
-  IRC network A bridges, whose `ext.remote` names that server: the same,
-  as a relayed user of B's link to A (`Link.User(ctx, {Server: "ircs://irc.example",
-  ID: "alice"}, {Name})`), `alice@irc.example`, whose user
-  objects and copies carry `ext.remote {server: "ircs://irc.example", via:
-  "wss://a.example/ws", user_id: "alice"}` (`TestThirdServerUsers`); a
-  user of a network B links to itself is its own link's, which no other
-  link relays, and one that B's own link takes over is no longer the
-  mirror's (`ErrRemoteUserTaken`): the mirror logs it and skips its
-  records, so that B's own bridge posts that network's users
-  (`TestBridgedOnBoth`);
-- a record of B's own user, `bob@b.example` on A (`ext.remote.server` is
-  B's address): B already has that message (below), whose ID the owner's
-  record carries in `ext.remote.message_id`, so B only `Link.Record`s
-  which message it is;
-- a reactions record: each set of an A user replaces that remote user's
-  set, with a `reactions` request through `Actor.Call`;
-- a reactions record: each set of an A user replaces that remote user's
-  set, with a `reactions` request through `Actor.Call`; a set with a key
-  B refuses, such as a custom emoji B does not have, leaves out only that
-  key, and the other sets are applied all the same;
-- a snapshot that moved a message out of the shared room deletes its
-  copy, as the recipe says; one that moved a message in is copied;
-- a room record of the owner's room that is private now: a public mirror
-  room stops;
-- the link's own leave of the room (a membership record, a `room_update`
-  `left`, or `not_joined` for a write): the mirror room stops, and keeps
-  its copies, as does `/federation unshare` in the mirror room, which
-  makes the link leave the owner's room;
-- a `user` notification: the remote user's name (`SetProfile`).
+**Restarts.** Either server may restart, or the connection drop, at any
+point. B keeps its place in A's log, and a record read again changes
+nothing: the link's index keys each copy by A's message, and B skips a
+snapshot older than the one it applied. A keeps the results of the link
+account's latest 1024 writes in its store, so that a resend after
+either end restarted, with the same id, is answered as the first was,
+and writes nothing again (`aprond/sent.go`, and `apron/server`'s
+`Request.Result`, `Replay`, and `Fingerprint`). B keeps the joins and
+leaves it has yet to send, and what its users sent through the link,
+which `ApplyAs` lets it write as them, in its store too.
 
-B's users' writes in the mirror room are committed on B first: aprond has
-no way for an extension to take over a request. `FollowBy`, partitioned
-by the owner's address and `link.Outbound`, the owner's room, hands each
-one (but those of the link's own acts, so nothing echoes) to the mirror, which sends it as `federation.act` with the
-request id `<user_id>:<message_id or log_id>` (a SHA-256 past 128 bytes)
-and `Link.Record`s the owner's message_id from the result. Whichever of the
-result and the owner's record comes first records it; both are
-idempotent. A write that can never go out, such as one whose message
-moved out of the mirror room before it was sent, or one the owner fails
-with `internal_error` five times, is skipped (`SkipEvent`), so that it does
-not hold up the room's later writes. Reactions go out as the sets of the
-users whose set changed since the mirror last sent them.
+**Retention.** B keeps a few store keys for each copy. When B's history
+retention lets a copy go, the link's index forgets it, and B's
+`Registrar.OnHistory` function deletes its keys. When A's history no
+longer reaches B's place, B reads from A's lower bound, and logs the gap.
 
-## Tests
+## The prototype's gaps, now
 
-`main_test.go` serves both servers in process (`aprondtest`), with real
-WebSockets between them; B dials A at its test URL (`--federation.dial`).
+An earlier `examples/federation` prototyped federation on the bridge API
+alone, with an extension method of its own for act-as, and B committing
+its users' writes first. Its README listed what a real implementation
+needed. Where each stands now:
 
-| Test | What it shows |
-|---|---|
-| `TestOwnerToMirror` | Carol's post on A is `carol@a.example`'s copy on B with `ext.remote {server, user_id, room_id, message_id, at}`, Markdown kept; a reply replies to the copy; her edit, reactions (added and taken away), rename, and deletion reach B; a message from before the share is not copied. |
-| `TestMirrorToOwner` | Bob's post on B is `bob@b.example`'s on A, with `ext.remote` naming B's room and message; B's index links the two, and B shows it once, as Bob's; his edit, deletion, and reaction to a copy reach A; neither room has an echo. |
-| `TestMirrorRestart` | B stops with its cursor set back to the share's start (a crash that lost the cursor, not the writes); A's room changes meanwhile; B starts again, catches up, and every message, edit, and reaction is there once. Bob writes after the restart, once on A. |
-| `TestReconnect` | The connection ends and stays down: neither side's message reaches the other meanwhile. Once it is back, A's message arrives by history and Bob's waiting write reaches A; B shows Bob's first and A shows Carol's first (the order differs, below). |
-| `TestLinkWire` | The same request id again, and the same mirror message in another request, are the same message on A; a write outside the shared room is `denied` with `{"ext": {"remote": "not_joined"}}`. |
-| `TestRemovedOnOwner` | A removes `bob@b.example`; Bob's next message is refused by A with `{"ext": {"remote": "removed"}}`, which B's notice to Bob says, and the message stays on B only. |
-| `TestRename` | Bob's new name reaches A with his next write. |
-| `TestRefusals` | `federation.act` is the bot's alone; only admins share, and only with trusted mirrors; a wrong token does not connect; a private room is shared once its admin adds the link's bot, and mirrored only in a private room, as a second share of the same owner, on the running connection. |
-| `TestUnshareOnOwner` | `/federation unshare` on A: B's mirror room says it stopped, keeps its copies, and the two rooms no longer share later messages, either way. |
-| `TestLinkRemovedOnOwner` | Removing the link's bot from A's room does the same, and A no longer shares the room. |
-| `TestUnshareOnMirror` | `/federation unshare` on B: the link leaves A's room, which A then no longer shares. |
-| `TestOwnerRoomBecomesPrivate` | A room record of the owner's room that is private stops B's public mirror room. aprond fixes `private` at a room's creation, so the record is handed to the mirror as another owner's. |
-| `TestMoves` | A message moved out of A's room is deleted on B; one moved into it is copied. |
-| `TestManyInvites` | Twelve rooms shared one after another, each mirrored; later invites carry no token, and the bot holds at most 3. |
-| `TestSecondShare` | A room shared while the mirror runs is mirrored from its connect on, not before, and the first room goes on. |
-| `TestRecordRefused` | Bob's message moves out of the mirror room while A is unreachable; once A posts it, B may not record it, skips it, and Bob's later message still reaches A. |
-| `TestReactionsRefusedKey` | A reactions record with a key B refuses leaves out only that key, for that user, and applies the next user's set. |
-| `TestReactionRefusedAlone` | A set of only a key B refuses clears the remote user's set, rather than leaving the one before. |
-| `TestRewindKeepsShareStarts` | A room shared while the mirror runs rewinds the read; the first room's messages from before its own share are not copied. |
-| `TestLinkTokenRevoked` | A revokes the link token: B stops connecting, the next invite carries a token again, and connecting it starts B again, for every room. |
+| # | Gap | Now |
+|---|---|---|
+| 1 | Link accounts on the network | Done: `Link.Account`, `Share`, `Unshare`, `Shared`, and act-as with `ext.remote.user_id`, as above. The account is a member of the rooms it shares, as the recipe's link is. Its invite tokens are not exchanged or rotated. |
+| 2 | Taking over the mirror users' writes | Done: `Registrar.TakeOver`. The owner's order holds, and refusals are the writer's errors. |
+| 3 | Moderators deleting others' messages | Done: an admin or a moderator deletes any message they see. |
+| 4 | Applying the owner's changes to the mirror users' messages | Done: `LinkRoom.Hosted` and `Link.ApplyAs`, without `/delegate` or `--delegation`. A mirror user's message or reaction set is written only once they sent it through the link, a grant kept for seven days, 64 a user. Their copies change only as their author. |
+| 5 | Mirror-side hides | Done: a mirror admin's or moderator's delete of another's copy is a hide. It is not sent, and A's later snapshots leave it hidden. |
+| 6 | Restores | Done: A's snapshot that restores a deleted message restores its copy, unless the copy is hidden. |
+| 7 | Rooms an extension makes | Done: `Link.CreateRoom` and `Link.UpdateRoom`. Mirror rooms take A's title, description, and privacy, then keep their own title and description; mirror threads follow A's. A private room is shared with `/remote invite`, no join first. |
+| 8 | Threads | Done: a mirror thread for each thread the link joins, and B's users' new threads and titles go to A as `room_set`. |
+| 9 | Memberships | Done: A's members join the mirror room at connect, A's membership records are copied, and B's users' joins and leaves go to A. |
+| 10 | Profile changes of local users | Done: `Registrar.OnProfile`. Names only. |
+| 11 | Users of third servers | A to B, done: users A relays are relayed users on B (`via`). B to A, open: B's remote users of its other links, such as IRC, are not sent to A, as a link's writes are never taken over. |
+| 12 | Mentions and links in text | Done: `mentions` map both ways, like every ID. Text is never rewritten: clients read its IDs and links relative to its author's server. |
+| 13 | Uploads and embeds | A to B, done: A's embeds are embeds of B's copies, never text, as A sent them, `og` included, with B's own `embed_id`s, mapped from A's so that A's saves keep and remove the same ones. An upload is A's file, not re-hosted, and live text is carried once it ends. B to A, open: B refuses its users' messages with uploads or live text, so they post a link. |
+| 14 | Webhooks and sleeping mirrors | Done: `--remote.linger` and link webhooks, as above. `/remote list` says whether a mirror is connected or asleep, on both sides. |
+| 15 | An outbox for networks that deduplicate | Not needed: B keeps no outbox of its users' writes. A write that cannot reach A gets `retry_after`, and the client sends it again with the same id, which A takes as the same request. |
+| 16 | Waiting and failing visibly | Done: the writer waits for A, and gets A's error, or `retry_after`, as the request's reply. |
+| 17 | History retention gaps | Open: a gap past A's lower bound is logged, not shown in the room. |
+| 18 | A version in the message index | In the extension, not the index: B keeps the latest snapshot and reactions record applied to each copy, skips older ones, and forgets them with the copy. |
+| 19 | `apron/client` ordering | Done: `Conn.CallOrdered`. |
 
-`chaos_test.go` goes further, through a relay between the servers that
-can cut, refuse, or silence the connection: A restarting mid-traffic and
-while acting, B stopping before it sends and after A's lost result, the
-record-and-result race (with and without delegation), conflicting writes
-on both sides, two mirrors of one owner, a server in both roles, long
-catch-ups past FollowBy's backlog bound and the reaction limit, history
-retention, and a misbehaving mirror (user_ids that are malformed, taken,
-or huge; writes outside the shared rooms; spoofed `ext.remote`; a flood of
-new remote users). These found the shutdown, resent-edit, delegated-edit,
-retention, user_id-length, and link-limit fixes in this PR.
+The prototype's other departures from the recipe are gone too. The wire
+is the recipe's, so `aprond` federates with other servers that follow
+it. A resend is deduplicated past restarts, not only within A's memory.
+A's records reach B before their results. B maps its users' messages by
+A's records, not by naming its own messages to A. The invite carries the
+link's token itself.
 
-Running these under `-race` found two bugs in `aprond`, fixed in this PR:
-`Link.Find` raced with itself, and `FollowBy`'s place could go back, so
-that a test's `Settle` waited for good. `Link.User` now also bounds a
-remote user's id (256 bytes).
+What `aprond` does not do yet, from SERVER.md: a copy's uploads and `og`
+media are A's, not re-hosted or proxied on B, and B's users' uploads and
+live text are not sent to A.
 
-## Where it differs from the recipe
+## Test
 
-These would matter in a real deployment:
-
-- **The wire.** `federation.act {user_id, name, id, method, params}` on a bot's
-  connection, not `message`/`reactions`/`me` with `ext.remote.user_id` on
-  a link account's, so no server that follows the recipe can talk to it.
-  The errors pass through as the recipe has them (`not_joined`,
-  `removed`); while A shuts down it answers `retry_after`. Deduplication
-  is the bot's: its latest 1,024 request ids (§1.2) for every remote user
-  together, in memory, so A also keeps the latest 1,024 edits and
-  deletions it carried out by the mirror's `id`, which a resend after A
-  restarts would otherwise save twice. A's link takes 600 messages a
-  minute (`--federation.link-messages-per-minute`), user_ids of at most 64
-  bytes, and 60 new remote users a minute. The owner's record of an act is
-  broadcast from another connection (the link's pool), so it does **not**
-  reliably reach the bot's connection before the result: in a probe, the
-  result came first 19 times out of 20. The recipe relies on
-  record-before-result (a `reactions` result has no ID). Here both orders
-  work, as either one records the message.
-- **The mirror's writes.** The recipe writes B's copy when A's record
-  arrives, answering the user with the copy, or with A's error. Here B's
-  message is committed first, in B's order and at B's time, has no
-  `ext.remote`, and stays when A refuses it, shown as sent (the user gets a
-  notice). So the two rooms' orders differ for good (`TestReconnect`).
-- **The link account** is a bot, limited by its room scope; it is a member
-  of the room that clients see, with the role `bot`, and its tokens
-  expire, rotated by the mirror (above).
-
-These are harmless:
-
-- **Mapping without the copy.** To tell which B message an A record is, the
-  mirror names its own room and message in the act's `ext.remote`, which
-  #61 lets a remote user's message carry (the bridge's stretch of the
-  draft). So A's record of Bob's message carries
-  `{server: b, user_id: bob, room_id: <mirror room>, message_id: <B id>}`;
-  the recipe's carries only `server` and `user_id`. It also makes A's index
-  deduplicate Bob's resends, whatever their request ids. It shows B's IDs
-  to A's users, nothing more.
-- **Invites and tokens.** The recipe's invite carries the link's token;
-  here only a mirror's first invite carries a token, which the mirror
-  exchanges for the link token (`federation.token`, an extension method).
-
-## What a real implementation needs
-
-Sizes: **S** a day or so, **M** a few days, **L** a week or more. "Core" is
-package `aprond` (or `apron/...`); "toolkit" is `aprond/bridge`; "example"
-is this extension.
-
-1. **Link accounts on the network** (core, L). Rather than a new kind of
-   account, the existing `Link` principal, reachable over the network:
-   - `Link.IssueToken`/`RotateToken`, tokens of the link's, not a user's;
-   - a session signed in with one is the link: its `you` is a user object
-     carrying `ext.remote.server` (so a mirror can check the binding at
-     connect, which the prototype cannot), and what it has joined is
-     exactly `LinkOptions.Rooms`, with no membership and no visible bot;
-   - its `history`, `room_list`, and live frames are those of its `LinkOut`
-     rooms, with larger allowances than a person's;
-   - its `message`, `reactions`, `me`, `room_join`, `room_leave`, and
-     `room_set` with `ext.remote.user_id` go through the acting seam
-     (`CallAs` with `Link.User`) on that same connection, so the record
-     comes before the result, with a deduplication scope for each remote
-     user;
-   - its `room_leave` calls a hook (`Link.OnLeave`), so that unsharing is
-     the link's own leave, as the recipe has it.
-
-   Policy (invites, which rooms) stays the extension's. `federation.act`,
-   `federation.token`, and the bot are the stand-in.
-2. **Taking over local users' requests in mirror rooms** (core, L). An
-   upstream mode of a link's room, `LinkRoom{Upstream: true}`, with
-   `Link.OnWrite(func(ctx, *Write) error)`: a `Write` is a held request of a
-   known kind (message, edit, delete, reactions, `room_set`, join, leave),
-   its IDs mapped to the remote side's. The extension sends it on, and
-   calls `w.Refuse(err)` with the owner's error (its code, message, and
-   data, passed on as they are), or `w.Complete(remote)` once the owner's
-   record arrives. The server then commits the user's own request as the
-   user, marks it with `Event.Link`, indexes it, and answers with the copy;
-   past a time-out, it answers `retry_after`. This keeps the owner's order,
-   answers refusals as errors (`TestRemovedOnOwner`), and makes 19
-   unnecessary. A step on the way: `Registrar.FilterMessage` already sits
-   in the request path and can refuse a message or an edit with the
-   owner's error, if it could wait on the owner, and cover deletes and
-   reactions too.
-3. **Moderators deleting others' messages** (core, M). aprond lets only a
-   message's author edit or delete it. The recipe needs the owner's
-   moderators to delete any message in a shared room (the only delete
-   that reaches every mirror).
-4. **Applying the owner's changes to the mirror users' messages** (core,
-   S). With 2, a mirror user's own writes need no grant. What is left is
-   the owner's deletes (3) and changes of `bob@b.example`'s messages,
-   which B applies as Bob, today only with his own `/delegate`
-   (`Link.Actor`). Proposal: `Link.ApplyAs`, limited to the messages
-   indexed to that link, rather than an operator grant to act as every
-   member.
-5. **Mirror-side hides** (example, S, after 3). A mirror's admin who
-   deletes a copy hides it for the mirror alone; the mirror keeps its
-   hides apart from the owner's deletes.
-6. **Restores** (core and example, S). aprond has no restore of a deleted
-   message, and a deleted copy stays deleted here, so another owner's
-   restore does not reach it; the recipe has it reach the copy (and 5
-   keeps hides apart so that it can).
-7. **Rooms an extension makes** (core, M). `Host.CreateRoom` and
-   `UpdateRoom` with title, description, `private`, a parent (threads),
-   and the room's `ext.remote {server, room_id}`, without the bot as a
-   member, and a way to add the extension's bot to a private room (here
-   the owner's admin adds the link's bot with a `room_join` before
-   `/federation invite`). Here an admin makes the mirror room by hand, and
-   the owner room's title and description are not followed; that it
-   becomes private is.
-8. **Threads** (example, L, after 7 and 1). Mirror threads for the owner
-   room's threads, thread records in order, remote users' `room_set` on
-   the owner, and the link joined to new threads.
-9. **Memberships** (example, M). Seeding the mirror room with the owner's
-   members (`Actor.Join` exists for remote users), copying membership
-   records, and sending B's joins and leaves as `room_join`/`room_leave`
-   acts (`CapMemberships` events exist). Today remote users join on their
-   first write only.
-10. **Profile changes of local users** (core, S). No event tells an
-    extension that a user's name changed: the prototype sends the name with
-    each act, so a rename reaches the owner with the next write
-    (`TestRename`). `Registrar.OnProfile`, or `user` records in `Follow`.
-11. **Users of third servers, B to A** (example, S). A's users of third
-    servers (another mirror, an IRC network A bridges) are relayed users
-    on B (`RemoteUserKey.Server`, `ext.remote.via`); a user of A's
-    whose user object names no server, only a user_id of another host, is
-    still skipped. B's remote users of its other links (IRC, Slack) who
-    write in the mirror room are not sent to A yet: `federation.act` would
-    carry their server and exact ID, which A makes relayed users of its
-    link to B, refusing its own address as their server; B would then
-    know the owner's records of them by `via` being its own address, as
-    it knows its own users' by `server`.
-12. **Mentions, replies across rooms, and links in text** (toolkit, M).
-    Mentions are dropped both ways; `@id` and `apron:` links in text are
-    not rewritten. The toolkit needs a Markdown scanner that skips code
-    spans and fences, and a mapper of user IDs both ways. Replies within
-    the room are mapped.
-13. **Uploads and embeds** (example, M). Copies drop embeds (an upload-only
-    message becomes a note). The mirror could fetch each upload with the
-    link's token and re-host it with `WithUpload`; B's uploads would go to
-    A as links.
-14. **Webhooks for links and sleeping mirrors** (core, L). Not attempted:
-    the mirror stays connected.
-15. **An outbox for networks that deduplicate** (toolkit, S).
-    `bridge.Outbox.Post` drops a part after a crash mid-send ("lost rather
-    than twice"), which is wrong where resends are safe, as here (request
-    ids and the index): the prototype does not use it.
-16. **Waiting and failing visibly** (example, S). While the owner is
-    unreachable, B's writes wait in `FollowBy` (retrying up to once a
-    minute) with nothing shown to the writer; a refusal is a `~private`
-    notice that is lost if the writer is offline (`Host.Notice` reports
-    it, and the prototype ignores that).
-17. **History retention gaps** (example, S). A gap past the owner's lower
-    bound is logged, not shown.
-18. **A version in the message index** (core, S, optional). Reading the log
-    again hands older snapshots; to not apply them over newer ones, the
-    mirror keeps the latest log_id applied of each copy, and of its
-    reactions, in its own store, a key each, which it lets go of once
-    history retention discards the copy (`OnHistory`). `Linked` could carry the remote `at`/log_id of the snapshot last
-    written, and `Edit` with an older one could do nothing.
-19. **`apron/client` ordering** (core, S; not needed with 2's shape).
-    Replies bypass the `OnFrame` queue, so a mirror that waits for the
-    record before answering its user needs a barrier
-    (`Conn.CallOrdered`, or a sequence number on frames).
-
-## Verdict
-
-The data path is feasible on the bridge API: with the bridge API as the
-mirror's half and an extension method as the owner's, the index,
-`WithRemote`, `Event.Link`/`Outbound`, the link scope, and
-`removed`/`not_joined` carried the hard parts (idempotent copies, no
-echoes, restarts, moves, unsharing) with no change to `aprond` but two
-race fixes. Conformance to the recipe needs core work: the network link
-account (1) and request takeover (2), without which a server that follows
-the recipe cannot talk to it, and a mirror cannot keep the owner's order or
-answer refusals as errors; and moderation (3, 4), without which the
-owner's deletes of the mirror's users' messages cannot be applied.
+`main_test.go` runs the demo's flow and checks that both rooms converge:
+the same messages, in the same order, with the same text, each server's
+IDs, mentions, replies, and `ext.remote`, and the rooms' `ext.remote`.
+With a short linger, it then waits for B's mirror to sleep, as
+`Federation.Mirroring` and `/remote list` say, posts on A, and checks
+that A's webhook woke B for it. It takes about a second.

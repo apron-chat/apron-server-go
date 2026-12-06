@@ -9,14 +9,18 @@ import (
 // Delegation: who may act as a user. A principal acts as users other
 // than itself, its subjects. It is an extension today, which acts as its
 // bots itself, and through each of its links (Link) as the remote users
-// that link owns and the people who granted it. A federation link, an
-// account an operator binds to a remote Apron server
-// (recipes/trusted_federation.md), would be another kind of principal,
-// owning its remote users and holding its grants the same way, and would
-// act as them from the network, with ext.remote.user_id, which the acting
-// path (backend.serve, actingClient) would resolve as it resolves an
-// extension's in-process requests. mayActAsLocked is the only place that
-// decides, for each request an Actor sends and each Session it opens.
+// that link owns, and the people who granted it; and, in the rooms a
+// link mirrors (LinkRoom.Hosted), it applies the remote server's records
+// of what the people here wrote there, as they did, and no more
+// (Link.ApplyAs, apply.go). A link with an
+// account (Link.Account), which a remote Apron server signs in as
+// (recipes/trusted_federation.md), acts as its remote users from the
+// network too, with ext.remote.user_id, which the acting path
+// (backend.serveIn, linkActing) resolves as it resolves an extension's
+// in-process requests, as the link's principal. mayActAsLocked is the only
+// place that decides, for each request an Actor sends, each Session it
+// opens, and each request a link's account sends as a remote user, but
+// those of an ApplyAs Actor, which applyAsLocked and appliedLocked decide.
 //
 // What an act may do follows from the delegation it is made by, and only
 // from that, in delegation's methods: acting as anyone but itself, the
@@ -78,6 +82,12 @@ const (
 	// grantDelegated is a link acting as a person's account, which the
 	// person, and the operator, let it.
 	grantDelegated
+	// grantHosted is a link applying, as a person, a guest, or a bot, in
+	// the rooms it mirrors (LinkRoom.Hosted), where the remote server is
+	// the authority, its records of their writes there: completing a
+	// write the server took over, which it granted the link, or deleting
+	// a copy of theirs (Link.ApplyAs, appliedLocked).
+	grantHosted
 )
 
 // delegation is how a connection, or a request, acts as its user: the
@@ -116,7 +126,7 @@ func (d delegation) present() bool { return !d.delegated() }
 // and status (`me`, `status`): an owner keeps its remote users', such as
 // a name in step with the remote network's, but a person's are theirs to
 // change.
-func (d delegation) changesProfile() bool { return d.grant != grantDelegated }
+func (d delegation) changesProfile() bool { return d.grant == grantSelf || d.grant == grantOwner }
 
 // dedupScope is the deduplication scope (server.Conn.SetDedupScope) of a
 // connection that acts by the delegation: one of the principal's own, as
@@ -177,6 +187,14 @@ func (s *Server) mayActAsLocked(p principal, u *userState) (delegation, error) {
 		return delegation{}, err
 	}
 	return delegation{principal: p, grant: grantDelegated}, nil
+}
+
+// hostsLocked reports whether the link at address mirrors a room
+// (LinkRoom.Hosted), in which it applies the remote server's records as
+// the people here (Link.ApplyAs).
+func (s *Server) hostsLocked(address string) bool {
+	l := s.links[address]
+	return address != "" && l != nil && l.hostsLocked()
 }
 
 // delegationsLocked reports whether the operator lets the extension named

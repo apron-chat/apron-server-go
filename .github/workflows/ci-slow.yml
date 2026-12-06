@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   # Every Go test under the race detector, with those that build only with
-  # the slow tag, such as examples/federation's TestScale... (make test-slow).
+  # the slow tag, such as aprond/federation's TestScale... (make test-slow).
   test-slow:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

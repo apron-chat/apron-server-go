@@ -197,17 +197,22 @@ func (l *Link) Remotes(id apron.LogID) []RemoteMessage {
 }
 
 // Message returns the current snapshot of the message id here, in a room
-// the link sends out (LinkOptions.Rooms, LinkOut), and reports whether
-// there is one: such as the message a message the bridge sends replies
-// to, which the network has no copy of (Remotes), and which the bridge
-// quotes instead, or whose own reply_to leads to the thread's first
-// message there. A deleted one is its tombstone.
+// the link sends out (LinkOptions.Rooms, LinkOut), or mirrors
+// (LinkRoom.Hosted), and reports whether there is one: such as the
+// message a message the bridge sends replies to, which the network has no
+// copy of (Remotes), and which the bridge quotes instead, or whose own
+// reply_to leads to the thread's first message there; or a copy a mirror
+// wrote, with the embed_ids the server gave its embeds. A deleted one is
+// its tombstone.
 func (l *Link) Message(id apron.LogID) (apron.Message, bool) {
 	s := l.host.s
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	m := s.rooms.Message(id.String())
-	if m == nil || len(m.Records()) == 0 || !l.mayActLocked(m.RoomID(), LinkOut) {
+	if m == nil || len(m.Records()) == 0 {
+		return apron.Message{}, false
+	}
+	if room, ok := l.roomLocked(s.rooms.Get(m.RoomID())); !ok || !room.Direction.covers(LinkOut) && !room.Hosted {
 		return apron.Message{}, false
 	}
 	records := m.Records()

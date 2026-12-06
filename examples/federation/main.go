@@ -1,356 +1,572 @@
-// Command federation is a prototype of the trusted federation recipe
-// (recipes/trusted_federation.md) built only from the bridge API that
-// package aprond offers extensions: links (Host.Remote), remote users
-// (Link.User), copies and the message index (WithRemote, Link.Find,
-// Record, Remotes), delegation (Link.Actor), FollowBy with
-// Link.Outbound, and package aprond/bridge. It shares a room of one Apron
-// server, the owner, with another, the mirror, over the network, with no
-// change to the server.
+// Command federation is a demo of trusted federation between two Apron
+// servers, as aprond implements it (package aprond/federation, SERVER.md's
+// "Trusted federation"). It runs two aprond servers in one process, A and
+// B, each on a loopback port with its own SQLite store in a temporary
+// directory, and does what their admins and people would:
 //
-// It is a feasibility prototype, not a federation implementation: what it
-// does differently from the recipe, and what a real implementation
-// needs, is in README.md.
+//   - A's admin makes a room, Ops, and shares it with B: /remote invite;
+//   - B's admin mirrors it with the invite: /remote connect;
+//   - Carol, who signs in to A with email, posts in Ops; Bob, who signs in
+//     to B with email, replies in the mirror room, mentioning her;
 //
-// One extension plays both roles, each server running it with its own
-// address (--federation.self):
+// and prints what each server shows: the rooms' and the messages'
+// ext.remote, and the users' IDs on each side, in mentions too, while
+// the text stays as its author wrote it. Everything goes through
+// client connections, as an app's would.
 //
-//   - The owner (A) lists the mirror servers it trusts
-//     (--federation.mirror wss://b.example/ws). For each, it makes a bot,
-//     its link account, and binds a link to the mirror's address, whose
-//     remote users are the mirror's users, such as bob@b.example. An
-//     admin's /federation invite wss://b.example/ws in a room shares it:
-//     the bot joins it, and the admin gets an invite, an Appendix A.4 link
-//     with the room and, for a mirror with no link token yet, a token of
-//     the bot's, which the mirror exchanges for the link token
-//     (federation.token). /federation unshare in the room, or removing
-//     the bot from it, stops sharing it.
+//	go run ./examples/federation
+//	go run ./examples/federation --keep --a localhost:8401 --b localhost:8402
 //
-//   - The mirror (B): an admin's /federation connect <invite>, in a room of
-//     B's, makes it the mirror room. B signs in to A as the bot, reads A's
-//     log, every shared room as one, from where it stopped, then live, and
-//     writes each record into the mirror room as a remote user of its link
-//     to A's address, such as carol@a.example. Its own users' writes in
-//     the mirror room go to A, through the method federation.act on the
-//     bot's connection, which A carries out as their remote user there.
-//     The mirror room stops when A stops sharing the room, when A's room
-//     becomes private and the mirror room is public, or on /federation
-//     unshare in it.
-//
-// The owner, then the mirror:
-//
-//	go run ./examples/federation --federation.self wss://a.example/ws \
-//	  --federation.mirror wss://b.example/ws
-//	go run ./examples/federation --federation.self wss://b.example/ws --delegation federation
+// With --keep, the servers stay up until interrupted, and it prints links
+// that open each in an Apron app, such as apron-web, signed in as its
+// admin, and the codes of email sign-ins, such as Carol's and Bob's in an
+// app.
 package main
 
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
-	"net/url"
+	"io"
+	"log"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/bridge"
+	"github.com/apron-chat/apron-server-go/aprond/federation"
+	"github.com/apron-chat/apron-server-go/store"
 )
 
-func main() { aproncmd.Main(&Federation{}) }
-
-// Federation shares rooms between Apron servers, as their owner, their
-// mirror, or both.
-type Federation struct {
-	Settings struct {
-		Self    string   `long:"self" description:"This server's own address, such as wss://a.example/ws, which its users' remote user_ids end with on other servers"`
-		Mirrors []string `long:"mirror" description:"The address of a server that may mirror this server's rooms, once an admin invites it to one (repeatable)"`
-		Dial    []string `long:"dial" description:"<address>=<url>: connect to the server at address at url instead (repeatable), such as an internal URL"`
-		// LinkMessagesPerMinute bounds what a mirror's users post here
-		// together, as a burst refilled over a minute.
-		LinkMessagesPerMinute int `long:"link-messages-per-minute" description:"The most messages a mirror's users post here together, a minute (0 for 600)"`
+func main() {
+	log.SetFlags(0)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+		log.Fatalf("federation: %v", err)
 	}
-
-	host *aprond.Host
-	self string
-	// dial maps an owner's address to the URL to connect to it at.
-	dial map[string]string
-	// least is the first wait before connecting again (a test shortens it).
-	least time.Duration
-
-	mu sync.Mutex
-	// peers are the other servers, by their normalized address.
-	peers map[string]*peer
-	// bindMu serializes binding links, so that a binding never undoes a
-	// later one with the rooms it read before it.
-	bindMu sync.Mutex
 }
 
-// peer is another server: a mirror of this one's rooms (owner role), an
-// owner of rooms this one mirrors (mirror role), or both. One link to its
-// address serves both roles, as a server has one link for each address.
-type peer struct {
-	f       *Federation
-	address string
-	link    *aprond.Link
-
-	// Owner role: the bot the mirror signs in as, and the rooms of this
-	// server it shares with the mirror. Guarded by Federation.mu.
-	bot        *aprond.Bot
-	ownerRooms []string
-	// shared is the log_id each room was last shared at, since this start.
-	shared map[string]apron.LogID
-	// linkToken is the ID of the bot's one link token, which the mirror
-	// signs in with once it has exchanged its invite's (federation.token).
-	linkToken string
-	// newUsers are when the link made each remote user in the last
-	// minute. Guarded by newUsersMu.
-	newUsersMu sync.Mutex
-	newUsers   []time.Time
-	// acted are the latest edits and deletions the link carried out, as
-	// <user_id>:<id> (actParams.ID), each in its slot of a ring of
-	// maxActed, which the store keeps a key each of (keepActed), and by
-	// their IDs; actedSeq numbers the next. Guarded by actedMu.
-	actedMu    sync.Mutex
-	actedRing  []string
-	actedSlots map[string]int
-	actedSeq   int64
-
-	// Mirror role, nil when this server mirrors none of the peer's rooms.
-	mirror *mirror
-}
-
-func (*Federation) Name() string { return "federation" }
-func (f *Federation) Flags() any { return &f.Settings }
-func (f *Federation) Init(r *aprond.Registrar) error {
-	if f.Settings.Self == "" {
-		return errors.New("set --federation.self, this server's own address")
+// run starts the two servers as the flags in args say, shares a room
+// between them, prints what each shows to out, and, with --keep, serves
+// until ctx is done.
+func run(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("federation", flag.ContinueOnError)
+	listenA := flags.String("a", "localhost:0", "where A listens; its address is ws://<this>/ws")
+	listenB := flags.String("b", "localhost:0", "where B listens")
+	linger := flags.Duration("linger", 30*time.Second, "how long B's connection to A stays open with nothing to do, before A's webhook wakes it (--remote.linger)")
+	keep := flags.Bool("keep", false, "keep the servers running until interrupted, and print links to open them in an app")
+	verbose := flags.Bool("v", false, "print the servers' logs")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	self, err := apron.NormalizeAddress(f.Settings.Self)
+	logger := slog.New(slog.DiscardHandler)
+	if *verbose {
+		logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	dir, err := os.MkdirTemp("", "apron-federation-")
 	if err != nil {
 		return err
 	}
-	f.host, f.self, f.peers, f.dial = r.Host, self, make(map[string]*peer), make(map[string]string)
-	if f.least == 0 {
-		f.least = time.Second
+	defer os.RemoveAll(dir)
+	a, err := start("A", *listenA, filepath.Join(dir, "a"), *linger, logger)
+	if err != nil {
+		return err
 	}
-	for _, pair := range f.Settings.Dial {
-		address, target, ok := strings.Cut(pair, "=")
-		normalized, err := apron.NormalizeAddress(address)
-		if !ok || err != nil {
-			return fmt.Errorf("--federation.dial %q: want <address>=<url>", pair)
-		}
-		f.dial[normalized] = target
+	defer a.Close()
+	b, err := start("B", *listenB, filepath.Join(dir, "b"), *linger, logger)
+	if err != nil {
+		return err
 	}
-	// Owner role: a bot and a link for each mirror, with the rooms shared
-	// with it, kept in the store.
-	for _, address := range f.Settings.Mirrors {
-		normalized, err := apron.NormalizeAddress(address)
-		if err != nil {
-			return err
-		}
-		p := f.peer(normalized)
-		_, _ = r.Store().Get(ownerKey(normalized), &p.ownerRooms)
-		_, _ = r.Store().Get(ownerTokenKey(normalized), &p.linkToken)
-		if err := p.loadActed(r.Store()); err != nil {
-			return err
-		}
-		p.bot, err = r.Bot(botID(normalized), aprond.BotOptions{
-			Name:  "Link to " + hostOf(normalized),
-			Scope: &aprond.RoomScope{Rooms: p.ownerRooms},
-		})
-		if err != nil {
-			return err
+	defer b.Close()
+
+	demo, err := share(ctx, a, b, out)
+	if err != nil {
+		return err
+	}
+	demo.Close()
+	if !*keep {
+		return nil
+	}
+	fmt.Fprintf(out, "\nServing until interrupted. Open each server signed in as its admin:\n\n")
+	for _, s := range []struct {
+		*server
+		room string
+	}{{a, demo.Ops}, {b, demo.Mirror}} {
+		fmt.Fprintf(out, "  %s  https://link.apron.chat/#server=%s&room=%s&token=%s\n",
+			s.Name, bridge.LinkValue(s.Address), bridge.LinkValue(s.room), bridge.LinkValue(s.Token))
+	}
+	fmt.Fprintf(out, "\nor at http://%s/ and http://%s/, as a guest, or with email, such as %s on A or %s on B,\nwhose codes are printed here:\n\n", a.host, b.host, carolEmail, bobEmail)
+	a.mail.print(out)
+	b.mail.print(out)
+	<-ctx.Done()
+	return nil
+}
+
+// ---- The servers ----
+
+// server is one of the demo's aprond servers.
+type server struct {
+	// Name is A or B; Address its --remote.self, where it listens, such as
+	// ws://localhost:8401/ws; Token signs in as its admin.
+	Name, Address, Token string
+	App                  *aprond.Server
+	// Remote is its trusted federation, the extension remote.
+	Remote *federation.Federation
+
+	host string
+	http *http.Server
+	mail *mailbox
+}
+
+// start starts the server name, listening on listen, with its store in
+// dir: aprond with trusted federation on, which is what --remote.self
+// does, and an admin.
+func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) (*server, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	listener, err := net.Listen("tcp", listen)
+	if err != nil {
+		return nil, err
+	}
+	// The address names the server for good: its users are user@<host>
+	// on the other server. With a port 0, it takes the port listened on.
+	host, _, _ := net.SplitHostPort(listen)
+	host = net.JoinHostPort(cmp.Or(host, "localhost"), strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+	address := "ws://" + host + "/ws"
+
+	remote := federation.New()
+	remote.Settings.Self = address
+	remote.Settings.Linger = linger
+	db, err := store.Open("sqlite:" + filepath.Join(dir, "aprond.db"))
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	config := aprond.DefaultConfig()
+	config.Title = "Server " + name
+	config.Store = db
+	config.UploadDir = filepath.Join(dir, "uploads")
+	config.Logger = logger.With("server", name)
+	// Email sign-in, whose codes the demo's sign-ins get from the mailbox.
+	mail := &mailbox{name: name, logger: config.Logger, waiting: make(map[string]chan string)}
+	config.EmailSender = mail
+	config.Extensions = []aprond.Extension{remote}
+	// An account, admin, which Token signs in as, as aprond's
+	// --admin-token-file makes it.
+	admin := &aproncmd.AdminToken{}
+	admin.AddTo(&config)
+	app, err := aprond.Open(config)
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	s := &server{Name: name, Address: address, Token: admin.Token, App: app, Remote: remote, host: host, mail: mail}
+	s.http = &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go s.http.Serve(listener)
+	return s, nil
+}
+
+// mailbox is a server's EmailSender: it hands the code of each sign-in
+// email to the demo's sign-in that waits for it, and logs the others, or,
+// once print is called, prints them, for a person signing in in an app.
+type mailbox struct {
+	name   string
+	logger *slog.Logger
+
+	mu      sync.Mutex
+	waiting map[string]chan string
+	out     io.Writer
+}
+
+func (m *mailbox) SendSignInCode(_ context.Context, message aprond.SignInEmail) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if code, ok := m.waiting[message.To]; ok {
+		delete(m.waiting, message.To)
+		code <- message.Code
+		return nil
+	}
+	if m.out != nil {
+		fmt.Fprintf(m.out, "  %s emails %s: %s\n", m.name, message.To, message.Code)
+		return nil
+	}
+	m.logger.Info("email sign-in code", "to", message.To, "code", message.Code)
+	return nil
+}
+
+// expect returns the code of the next email to address.
+func (m *mailbox) expect(address string) <-chan string {
+	code := make(chan string, 1)
+	m.mu.Lock()
+	m.waiting[address] = code
+	m.mu.Unlock()
+	return code
+}
+
+// print prints the codes of the emails that no sign-in of the demo's
+// waits for to out from now on.
+func (m *mailbox) print(out io.Writer) {
+	m.mu.Lock()
+	m.out = out
+	m.mu.Unlock()
+}
+
+// Close shuts the server down.
+func (s *server) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = s.App.Shutdown(ctx)
+	_ = s.http.Shutdown(ctx)
+}
+
+// ---- The demo ----
+
+// demo is the room shared, and the people's connections.
+type demo struct {
+	// Ops is A's room, and Mirror B's mirror room of it.
+	Ops, Mirror string
+	// The admins and people, each signed in to their own server.
+	AdminA, AdminB, Carol, Bob *person
+}
+
+// Close closes the connections.
+func (d *demo) Close() {
+	for _, p := range []*person{d.AdminA, d.AdminB, d.Carol, d.Bob} {
+		if p != nil {
+			p.Close()
 		}
 	}
-	// Mirror role: the owners whose rooms this server mirrors.
-	for _, key := range r.Store().Keys(mirrorPrefix) {
-		address, ok := strings.CutSuffix(strings.TrimPrefix(key, mirrorPrefix), " token")
-		if !ok {
-			continue
-		}
-		p := f.peer(address)
-		p.mirror = newMirror(f, p)
-		if err := p.mirror.load(); err != nil {
-			return err
-		}
+}
+
+// share shares a room of A's with B, has a person on each side post, and
+// prints what each server shows to out.
+func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	d := &demo{}
+	fail := func(err error) (*demo, error) {
+		d.Close()
+		return nil, err
 	}
-	for _, p := range f.peers {
-		if err := f.bind(p); err != nil {
-			return err
-		}
-		if p.mirror != nil {
-			p.mirror.start()
-		}
+	fmt.Fprintf(out, "A is %s\nB is %s\n\n", a.Address, b.Address)
+	var err error
+	auth := func(token string) apron.AuthParams { return apron.AuthParams{Scheme: "token", Token: token} }
+	if d.AdminA, err = signIn(ctx, a, auth(a.Token)); err != nil {
+		return fail(err)
 	}
-	r.Method("federation.act", f.act)
-	r.Method("federation.token", f.token)
-	r.Command(aprond.Command{
-		Name: "federation", Group: aprond.GroupAdmin,
-		Available: func(u aprond.User, _ aprond.Room) bool { return u.HasRole(aprond.RoleAdmin) },
-		Forms: []aprond.Form{
-			{Name: "federation invite", Usage: "/federation invite <address>", Uses: []string{aprond.FieldRoom}, Requires: []string{aprond.FieldRoom},
-				Help: "share this room with the server at <address>, which mirrors it", Run: f.invite},
-			{Name: "federation connect", Usage: "/federation connect <invite>", Uses: []string{aprond.FieldRoom}, Requires: []string{aprond.FieldRoom},
-				Help: "mirror the room an invite of another server shares in this room", Run: f.connect},
-			{Name: "federation unshare", Usage: "/federation unshare", Uses: []string{aprond.FieldRoom}, Requires: []string{aprond.FieldRoom},
-				Help: "stop sharing this room (owner) or mirroring it (mirror)", Run: f.unshareCommand},
-		},
+	if d.AdminB, err = signIn(ctx, b, auth(b.Token)); err != nil {
+		return fail(err)
+	}
+
+	// A's admin makes Ops, and shares it with B. The invite is a link
+	// that carries a token of A's link account for B, link-<B's host>.
+	var made apron.RoomSetResult
+	if err := d.AdminA.call(ctx, "room_set", map[string]any{"title": "Ops", "description": "Where ops happen"}, &made); err != nil {
+		return fail(err)
+	}
+	d.Ops = made.RoomID
+	notice, err := d.AdminA.command(ctx, d.Ops, "/remote invite "+b.Address)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(out, "A's admin, in Ops: /remote invite %s\n%s\n\n", b.Address, indent(notice))
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notice)
+	if invite == nil {
+		return fail(fmt.Errorf("no invite in %q", notice))
+	}
+
+	// B's admin connects it, in any room: B signs in to A as the link,
+	// and makes the mirror room.
+	notice, err = d.AdminB.command(ctx, "", "/remote connect "+invite[1])
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(out, "B's admin: /remote connect <the invite>\n%s\n\n", indent(notice))
+	mirror := regexp.MustCompile("room `([^`]+)`").FindStringSubmatch(notice)
+	if mirror == nil {
+		return fail(fmt.Errorf("no mirror room in %q", notice))
+	}
+	d.Mirror = mirror[1]
+
+	// Carol signs in to A with email, which makes her account, carol, and
+	// joins Ops and posts.
+	if d.Carol, err = signIn(ctx, a, apron.AuthParams{Email: carolEmail, Name: "Carol", UserID: "carol"}); err != nil {
+		return fail(err)
+	}
+	if err := d.Carol.RoomJoin(ctx, apron.RoomJoinParams{RoomID: d.Ops}); err != nil {
+		return fail(err)
+	}
+	posted, err := d.Carol.Post(ctx, apron.MessageParams{RoomID: d.Ops, Body: apron.Body{Text: "The deploy is out."}})
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(out, "Carol, signed in to A with email (%s), in Ops: The deploy is out.\n", carolEmail)
+
+	// Bob signs in to B with email, joins the mirror room, which B passes
+	// on to A, and waits for Carol's message, which B copies as A's
+	// records arrive.
+	if d.Bob, err = signIn(ctx, b, apron.AuthParams{Email: bobEmail, Name: "Bob", UserID: "bob"}); err != nil {
+		return fail(err)
+	}
+	if err := d.Bob.RoomJoin(ctx, apron.RoomJoinParams{RoomID: d.Mirror}); err != nil {
+		return fail(err)
+	}
+	copied, err := d.Bob.await(ctx, d.Mirror, func(m apron.Message) bool {
+		remote, _ := m.Ext.Remote()
+		return remote.MessageID == posted.MessageID.String()
 	})
-	r.FollowBy(f.partition, f.follow)
-	r.OnHistory(f.history)
-	return nil
-}
-
-// history lets go of what the mirrors keep of the messages whose copies
-// history retention discarded here (mirror.forgetDiscarded).
-func (f *Federation) history(_ context.Context, floors map[string]apron.LogID) error {
-	f.mu.Lock()
-	var mirrors []*mirror
-	for _, p := range f.peers {
-		if p.mirror != nil {
-			mirrors = append(mirrors, p.mirror)
-		}
-	}
-	f.mu.Unlock()
-	for _, m := range mirrors {
-		if err := m.forgetDiscarded(floors); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// peer returns the peer at the normalized address, made if new.
-func (f *Federation) peer(address string) *peer {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	p := f.peers[address]
-	if p == nil {
-		p = &peer{f: f, address: address}
-		f.peers[address] = p
-	}
-	return p
-}
-
-// bind binds (again) the link to the peer, with the rooms of both roles:
-// the owner's shared rooms, where the mirror's users write here (LinkIn),
-// and the mirror rooms, where the owner's records are written, and from
-// which this server's users' writes go out (LinkBoth).
-func (f *Federation) bind(p *peer) error {
-	f.bindMu.Lock()
-	defer f.bindMu.Unlock()
-	f.mu.Lock()
-	var options aprond.LinkOptions
-	if len(p.ownerRooms) > 0 {
-		options.MessagesPerMinute = cmp.Or(f.Settings.LinkMessagesPerMinute, 600)
-	}
-	// The remote room of a shared room is its mirror room on the peer,
-	// whose room_id the owner does not keep: it names it by its own, in a
-	// form no owner's room_id has, so that it is no mirror room's remote
-	// room too, when the peer shares a room of the same room_id.
-	for _, room := range p.ownerRooms {
-		options.Rooms = append(options.Rooms, aprond.LinkRoom{Room: room, Remote: mirrorOf(room), Direction: aprond.LinkIn})
-	}
-	if p.mirror != nil {
-		for _, share := range p.mirror.sharesLocked() {
-			options.Rooms = append(options.Rooms, aprond.LinkRoom{Room: share.MirrorRoom, Remote: share.OwnerRoom, Direction: aprond.LinkBoth})
-		}
-		options.Capabilities = aprond.CapEdits | aprond.CapDeletes | aprond.CapReactions
-	}
-	f.mu.Unlock()
-	link, err := f.host.Remote(p.address, options)
 	if err != nil {
-		return err
+		return fail(fmt.Errorf("the copy of Carol's message on B: %w", err))
 	}
-	f.mu.Lock()
-	// Binding again returns the same link: it is set once.
-	if p.link == nil {
-		p.link = link
+
+	// Bob replies, mentioning her by her ID on B. B takes his message
+	// over, sends it to A as the link, as bob, and answers him with the
+	// copy that A's record of it becomes.
+	text := "Thanks @" + copied.From.UserID + ", it looks good here."
+	if _, err := d.Bob.Post(ctx, apron.MessageParams{
+		RoomID: d.Mirror, ReplyTo: apron.MessageRef{MessageID: copied.MessageID},
+		Body: apron.Body{Text: text, Mentions: []string{copied.From.UserID}},
+	}); err != nil {
+		return fail(err)
 	}
-	f.mu.Unlock()
-	return nil
+	fmt.Fprintf(out, "Bob, signed in to B with email (%s), in the mirror room, replying: %s\n", bobEmail, text)
+
+	// Both rooms now hold both messages, as each server's users see them.
+	if _, err := d.Carol.await(ctx, d.Ops, func(m apron.Message) bool { return strings.HasPrefix(m.Body.Text, "Thanks") }); err != nil {
+		return fail(fmt.Errorf("the record of Bob's message on A: %w", err))
+	}
+	for _, side := range []struct {
+		s     *server
+		p     *person
+		room  string
+		other *server
+	}{{a, d.Carol, d.Ops, b}, {b, d.Bob, d.Mirror, a}} {
+		room, err := side.p.room(ctx, side.room)
+		if err != nil {
+			return fail(err)
+		}
+		messages, err := side.p.messages(ctx, side.room)
+		if err != nil {
+			return fail(err)
+		}
+		remote, _ := room.Ext.Remote()
+		fmt.Fprintf(out, "\nOn %s, room %s (%q), as %s sees it:\n", side.s.Name, room.RoomID, room.Title, side.p.UserID())
+		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(remote), sharedLabel(remote))
+		for _, m := range messages {
+			fmt.Fprintf(out, "  %-24s %s\n", m.From.UserID, m.Body.Text)
+			if len(m.Body.Mentions) > 0 {
+				fmt.Fprintf(out, "  %-24s mentions %s\n", "", jsonOf(m.Body.Mentions))
+			}
+			if remote, ok := m.Ext.Remote(); ok {
+				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(remote))
+			}
+		}
+	}
+
+	// What each server shares and mirrors, and whether B is connected.
+	fmt.Fprintln(out)
+	for _, admin := range []struct {
+		name string
+		p    *person
+	}{{"A", d.AdminA}, {"B", d.AdminB}} {
+		notice, err := admin.p.command(ctx, "", "/remote list")
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(out, "%s's admin: /remote list\n%s\n", admin.name, indent(notice))
+	}
+	return d, nil
 }
 
-// mirrorOf is the remote room of the owner's shared room on the link to
-// a mirror (bind): its mirror room there.
-func mirrorOf(room string) string { return "mirror of " + room }
-
-// botID is the user_id of the bot the mirror at address signs in as here,
-// such as link-b.example.
-func botID(address string) string {
-	id := "link-" + strings.NewReplacer(":", "-", "[", "", "]", "").Replace(hostOf(address))
-	return strings.TrimRight(id, "-.")
+// sharedLabel is how a client labels a room by its ext.remote, in the
+// recipe's suggested wording: a room another server hosts names its
+// server, and one shared with other servers, or networks, their hosts.
+func sharedLabel(remote apron.Remote) string {
+	var hosts []string
+	for _, link := range remote.Links {
+		hosts = append(hosts, apron.DisplayHost(link))
+	}
+	switch {
+	case remote.Server != "" && len(hosts) > 0:
+		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server) + ", also with " + strings.Join(hosts, ", ")
+	case remote.Server != "":
+		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server)
+	case len(hosts) > 0:
+		return "Shared host · with " + strings.Join(hosts, ", ")
+	}
+	return "not shared"
 }
 
-// hostOf is the host of an address, with its port, if any.
-func hostOf(address string) string {
-	u, err := url.Parse(address)
+// jsonOf is v as JSON.
+func jsonOf(v any) string {
+	encoded, err := json.Marshal(v)
 	if err != nil {
-		return address
+		return err.Error()
 	}
-	return u.Host
+	return string(encoded)
 }
 
-// requestID is the id of a request sent for a user of this server to the
-// owner: <user_id>:<id>, or its hash when longer than 128 bytes, as the
-// recipe says, so that the ids of different users never collide, and one
-// sent again is a duplicate there (§1.2).
-func requestID(userID, id string) string {
-	full := userID + ":" + id
-	if len(full) <= 128 {
-		return full
-	}
-	sum := sha256.Sum256([]byte(full))
-	return "h:" + hex.EncodeToString(sum[:])
+// indent indents each line of text.
+func indent(text string) string {
+	return strings.ReplaceAll("  > "+strings.ReplaceAll(text, "\n", "\n  > "), "> \n", ">\n")
 }
 
-// Keys of the extension's store.
+// ---- People ----
+
+// person is a client connection to one of the servers, signed in, which
+// keeps the notices its commands get.
+type person struct {
+	*client.Conn
+
+	mu      sync.Mutex
+	notices []string
+}
+
+// The addresses Carol and Bob sign in with.
 const (
-	// ownerKey(address) holds the rooms shared with the mirror at address.
-	ownerPrefix = "owner "
-	// mirrorPrefix starts the keys of the mirror role: "<owner> token",
-	// "<owner> room <owner room>", and the log_id of the latest record of
-	// each copy applied, "<owner> seen <owner room> <message>" and
-	// "<owner> reactions <owner room> <message>".
-	mirrorPrefix = "mirror "
+	carolEmail = "carol@example.com"
+	bobEmail   = "bob@example.com"
 )
 
-func ownerKey(address string) string { return ownerPrefix + address }
+// signIn connects to s and signs in with auth, or, with auth.Email, with
+// email (§4.11), with the code s emails, which makes an account the first
+// time, with auth's user_id and name.
+func signIn(ctx context.Context, s *server, auth apron.AuthParams) (*person, error) {
+	auth.Agent = "federation-demo"
+	p := &person{}
+	conn, err := client.Connect(ctx, s.Address, client.OnFrame(p.frame))
+	if err != nil {
+		return nil, fmt.Errorf("connecting to %s: %w", s.Name, err)
+	}
+	var result apron.AuthResult
+	if auth.Email != "" {
+		mailed := s.mail.expect(auth.Email)
+		result, err = conn.AuthEmail(ctx, auth, func(ctx context.Context) (string, error) {
+			select {
+			case code := <-mailed:
+				return code, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		})
+	} else {
+		result, err = conn.Auth(ctx, auth)
+	}
+	if err == nil && result.You.UserID == "" {
+		err = errors.New("it signed nobody in")
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("signing in to %s: %w", s.Name, err)
+	}
+	p.Conn = conn
+	return p, nil
+}
 
-// ownerTokenKey(address) holds the ID of the link token of the mirror at
-// address.
-func ownerTokenKey(address string) string { return ownerPrefix + "token " + address }
+// frame keeps the text of each notice that comes, a message from
+// ~private.
+func (p *person) frame(f apron.Frame) {
+	var frame struct {
+		Method string        `json:"method"`
+		Params apron.Message `json:"params"`
+	}
+	if json.Unmarshal(f, &frame) != nil || frame.Method != "message" || frame.Params.From.UserID != apron.PrivateIdentity.UserID {
+		return
+	}
+	p.mu.Lock()
+	p.notices = append(p.notices, frame.Params.Body.Text)
+	p.mu.Unlock()
+}
 
-// actedKey(address) starts the keys of the latest edits and deletions
-// the link of the mirror at address carried out, one key for each slot
-// of their ring (keepActed). A store before held them all in one list
-// under it, which loadActed moves to the slots.
-func actedKey(address string) string { return ownerPrefix + "acted " + address }
+// command runs a command line in a room, and returns the notices it sent,
+// which arrive before its result: CallOrdered returns once OnFrame has
+// had them.
+func (p *person) command(ctx context.Context, roomID, line string) (string, error) {
+	p.mu.Lock()
+	p.notices = nil
+	p.mu.Unlock()
+	if _, err := p.CallOrdered(ctx, "", "command", apron.CommandParams{RoomID: roomID, Body: apron.Body{Text: line}}); err != nil {
+		return "", fmt.Errorf("%s: %w", line, err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return strings.Join(p.notices, "\n"), nil
+}
 
-// waitFor bounds how long an outbound write waits for the owner's
-// connection before its event is handed again later.
-const waitFor = 10 * time.Second
+// call sends a request, and decodes its result into result.
+func (p *person) call(ctx context.Context, method string, params, result any) error {
+	raw, err := p.Call(ctx, method, params)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	return json.Unmarshal(raw, result)
+}
 
-// An invite's token only lets the mirror connect: right after, the mirror
-// exchanges it for the link token (federation.token), of which the owner
-// keeps one for each mirror, rotated when the mirror asks again, after
-// half its lifetime. So a bot's tokens stay few (at most 10 are valid).
-const (
-	inviteLifetime = 7 * 24 * time.Hour
-	linkLifetime   = 365 * 24 * time.Hour
-	// linkOverlap is how long a rotated link token keeps signing in.
-	linkOverlap = time.Hour
-)
+// room is the room record of roomID, as the person sees it.
+func (p *person) room(ctx context.Context, roomID string) (apron.RoomView, error) {
+	listed, err := p.RoomList(ctx, apron.RoomListParams{RoomID: roomID})
+	if err != nil {
+		return apron.RoomView{}, err
+	}
+	if rooms := slices.Concat(listed.Joined, listed.NotJoined); len(rooms) > 0 {
+		return rooms[0], nil
+	}
+	return apron.RoomView{}, fmt.Errorf("no room %s", roomID)
+}
 
-// maxUserIDBytes bounds a mirror's user_id, and newUsersPerMinute the
-// remote users a mirror makes here in a minute.
-const (
-	maxUserIDBytes    = 64
-	newUsersPerMinute = 60
-)
+// messages are the room's messages, the latest snapshot of each, oldest
+// first.
+func (p *person) messages(ctx context.Context, roomID string) ([]apron.Message, error) {
+	page, err := p.History(ctx, apron.HistoryParams{RoomID: roomID, Limit: 100})
+	if err != nil {
+		return nil, err
+	}
+	var list []apron.Message
+	for _, m := range page.Messages {
+		if i := slices.IndexFunc(list, func(seen apron.Message) bool { return seen.MessageID == m.MessageID }); i >= 0 {
+			list[i] = m
+		} else {
+			list = append(list, m)
+		}
+	}
+	slices.SortFunc(list, func(x, y apron.Message) int { return cmp.Compare(x.MessageID, y.MessageID) })
+	return list, nil
+}
 
-var errNoConnection = errors.New("federation: not connected to the owner")
+// await waits for a message of the room that match is true of, reading
+// its history again until there is one, or ctx is done.
+func (p *person) await(ctx context.Context, roomID string, match func(apron.Message) bool) (apron.Message, error) {
+	for {
+		messages, err := p.messages(ctx, roomID)
+		if err != nil {
+			return apron.Message{}, err
+		}
+		if i := slices.IndexFunc(messages, match); i >= 0 {
+			return messages[i], nil
+		}
+		select {
+		case <-ctx.Done():
+			return apron.Message{}, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}

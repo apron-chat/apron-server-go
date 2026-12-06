@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // RemoteExt is the ext key (§4.13) of the draft extension ext:remote,
@@ -98,22 +99,23 @@ func (e Ext) decodeRemote() (Remote, bool) {
 }
 
 // Remote reads the object under RemoteExt, and reports whether there is
-// one with a server: false for none, one of a room's with links alone
-// (RemoteLinks), or one that is no Remote, such as one a server without
-// ext:remote kept from a client.
+// one: an origin, with Server, or a room's with links alone, whose Links
+// it holds either way. A user's or a message's origin is its Server, which
+// only a room's may lack. It is false for none, and for one that is no
+// Remote: not an object of its fields, or one with neither a server nor
+// links, such as one a server without ext:remote kept from a client.
 func (e Ext) Remote() (Remote, bool) {
 	r, ok := e.decodeRemote()
-	if !ok || r.Server == "" {
+	if !ok || r.Server == "" && len(r.Links) == 0 {
 		return Remote{}, false
 	}
 	return r, true
 }
 
 // RemoteLinks reads the links of the object under RemoteExt of a room's
-// ext (Remote.Links), whether or not it has a server, which Remote does
-// not take for an origin: none for a room no link shares.
+// ext: Remote's Links, none for a room no link shares.
 func (e Ext) RemoteLinks() []string {
-	r, _ := e.decodeRemote()
+	r, _ := e.Remote()
 	return r.Links
 }
 
@@ -152,6 +154,33 @@ func NormalizeAddress(address string) (string, error) {
 		normalized += "/" + path
 	}
 	return normalized, nil
+}
+
+// DisplayHost is the host of address as clients show it beside a remote
+// user's name (ext:remote): lowercase, with its port unless the port is the
+// scheme's default, so that two servers on one host stay apart, such as
+// b.example:8443 for wss://b.example:8443/ws, and irc.libera.chat for
+// ircs://irc.libera.chat:6697. It is "" for what is no address.
+func DisplayHost(address string) string {
+	normalized, err := NormalizeAddress(address)
+	if err != nil {
+		return ""
+	}
+	u, err := url.Parse(normalized)
+	if err != nil {
+		return ""
+	}
+	if port := u.Port(); port != "" && port == defaultPorts[u.Scheme] {
+		return strings.ToLower(u.Hostname())
+	}
+	return strings.ToLower(u.Host)
+}
+
+// defaultPorts are the default ports of the schemes that links' addresses
+// use.
+var defaultPorts = map[string]string{
+	"ws": "80", "http": "80", "wss": "443", "https": "443",
+	"irc": "6667", "ircs": "6697",
 }
 
 // lowerHost lowercases a host, and keeps its port as written.
@@ -195,4 +224,106 @@ func RemoteUserID(userID, address string) (string, error) {
 		return "", errors.New("apron: the host of " + normalized + " cannot end a user_id that a mention holds")
 	}
 	return userID + "@" + host, nil
+}
+
+// Text written on another server (ext:remote, "Reading text"): servers
+// never rewrite a message's text, so a remote user's reads as their own
+// server, its origin, wrote it, with that server's IDs, while body.mentions
+// holds the users it mentions by their IDs here. IDHost, OriginMention,
+// and Message.Mentioned read it as apron-web's client does.
+
+// IDHost is the host of a server's address as the user_ids of its users
+// end with it (ext:remote, "Addresses"): the host, lowercased, and the
+// port as written, even the scheme's own, such as b.example:8443 for
+// wss://b.example:8443/ws. It is not the host a client shows
+// (DisplayHost), which leaves a default port out. It is "" for what is no
+// such address: without scheme:// and a host, or with user information.
+func IDHost(address string) string {
+	scheme, rest, ok := strings.Cut(address, "://")
+	if !ok || !validScheme(scheme) {
+		return ""
+	}
+	end := strings.IndexFunc(rest, func(r rune) bool { return r == '/' || r == '?' || r == '#' || r == '@' || isJSSpace(r) })
+	authority := rest
+	if end >= 0 {
+		if c := rest[end]; c != '/' && c != '?' && c != '#' {
+			return ""
+		}
+		authority = rest[:end]
+	}
+	if authority == "" {
+		return ""
+	}
+	return lowerHost(authority)
+}
+
+// validScheme reports whether scheme is a URL's scheme: a letter, then
+// letters, digits, +, ., and -.
+func validScheme(scheme string) bool {
+	for i, r := range scheme {
+		letter := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
+		if !letter && (i == 0 || !('0' <= r && r <= '9' || r == '+' || r == '.' || r == '-')) {
+			return false
+		}
+	}
+	return scheme != ""
+}
+
+// isJSSpace reports whether r is whitespace as a JavaScript regular
+// expression's \s matches it, so that IDHost reads an address as
+// apron-web's idHost does.
+func isJSSpace(r rune) bool {
+	return unicode.IsSpace(r) && r != 0x85 || r == 0xfeff
+}
+
+// OriginMention is who the @id in a remote user's text mentions here: the
+// user_id in mentions (§3.5.5) that it refers to, read relative to its
+// origin, the server of its author, whose host as user_ids use it is
+// origin (IDHost), "" for none. It returns "" and false when the token
+// refers to no one mentions lists, so that it stays text.
+//
+//   - @x, without @: the origin's user x, here x@<origin>.
+//   - @y@h: this server's user y where h is this server's own host, else
+//     y@h, as a third server's users have the same ID on every server.
+//     mentions tells which: y@h where it lists that, else y where it lists
+//     that. A server maps an ID that ends with its own host to its own
+//     user's, so it never lists y@h for one of its own, and a client need
+//     not know its server's host.
+func OriginMention(id, origin string, mentions []string) (string, bool) {
+	at := strings.LastIndexByte(id, '@')
+	if at < 0 {
+		if origin == "" {
+			return "", false
+		}
+		if there := id + "@" + origin; slices.Contains(mentions, there) {
+			return there, true
+		}
+		return "", false
+	}
+	if slices.Contains(mentions, id) {
+		return id, true
+	}
+	if local := id[:at]; slices.Contains(mentions, local) {
+		return local, true
+	}
+	return "", false
+}
+
+// Mentioned is who the @id in the message's text mentions here, the
+// user_id in its body.mentions, which alone mentions anyone (§3.5.5),
+// or "" and false for no one, so that the token stays text. The text of
+// an author whose user object has an origin in ext.remote, a remote user,
+// is read relative to that server (OriginMention); a local author's, as
+// without ext:remote: @id mentions id.
+func (m Message) Mentioned(id string) (string, bool) {
+	if r, ok := m.From.Ext.Remote(); ok && r.Server != "" {
+		if userID, ok := OriginMention(id, IDHost(r.Server), m.Body.Mentions); ok {
+			return userID, true
+		}
+		return "", false
+	}
+	if slices.Contains(m.Body.Mentions, id) {
+		return id, true
+	}
+	return "", false
 }

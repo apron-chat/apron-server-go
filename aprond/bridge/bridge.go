@@ -4,6 +4,7 @@
 // (Claims); and the parts each bridge writes otherwise, which its
 // examples share: sending out to the network in order, throttled, and
 // once (Outbox, Reconnect), naming the people here there (Identities),
+// the mentions in a message's text in the network's form (MapMentions),
 // and the network's limits on what a message is (Split, Quote,
 // EditSuffix, Unchanged).
 //

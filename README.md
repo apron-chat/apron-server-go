@@ -12,6 +12,15 @@ call bots which keep no connection open, roles, and passkey,
 email, and external (OAuth) sign-in. It keeps its state in SQLite, can serve a web client from the same
 port, and can fetch its own TLS certificates.
 
+With `--remote.self <address>`, it shares rooms with other Apron servers
+that its admins trust: the protocol's
+[trusted federation recipe](https://github.com/shazow/apron/blob/main/recipes/trusted_federation.md),
+as of apron commit 37d4040 (the recipe of protocol v11, with the draft
+extension `ext:remote`) and the changes of
+[shazow/apron#149](https://github.com/shazow/apron/pull/149), in both of
+its roles, owner and mirror. See
+[SERVER.md](SERVER.md#trusted-federation).
+
 ## Quick start
 
 ```sh

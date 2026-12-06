@@ -304,8 +304,8 @@
 //	message body (§3.5)          text, format, mentions as user_ids,      limits: lengths and counts, and
 //	                             embeds as objects with a kind            embeds it does not take
 //	auth (§3.2)                  scheme present; name, user_id, agent,    whether the scheme is offered
-//	                             token strings, ext an object             (CheckScheme), credentials, and
-//	                                                                      user_id syntax, after the scheme
+//	                             token, email, state strings, ext an      (CheckScheme), credentials, and
+//	                             object                                   user_id syntax, after the scheme
 //	profiles, rooms (§3.3, §4.2) the types of the fields                  names, titles, avatars, policy
 //	permissions, limits          —                                        all: who may do what, rates,
 //	                                                                      sizes, the most history returns

@@ -60,6 +60,9 @@ type Actor struct {
 	// one of its links'.
 	pool   *actingPool
 	userID string
+	// applies is set for a link's Actor that applies the remote server's
+	// records as a person, a guest, or a bot here (Link.ApplyAs).
+	applies bool
 
 	mu      sync.Mutex
 	session *Session
@@ -153,16 +156,29 @@ func (a *Actor) send(ctx context.Context, method string, params any) (jsontext.V
 func (a *Actor) withUser(ctx context.Context, fn func(send sender, p *principalConn) error) error {
 	s := a.s
 	s.mu.RLock()
-	_, err := s.mayActAsLocked(a.pool.principal, s.users.Get(a.userID))
+	_, err := a.delegationLocked(s.users.Get(a.userID))
 	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
 	return a.pool.with(ctx, func(p *principalConn) error {
 		return fn(func(ctx context.Context, method string, params any) (jsontext.Value, error) {
+			if a.applies {
+				ctx = context.WithValue(ctx, applyKey{}, true)
+			}
 			return p.callAs(ctx, a.userID, method, params)
 		}, p)
 	})
+}
+
+// delegationLocked is the delegation the Actor acts as u by: its
+// principal's (mayActAsLocked), or, for one that applies a link's
+// records, applyAsLocked's.
+func (a *Actor) delegationLocked(u *userState) (delegation, error) {
+	if a.applies {
+		return a.s.applyAsLocked(a.pool.principal, u)
+	}
+	return a.s.mayActAsLocked(a.pool.principal, u)
 }
 
 // conn returns the Actor's own Session, made again if it was closed.
@@ -630,8 +646,8 @@ func (b *Session) requestErr(err error) error {
 type postRequest struct {
 	params    apron.MessageParams
 	extension string
-	// extErr is the error of an ext value that is not JSON, and replyErr
-	// of a reply_to that is no message_id.
+	// extErr is the error of an ext value, or an embed, that is not JSON,
+	// and replyErr of a reply_to that is no message_id.
 	extErr, replyErr error
 	// edit is the message an edit saves (Actor.Edit), 0 for a new one;
 	// uploads are the files to write into the message's new upload
@@ -831,6 +847,26 @@ func WithUpload(title, contentType string, r io.Reader) PostOption {
 		raw, _ := apron.Marshal(embed)
 		p.params.Body.Embeds = append(p.params.Body.Embeds, raw)
 		p.uploads = append(p.uploads, upload{contentType: contentType, r: r})
+	})
+}
+
+// WithEmbed adds embed, an embed object (§4.8), such as an iframe or an
+// html embed, to the message's embeds, after its others. The server reads
+// it as a client's (§4.8.2): it drops og, and makes an upload, append, or
+// terminal embed a write, which Post does not make: post a file with
+// WithUpload, and live text with StreamAppend or StreamTerminal. A link's
+// Actor in a room the link mirrors (LinkRoom.Hosted) writes a copy of
+// the owner's message, whose embeds the server keeps as given, og, an
+// upload's url, and a terminal's output included, each with an embed_id
+// of its own, and which carries no pending upload or live text.
+func WithEmbed(embed any) PostOption {
+	return postFunc(func(p *postRequest) {
+		encoded, err := apron.Marshal(embed)
+		if err != nil {
+			p.extErr = err
+			return
+		}
+		p.params.Body.Embeds = append(p.params.Body.Embeds, encoded)
 	})
 }
 

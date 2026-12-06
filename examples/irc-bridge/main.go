@@ -18,8 +18,12 @@
 // person's name and the bridge's label, such as ada/apron, where the
 // server has IRCv3's draft/relaymsg (RELAYMSG), and else starts with
 // their name, <ada>, which highlights no one of that nick
-// (Identities.Unhighlight). The bridge reconnects, waiting longer each
-// time, until the server refuses it (Reconnect).
+// (Identities.Unhighlight). An @id of someone who spoke in the channel
+// lately, as its author's origin reads (apron.Message.Mentioned), is their
+// nick, which highlights them; a line from IRC stays as said, and
+// mentions whom it addresses, "bob: ...", of those nicks and the ones the
+// bridge relayed people here as. The bridge reconnects, waiting longer
+// each time, until the server refuses it (Reconnect).
 //
 // The network is named by its address, --irc-bridge.network, such as
 // irc://libera.chat, which its users' user_ids end with here for good,
@@ -128,6 +132,20 @@ type Bridge struct {
 	// that an edit that changes no text is not sent.
 	sent      map[apron.LogID]string
 	sentOrder []apron.LogID
+	// nicks are the nicks the bridge knows whom to mention by, by their
+	// folded nick (fold): those who spoke in the channel lately, until
+	// they change their nick or leave, and the nicks the bridge relayed
+	// people here as (RELAYMSG); knownOrder is their order, oldest first.
+	known      map[string]knownNick
+	knownOrder []string
+}
+
+// knownNick is a nick the bridge knows: as spoken, the user_id here of
+// whom it mentions, and whether the bridge relayed someone here as it,
+// which highlights no one on IRC.
+type knownNick struct {
+	nick, userID string
+	relayed      bool
 }
 
 func (*Bridge) Name() string { return "irc-bridge" }
@@ -168,6 +186,7 @@ func (b *Bridge) Init(r *aprond.Registrar) error {
 		return nickChars(name) + relaySeparator + nickChars(label)
 	}}
 	b.sent = make(map[apron.LogID]string)
+	b.known = make(map[string]knownNick)
 	r.Command(aprond.Command{
 		Name: "irc", Group: aprond.GroupMember,
 		// Only people's accounts claim nicks.
@@ -235,9 +254,9 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 	if !ok || strings.HasPrefix(m.From.UserID, "~") || m.Deleted || b.link.Moved(e, channel) {
 		return nil
 	}
-	text := strings.TrimSpace(m.Body.Text)
+	text := strings.TrimSpace(b.ircText(m))
 	if m.PrevLogID != 0 && m.PrevRoomID == "" { // an edit, not a move in
-		if b.unchanged(m.MessageID, text) {
+		if b.unchanged(m.MessageID, strings.TrimSpace(m.Body.Text)) {
 			return nil
 		}
 		text += bridge.EditSuffix
@@ -256,6 +275,8 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 	nick, prefix := b.nicks.Of(m.From).Name, "<"+b.names.Of(m.From).Name+"> "
 	if !conn.relay {
 		nick = ""
+	} else {
+		b.know(nick, m.From.UserID, true)
 	}
 	for line := range strings.SplitSeq(text, "\n") {
 		// A line of the message is a line on IRC, or several, as an IRC
@@ -279,6 +300,69 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 	}
 	b.remember(m.MessageID, strings.TrimSpace(m.Body.Text))
 	return nil
+}
+
+// ircText is the text of the message m on IRC: each @id that mentions
+// someone who spoke in the channel lately, by the reading of text by its
+// author's origin (apron.Message.Mentioned), is their nick, which
+// highlights them; any other @id stays text.
+func (b *Bridge) ircText(m apron.Message) string {
+	return bridge.MapMentions(m.Body.Text, m.Body.Format == apron.Markdown, func(id string) (string, bool) {
+		userID, ok := m.Mentioned(id)
+		if !ok {
+			return "", false
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for i := len(b.knownOrder) - 1; i >= 0; i-- {
+			if k := b.known[b.knownOrder[i]]; k.userID == userID && !k.relayed {
+				return k.nick, true
+			}
+		}
+		return "", false
+	})
+}
+
+// know keeps that nick mentions userID here, a nick the bridge relayed as
+// (relayed), or one that spoke in the channel: the recent ones.
+func (b *Bridge) know(nick, userID string, relayed bool) {
+	key := b.fold(nick)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.known[key]; ok {
+		b.knownOrder = slices.DeleteFunc(b.knownOrder, func(k string) bool { return k == key })
+	} else if len(b.knownOrder) >= recentMessages {
+		delete(b.known, b.knownOrder[0])
+		b.knownOrder = b.knownOrder[1:]
+	}
+	b.known[key] = knownNick{nick: nick, userID: userID, relayed: relayed}
+	b.knownOrder = append(b.knownOrder, key)
+}
+
+// forget forgets nick, which another may take now: its holder changed
+// their nick, or left.
+func (b *Bridge) forget(nick string) {
+	key := b.fold(nick)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if k, ok := b.known[key]; ok && !k.relayed {
+		delete(b.known, key)
+		b.knownOrder = slices.DeleteFunc(b.knownOrder, func(k string) bool { return k == key })
+	}
+}
+
+// addressed is whom a line addresses, as IRC's people do, with a nick the
+// bridge knows and a colon or a comma, "bob: ...", by their user_id here,
+// "" for none.
+func (b *Bridge) addressed(text string) string {
+	end := strings.IndexAny(text, ":, ")
+	if end <= 0 || text[end] == ' ' {
+		return ""
+	}
+	key := b.fold(text[:end])
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.known[key].userID
 }
 
 // maxLine bounds the text of a line the bridge sends, which the IRC
@@ -317,7 +401,9 @@ const recentMessages = 256
 // signed in to, while they let the link act as them, or else as the
 // account's remote user, named as the nick; and as the nick's remote user
 // when the speaker is signed in to none, account "". A remote user's first
-// post joins it to the room.
+// post joins it to the room. Its text is as said, and mentions whom the
+// line addresses ("bob: ..."), of the nicks that spoke lately, and those
+// the bridge relayed people here as.
 func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error {
 	options := aprond.RemoteUserOptions{Name: nick}
 	var actor *aprond.Actor
@@ -331,8 +417,14 @@ func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error 
 		return err
 	}
 	// IRC has no message IDs, but IRCv3's msgid tag: a bridge that asks
-	// for it names it as MessageID.
-	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel}))
+	// for it names it as MessageID. The text is as it was said; a line
+	// that addresses a nick the bridge knows mentions whom it is.
+	post := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel})}
+	if userID := b.addressed(text); userID != "" && userID != actor.UserID() {
+		post = append(post, aprond.Mention(userID))
+	}
+	b.know(nick, actor.UserID(), false)
+	_, err = actor.Post(ctx, b.Settings.Room, text, post...)
 	return err
 }
 
@@ -515,6 +607,13 @@ func (b *Bridge) session(ctx context.Context) error {
 				b.conn = conn
 				b.mu.Unlock()
 				b.host.Logger().Info("bridging", "channel", b.Settings.Channel, "room", b.Settings.Room)
+			}
+		case "NICK", "PART", "QUIT":
+			// Another may take the nick now.
+			b.forget(nickOf(prefix))
+		case "KICK":
+			if len(params) >= 2 {
+				b.forget(params[1])
 			}
 		case "PRIVMSG":
 			if len(params) == 2 && strings.EqualFold(params[0], b.Settings.Channel) {

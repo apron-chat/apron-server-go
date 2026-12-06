@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"time"
 	"weak"
 
+	"github.com/apron-chat/apron-server-go/apron"
+	apronclient "github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond/internal/proposals"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
 	"github.com/apron-chat/apron-server-go/internal/authn"
@@ -965,5 +968,75 @@ func TestClientIPFromAProxyHeader(t *testing.T) {
 	r.Header.Set("X-Forwarded-For", "203.0.113.7")
 	if got := plain.clientIP(r); got != "10.0.0.1" {
 		t.Errorf("without a header configured: %q", got)
+	}
+}
+
+// apron/client's AuthEmail signs in with a code the server emails: a new
+// address makes an account, with the user_id and name asked for, whose
+// token signs in again; a wrong code is denied, and on a guest's
+// connection, the address is added to its account.
+func TestEmailSignInWithClient(t *testing.T) {
+	_, mailbox, httpServer := emailTestServer(t, nil)
+	ctx := testContext(t)
+	codeFor := func(address string) func(context.Context) (string, error) {
+		return func(context.Context) (string, error) {
+			message := mailbox.receive(t)
+			if message.To != address || message.Add {
+				return "", fmt.Errorf("mailed %+v", message)
+			}
+			return message.Code, nil
+		}
+	}
+	conn, err := apronclient.Connect(ctx, wsURL(httpServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	result, err := conn.AuthEmail(ctx, apron.AuthParams{Email: " Ada@Example.com", Name: "Ada", UserID: "ada", State: "q8Rz-the-state"}, codeFor("ada@example.com"))
+	if err != nil || result.You.UserID != "ada" || result.You.Name != "Ada" || result.Token == "" || conn.UserID() != "ada" {
+		t.Fatalf("AuthEmail = %+v, %v", result, err)
+	}
+	again, err := apronclient.Dial(ctx, wsURL(httpServer), apron.AuthParams{Scheme: "token", Token: result.Token})
+	if err != nil || again.UserID() != "ada" {
+		t.Fatalf("the token signs in as %v, %v", again, err)
+	}
+	again.Close()
+
+	// A wrong code, and code's own error.
+	wrong, err := apronclient.Connect(ctx, wsURL(httpServer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wrong.Close()
+	_, err = wrong.AuthEmail(ctx, apron.AuthParams{Email: "bob@example.com"}, func(context.Context) (string, error) {
+		mailbox.receive(t)
+		return "000000x", nil
+	})
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != CodeDenied || wrong.UserID() != "" {
+		t.Fatalf("a wrong code: %v", err)
+	}
+	failed := errors.New("no mail")
+	if _, err := wrong.AuthEmail(ctx, apron.AuthParams{Email: "cy@example.com"}, func(context.Context) (string, error) {
+		mailbox.receive(t)
+		return "", failed
+	}); !errors.Is(err, failed) {
+		t.Fatalf("code's error: %v", err)
+	}
+
+	// A guest adds an address to its account.
+	guest, err := apronclient.Dial(ctx, wsURL(httpServer), apron.AuthParams{Scheme: "guest", Name: "Dee", UserID: "dee"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guest.Close()
+	added, err := guest.AuthEmail(ctx, apron.AuthParams{Email: "dee@example.com"}, func(context.Context) (string, error) {
+		message := mailbox.receive(t)
+		if message.To != "dee@example.com" || !message.Add {
+			return "", fmt.Errorf("mailed %+v", message)
+		}
+		return message.Code, nil
+	})
+	if err != nil || added.You.UserID != "dee" || guest.UserID() != "dee" {
+		t.Fatalf("an addition: %+v, %v", added, err)
 	}
 }

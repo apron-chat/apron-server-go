@@ -142,7 +142,12 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 		// wake; a registration would outlive the token's revocation.
 		return &Error{Code: CodeDenied, Message: "A service token's connection registers only a webhook"}
 	}
-	endpoint, problem := webpush.CheckURL(endpoint, s.config.AllowInsecurePush)
+	var problem string
+	if link := c.user.Link; link != "" && kind == push.Webhook {
+		endpoint, problem = linkWebhookURL(endpoint, link)
+	} else {
+		endpoint, problem = webpush.CheckURL(endpoint, s.config.AllowInsecurePush)
+	}
 	if problem != "" {
 		return invalidParams("%s", problem)
 	}

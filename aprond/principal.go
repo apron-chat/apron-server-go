@@ -25,9 +25,9 @@ import (
 // delivered nothing, where a connection for each remote user would be
 // delivered each message. An Actor that is to see what its user sees
 // opens a Session of its own (Actor.Connect). This is the one acting
-// seam: a federation link acting as its remote users from the network,
-// with ext.remote.user_id, would be resolved in backend.serve as these
-// requests are.
+// seam: a link's account acting as its remote users from the network,
+// with ext.remote.user_id, is resolved in backend.serveIn as these
+// requests are (linkActing), on the account's own connection.
 //
 // The pool (actingPool.with) lends a connection to each request while it
 // runs, so that the principal's requests run in parallel, as a
@@ -216,6 +216,9 @@ func (s *Server) actingClient(ctx context.Context, p *client, userID string) (*c
 	s.mu.RLock()
 	u := s.users.Get(userID)
 	d, err := s.mayActAsLocked(p.delegation.principal, u)
+	if applying(ctx) {
+		d, err = s.applyAsLocked(p.delegation.principal, u)
+	}
 	baseURL := p.baseURL
 	s.mu.RUnlock()
 	if err != nil {

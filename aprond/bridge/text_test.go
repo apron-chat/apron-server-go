@@ -61,6 +61,7 @@ func TestIdentities(t *testing.T) {
 		{apron.User{UserID: "bob", Avatar: "data:image/png;base64,AAAA"}, bridge.Identity{Name: "bob (chat.example)"}},
 		{apron.User{UserID: "eve", Name: "@here\u200b \u202e\tEve", Avatar: "http://insecure.example/eve.png"}, bridge.Identity{Name: "here Eve (chat.examp"}},
 		{apron.User{UserID: "alice@irc.example:6697", Name: "alice", Ext: remote}, bridge.Identity{Name: "alice (irc.example)"}},
+		{apron.User{UserID: "dan@b.example:8443", Name: "Dan", Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "wss://B.example:8443/ws", UserID: "dan"})}, bridge.Identity{Name: "Dan (b.example:8443)"}},
 	} {
 		if got := ids.Of(test.u); got != test.want {
 			t.Errorf("Of(%+v) = %+v, want %+v", test.u, got, test.want)
@@ -70,5 +71,25 @@ func TestIdentities(t *testing.T) {
 		Rehost: func(avatar string) string { return "https://cdn.example/" + strings.TrimPrefix(avatar, "data:") }}
 	if got := irc.Of(apron.User{UserID: "ada", Name: "ada", Avatar: "data:x"}); got != (bridge.Identity{Name: "a\u200bda/apron", Avatar: "https://cdn.example/x"}) {
 		t.Errorf("IRC's = %+v", got)
+	}
+}
+
+func TestMapMentions(t *testing.T) {
+	mapUser := func(id string) (string, bool) { return "<@" + id + ">", id == "bob" || id == "carol@a.example" }
+	for _, c := range []struct {
+		text     string
+		markdown bool
+		want     string
+	}{
+		{"hi @bob and @dave", false, "hi <@bob> and @dave"},
+		{"@carol@a.example, @bob.", false, "<@carol@a.example>, <@bob>."},
+		{"mail@bob is no mention, @&bob a role", false, "mail@bob is no mention, @&bob a role"},
+		{"`@bob` and ```\n@bob\n``` then @bob", true, "`@bob` and ```\n@bob\n``` then <@bob>"},
+		{"`@bob` in plain text", false, "`<@bob>` in plain text"},
+		{"an open ` and @bob", true, "an open ` and <@bob>"},
+	} {
+		if got := bridge.MapMentions(c.text, c.markdown, mapUser); got != c.want {
+			t.Errorf("MapMentions(%q) = %q, want %q", c.text, got, c.want)
+		}
 	}
 }

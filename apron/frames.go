@@ -163,6 +163,11 @@ type AuthParams struct {
 	Agent  string `json:"agent,omitempty"`
 	Token  string `json:"token,omitempty"`
 	Ext    Ext    `json:"ext,omitempty"`
+	// Email is the address an email proposal (§4.11.1) is for, and State
+	// the unguessable value, at most 256 bytes, that a proposal may carry,
+	// and its approval too, which the server returns in its link.
+	Email string `json:"email,omitempty"`
+	State string `json:"state,omitempty"`
 }
 
 // AuthResult is the result of auth (§3.2). A result whose You has no

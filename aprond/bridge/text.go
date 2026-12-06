@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -87,4 +89,101 @@ const EditSuffix = " (edited)"
 // show the network, or the room, an edit of nothing.
 func Unchanged(before, after string) bool {
 	return strings.TrimSpace(before) == strings.TrimSpace(after)
+}
+
+// Mentions in text, for a bridge that translates text into its
+// network's markup, whose users have other IDs there (PROTOCOL.md Appendix
+// A.3). Trusted federation does not: it maps the IDs of mentions, and
+// leaves text as its author wrote it, which clients, and bridges, read
+// relative to the author's server (apron.Message.Mentioned).
+
+// idChar reports a character an ID after a prefix may hold (Appendix
+// A.3): [A-Za-z0-9_.+@:-].
+func idChar(r byte) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.IndexByte("_.+@:-", r) >= 0
+}
+
+// idEdge reports a character an ID starts and ends with: a letter, a
+// digit, or _.
+func idEdge(r byte) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_'
+}
+
+// MapMentions is text with each @id replaced by what mapUser returns for
+// its ID, when it reports true: such as the network's form of the user
+// the @id mentions, <@U0456> on Slack, which apron.Message.Mentioned
+// reads, relative to the author's server. An @id that mapUser leaves
+// stays as it is, and so do a role (@&), and code in Markdown text
+// (markdown): a code span, or a fenced block, from a run of backticks to
+// the next run of as many. The @ids are Appendix A.3's: the prefix is not
+// preceded by a letter or a digit, and the ID is the longest run of ID
+// characters that starts and ends with a letter, a digit, or _.
+func MapMentions(text string, markdown bool, mapUser func(id string) (string, bool)) string {
+	if !strings.Contains(text, "@") {
+		return text
+	}
+	var out strings.Builder
+	previous := rune(-1)
+	for i := 0; i < len(text); {
+		if markdown && text[i] == '`' {
+			end := codeEnd(text, i)
+			out.WriteString(text[i:end])
+			previous, i = '`', end
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r != '@' || previous >= 0 && (unicode.IsLetter(previous) || unicode.IsDigit(previous)) {
+			out.WriteString(text[i : i+size])
+			previous = r
+			i += size
+			continue
+		}
+		start := i + size
+		end := start
+		for end < len(text) && idChar(text[end]) {
+			end++
+		}
+		for end > start && !idEdge(text[end-1]) {
+			end--
+		}
+		id := text[start:end]
+		mapped, ok := "", id != "" && idEdge(id[0])
+		if ok {
+			mapped, ok = mapUser(id)
+		}
+		if !ok {
+			out.WriteByte('@')
+			previous = '@'
+			i = start
+			continue
+		}
+		out.WriteString(mapped)
+		previous = rune(text[end-1])
+		i = end
+	}
+	return out.String()
+}
+
+// codeEnd is the end of the code that starts at the run of backticks at
+// i: past the next run of as many, or past the run alone without one.
+func codeEnd(text string, i int) int {
+	n := len(text[i:]) - len(strings.TrimLeft(text[i:], "`"))
+	for j := i + n; j < len(text); {
+		if text[j] != '`' {
+			j++
+			continue
+		}
+		run := len(text[j:]) - len(strings.TrimLeft(text[j:], "`"))
+		if run == n {
+			return j + run
+		}
+		j += run
+	}
+	return i + n
+}
+
+// LinkValue escapes a value of a link of Appendix A.4: : and / and the
+// unreserved characters stay as they are.
+func LinkValue(value string) string {
+	return strings.NewReplacer("%3A", ":", "%2F", "/").Replace(url.QueryEscape(value))
 }
