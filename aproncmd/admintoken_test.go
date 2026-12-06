@@ -17,7 +17,8 @@ import (
 )
 
 // --admin-token-file makes the account admin, an admin and a bot, and
-// writes a token that signs in as it at each start.
+// writes a token that signs in as it at each start: ServerConfig's
+// config has the AdminToken that does, as Run's does.
 func TestAdminTokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "admin-token")
 	options, _ := parse(t, "--admin-token-file", path, "--store", "memory")
@@ -25,10 +26,12 @@ func TestAdminTokenFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(config.Roles[aprond.RoleAdmin], adminTokenUser) {
-		t.Fatalf("roles = %v", config.Roles)
+	if !slices.Contains(config.Roles[aprond.RoleAdmin], adminTokenUser) || len(config.Extensions) != 1 {
+		t.Fatalf("roles %v, extensions %v", config.Roles, config.Extensions)
 	}
-	config.Extensions = []aprond.Extension{&AdminToken{File: path}}
+	if admin, ok := config.Extensions[0].(*AdminToken); !ok || admin.File != path {
+		t.Fatalf("extension %#v", config.Extensions[0])
+	}
 	url, _ := serveAdmin(t, config)
 	token, err := os.ReadFile(path)
 	if err != nil {

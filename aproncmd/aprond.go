@@ -248,7 +248,9 @@ func markParsed(targets []configTarget) {
 // ServerConfig converts parsed runner options into a server configuration, using
 // the same conversion and validation as Run. It does not open a store or start
 // listeners. Custom runners can adjust the returned configuration before calling
-// aprond.Open and manage their own listener and shutdown lifecycle.
+// aprond.Open and manage their own listener and shutdown lifecycle. With
+// --admin-token-file, its Extensions hold the AdminToken that makes the account
+// the flag signs in as: add others after it.
 //
 // Options should first be populated with flag defaults, just as they are for Run.
 // This conversion does not apply those defaults to a zero-valued Options.
@@ -301,10 +303,8 @@ func serverConfig(options Options) (aprond.Config, error) {
 		config.Roles[role] = append(config.Roles[role], holder)
 	}
 	if options.AdminTokenFile != "" {
-		if config.Roles == nil {
-			config.Roles = make(map[string][]string)
-		}
-		config.Roles[aprond.RoleAdmin] = append(config.Roles[aprond.RoleAdmin], adminTokenUser)
+		// The account, an admin, and the extension that makes it.
+		(&AdminToken{File: options.AdminTokenFile}).AddTo(&config)
 	}
 	for _, name := range options.Delegation {
 		config.Delegation = append(config.Delegation, strings.TrimSpace(name))
@@ -396,11 +396,8 @@ func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) e
 		return err
 	}
 	config.Logger = logger
-	config.Extensions = extensions
-	if options.AdminTokenFile != "" {
-		// serverConfig made the account an admin.
-		config.Extensions = append([]aprond.Extension{&AdminToken{File: options.AdminTokenFile}}, extensions...)
-	}
+	// After --admin-token-file's, if any.
+	config.Extensions = append(config.Extensions, extensions...)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	group, ctx := errgroup.WithContext(ctx)
