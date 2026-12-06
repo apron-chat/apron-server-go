@@ -1,19 +1,16 @@
 package aprond
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
-	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 )
@@ -33,10 +30,11 @@ import (
 //     keeps, across restarts too, until the link completes it, or for
 //     grantLifetime; a write the extension leaves to the server, or
 //     refuses, grants nothing (takeOver);
-//   - it saves a message of the user's that is a copy indexed to the
-//     link (Link.Find) without new words, such as the owner's moderator's
-//     deletion, a restore, or a move to another room: a save that changes
-//     the copy's words (sameWords) needs a grant of the user's save.
+//   - it deletes a message of the user's that is a copy indexed to the
+//     link (Link.Find), as the owner's moderator does: any other save of
+//     the copy, an edit, a restore, a move, or a change of its format or
+//     mentions, is one the user sent through the link, and needs the
+//     grant of it.
 //
 // Link.ApplyAs is the Actor that does so (grantHosted); the server checks
 // each of its requests against these rules (appliedLocked), and refuses
@@ -79,7 +77,7 @@ type grantSet map[string][]*hostedGrant
 
 // errNotApplied is the error of what a link's ApplyAs Actor may not do.
 func errNotApplied() *Error {
-	return Denied("The link applies as this user only the writes the user sent through it, and changes the copies of the user's messages without new words")
+	return Denied("The link applies as this user only the writes the user sent through it, and deletions of the copies of the user's messages")
 }
 
 // loadGrantsLocked reads the grants of the link l from its extension's
@@ -113,8 +111,8 @@ func (s *Server) loadGrantsLocked(l *Link) {
 // grantFor is the grant of a write w of u's, which the extension of h
 // takes over: a new message, a save of a message but for a deletion, or
 // reactions, in a room a link of h's mirrors, made and stored, nil for any
-// other. A resend of a request, with
-// its request id, is granted what it was, once.
+// other. A resend of a request, with its request id, is granted what it
+// was, once.
 func (s *Server) grantFor(ctx context.Context, h *Host, u *userState, w *Write) *hostedGrant {
 	if len(w.Rooms) == 0 {
 		return nil
@@ -213,15 +211,14 @@ func (s *Server) grantOfLocked(address string, u *userState, method, room, messa
 // the server took over in one of those rooms (Registrar.TakeOver), a new
 // message in its room, a save of its message, or a reactions set on its
 // message, which the server granted the link as it handed the write to
-// the extension; and it saves the user's messages that are copies indexed
-// to the link (Find) without new words, such as the remote server's
-// moderator's deletion, a restore, or a move. A new message as the user
-// completes the user's oldest write of one in its room, a save the
-// oldest of its message, and a reactions set the oldest of one on its
-// message; a save that changes a copy's text or embeds needs such a
-// write.
-// Each request is checked so, and what these do not allow is denied: so
-// a remote server cannot write as the people here through its records.
+// the extension; and it deletes the user's messages that are copies
+// indexed to the link (Find), as the remote server's moderator does. A
+// new message as the user completes the user's oldest write of one in its
+// room, a save the oldest of its message, and a reactions set the oldest
+// of one on its message; any save of a copy but a deletion, such as an
+// edit, a restore, or a move, needs such a write. Each request is
+// checked so, and what these do not allow is denied: so a remote server
+// cannot write as the people here through its records.
 // For a remote user of the link's own, ApplyAs is Actor: the link writes
 // as it anyway. It is refused, with an error that is ErrMayNotAct, for a
 // link that mirrors no room, and for a user who is no person, guest, or
@@ -282,9 +279,8 @@ func applying(ctx context.Context) bool {
 // by the hosted grant as u (Link.ApplyAs) that it may not make: a new
 // message in a room, or a reactions set on a message, that the link was
 // not granted (grantFor), a save of a message that is not u's, or not
-// indexed to the link, one that changes its words that the link was not
-// granted, and anything else. A deletion, and a restore, which a
-// tombstone keeps no words to compare with, need no grant.
+// indexed to the link, one but a deletion that the link was not granted,
+// and anything else. A deletion of u's copy needs no grant.
 func (s *Server) appliedLocked(d delegation, u *userState, method string, fields server.Fields) *Error {
 	address := d.link()
 	messageID, err := parseString(fields, "message_id", optional)
@@ -315,18 +311,7 @@ func (s *Server) appliedLocked(d delegation, u *userState, method string, fields
 		if err := paramError(dec.Err()); err != nil {
 			return err
 		}
-		current := m.Current()
-		if deleted || current.Deleted {
-			return nil
-		}
-		var body apron.Body
-		if raw, ok := fields.Get("body"); ok {
-			var perr error
-			if body, perr = apron.ParseBody(raw); perr != nil {
-				return paramError(perr)
-			}
-		}
-		if (current.Body == nil || !sameWords(current.Body.Body, body)) && s.grantOfLocked(address, u, "message", "", messageID) == nil {
+		if !deleted && s.grantOfLocked(address, u, "message", "", messageID) == nil {
 			return errNotApplied()
 		}
 		return nil
@@ -382,13 +367,4 @@ func grantRefused(err error) bool {
 		return false
 	}
 	return e.Code != CodeRetryAfter && e.Code != CodeInternalError
-}
-
-// sameWords reports whether a save of a message whose body is current,
-// with body, keeps its words: its text and its embeds, these as they are
-// sent, so that a save with an embed it changes, adds, or names by its
-// embed_id alone does not. A change of only its format or mentions, or of
-// its room, keeps them.
-func sameWords(current, body apron.Body) bool {
-	return current.Text == body.Text && slices.EqualFunc(current.Embeds, body.Embeds, func(a, b jsontext.Value) bool { return bytes.Equal(a, b) })
 }

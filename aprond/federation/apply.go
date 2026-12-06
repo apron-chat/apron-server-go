@@ -26,13 +26,12 @@ import (
 // one applied is skipped.
 //
 // The owner is trusted with its own users, not with this server's: the
-// link applies as this server's user only a message, a save with new
-// words, or a reactions set the user sent through it (Link.ApplyAs, whose
-// grants outlive a restart here), and changes a copy only as its author,
-// so that the owner's record of this server's user that the user did not
-// send, or of another's copy, is left out, logged, and not taken as seen;
-// the owner's moderator's delete, restore, or move of the user's copy,
-// without new words, applies.
+// link applies as this server's user only a message, a save, or a
+// reactions set the user sent through it (Link.ApplyAs, whose grants
+// outlive a restart here), and changes a copy only as its author, so that
+// the owner's record of this server's user that the user did not send, or
+// of another's copy, is left out, logged, and not taken as seen; the
+// owner's moderator's deletion of the user's copy applies.
 
 // record is one record of the owner's log, of a history page or live.
 type record struct {
@@ -459,8 +458,8 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 
 // changeCopy applies a new snapshot of a message copied already, as the
 // copy's author here, which is the snapshot's: a snapshot of another's
-// changes nothing, nor does one of this server's own user with new words
-// that the mirror did not send (Link.ApplyAs).
+// changes nothing, nor does one of this server's own user, but a
+// deletion, that the mirror did not send (Link.ApplyAs).
 func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron.Message, dest share, shared bool) error {
 	if author, ok := m.localAuthor(msg.From); !ok || author != linked.Author {
 		m.f.host.Logger().Info("the mirror leaves out a snapshot of the owner's whose author is not its copy's", "owner", m.p.address, "message", msg.MessageID.String(), "from", msg.From.UserID, "copy_author", linked.Author)
@@ -497,7 +496,7 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 	}
 	if _, err = actor.Call(ctx, "message", params); err != nil {
 		if _, own := m.ownUser(msg.From); own && notApplied(err) {
-			// A save with new words that this server did not send.
+			// A save that this server did not send.
 			m.leftOut(linked.Author, "a save of "+msg.MessageID.String(), err)
 			return errLeftOut
 		}

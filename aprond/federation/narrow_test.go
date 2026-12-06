@@ -46,10 +46,10 @@ func reactionSets(t *testing.T, c interface {
 
 // The owner's records of the mirror's own users change the mirror room
 // only when the mirror sent the request that made them, or when they
-// change a copy of that user's message without new words: a compromised
-// owner cannot post or react as Dave, B's admin, nor edit or delete
-// another's copy as him, nor edit Bob's copy as Bob, while Bob's own
-// writes, and the owner's moderation of them, go on.
+// delete a copy of that user's message: a compromised owner cannot post
+// or react as Dave, B's admin, nor edit or delete another's copy as him,
+// nor edit, restore, move, or reformat Bob's copy as Bob, while Bob's own
+// writes, once each, and the owner's moderator's deletion, go on.
 func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 	w := setUp(t, false)
 	ctx := testContext(t)
@@ -119,8 +119,8 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 		t.Errorf("the reactions on A: %v", onA)
 	}
 
-	// The owner's own changes of Bob's message still reach its copy: an
-	// edit of Bob's there, by Bob, and a moderator's deletion.
+	// The owner's changes of Bob's message still reach its copy: Bob's
+	// edit, which B sent, and a moderator's deletion, which it did not.
 	if err := w.bob.Edit(w.mirrorRoom, bobs, "bob's, edited"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,4 +128,46 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == bobs && m.Deleted })
+	deleted := find(t, w.carol, w.ownerRoom, func(m apron.Message) bool { return m.MessageID == bobsOnA.MessageID && m.Deleted })
+
+	// A restore as Bob that B did not send, and the edit B sent once
+	// already, are left out.
+	unsent := []apron.Message{
+		{MessageID: bobsOnA.MessageID, LogID: deleted.LogID + 1, RoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, edited"}},
+	}
+	for i := range unsent {
+		if err := m.apply(ctx, record{logID: unsent[i].LogID, message: &unsent[i]}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if copied := find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == bobs }); !copied.Deleted {
+		t.Fatalf("an unsent restore of Bob's copy landed: %+v", copied)
+	}
+
+	// Bob's restore, which B sent, lands; then a move and a change of
+	// only the format as Bob, which B did not send, are left out.
+	if err := w.bob.Edit(w.mirrorRoom, bobs, "bob's, restored"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool {
+		return m.MessageID == bobs && !m.Deleted && m.Body.Text == "bob's, restored"
+	})
+	restored := find(t, w.carol, w.ownerRoom, func(m apron.Message) bool { return m.MessageID == bobsOnA.MessageID && !m.Deleted })
+	var thread apron.RoomSetResult
+	if err := w.carol.Call("room_set", map[string]any{"parent_room_id": w.ownerRoom, "title": "Elsewhere", "private": false}, &thread); err != nil {
+		t.Fatal(err)
+	}
+	w.mirrorThread(thread.RoomID)
+	unsent = []apron.Message{
+		{MessageID: bobsOnA.MessageID, LogID: restored.LogID + 1, RoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, restored", Format: apron.Markdown}},
+		{MessageID: bobsOnA.MessageID, LogID: restored.LogID + 2, RoomID: thread.RoomID, PrevRoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, restored"}},
+	}
+	for i := range unsent {
+		if err := m.apply(ctx, record{logID: unsent[i].LogID, message: &unsent[i]}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if copied := find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == bobs }); copied.Deleted || copied.Body.Format != "" || copied.Body.Text != "bob's, restored" {
+		t.Fatalf("an unsent save of Bob's copy landed: %+v", copied)
+	}
 }

@@ -10,9 +10,9 @@ import (
 )
 
 // A link applies, as the people here, in a room it mirrors, only what
-// they sent through it, once each, also after a restart, and saves the
-// copies of their messages without new words: a remote server's records
-// that name someone here, and that they did not send, change nothing.
+// they sent through it, once each, also after a restart, and deletes the
+// copies of their messages: a remote server's records that name someone
+// here, and that they did not send, but a deletion, change nothing.
 func TestApplyAs(t *testing.T) {
 	const owner = "wss://a.example/ws"
 	memory := store.NewMemory()
@@ -108,9 +108,10 @@ func TestApplyAs(t *testing.T) {
 	failed("message", "m4", map[string]any{"room_id": "general", "body": map[string]any{"text": "refused"}}, CodeDenied)
 	mine := call("message", "m5", map[string]any{"room_id": "general", "body": map[string]any{"text": "mine"}})["result"].(map[string]any)["message_id"].(string)
 
-	// An edit of Ada's copy with new words, once she sent it, once; a
-	// save that keeps its words, a deletion, and a restore, as Ada alone;
-	// and nothing of her message that is no copy.
+	// An edit of Ada's copy, and a restore of it, once she sent each,
+	// once; any other save, of her words or of only their format, not; a
+	// deletion, as Ada alone, which she need not have sent; and nothing
+	// of her message that is no copy.
 	denied("an edit of Ada's copy she never sent", applyAs(ada.userID).Edit(ctx, copied.MessageID, "hello, as the owner"))
 	if reply := call("message", "e1", map[string]any{"message_id": copied.MessageID, "room_id": "general", "body": map[string]any{"text": "hello, edited"}}); reply["result"] == nil {
 		t.Fatalf("Ada's edit: %#v", reply)
@@ -119,9 +120,8 @@ func TestApplyAs(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied("Ada's edit again", applyAs(ada.userID).Edit(ctx, copied.MessageID, "hello, edited again"))
-	if _, err := applyAs(ada.userID).Call(ctx, "message", map[string]any{"message_id": copied.MessageID, "room_id": "general", "body": map[string]any{"text": "hello, edited", "format": "markdown"}}); err != nil {
-		t.Fatalf("a save that keeps the words: %v", err)
-	}
+	_, err = applyAs(ada.userID).Call(ctx, "message", map[string]any{"message_id": copied.MessageID, "room_id": "general", "body": map[string]any{"text": "hello, edited", "format": "markdown"}})
+	denied("a change of only the format, unsent", err)
 	_, err = applyAs(ada.userID).Call(ctx, "message", map[string]any{"message_id": copied.MessageID, "room_id": "general", "body": map[string]any{"text": "hello, edited", "embeds": []any{map[string]any{"kind": "link", "url": "https://forged.example/"}}}})
 	denied("a save that adds an embed, unsent", err)
 	denied("Dan's edit of Ada's copy", applyAs(dan.userID).Edit(ctx, copied.MessageID, "hello, by dan"))
@@ -129,9 +129,17 @@ func TestApplyAs(t *testing.T) {
 	if err := applyAs(ada.userID).Delete(ctx, copied.MessageID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := applyAs(ada.userID).Call(ctx, "message", map[string]any{"message_id": copied.MessageID, "room_id": "general", "body": map[string]any{"text": "restored"}}); err != nil {
+	restore := map[string]any{"message_id": copied.MessageID, "room_id": "general", "body": map[string]any{"text": "restored"}}
+	_, err = applyAs(ada.userID).Call(ctx, "message", restore)
+	denied("a restore of Ada's copy she never sent", err)
+	if reply := call("message", "e2", restore); reply["result"] == nil {
+		t.Fatalf("Ada's restore: %#v", reply)
+	}
+	if _, err := applyAs(ada.userID).Call(ctx, "message", restore); err != nil {
 		t.Fatalf("a restore: %v", err)
 	}
+	_, err = applyAs(ada.userID).Call(ctx, "message", restore)
+	denied("Ada's restore again", err)
 	denied("an edit of Ada's own message, no copy", applyAs(ada.userID).Edit(ctx, mustLogID(t, mine), "not hers to apply"))
 
 	// Reactions, as Ada sent them, once.

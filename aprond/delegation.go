@@ -85,8 +85,8 @@ const (
 	// grantHosted is a link applying, as a person, a guest, or a bot, in
 	// the rooms it mirrors (LinkRoom.Hosted), where the remote server is
 	// the authority, its records of their writes there: completing a
-	// write the server took over, which it granted the link, or saving a
-	// copy of theirs (Link.ApplyAs, appliedLocked).
+	// write the server took over, which it granted the link, or deleting
+	// a copy of theirs (Link.ApplyAs, appliedLocked).
 	grantHosted
 )
 
