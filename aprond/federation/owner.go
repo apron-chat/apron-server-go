@@ -143,13 +143,18 @@ func (f *Federation) unshare(ctx context.Context, call *aprond.CommandCall) erro
 // and whether the mirror is connected, and the rooms it mirrors of each
 // owner, and whether it is connected to the owner.
 func (f *Federation) list() string {
+	type parts struct {
+		*peer
+		account *aprond.Bot
+		mirror  *mirror
+	}
 	f.mu.Lock()
-	peers := make([]*peer, 0, len(f.peers))
+	peers := make([]parts, 0, len(f.peers))
 	for _, p := range f.peers {
-		peers = append(peers, p)
+		peers = append(peers, parts{p, p.account, p.mirror})
 	}
 	f.mu.Unlock()
-	slices.SortFunc(peers, func(a, b *peer) int { return strings.Compare(a.address, b.address) })
+	slices.SortFunc(peers, func(a, b parts) int { return strings.Compare(a.address, b.address) })
 	var lines []string
 	for _, p := range peers {
 		if p.account != nil {
@@ -163,7 +168,7 @@ func (f *Federation) list() string {
 			if len(names) == 0 {
 				names = []string{"no rooms"}
 			}
-			lines = append(lines, fmt.Sprintf("- Shared with %s (%s): %s; %s", p.host, p.address, strings.Join(names, ", "), f.mirrorState(p)))
+			lines = append(lines, fmt.Sprintf("- Shared with %s (%s): %s; %s", p.host, p.address, strings.Join(names, ", "), f.mirrorState(p.peer)))
 		}
 		if m := p.mirror; m != nil {
 			for _, s := range m.sharesList() {
@@ -229,15 +234,20 @@ func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, addre
 	}
 	f.mu.Lock()
 	p := f.peers[server]
+	var account *aprond.Bot
+	var m *mirror
+	if p != nil {
+		account, m = p.account, p.mirror
+	}
 	f.mu.Unlock()
 	if p == nil {
 		return aprond.InvalidParams("This server has no link to " + server)
 	}
 	var done []string
-	if p.account != nil {
+	if account != nil {
 		revoked := 0
-		for _, t := range p.account.ServiceTokens() {
-			ok, err := p.account.RevokeToken(ctx, t.ID)
+		for _, t := range account.ServiceTokens() {
+			ok, err := account.RevokeToken(ctx, t.ID)
 			if err != nil {
 				return err
 			}
@@ -247,7 +257,7 @@ func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, addre
 		}
 		done = append(done, fmt.Sprintf("revoked %d tokens of %s's link, which no longer signs in until a new invite", revoked, p.host))
 	}
-	if m := p.mirror; m != nil {
+	if m != nil {
 		if err := m.forgetToken(); err != nil {
 			return err
 		}
