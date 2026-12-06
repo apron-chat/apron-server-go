@@ -3233,9 +3233,11 @@ every room record the server sends: `room_list`'s, `room_update`'s,
 `history`'s, and a webhook's full call's, which a client shows as
 "Shared with" their hosts, as the draft has it, rather than reading it
 from the room's members, as a bridge's link is none. A room a link only
-brings in is shared too, such as a federation owner's room that the link
-to its mirror writes in. A thread carries its room's links, but a private
-one, which no link acts in. The server computes it from its links as it
+brings in is shared too, such as a channel a bridge copies in alone; but
+not by a link that hosts it (`LinkRoom.Hosted`): a mirror room carries
+its owner's `server` and `room_id`, and the links of others that share
+it on. A thread carries its room's links, but a private one, which no
+link acts in. The server computes it from its links as it
 sends the record (Go clients read it with `apron.Ext.Remote`, which
 reports a room's `remote` with links alone too, as `apron.Remote.Links`), so a
 room record of the log, in `history` or a webhook's call, carries the

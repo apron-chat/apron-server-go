@@ -69,7 +69,7 @@ On A, room 1796254542274 ("Ops"), as carol sees it:
                            ext.remote {"server":"ws://localhost:8402/ws","user_id":"bob"}
 
 On B, room 1796254542277 ("Ops"), as bob sees it:
-  ext.remote {"server":"ws://localhost:8401/ws","room_id":"1796254542274","links":["ws://localhost:8401/ws"]}: Shared remote · hosted by localhost:8401
+  ext.remote {"server":"ws://localhost:8401/ws","room_id":"1796254542274"}: Shared remote · hosted by localhost:8401
   carol@localhost:8401     The deploy is out.
                            ext.remote {"server":"ws://localhost:8401/ws","user_id":"carol","room_id":"1796254542274","message_id":"1796254542283","at":"1796254542283"}
   bob                      Thanks @carol@localhost:8401, it looks good here.

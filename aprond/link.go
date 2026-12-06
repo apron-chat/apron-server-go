@@ -161,11 +161,11 @@ type LinkRoom struct {
 	Direction    Direction
 	// Hosted marks a room here that mirrors its remote room, which the
 	// remote server hosts and is the authority for, as trusted
-	// federation's mirror room or thread is: the link acts there as
-	// anyone who writes in it, without a grant (Link.Actor), to apply what
-	// the remote server says of their writes, and the room's records
-	// carry ext.remote with the link's server and the remote room
-	// (room_id). It goes with LinkIn.
+	// federation's mirror room or thread is: the link applies there, as
+	// anyone here, without a grant, what they sent through it, and the
+	// remote server's changes of their copies (Link.ApplyAs), and the
+	// room's records carry ext.remote with the link's server and the
+	// remote room (room_id), and no links of its own. It goes with LinkIn.
 	Hosted bool
 }
 
@@ -584,12 +584,14 @@ func (l *Link) ownLocked(address string) bool {
 // ext:remote draft has it, so that clients show "Shared with" their
 // hosts, rather than reading it from the room's members: a bridge's link
 // is no member. A room a link only brings in is shared too, such as a
-// federation owner's room that the link to its mirror writes in. It is
-// the server's, from its links, as only the server writes remote: a
-// logged room record, in history or a webhook's call, carries the links
-// of now, not those of when it was logged. A binding that changes which
-// links share a room announces the room again, and its threads, to those
-// who see them (room_update updated).
+// channel a bridge copies in alone; but not by a link that hosts it
+// (LinkRoom.Hosted), whose room it mirrors: a mirror room carries its
+// owner's server and room_id, and the links of others that share it on.
+// It is the server's, from its links, as only the server writes remote:
+// a logged room record, in history or a webhook's call, carries the
+// links of now, not those of when it was logged. A binding that changes
+// which links share a room announces the room again, and its threads, to
+// those who see them (room_update updated).
 
 // roomRemoteLocked is the ext.remote of the room roomID's records: the
 // links that share it (roomLinksLocked), and, for a room that mirrors one

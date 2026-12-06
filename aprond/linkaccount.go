@@ -195,9 +195,11 @@ func (l *Link) accountRoomLocked(r *roomState) (LinkRoom, bool) {
 }
 
 // listsLocked reports whether the link shares the room roomID itself: its
-// options list it, or its account has joined it.
+// options list it, but as a room it hosts (LinkRoom.Hosted), which
+// mirrors the link's server's room rather than sharing it, or its
+// account has joined it.
 func (l *Link) listsLocked(roomID string) bool {
-	if _, ok := l.rooms[roomID]; ok {
+	if room, ok := l.rooms[roomID]; ok && !room.Hosted {
 		return true
 	}
 	_, ok := l.accountRoomLocked(l.host.s.rooms.Get(roomID))

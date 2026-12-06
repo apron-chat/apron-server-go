@@ -37,7 +37,9 @@ func TestHostedRooms(t *testing.T) {
 	}
 	bob.drain(t)
 	room := listRooms(t, bob, map[string]any{"room_id": mirror})["joined"].([]any)[0].(map[string]any)
-	if remote := remoteOfObject(room); remote["server"] != owner || remote["room_id"] != "ops" || room["title"] != "Ops" || room["private"] != true {
+	// Its links are of others that share it on, not of the link that
+	// hosts it.
+	if remote := remoteOfObject(room); remote["server"] != owner || remote["room_id"] != "ops" || remote["links"] != nil || room["title"] != "Ops" || room["private"] != true {
 		t.Fatalf("the mirror room %#v", room)
 	}
 	// A thread it makes, whose title follows the owner's.

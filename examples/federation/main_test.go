@@ -81,7 +81,7 @@ func TestShare(t *testing.T) {
 		t.Fatalf("Bob's message on B: %+v", onB[1])
 	}
 	room := mustRoom(t, d.Bob, d.Mirror)
-	if remote, _ := room.Ext.Remote(); remote.Server != a.Address || remote.RoomID != d.Ops || room.Title != "Ops" {
+	if remote, _ := room.Ext.Remote(); !remote.Equal(apron.Remote{Server: a.Address, RoomID: d.Ops}) || room.Title != "Ops" {
 		t.Fatalf("the mirror room on B: %+v", room)
 	}
 
