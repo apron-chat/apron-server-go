@@ -1313,8 +1313,9 @@ func TestShutdownStopsTimers(t *testing.T) {
 }
 
 // A stored registration of a kind the server does not implement, such as
-// one a newer server stored, is not loaded, and stays in the store for a
-// server that implements it again.
+// one a newer server stored, or relay, which an older one did, is not
+// loaded, and stays in the store as it is (relay's until the next store
+// format deletes it, format.go).
 func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	memory := store.NewMemory()
 	if err := memory.Apply([]store.Entry{
@@ -1325,6 +1326,7 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	if err := memory.Apply(pushEntries(
 		&pushRegistration{User: "erin", Kind: push.WebPush, URL: "https://push.example/erin", Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()},
 		&pushRegistration{User: "erin", Kind: "future", URL: "https://future.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
+		&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -1346,7 +1348,7 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(stored)
-	want := []string{push.Key("erin", "https://future.example/erin"), push.Key("erin", "https://push.example/erin")}
+	want := []string{push.Key("erin", "https://future.example/erin"), push.Key("erin", "https://push.example/erin"), push.Key("erin", "https://relay.example/erin")}
 	if !slices.Equal(stored, want) {
 		t.Fatalf("stored registrations: %v, want %v", stored, want)
 	}

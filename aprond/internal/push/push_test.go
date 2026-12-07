@@ -116,15 +116,16 @@ func TestDay(t *testing.T) {
 }
 
 // Restore keeps what keep accepts, deletes the others from the store, and
-// keeps a registration stored by its url alone by its key. It drops one
-// whose triggers it supports none of. The store keeps older names, which
+// keeps a registration stored by its url alone by its key. It keeps the
+// triggers it supports of a registration's, and drops one whose triggers
+// it supports none of. The store keeps older names, which
 // older servers read: triggers as wake, a reason as error, and the mode
 // thin as the format knock.
 func TestRestore(t *testing.T) {
 	table := NewTable(nil)
 	keys := `"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"`
 	err := table.Restore(map[string]jsontext.Value{
-		"https://old.example":      jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://old.example","wake":["mentions"],` + keys + `}`),
+		"https://old.example":      jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://old.example","wake":["mentions","unknown"],` + keys + `}`),
 		"gone https://x.example":   jsontext.Value(`{"user":"gone","kind":"webpush","url":"https://x.example","wake":["mentions"],` + keys + `}`),
 		"ada https://web.example":  jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://web.example","device":"zz","wake":["replies"],` + keys + `}`),
 		"ada https://none.example": jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://none.example","wake":["ext:later"],` + keys + `}`),

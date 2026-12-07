@@ -66,7 +66,7 @@ max-mb = 5
 }
 
 func TestConfigFileRejectsUnknownSettings(t *testing.T) {
-	for _, text := range []string{`adress = ":80"`, "[upload]\nmax = 1", `config = "other.toml"`, `max-connections = "many"`} {
+	for _, text := range []string{`adress = ":80"`, "[upload]\nmax = 1", `config = "other.toml"`, `max-connections = "many"`, "[compat]\ndisable-v10 = true"} {
 		options, parser := parse(t)
 		if err := loadConfig(parser, options, writeConfig(t, text)); err == nil {
 			t.Errorf("accepted %q", text)
