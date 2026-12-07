@@ -39,7 +39,7 @@ func TestUnknownMembers(t *testing.T) {
 		{"room", &apron.Room{}, `{"room_id":"r","title":"R","topic_color":"#fff","ext":{"x":1}}`},
 		{"room view", &apron.RoomView{}, `{"room_id":"r","member_count":2,"new_field":true}`},
 		{"message", &apron.Message{}, `{"message_id":"5","log_id":"5","from":{"user_id":"ada"},"pinned":true}`},
-		{"server", &apron.ServerInfo{}, `{"apron":10,"auth":["guest"],"future":{"x":1}}`},
+		{"server", &apron.ServerInfo{}, `{"apron":11,"auth":["guest"],"future":{"x":1}}`},
 		{"activity", &apron.Activity{}, `{"room_id":"r","from":{"user_id":"ada"},"typing":0,"ext:seen_at":"now"}`},
 		{"embed write", &apron.EmbedWrite{}, `{"embed_id":"e1","kind":"upload","write_url":"https://chat.example/w/1","expires":"soon"}`},
 		{"message result", &apron.MessageResult{}, `{"message_id":"5","embeds":[{"embed_id":"e1","kind":"append","write_url":"https://chat.example/w/1","x":1}],"note":true}`},

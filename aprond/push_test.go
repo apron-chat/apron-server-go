@@ -346,10 +346,10 @@ func TestPushRegistration(t *testing.T) {
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"mentions", 5}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": nil},
 		// Triggers with none the server supports for the kind, an empty
-		// list included, is invalid_params (§4.9.2): badge retired, and
+		// list included, is invalid_params (§4.9.2): an unknown name, and
 		// webpush has no records.
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
-		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"badge"}},
+		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"unknown"}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"records", "ext:later"}},
 	} {
 		a.expectError(t, "push_register", "bad-"+formatID(int64(i)), params, CodeInvalidParams)
@@ -368,7 +368,7 @@ func TestPushRegistration(t *testing.T) {
 	// same url is their own, and re-registering replaces only the caller's.
 	// Triggers the server does not implement are ignored, and so are
 	// unknown fields. The result is the state (§4.9.1).
-	if result := a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "t65S5XBst9bSDpjJ", "triggers": []any{"mentions", "private", "ext:later", "unknown", "badge"}, "other": "ignored"}); !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
+	if result := a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "t65S5XBst9bSDpjJ", "triggers": []any{"mentions", "private", "ext:later", "unknown"}, "other": "ignored"}); !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
 		t.Fatalf("webpush result: %#v", result)
 	}
 	b.result(t, "push_register", "other", webpushParams(t, endpoint))
@@ -950,19 +950,11 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A relay registration, a kind §4.9 retired, is dropped.
-	if err := memory.Apply([]store.Entry{{Kind: entryPush, ID: "erin https://relay.example/erin", Value: []byte(`{"user":"erin","kind":"relay","url":"https://relay.example/erin","token":"tok","wake":["mentions","replies"]}`)}}); err != nil {
-		t.Fatal(err)
-	}
 	app, httpServer, stop := startWithStore(t, memory, t.TempDir())
 	_, frame := dialRaw(t, httpServer)
 	key := frame["params"].(map[string]any)["push"].(map[string]any)["webpush"].(map[string]any)["vapid_key"]
 	app.mu.Lock()
 	erin := app.users.Get("erin")
-	if relay := app.pushes.Get("erin", "https://relay.example/erin"); relay != nil {
-		app.mu.Unlock()
-		t.Fatalf("relay registration: %#v", relay)
-	}
 	subscription, _ := webpush.ParseKeys(keys["p256dh"].(string), keys["auth"].(string))
 	app.pushes.Add(push.New(pushRegistration{
 		User: "erin", Kind: "webpush", URL: "https://push.example/s", PushID: "p1", Keys: &subscription,
@@ -1324,8 +1316,7 @@ func TestShutdownStopsTimers(t *testing.T) {
 
 // A stored registration of a kind the server does not implement, such as
 // one a newer server stored, is not loaded, and stays in the store for a
-// server that implements it again; one of a kind the server retired,
-// relay, is deleted.
+// server that implements it again.
 func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	memory := store.NewMemory()
 	if err := memory.Apply([]store.Entry{
@@ -1335,7 +1326,6 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	}
 	if err := memory.Apply(pushEntries(
 		&pushRegistration{User: "erin", Kind: push.WebPush, URL: "https://push.example/erin", Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()},
-		&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
 		&pushRegistration{User: "erin", Kind: "future", URL: "https://future.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
 	)); err != nil {
 		t.Fatal(err)

@@ -386,10 +386,10 @@ room, which are counted again when needed, a webhook's `since`, so the
 first call after a restart carries none, its queue of records, and its
 retries, and the webhook call tokens, which stop signing in. A
 verification that had not passed or failed starts again at start.
-Registrations of the retired kind `relay`, and those that woke only for
-the retired `badge`, are dropped at start; a registration of a kind this server neither
-implements nor retired, such as one a newer server stored, is not loaded,
-and stays in the store as it is. Guests exist only while connected, so at start every guest
+Registrations with no trigger this server supports for their kind are
+dropped at start; a registration of a kind this server does not implement,
+such as one a newer server stored, is not loaded, and stays in the store
+as it is. Guests exist only while connected, so at start every guest
 left in the store is retired as if its last connection had just closed,
 logging its leaves; a write that had not finished fails, and its message is
 republished without the embed.
@@ -1608,8 +1608,8 @@ and `records`, and `modes`: `full` and `thin`.
 kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
 `webhook`:
 
-- `kind` must be one that `server.push` offers; any other, `relay` or an
-  `ext:` one included, is `invalid_params`.
+- `kind` must be one that `server.push` offers; any other, an `ext:` one
+  included, is `invalid_params`.
 - `url` must be an absolute `https` URL (`http` too with
   `--push.allow-insecure`) without credentials or whitespace, naming
   neither `localhost` nor an internal address literal, nor a host ending in
@@ -1624,9 +1624,8 @@ kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
   every payload to the registration.
 - `triggers` is an array of names; one that is not an array of strings is
   `invalid_params`. Names past the first 16, names over 64 bytes, and
-  names this server does not support for the kind, such as `badge`,
-  `records` for `webpush`, `unread` for `webhook`, and `ext:` ones, are
-  ignored; `triggers` left with none, `[]` included, is `invalid_params`
+  names this server does not support for the kind, such as `records` for
+  `webpush`, `unread` for `webhook`, and `ext:` ones, are ignored; `triggers` left with none, `[]` included, is `invalid_params`
   (§4.9.2). Without `triggers`, `mentions` and `replies`, and `private`
   too for a `webhook`.
 - Other fields are ignored.

@@ -27,7 +27,7 @@ func TestWriteTimeout(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
-		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"method":"server","params":{"apron":10,"auth":["guest"]}}`))
+		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"method":"server","params":{"apron":11,"auth":["guest"]}}`))
 		<-stop // and never reads
 	}))
 	defer ts.Close()

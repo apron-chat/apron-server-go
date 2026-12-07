@@ -671,7 +671,7 @@ func TestWebhookRegistration(t *testing.T) {
 	}
 	for i, params := range []map[string]any{
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{}},
-		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{"badge", "ext:later"}},
+		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{"unknown", "ext:later"}},
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": "mentions"},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": "jsonl"},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": "knock"},
