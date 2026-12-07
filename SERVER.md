@@ -54,13 +54,10 @@ Defaults:
   a loopback one), and, while `--max-private-rooms` bounds private rooms,
   `ext:settings`, with `server.ext.settings.private_rooms` the bound
   (below); `server.push`: kinds `webpush` (with the server's VAPID key as
-  `vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`)
-  and `webhook` (with its `signature_keys`, `triggers`: those and
-  `records`, and `modes`: `full`, `thin`), and, for clients of version 10
-  unless `--compat.disable-v10`, webpush's key again as `webpush.key` and
-  its triggers as `push.wake` (see
-  [Version 10 compatibility](#version-10-compatibility)); `server.status`: `dnd`, `invisible`; `server.ping`: 30
-  seconds
+  `vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`,
+  `unread`) and `webhook` (with its `signature_keys`, `triggers`: the
+  first four and `records`, and `modes`: `full`, `thin`);
+  `server.status`: `dnd`, `invisible`; `server.ping`: 30 seconds
 - seeded default room: `general` (title `General`)
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
   codes with `--email.enable` (off by default), `external` while an
@@ -289,15 +286,6 @@ Flags (`aprond --help` lists them all):
   until the bots trust the new one, then the new one alone. Without it the
   server generates one at its first start and keeps it in the store, as it
   does the VAPID key. See [Webhooks](#webhooks).
-- `--compat.disable-v10` (`[compat] disable-v10 = true` in a config file)
-  turns off what the server does for clients of protocol version 10, so
-  that it speaks version 11 alone; without it, they are served, but
-  `server.push` then has a key, `wake`, that is no push kind, which a
-  client of version 11 that goes through the kinds must skip. Either way,
-  version 10's push kind `relay` is not served: its registrations are
-  deleted at start, and `push_register` refuses it, so a client of
-  version 10 that pushes through a relay, such as a native app, gets no
-  push (see [Version 10 compatibility](#version-10-compatibility)).
 - `--tls.domain <domain>` (repeat for more) serves HTTPS itself, with
   certificates from Let's Encrypt, on `--tls.addr` (`:443`) in place of
   `--addr`, and answers ACME challenges and redirects to HTTPS on
@@ -398,8 +386,8 @@ room, which are counted again when needed, a webhook's `since`, so the
 first call after a restart carries none, its queue of records, and its
 retries, and the webhook call tokens, which stop signing in. A
 verification that had not passed or failed starts again at start.
-Version 10's `relay` registrations, and those that woke only for `badge`,
-are dropped at start; a registration of a kind this server neither
+Registrations of the retired kind `relay`, and those that woke only for
+the retired `badge`, are dropped at start; a registration of a kind this server neither
 implements nor retired, such as one a newer server stored, is not loaded,
 and stays in the store as it is. Guests exist only while connected, so at start every guest
 left in the store is retired as if its last connection had just closed,
@@ -1616,12 +1604,6 @@ supports (§4.9.2): `webpush`, with the server's VAPID public key as
 and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four
 and `records`, and `modes`: `full` and `thin`.
 
-For clients of version 10, the frame also carries version 10's names, and
-`push_register` reads them, unless `--compat.disable-v10` (see
-[Version 10 compatibility](#version-10-compatibility)). Version 10's kind
-`relay` and scope `badge` are gone: `relay` is an unknown kind, and
-`badge` an unknown trigger.
-
 `push_register` takes `{kind, url, triggers?}`, and the fields of its
 kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
 `webhook`:
@@ -1644,13 +1626,10 @@ kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
   `invalid_params`. Names past the first 16, names over 64 bytes, and
   names this server does not support for the kind, such as `badge`,
   `records` for `webpush`, `unread` for `webhook`, and `ext:` ones, are
-  ignored; `triggers` left
-  with none, `[]` included, is `invalid_params` (§4.9.2), but for
-  version 10's `wake` of a `webpush` registration (see
-  [Version 10 compatibility](#version-10-compatibility)). Without
-  `triggers`, `mentions` and `replies`, and `private` too for a
-  `webhook`.
-- Other fields, such as version 10's `token`, are ignored.
+  ignored; `triggers` left with none, `[]` included, is `invalid_params`
+  (§4.9.2). Without `triggers`, `mentions` and `replies`, and `private`
+  too for a `webhook`.
+- Other fields are ignored.
 
 The result is the registration's `state`, with `reason` while something
 is wrong, and a webhook's `endpoint_id` ([Webhooks](#webhooks)): `{"state":
@@ -1813,79 +1792,6 @@ service`, or `delivery: no answer from the push service`), until a push
 succeeds, which turns it `on`. A push dropped for a bound on the
 deliveries waiting changes neither.
 
-### Version 10 compatibility
-
-As a compatibility choice of this server's, not the protocol's, the server
-serves clients of protocol version 10, which are still deployed, the
-released web client, apron-web, and StupidSocial among them, unless
-`--compat.disable-v10` (`Config.DisableV10Compat`):
-
-- The server frame carries version 10's `push.webpush.key`, the same value
-  as `vapid_key`, and `push.wake`, webpush's triggers but `unread`, which
-  version 10 did not have, and whose pushes carry no `message`, which its
-  clients require: clients of version
-  10 read them whatever the server's version, and offer no web push
-  without them. To a client of version 11, `push.webpush.key` is an
-  unknown field, which it ignores (§1), but `push.wake` is not: in version
-  11, `server.push` maps each push kind to its configuration (§4.9), so
-  `wake` reads as a kind, whose configuration is an array, not an object
-  with `triggers`. A client of version 11 that looks up the kinds it
-  knows, such as `webpush`, is not affected; one that goes through every
-  kind of `server.push` sees `wake`, and must skip it, as a value that is
-  not an object, or the server must run with `--compat.disable-v10`.
-- `push_register` reads version 10's `wake` for `triggers`, and `keys` for
-  `subscription_keys`, when the new name is absent; beside it, the old one
-  is ignored. `wake` never selects `unread`.
-- A `webpush` registration whose `wake` selects none of the triggers the
-  server supports, such as `[]`, `["badge"]`, `["unread"]`, or
-  `["ext:foo"]`, woke for
-  nothing in version 10, which a registration here cannot (§4.9.2). It is
-  checked as any `webpush` registration, then removes the caller's
-  registration of its `url`, of any kind, as `push_unregister` does, and
-  answers `{"state": "on"}`: every `push_register` result carries a
-  `state` (§4.9.1), the registration gone is neither verifying, failing,
-  nor paused, and a client of version 10 reads no result. The same
-  `triggers`, of version 11, is `invalid_params`, as is `wake` for a
-  `webhook`, a kind version 10 did not have.
-
-Version 10's push kind `relay` is not covered, with or without
-`--compat.disable-v10`: the server neither offers nor accepts it. Its
-registrations are deleted from the store at start, without telling their
-clients, and `push_register` with `kind: "relay"` is `invalid_params`. A
-client of version 10 that pushes through a relay, as native apps do,
-gets no push from this server: neither for its registrations from
-before, nor for new ones, until it registers a kind that `server.push`
-offers.
-
-With `--compat.disable-v10`, the frame has neither name, and
-`push_register` reads only `triggers` and `subscription_keys`: `keys`
-alone is a `webpush` registration without `subscription_keys`, so
-`invalid_params`, and `wake` is an unknown field, ignored. Stored
-registrations keep their older field names, `wake` among them, either way
-([Storage](#storage)): that is the store's format, not version 10's
-protocol.
-
-#### Removing version 10 compatibility
-
-Once deployed clients send and read version 11's names, run with
-`--compat.disable-v10` for a while, then delete the compatibility:
-
-1. Delete every block marked `compat_v10:` (`grep -rn compat_v10 .`): in
-   `aprond` the field `Config.DisableV10Compat`, the server frame's
-   `key` and `wake` (`serverframe.go`), and `push_register`'s `wake`,
-   `keys`, and `unregisterWakeForNothing` (`push.go`); in `aproncmd` the
-   `Compat` group and its line in `serverConfig`; and the marked lines of
-   the tests and of the interop push test (`tests/interop/push.spec.ts`),
-   which then reads `triggers` alone, once the pinned web client is of
-   version 11.
-2. Delete `aprond/compat_v10_test.go` and the `--compat.disable-v10` case
-   of `aproncmd/config_test.go`.
-3. Delete this section, the mentions of it above, and `--compat.disable-v10`
-   from [Configuration](#configuration); a config file that still sets
-   `[compat] disable-v10` is then refused as an unknown setting, so
-   remove it from deployments first.
-4. Run `make check` and `make test`.
-
 ### Webhooks
 
 A bot that keeps no connection open registers the kind `webhook`
@@ -1916,8 +1822,7 @@ with the records that match its triggers. The server's policies:
   longer admits, keeps its webhooks, but they are neither verified nor
   called, and their call tokens do not sign in, until it does again; a
   loss of the role closes the connections they signed in.
-- `mode` is `full` (the default) or `thin`; any other, version 10's
-  `knock` included, is `invalid_params`.
+- `mode` is `full` (the default) or `thin`; any other is `invalid_params`.
 - The result is `{endpoint_id, state, reason?}`. `endpoint_id` is `wh_`
   and 16 random letters and digits. Registering the same `url` again keeps
   the `endpoint_id`, the state, and the reason, takes the new `triggers`
@@ -1959,7 +1864,7 @@ with the records that match its triggers. The server's policies:
   reaches it. The membership record of its own join or leave always
   calls, with the room in `joined` (as `room_update` carries it, with its
   members) or `left`; a `full` call carries the record in `memberships`,
-  once, whatever the scopes. A thread the account could see but had not
+  once, whatever the triggers. A thread the account could see but had not
   joined, which its leave of a private room hides, has no record of its
   own: it rides in `left` with that leave.
 - Calls go out at once, one at a time for each webhook: the records that

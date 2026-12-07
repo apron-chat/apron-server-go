@@ -419,8 +419,8 @@ type stored struct {
 	// P256DH and Auth are the subscription's keys, in base64url.
 	P256DH string `json:"p256dh,omitzero"`
 	Auth   string `json:"auth,omitzero"`
-	// Wake lists the registration's triggers, under the name of version
-	// 10's wake scopes, which older servers read.
+	// Wake lists the registration's triggers, under their older name,
+	// which older servers read.
 	Wake    []string  `json:"wake"`
 	Renewed time.Time `json:"renewed,omitzero"`
 	// A webhook's settings and state. Format is its mode, under its older

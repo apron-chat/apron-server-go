@@ -499,7 +499,7 @@ func (s *Server) retireLocked(u *userState) {
 	rooms := slices.SortedFunc(maps.Values(u.joined), func(a, b *roomState) int {
 		return cmp.Compare(a.Log().Created(), b.Log().Created())
 	})
-	// Its registrations go first, so its leaves send it no badge pushes.
+	// Its registrations go first, so its leaves send it no unread pushes.
 	for _, registration := range s.pushes.Of(u.id) {
 		s.removePushLocked(registration)
 	}

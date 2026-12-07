@@ -34,7 +34,8 @@ import (
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-// defaultTriggers is a webpush registration's scopes without wake (§4.9.2).
+// defaultTriggers are what a webpush registration without triggers
+// selects (§4.9.2).
 const defaultTriggers = push.Mentions | push.Replies
 
 type relayRequest struct {
@@ -324,8 +325,8 @@ func TestPushRegistration(t *testing.T) {
 	endpoint := "https://push.example.net/s/abc"
 	for i, params := range []map[string]any{
 		{"kind": "ext:other", "url": endpoint},
-		// relay retired in version 11 (§4.9).
-		{"kind": "relay", "url": endpoint, "token": "t"},
+		// relay, retired, is an unknown kind (§4.9).
+		{"kind": "relay", "url": endpoint},
 		{"kind": "webpush"},
 		{"kind": "webpush", "url": "ftp://relay.example/a", "subscription_keys": keys},
 		{"kind": "webpush", "url": "/relative", "subscription_keys": keys},
@@ -348,11 +349,6 @@ func TestPushRegistration(t *testing.T) {
 		// list included, is invalid_params (§4.9.2): badge retired, and
 		// webpush has no records.
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
-		// compat_v10: version 10's keys, which stand in for
-		// subscription_keys when they are absent, are checked as those
-		// are (compat_v10_test.go).
-		{"kind": "webpush", "url": endpoint, "keys": "abc"},
-		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"badge"}},
 		{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "triggers": []any{"records", "ext:later"}},
 	} {
@@ -370,9 +366,9 @@ func TestPushRegistration(t *testing.T) {
 	}
 	// A registration belongs to its user and url: another user's of the
 	// same url is their own, and re-registering replaces only the caller's.
-	// Triggers the server does not implement are ignored. The result is
-	// the state (§4.9.1).
-	if result := a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "t65S5XBst9bSDpjJ", "triggers": []any{"mentions", "private", "ext:later", "unknown", "badge"}, "token": "ignored"}); !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
+	// Triggers the server does not implement are ignored, and so are
+	// unknown fields. The result is the state (§4.9.1).
+	if result := a.result(t, "push_register", "webpush", map[string]any{"kind": "webpush", "url": endpoint, "subscription_keys": keys, "push_id": "t65S5XBst9bSDpjJ", "triggers": []any{"mentions", "private", "ext:later", "unknown", "badge"}, "other": "ignored"}); !reflect.DeepEqual(result, map[string]any{"state": "on"}) {
 		t.Fatalf("webpush result: %#v", result)
 	}
 	b.result(t, "push_register", "other", webpushParams(t, endpoint))
@@ -473,17 +469,17 @@ func TestPushUnregisterByKind(t *testing.T) {
 	b.expectQuiet(t)
 }
 
-// Wake scopes (§4.9.2): mentions, replies, private, joined; without wake
+// Triggers (§4.9.2): mentions, replies, private, joined; without triggers
 // the default is mentions and replies.
-func TestPushWakeScopes(t *testing.T) {
+func TestPushTriggers(t *testing.T) {
 	relay := newTestRelay(t)
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	carol := addAccount(t, app, "carol", a)
-	for name, wake := range map[string]triggers{
+	for name, chosen := range map[string]triggers{
 		"default": defaultTriggers, "joined": triggerJoined, "private": triggerPrivate, "replies": triggerReplies, "mentions": triggerMentions,
 	} {
-		addPush(app, carol, pushRegistration{URL: relay.URL + "/" + name, Triggers: wake})
+		addPush(app, carol, pushRegistration{URL: relay.URL + "/" + name, Triggers: chosen})
 	}
 	post := func(params map[string]any) string {
 		t.Helper()
@@ -851,8 +847,8 @@ func TestPushRegistrationsExpire(t *testing.T) {
 
 // unread is the user's one count of messages after their read positions,
 // the same in every registration's pushes (§4.9.3). No push carries unread
-// alone: a change of the count that no scope selects pushes nothing, as
-// badge retired in version 11.
+// alone: a change of the count that no trigger selects pushes nothing
+// (§4.9.2).
 func TestPushUnread(t *testing.T) {
 	relay := newTestRelay(t)
 	app, httpServer := pushTestServer(t)
@@ -941,7 +937,7 @@ func TestPushUnread(t *testing.T) {
 	expect(delivery{"/mentions", float64(3), "high"})
 }
 
-// Registrations, with their keys, push_id, and scopes, survive a restart,
+// Registrations, with their keys, push_id, and triggers, survive a restart,
 // and so do the VAPID key and the status and mutes the user set (§4.5). A
 // stored status the server does not support loads as "".
 func TestPushAndStatusSurviveRestart(t *testing.T) {
@@ -954,7 +950,7 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A relay registration of version 10 is dropped (§4.9).
+	// A relay registration, a kind §4.9 retired, is dropped.
 	if err := memory.Apply([]store.Entry{{Kind: entryPush, ID: "erin https://relay.example/erin", Value: []byte(`{"user":"erin","kind":"relay","url":"https://relay.example/erin","token":"tok","wake":["mentions","replies"]}`)}}); err != nil {
 		t.Fatal(err)
 	}

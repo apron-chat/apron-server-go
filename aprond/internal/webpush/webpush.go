@@ -151,11 +151,11 @@ func encryptWith(plaintext []byte, keys Keys, local *ecdh.PrivateKey, salt []byt
 }
 
 // VAPIDKey is the server's VAPID key pair (RFC 8292), which
-// server.push.webpush.key advertises.
+// server.push.webpush.vapid_key advertises.
 type VAPIDKey struct {
 	private *ecdsa.PrivateKey
 	// Public is the uncompressed public key in unpadded base64url, which
-	// server.push.webpush.key advertises.
+	// server.push.webpush.vapid_key advertises.
 	Public string
 
 	// tokens holds the Authorization header last signed for each audience

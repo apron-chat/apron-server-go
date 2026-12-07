@@ -253,7 +253,7 @@ async function swNotifications(context: BrowserContext) {
 }
 
 
-test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker notification', async ({ page, context }) => {
+test('web push: register, triggers, VAPID + aes128gcm delivery, service worker notification', async ({ page, context }) => {
 	const capture = await captureServer();
 	const ua = crypto.createECDH('prime256v1');
 	ua.generateKeys();
@@ -271,10 +271,8 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	await openChat(page);
 	const serverFrame = tap.received.find((frame) => frame.method === 'server');
 	evidence('server.push', serverFrame?.params?.push);
-	// Version 11's vapid_key (§4.9.3), and key, which aprond sends too for clients of version 10, as the pinned web
-	// client is. compat_v10: the key line goes with them.
+	// The VAPID key is vapid_key (§4.9.3).
 	expect(serverFrame?.params?.push?.webpush?.vapid_key).toBe(vapidPublicFromPrivate(VAPID_PRIVATE));
-	expect(serverFrame?.params?.push?.webpush?.key).toBe(vapidPublicFromPrivate(VAPID_PRIVATE));
 	const authenticator = await signUpWithPasskey(page, context);
 	const user1 = await userIdOf(page);
 	evidence('user1', user1);
@@ -299,7 +297,7 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	expect(resultOf(tap, register.id)!.result).toEqual({ state: 'on' });
 	expect(register.params.kind).toBe('webpush');
 	expect(register.params.url).toBe(endpoint);
-	// The pinned web client is of version 11, and sends subscription_keys and triggers (§4.9.1).
+	// The subscription's keys are subscription_keys (§4.9.3).
 	expect(register.params.subscription_keys).toEqual({ p256dh, auth });
 	expect(register.params.push_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
 	// The triggers are what the web client notifies about until an account chooses (its Preferences' What to notify
@@ -396,14 +394,14 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	await user2.request('message', { room_id: 'general', body: { text: 'plain chatter' } });
 	await expectNoPost(capture.posts, 'plain message in joined room', before);
 
-	// --- Reply: push (wake replies) ---
+	// --- Reply: push (trigger replies) ---
 	const reply = await user2.request('message', { room_id: 'general', body: { text: 'a reply to you' }, reply_to: { message_id: ownId } });
 	const replyPush = await pushOf(reply.message_id);
 	evidence('reply push', { urgency: replyPush.post.headers.urgency, ttl: replyPush.post.headers.ttl, payload: replyPush.payload });
 	expect(replyPush.payload.message.reply_to?.message_id).toBe(ownId);
 	expect(replyPush.post.headers.urgency).toBe('high');
 
-	// --- Plain message in a private room user1 is in: push (wake private), urgent like a mention ---
+	// --- Plain message in a private room user1 is in: push (trigger private), urgent like a mention ---
 	const { room_id: privateRoom } = await user2.request('room_set', { title: `Private ${Date.now()}`, private: true });
 	await user2.request('room_join', { room_id: privateRoom, user_id: user1 });
 	const privateMessage = await user2.request('message', { room_id: privateRoom, body: { text: 'just between us' } });
@@ -427,7 +425,7 @@ test('web push: register, wake rules, VAPID + aes128gcm delivery, service worker
 	before = capture.posts.length;
 	await user2.request('message', { room_id: 'general', body: { text: `muted mention @${user1}`, mentions: [user1] } });
 	await user2.request('message', { room_id: 'general', body: { text: 'muted reply' }, reply_to: { message_id: ownId } });
-	await expectNoPost(capture.posts, 'mention+reply while unscoped mute (webpush gets no badge either)', before, 4_000);
+	await expectNoPost(capture.posts, 'mention+reply while unscoped mute', before, 4_000);
 	await openPreferences(page, 'Notifications');
 	await prefs.getByRole('button', { name: 'Resume', exact: true }).click();
 	await expect.poll(() => findSent(tap, 'status').find((frame) => frame.params?.mute === 0 || frame.params?.mute === false)).toBeTruthy();
