@@ -15,10 +15,10 @@ func TestTriggers(t *testing.T) {
 	if got := Triggers(0).Names(); got == nil || len(got) != 0 {
 		t.Fatalf("no triggers = %#v, want []", got)
 	}
-	if ParseTriggers([]string{"joined", "ext:later", "badge", "replies"}) != Joined|Replies {
+	if ParseTriggers([]string{"joined", "ext:later", "unknown", "replies"}) != Joined|Replies {
 		t.Fatal("ParseTriggers")
 	}
-	if Supported(WebPush)&Records != 0 || Supported(WebPush)&Unread == 0 || Supported(Webhook)&Unread != 0 || Supported(Webhook)&Records == 0 || Supported("relay") != 0 {
+	if Supported(WebPush)&Records != 0 || Supported(WebPush)&Unread == 0 || Supported(Webhook)&Unread != 0 || Supported(Webhook)&Records == 0 || Supported("other") != 0 {
 		t.Fatal("Supported")
 	}
 	if Default(WebPush) != Mentions|Replies || Default(Webhook) != Mentions|Replies|Private {
@@ -116,20 +116,20 @@ func TestDay(t *testing.T) {
 }
 
 // Restore keeps what keep accepts, deletes the others from the store, and
-// keeps a registration stored by its url alone by its key. It drops what
-// version 11 retired: relay registrations, and those that woke only for
-// badge. The store keeps older names, which older servers read: triggers
-// as wake, a reason as error, and the mode thin as the format knock.
+// keeps a registration stored by its url alone by its key. It keeps the
+// triggers it supports of a registration's, and drops one whose triggers
+// it supports none of. The store keeps older names, which
+// older servers read: triggers as wake, a reason as error, and the mode
+// thin as the format knock.
 func TestRestore(t *testing.T) {
 	table := NewTable(nil)
 	keys := `"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"`
 	err := table.Restore(map[string]jsontext.Value{
-		"https://old.example":       jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://old.example","wake":["mentions"],` + keys + `}`),
-		"gone https://x.example":    jsontext.Value(`{"user":"gone","kind":"webpush","url":"https://x.example","wake":["mentions"],` + keys + `}`),
-		"ada https://web.example":   jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://web.example","device":"zz","wake":["replies"],` + keys + `}`),
-		"ada https://relay.example": jsontext.Value(`{"user":"ada","kind":"relay","url":"https://relay.example","token":"t","wake":["mentions"]}`),
-		"ada https://badge.example": jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://badge.example","wake":["badge"],` + keys + `}`),
-		"bot https://bot.example":   jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://bot.example","wake":["records"],"format":"knock","endpoint_id":"wh_1","verified":true,"failing":true,"error":"delivery: HTTP 503 from the URL"}`),
+		"https://old.example":      jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://old.example","wake":["mentions","unknown"],` + keys + `}`),
+		"gone https://x.example":   jsontext.Value(`{"user":"gone","kind":"webpush","url":"https://x.example","wake":["mentions"],` + keys + `}`),
+		"ada https://web.example":  jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://web.example","device":"zz","wake":["replies"],` + keys + `}`),
+		"ada https://none.example": jsontext.Value(`{"user":"ada","kind":"webpush","url":"https://none.example","wake":["ext:later"],` + keys + `}`),
+		"bot https://bot.example":  jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://bot.example","wake":["records"],"format":"knock","endpoint_id":"wh_1","verified":true,"failing":true,"error":"delivery: HTTP 503 from the URL"}`),
 	}, func(p *Registration) bool { return p.User != "gone" })
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func TestRestore(t *testing.T) {
 	slices.Sort(put)
 	slices.Sort(deleted)
 	if !slices.Equal(put, []string{"ada https://old.example", "ada https://web.example", "bot https://bot.example"}) ||
-		!slices.Equal(deleted, []string{"ada https://badge.example", "ada https://relay.example", "gone https://x.example"}) {
+		!slices.Equal(deleted, []string{"ada https://none.example", "gone https://x.example"}) {
 		t.Fatalf("put %v, deleted %v", put, deleted)
 	}
 	if table.Restore(map[string]jsontext.Value{"k": jsontext.Value(`{"user":"ada","kind":"webpush","p256dh":"x","auth":"y","wake":[]}`)}, func(*Registration) bool { return true }) == nil {

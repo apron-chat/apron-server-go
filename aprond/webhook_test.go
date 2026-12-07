@@ -671,7 +671,7 @@ func TestWebhookRegistration(t *testing.T) {
 	}
 	for i, params := range []map[string]any{
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{}},
-		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{"badge", "ext:later"}},
+		{"kind": "webhook", "url": bot.URL + "/a", "triggers": []any{"unknown", "ext:later"}},
 		{"kind": "webhook", "url": bot.URL + "/a", "triggers": "mentions"},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": "jsonl"},
 		{"kind": "webhook", "url": bot.URL + "/a", "mode": "knock"},
@@ -1234,7 +1234,7 @@ func TestWebhookRecordsAndThinCalls(t *testing.T) {
 
 // A membership record that changes the bot's own membership always calls
 // (§4.9.4): a full call carries it in memberships, as a history result
-// does, without the scope records, and its bounds cover it, so the next
+// does, without the trigger records, and its bounds cover it, so the next
 // call's since is its log_id.
 func TestWebhookOwnMembershipCalls(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)

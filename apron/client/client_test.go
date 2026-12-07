@@ -584,7 +584,7 @@ func TestUnanswered(t *testing.T) {
 			}
 			defer ws.CloseNow()
 			ctx := r.Context()
-			ws.Write(ctx, websocket.MessageText, []byte(`{"method":"server","params":{"apron":10,"auth":["guest"],"ping":1}}`))
+			ws.Write(ctx, websocket.MessageText, []byte(`{"method":"server","params":{"apron":11,"auth":["guest"],"ping":1}}`))
 			for {
 				_, frame, err := ws.Read(ctx)
 				if err != nil {

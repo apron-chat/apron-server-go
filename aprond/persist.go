@@ -292,9 +292,8 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 
 	// With push disabled, stored registrations stay in the store, unused,
 	// for when push is enabled again, and so do those of a kind the server
-	// neither implements nor retired (knownPushKinds), such as one a newer
-	// server stored, for a server that implements it again: a kind that
-	// retires drops its registrations itself, as relay's are (push.Retired).
+	// does not implement (knownPushKinds), such as one a newer server
+	// stored, for a server that implements it again.
 	storedPushes := knownPushKinds(entries[entryPush])
 	if s.config.DisablePush {
 		storedPushes = nil
@@ -357,9 +356,8 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 }
 
 // knownPushKinds returns the stored push registrations of the kinds the
-// server implements or retired (push.Known), and leaves out the others,
-// which stay in the store as they are. Restore deletes those of a retired
-// kind, such as relay.
+// server implements (push.Known), and leaves out the others, which stay in
+// the store as they are.
 func knownPushKinds(stored map[string]jsontext.Value) map[string]jsontext.Value {
 	known := make(map[string]jsontext.Value, len(stored))
 	for id, raw := range stored {

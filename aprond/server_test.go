@@ -80,9 +80,6 @@ func TestServerFrame(t *testing.T) {
 	// triggers it supports (§4.9).
 	push, _ := params["push"].(map[string]any)
 	web, _ := push["webpush"].(map[string]any)
-	// compat_v10: version 10's names, which compat_v10_test.go checks.
-	delete(push, "wake")
-	delete(web, "key")
 	key, _ := web["vapid_key"].(string)
 	triggers := []any{"mentions", "replies", "private", "joined"}
 	if point, err := webpush.DecodeBase64URL(key); err != nil || len(point) != webpush.P256PointBytes || !reflect.DeepEqual(web["triggers"], append(triggers, "unread")) || len(web) != 2 {

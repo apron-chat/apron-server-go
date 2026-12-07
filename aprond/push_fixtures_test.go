@@ -54,7 +54,7 @@ func loadPushFixtures(t *testing.T) pushFixtures {
 		t.Fatal(err)
 	}
 	if len(fixtures.Registrations) == 0 || len(fixtures.Servers) == 0 || len(fixtures.Webhooks) == 0 {
-		t.Fatalf("push.json of version 10: %d registrations, %d servers, %d webhooks", len(fixtures.Registrations), len(fixtures.Servers), len(fixtures.Webhooks))
+		t.Fatalf("push.json: %d registrations, %d servers, %d webhooks", len(fixtures.Registrations), len(fixtures.Servers), len(fixtures.Webhooks))
 	}
 	return fixtures
 }
@@ -187,9 +187,6 @@ func TestPushFixtureServers(t *testing.T) {
 		t.Errorf("server frame: %s", violation)
 	}
 	ours := frame["params"].(map[string]any)["push"].(map[string]any)
-	// compat_v10: version 10's names, which compat_v10_test.go checks.
-	delete(ours, "wake")
-	delete(ours["webpush"].(map[string]any), "key")
 	byName := make(map[string]map[string]any)
 	for _, c := range fixtures.Servers {
 		byName[c.Name] = c.Frame["params"].(map[string]any)["push"].(map[string]any)

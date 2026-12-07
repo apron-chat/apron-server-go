@@ -158,21 +158,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		kinds := map[string]jsontext.Value{}
 		if s.offersKind(push.WebPush) {
 			supported := push.Supported(push.WebPush).Names()
-			config := webpushConfig{VAPIDKey: s.push.VAPID.Public, Triggers: supported}
-			// compat_v10: clients of version 10, which read the VAPID key
-			// from webpush.key and the wake scopes, now triggers, from
-			// push.wake whatever the server's version, get both too, with
-			// webpush's. To a client of version 11 webpush.key is an
-			// unknown field, which it ignores (§1); wake is not: it reads
-			// as a push kind whose configuration is an array, which one
-			// that goes through every kind must skip (SERVER.md, Version
-			// 10 compatibility). Version 10 had no trigger unread, whose
-			// pushes carry no message, so wake leaves it out.
-			if !s.config.DisableV10Compat {
-				config.Key = config.VAPIDKey
-				kinds["wake"] = encodeJSON((push.Supported(push.WebPush) &^ push.Unread).Names())
-			}
-			kinds[push.WebPush] = encodeJSON(config)
+			kinds[push.WebPush] = encodeJSON(webpushConfig{VAPIDKey: s.push.VAPID.Public, Triggers: supported})
 		}
 		if s.offersKind(push.Webhook) {
 			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
@@ -225,9 +211,6 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 
 // webpushConfig is the server frame's push.webpush (§4.9.3).
 type webpushConfig struct {
-	VAPIDKey string `json:"vapid_key"`
-	// compat_v10: Key is the VAPID key's version 10 name, for clients of
-	// that version.
-	Key      string   `json:"key,omitempty"`
+	VAPIDKey string   `json:"vapid_key"`
 	Triggers []string `json:"triggers"`
 }

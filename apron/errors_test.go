@@ -85,8 +85,8 @@ func TestFreeFormNumbersExact(t *testing.T) {
 		t.Errorf("auth extra %s, %v", result.Extra["options"], err)
 	}
 	var info apron.ServerInfo
-	if err := json.Unmarshal([]byte(`{"apron":10,"push":{"relay":`+n+`}}`), &info); err != nil || string(info.Push["relay"]) != n {
-		t.Errorf("push %s, %v", info.Push["relay"], err)
+	if err := json.Unmarshal([]byte(`{"apron":11,"push":{"webhook":`+n+`}}`), &info); err != nil || string(info.Push["webhook"]) != n {
+		t.Errorf("push %s, %v", info.Push["webhook"], err)
 	}
 }
 

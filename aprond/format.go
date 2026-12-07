@@ -27,6 +27,11 @@ import (
 // up, and storeUpgrades gets the step that brings the previous version's
 // entries to it.
 //
+// For the next version's step: delete push entries of kind relay, which
+// protocol version 11 retired. The server neither loads nor deletes them,
+// as for any kind it does not implement (knownPushKinds), and they may
+// still hold a relay's token. They are not worth a version of their own.
+//
 // Version 2 has owned users: users a principal manages, which carry its
 // ID in owner, such as ~ext:irc-bridge for an extension, with bot set for
 // an extension's bot, and remote, a remote user's origin (ext:remote),

@@ -92,7 +92,7 @@ normal Chromium resolution.
 ## Web push and status
 
 The `push` project runs `push.spec.ts` and `seen.spec.ts`. In `push.spec.ts`,
-a passkey user turns on push in Preferences, registering the wake scopes the
+a passkey user turns on push in Preferences, registering the triggers the
 web client notifies about by default that the server advertises (mentions,
 replies, and private rooms), goes idle, and is mentioned, replied to, and
 written to in a private room by a second client;

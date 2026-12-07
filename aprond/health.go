@@ -38,8 +38,8 @@ type Fault struct {
 
 // Health reports what is wrong with the server: the faults that persisted
 // past a moment's grace, so that a failure that passes at once, such as
-// one push a relay refused, is not one. Each is logged once as it begins,
-// and once as it is resolved. They are:
+// one delivery a push service or webhook refused, is not one. Each is
+// logged once as it begins, and once as it is resolved. They are:
 //
 //   - store: the store failed to apply a batch, and the server writes
 //     nothing more (Config.OnStoreError);

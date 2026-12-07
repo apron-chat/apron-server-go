@@ -129,29 +129,7 @@ func TestStoredPushesAreStoredAgain(t *testing.T) {
 	if err := table.Restore(entries, func(*push.Registration) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	kept := withoutRetiredPushes(entries)
-	if len(kept) == len(entries) {
-		t.Fatal("no registrations that version 11 retires")
-	}
-	expectStoredAgain(t, entryPush, kept, table.Snapshot())
-}
-
-// withoutRetiredPushes are the stored registrations that version 11 keeps
-// (push.Table.Restore): not of the kind relay, and with a scope the server
-// supports for their kind, which badge alone is not.
-func withoutRetiredPushes(entries map[string]jsontext.Value) map[string]jsontext.Value {
-	kept := make(map[string]jsontext.Value)
-	for id, value := range entries {
-		var stored struct {
-			Kind string   `json:"kind"`
-			Wake []string `json:"wake"`
-		}
-		_ = json.Unmarshal(value, &stored)
-		if stored.Kind != "relay" && push.ParseTriggers(stored.Wake)&push.Supported(stored.Kind) != 0 {
-			kept[id] = value
-		}
-	}
-	return kept
+	expectStoredAgain(t, entryPush, entries, table.Snapshot())
 }
 
 // TestStoredUsersAreStoredAgain restores the file's users into a table,

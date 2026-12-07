@@ -189,7 +189,7 @@ func TestApronSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range []string{
-		`{"method":"server","params":{"apron":10,"auth":["guest"],"capabilities":[],"ping":30}}`,
+		`{"method":"server","params":{"apron":11,"auth":["guest"],"capabilities":[],"ping":30}}`,
 		`{"method":"message","params":{"message_id":"1","log_id":"1","from":{"user_id":"ada"},"body":{"text":"hi"}}}`,
 		`{"method":"pong"}`,
 		`{"method":"x_custom","params":{}}`,
