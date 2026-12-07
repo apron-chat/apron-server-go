@@ -356,9 +356,8 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 }
 
 // knownPushKinds returns the stored push registrations of the kinds the
-// server implements or retired (push.Known), and leaves out the others,
-// which stay in the store as they are. Restore deletes those of a retired
-// kind, such as relay.
+// server implements (push.Known), and leaves out the others, which stay in
+// the store as they are.
 func knownPushKinds(stored map[string]jsontext.Value) map[string]jsontext.Value {
 	known := make(map[string]jsontext.Value, len(stored))
 	for id, raw := range stored {

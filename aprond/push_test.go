@@ -325,8 +325,6 @@ func TestPushRegistration(t *testing.T) {
 	endpoint := "https://push.example.net/s/abc"
 	for i, params := range []map[string]any{
 		{"kind": "ext:other", "url": endpoint},
-		// relay, retired, is an unknown kind (§4.9).
-		{"kind": "relay", "url": endpoint},
 		{"kind": "webpush"},
 		{"kind": "webpush", "url": "ftp://relay.example/a", "subscription_keys": keys},
 		{"kind": "webpush", "url": "/relative", "subscription_keys": keys},
@@ -1128,15 +1126,15 @@ func testRoomMuteExpiryRecounts(t *testing.T) {
 	}
 }
 
-// A wake list's names past the first maxTriggers, and names longer than
+// A triggers list's names past the first maxTriggers, and names longer than
 // maxTriggerBytes, are ignored rather than refused (§4.9).
-func TestWakeNamesPastTheBoundsAreIgnored(t *testing.T) {
+func TestTriggerNamesPastTheBoundsAreIgnored(t *testing.T) {
 	app, httpServer := pushTestServer(t)
 	a := dialTestClient(t, httpServer)
 	endpoint := "http://127.0.0.1:1/p"
-	wakeOf := func(id string, wake []any) triggers {
+	triggersOf := func(id string, names []any) triggers {
 		t.Helper()
-		a.result(t, "push_register", id, webpushParams(t, endpoint, map[string]any{"triggers": wake}))
+		a.result(t, "push_register", id, webpushParams(t, endpoint, map[string]any{"triggers": names}))
 		app.mu.RLock()
 		defer app.mu.RUnlock()
 		return app.pushes.Get(a.userID, endpoint).Triggers
@@ -1146,11 +1144,11 @@ func TestWakeNamesPastTheBoundsAreIgnored(t *testing.T) {
 		many[i] = "ext:filler"
 	}
 	many[0], many[maxTriggers] = "replies", "mentions"
-	if got := wakeOf("many", many); got != triggerReplies {
-		t.Fatalf("wake of %d names: %v", len(many), got)
+	if got := triggersOf("many", many); got != triggerReplies {
+		t.Fatalf("triggers of %d names: %v", len(many), got)
 	}
-	if got := wakeOf("long", []any{"mentions" + strings.Repeat(" ", maxTriggerBytes), "private"}); got != triggerPrivate {
-		t.Fatalf("wake with a long name: %v", got)
+	if got := triggersOf("long", []any{"mentions" + strings.Repeat(" ", maxTriggerBytes), "private"}); got != triggerPrivate {
+		t.Fatalf("triggers with a long name: %v", got)
 	}
 }
 

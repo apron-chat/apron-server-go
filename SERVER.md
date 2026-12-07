@@ -1625,9 +1625,10 @@ kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
 - `triggers` is an array of names; one that is not an array of strings is
   `invalid_params`. Names past the first 16, names over 64 bytes, and
   names this server does not support for the kind, such as `records` for
-  `webpush`, `unread` for `webhook`, and `ext:` ones, are ignored; `triggers` left with none, `[]` included, is `invalid_params`
-  (§4.9.2). Without `triggers`, `mentions` and `replies`, and `private`
-  too for a `webhook`.
+  `webpush`, `unread` for `webhook`, and `ext:` ones, are ignored;
+  `triggers` left with none, `[]` included, is `invalid_params` (§4.9.2).
+  Without `triggers`, `mentions` and `replies`, and `private` too for a
+  `webhook`.
 - Other fields are ignored.
 
 The result is the registration's `state`, with `reason` while something
