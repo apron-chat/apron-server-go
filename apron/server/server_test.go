@@ -440,6 +440,26 @@ func TestMessageChecks(t *testing.T) {
 	}
 }
 
+// A body without text or embeds is the backend's to refuse: the Server
+// passes it on, so that the backend checks what the message names first
+// (MessageHandler).
+func TestEmptyBodyReachesTheBackend(t *testing.T) {
+	b := &typed{}
+	l, err := wired(b, server.Config{}).Local(server.LocalOptions{User: apron.User{UserID: "ada"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, body := range []string{`{}`, `{"text":""}`} {
+		if _, err := l.Call(wait(t), "message", jsontext.Value(`{"body":`+body+`}`)); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+	}
+	if len(b.bodies) != 2 || b.bodies[0].HasContent() || b.bodies[1].HasContent() {
+		t.Fatalf("bodies: %+v", b.bodies)
+	}
+}
+
 type editor struct {
 	backend
 	edits atomic.Int64

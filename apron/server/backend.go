@@ -47,10 +47,14 @@ type Backend interface {
 // which every server needs (§3.6), with a MessageHandler or a method of its
 // own. The body is present and well formed, and room_id is empty (the
 // default room) or a valid ID. It answers with the new message_id; the
-// backend broadcasts the snapshot, including to c, before it replies. A
-// message whose body is empty (Body.Empty) is invalid_params, neither saved
-// nor broadcast, once the backend has checked what it names, such as its
-// room.
+// backend broadcasts the snapshot, including to c, before it replies.
+//
+// The Server does not look at what the body holds: a body with neither
+// text nor embeds (Body.HasContent reports false), such as {}, reaches
+// Message, which refuses it as invalid_params (§3.5.1), neither saving nor
+// broadcasting it. It checks what the request names first, such as its
+// room, so that a message to a room that does not exist is refused for
+// that, whatever its body.
 type MessageHandler interface {
 	Message(ctx context.Context, c *Conn, p apron.MessageParams, reply Reply[apron.MessageResult]) error
 }
@@ -70,7 +74,10 @@ type EditHandler interface {
 // User becomes the connection's (Conn.SetIdentity) as Send queues it. The
 // backend tells the user's other connections, and those who share a room
 // with the user, itself (§3.3.3), with Server.PublishUser, c its Except.
-// ApplyMe makes the request's changes, and User.Complete the result:
+// ApplyMe makes the request's changes, and User.CompleteWith the result,
+// with the fields the server publishes, here name and roles, so that a
+// user without roles has "roles": [] (User.Complete, for a server that
+// publishes no field a user may have empty):
 //
 //	func (b *Backend) Me(ctx context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 //		b.mu.Lock()
@@ -82,7 +89,7 @@ type EditHandler interface {
 //		}
 //		// Everyone shares the one room: shares is nil.
 //		b.srv.PublishUser(server.UserChange{Before: old, After: cur, Except: c}, nil)
-//		return reply.Send(cur.Complete(old))
+//		return reply.Send(cur.CompleteWith(old, "name", "roles"))
 //	}
 type ProfileHandler interface {
 	Me(ctx context.Context, c *Conn, p apron.MeParams, reply Reply[apron.CurrentUser]) error
