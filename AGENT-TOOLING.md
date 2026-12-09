@@ -3,8 +3,15 @@
 Status: proposal. Nothing here is implemented yet. This is the public API that
 apron-server-go should end up with, so that agents and the tools around them,
 such as a CLI with state, an MCP server, and bots owned by people, can be
-built on it. The end-user tools at the bottom (`aproncli inbox`, `wait`,
-`mcp`) show what the API is for. They come after it.
+built on it. The end-user tools at the bottom (`aproncli inbox`, `wait`) show
+what the API is for. They come after it.
+
+MCP is not part of the library or of aprond. Neither imports an MCP SDK nor
+serves MCP. The library offers what an MCP server is made of instead: a
+transport-neutral set of tools with JSON Schemas (`apron/tools`), and
+OAuth-protected HTTP routes in aprond (`Registrar.Resource`). Anyone can then
+wrap these in the MCP SDK they choose, or hand them to a model's tool use
+directly, in a few dozen lines ([Building an MCP server](#building-an-mcp-server)).
 
 ## Scenarios
 
@@ -16,7 +23,7 @@ built on it. The end-user tools at the bottom (`aproncli inbox`, `wait`,
 | S4 | An agent streams output, such as text or a terminal, into a message as it is produced. | `apron/client` |
 | S5 | An agent acknowledges with reactions, typing, and read cursors. | `apron/client`, `apron/bot` |
 | S6 | An agent asks a person a question and waits for the answer. | `apron/bot` |
-| S7 | Any MCP client uses an Apron server: over stdio through any client, or over HTTP served by aprond itself. | `apron/mcp`, `aprond/mcp` |
+| S7 | Someone builds an MCP server, or gives a model tools, that act on an Apron server: over stdio through any client, or over HTTP in their own aprond, signed in with aprond's OAuth. | `apron/tools`, `aprond` |
 | S8 | A person creates an agent account they own, limited to some rooms, and issues or revokes its tokens. | `aprond`, draft `ext:bots` |
 
 ## Package layout
@@ -26,13 +33,14 @@ apron/          the protocol's vocabulary (unchanged)
 apron/client    one network connection        + React, Activity, MarkRead, Typing, StreamAppend, StreamTerminal
 apron/feed      NEW: the log of every joined room, resumable and gap-free across reconnects; Cursor
 apron/bot       handlers on a reconnecting connection   + Options.Cursor (runs on a feed), Live, React, MarkRead, Ask
-apron/mcp       NEW: MCP tools that act on any Apron connection; stdio and single-user HTTP
-aprond          + Registrar.Resource (OAuth-protected HTTP), Caller.Conn, owned bots (Server.CreateBot)
-aprond/mcp      NEW: an extension that serves apron/mcp at /mcp, signed in with aprond's own OAuth
+apron/tools     NEW: tools for agents (rooms, history, inbox, ack, wait, post, …) with JSON Schemas; no transport
+aprond          + Registrar.Resource (OAuth-protected HTTP), Caller.Conn, KV.Cursor, owned bots (Server.CreateBot)
 ```
 
-The dependencies go one way: `apron` ← `feed` ← `bot` ← `mcp`, with
-`client` beside them. `feed`, `bot`, and `mcp` depend only on the `bot.Conn`
+No package imports an MCP SDK, or any model's SDK.
+
+The dependencies go one way: `apron` ← `feed` ← `bot`, and `feed` ← `tools`,
+with `client` beside them. `feed`, `bot`, and `tools` depend only on the `bot.Conn`
 interface, which moves down to `feed.Conn` (`bot.Conn` stays as an alias), and
 never on `client`. So they work both on a network connection and on an
 in-process `server.Local`, and `bot` keeps importing no transport.
@@ -295,65 +303,79 @@ ans, err := b.Ask(ctx, apron.MessageParams{RoomID: "ops", Body: apron.Body{Text:
 
 ---
 
-## `apron/mcp`: MCP tools on any connection (S7)
+## `apron/tools`: tools for agents (S7)
 
-One set of tools serves every transport. The tools act through a Bot, so a
-connection that ends is opened again, and through its Feed when a Cursor is
-given.
+A set of tools that act on an Apron server through a Feed: its connection for
+actions, and the Feed itself for `inbox`, `ack`, and `wait`. Each tool has a
+name, a description written for a model, and a JSON Schema of its input, which
+is what MCP, Claude's tool use, and other function-calling APIs all take. The
+package knows no transport: a program wraps a Set in whatever serves it.
 
 ```go
-package mcp
+package tools
 
-type Options struct {
-	Dial   feed.Dialer
-	Cursor feed.Cursor // nil: inbox and ack are not offered
-	// Tools are the tools to offer; nil is DefaultTools. ReadOnlyTools
-	// offers none that write.
-	Tools []Tool
-	// Name and Version describe the server to MCP clients.
-	Name, Version string
-}
-
-type Tool string
-
+// Names of the tools a Set offers.
 const (
-	ToolRooms    Tool = "rooms"     // list rooms: joined, or all visible
-	ToolHistory  Tool = "history"   // a room's latest messages, or before a message_id
-	ToolInbox    Tool = "inbox"     // what is new since the cursor, up to a limit, without acking
-	ToolAck      Tool = "ack"       // move the cursor to a log_id the inbox returned
-	ToolWait     Tool = "wait"      // block up to a timeout for a mention, reply, room, or thread
-	ToolPost     Tool = "post"      // post (markdown, reply_to)
-	ToolReact    Tool = "react"
-	ToolMarkRead Tool = "mark_read"
-	ToolJoin     Tool = "join"
-	ToolLeave    Tool = "leave"
+	Rooms    = "rooms"     // list rooms: joined, or all visible
+	History  = "history"   // a room's latest messages, or those before a message_id
+	Inbox    = "inbox"     // what is new since the Feed's place, up to a limit
+	Ack      = "ack"       // save the place an inbox returned (Feed.Ack)
+	Wait     = "wait"      // block up to a timeout for a mention, a reply, a room, or a thread
+	Post     = "post"      // post: markdown, reply_to
+	React    = "react"
+	MarkRead = "mark_read"
+	Join     = "join"
+	Leave    = "leave"
 )
 
-var DefaultTools, ReadOnlyTools []Tool
-
-func New(o Options) (*Server, error)
-func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error
-func (s *Server) Handler() http.Handler // streamable HTTP, one user: the Dial's
-func (s *Server) Close() error
-```
-
-```go
-srv, err := mcp.New(mcp.Options{
-	Dial: func(ctx context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
-		return client.Dial(ctx, url, apron.AuthParams{Scheme: "token", Token: token}, client.OnFrame(onFrame))
-	},
-	Cursor: feed.File(statePath),
-})
-if err != nil {
-	return err
+type Tool struct {
+	Name        string
+	Description string         // for a model: what it does, and when to use it
+	InputSchema jsontext.Value // JSON Schema (2020-12) of its input, an object
+	ReadOnly    bool           // changes nothing on the server
 }
-return srv.ServeStdio(ctx, os.Stdin, os.Stdout)
+
+type Options struct {
+	// Only offers just these tools, by name; nil offers them all.
+	Only []string
+	// ReadOnly offers only the tools that change nothing.
+	ReadOnly bool
+	// MaxWait bounds wait's timeout; zero is 10 minutes.
+	MaxWait time.Duration
+}
+
+// New returns the tools that act on f.
+func New(f *feed.Feed, o Options) *Set
+
+func (s *Set) Tools() []Tool
+
+// Call runs the tool named name on input, a JSON object that its
+// InputSchema accepts, and returns its output, a JSON object. An *Error is
+// the tool's failure, for the model to read and act on, such as a room it
+// cannot post to. Any other error is the program's, such as a closed Feed.
+func (s *Set) Call(ctx context.Context, name string, input jsontext.Value) (jsontext.Value, error)
+
+// Error is a tool's failure. Its Message is written for a model.
+type Error struct {
+	Code    string // the protocol's error code, such as "denied", or "invalid_input"
+	Message string
+}
 ```
 
-Tool results are JSON, with stable fields that do not depend on rendering:
+Outputs are JSON whose fields do not depend on how a client renders them:
 messages carry `message_id`, `log_id`, `room_id`, `from`, `text`, and
 `reply_to`. `inbox` returns `{events, next_log_id}`, and `ack` takes that
 `next_log_id`.
+
+```go
+f, err := feed.Open(ctx, dial, feed.Options{Cursor: feed.File(statePath)})
+if err != nil {
+	return err
+}
+defer f.Close()
+set := tools.New(f, tools.Options{ReadOnly: true})
+out, err := set.Call(ctx, tools.History, jsontext.Value(`{"room_id":"ops","limit":20}`))
+```
 
 ---
 
@@ -362,7 +384,8 @@ messages carry `message_id`, `log_id`, `room_id`, `from`, `text`, and
 ### Protected resources
 
 `Registrar.Handle` serves plain HTTP. `Registrar.Resource` serves a route that
-MCP-style clients reach with aprond's own OAuth tokens:
+clients reach with aprond's own OAuth tokens, such as an HTTP API of an
+extension's, or an MCP endpoint that someone builds:
 
 ```go
 // Resource serves handler at path as an OAuth protected resource (RFC
@@ -383,31 +406,21 @@ func (c *Caller) User() User
 func (c *Caller) Conn(ctx context.Context, onFrame func(apron.Frame)) (*server.Local, error)
 ```
 
-The authorization server's metadata also gains what MCP clients look for:
-`client_id_metadata_document_supported: true` (aprond already accepts any
-`client_id`), and, with `Config.OAuth.Registration`, a `registration_endpoint`
-that registers public clients (RFC 7591) by echoing them back, since no client
-secret is ever kept.
-
-### `aprond/mcp`
-
 ```go
-// Extension serves apron/mcp at Path ("/mcp" by default) to anyone who signs
-// in to this server through its OAuth. Each MCP session acts as its caller,
-// through Caller.Conn, and keeps the inbox's cursor in the extension's Store,
-// by user.
-type Extension struct {
-	Path  string
-	Tools []mcp.Tool
-}
+// Cursor is a feed.Cursor kept in the extension's Store under key, such as
+// one per user, for a Feed that an extension keeps for someone.
+func (kv KV) Cursor(key string) feed.Cursor
 ```
 
-```go
-func main() { aproncmd.Main(&aprondmcp.Extension{}) }
-```
+The authorization server's metadata can also offer what OAuth clients that
+register themselves look for, MCP clients among them. All of this is opt-in,
+and aprond's defaults are unchanged:
 
-Adding the server in an MCP client, such as `https://chat.example/mcp`, then
-goes through aprond's sign-in page, with a passkey, email, or external sign-in.
+- `client_id_metadata_document_supported: true`. aprond already accepts any
+  `client_id`, so this only says so.
+- With `Config.OAuth.Registration`, a `registration_endpoint` that registers
+  public clients (RFC 7591) by echoing them back, since no client secret is
+  ever kept.
 
 ### Owned bots
 
@@ -459,12 +472,54 @@ aproncli inbox --json                 # feed.File($XDG_STATE_HOME/aproncli/<serv
 aproncli ack 1733750400123            # Feed.Ack
 aproncli wait --mention-me --timeout 10m   # Feed.Next + Message.Mentions; exit 0, or 3 on timeout
 aproncli message --stream < build.log      # Conn.StreamAppend
-aproncli mcp                          # mcp.New(...).ServeStdio
 ```
 
-```json
-{"mcpServers": {"apron": {"command": "aproncli", "args": ["mcp"], "env": {"APRON_URL": "wss://chat.example/ws", "APRON_TOKEN": "apron_service_…"}}}}
+## Building an MCP server
+
+These are sketches of what someone writes in their own program, with the
+official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`). None of it is in
+this repository.
+
+Over stdio, against any Apron server:
+
+```go
+set := tools.New(f, tools.Options{})
+srv := mcp.NewServer(&mcp.Implementation{Name: "apron", Version: "v1"}, nil)
+for _, t := range set.Tools() {
+	srv.AddTool(&mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			out, err := set.Call(ctx, t.Name, jsontext.Value(req.Params.Arguments))
+			if e, ok := errors.AsType[*tools.Error](err); ok {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: e.Message}}}, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil
+		})
+}
+return srv.Run(ctx, &mcp.StdioTransport{})
 ```
+
+Over HTTP, in their own aprond, where each MCP client signs in through aprond's
+OAuth and acts as that person:
+
+```go
+func (x *MCP) Init(r *aprond.Registrar) error {
+	r.Resource("/mcp", func(w http.ResponseWriter, req *http.Request, c *aprond.Caller) {
+		f, err := feed.Open(req.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
+			return c.Conn(ctx, onFrame)
+		}, feed.Options{Cursor: r.Store().Cursor("mcp/" + c.User().ID)})
+		// …
+		mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return newServer(tools.New(f, tools.Options{})) }, nil).ServeHTTP(w, req)
+	})
+	return nil
+}
+```
+
+The same Set serves a model's tool use directly, with no MCP in between: pass
+each `Tool`'s name, description, and `InputSchema` as a tool definition, and
+answer each tool call with `Set.Call`.
 
 ## Protocol questions that stay upstream
 
@@ -474,5 +529,6 @@ aproncli mcp                          # mcp.New(...).ServeStdio
   cannot see them.
 - **Stopping a long answer** (bot recipe, open question 12). `LiveWriter`
   would gain `Stopped() <-chan struct{}`.
-- **Bot state on the server** (bot recipe, open question 7). `aprond/mcp`
-  uses the extension Store. A network client keeps a `feed.File`.
+- **Bot state on the server** (bot recipe, open question 7). An extension
+  keeps a cursor in its Store (`KV.Cursor`). A network client keeps a
+  `feed.File`.

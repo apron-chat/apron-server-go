@@ -154,7 +154,8 @@ and [SERVER.md](SERVER.md#extensions).
   Apron protocol specification.
 - [`cmd/apron-hammer`](cmd/apron-hammer/README.md): a load-testing tool.
 - [AGENT-TOOLING.md](AGENT-TOOLING.md): the proposed API for agents and
-  their tools (resumable feeds, streaming, MCP, owned bots).
+  their tools (resumable feeds, streaming, tools for models and MCP
+  servers, owned bots).
 
 ## Related projects
 
