@@ -107,10 +107,16 @@ func (c *chat) Reactions(_ context.Context, conn *server.Conn, p apron.Reactions
 	return reply.Send(apron.OK{})
 }
 
-func (c *chat) Activity(_ context.Context, _ *server.Conn, p apron.ActivityParams) {
+// Activity keeps p, and relays typing to everyone else.
+func (c *chat) Activity(_ context.Context, conn *server.Conn, p apron.ActivityParams) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.activity = append(c.activity, p)
+	if p.Typing.Set {
+		if frame, err := apron.Encode(apron.Activity{From: identity(conn), RoomID: "general", Typing: p.Typing}); err == nil {
+			c.server.Broadcast(frame, func(other *server.Conn) bool { return other != conn })
+		}
+	}
 }
 
 func (c *chat) History(_ context.Context, _ *server.Conn, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) error {

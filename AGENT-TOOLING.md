@@ -163,15 +163,17 @@ const (
 )
 
 type Options struct {
-	Cursor   Cursor            // where the Feed starts, and what Ack saves; nil is a new Memory
-	From     Start             // where it starts when Cursor holds no place yet
-	OnFrame  func(apron.Frame) // frames with no record (activity, status, notices), and every room_update
-	PageSize int               // records per history request; 0 is the server's default
+	Cursor   Cursor      // where the Feed starts, and what Ack saves; nil is a new Memory
+	From     Start       // where it starts when Cursor holds no place yet
+	Frames   bool        // also yield frames with no record (notices, activity, status, …) and every room_update
+	OnError  func(error) // errors the Feed recovers from and retries: failed dials, failed history pages
+	PageSize int         // records per history request; 0 is the server's default
 }
 
 func Open(ctx context.Context, dial apron.Dialer, o Options) (*Feed, error)
 
-// Event is one logged record, or a gap the Feed cannot fill.
+// Event is one logged record, a gap the Feed cannot fill, or (with
+// Options.Frames) a frame that carries no record.
 type Event struct {
 	apron.Record       // LogID, and one of Room, Message, Membership, Reactions
 	// Live is false for a record read from history during a catch-up, at
@@ -181,6 +183,8 @@ type Event struct {
 	// retention discarded them before the Feed could read them (§4.3.5).
 	// Its LogID is Gap.To, so that Ack moves past it.
 	Gap *Gap
+	// Frame, when set, is a live frame with no record; its LogID is 0.
+	Frame apron.Frame
 }
 
 // Events yields each record once, in log_id order, catching up first and
@@ -192,8 +196,9 @@ func (f *Feed) Events(ctx context.Context) iter.Seq2[Event, error]
 // Feed is closed, or why it cannot go on: a Dialer's that wraps
 // apron.ErrClosed, or an error reply to signing in other than
 // retry_after, such as denied. When the server ends a connection, it
-// waits a second before opening another; other failures to connect are
-// retried, waiting from one second up to a minute.
+// waits a second before opening another; other failures to connect, and
+// failed history pages, go to OnError and are retried, waiting from one
+// second up to a minute, or as long as a retry_after asks.
 func (f *Feed) Next(ctx context.Context) (Event, error)
 
 // Ack saves id as the place to start from next time: the reader has
@@ -277,8 +282,14 @@ type Options struct {
 	OnMessage func(ctx context.Context, b *Bot, m apron.Message) // messages and notices, not its own
 	OnEvent   func(ctx context.Context, b *Bot, ev feed.Event)   // the other records: rooms, memberships, reactions, gaps
 	OnFrame   func(ctx context.Context, b *Bot, f apron.Frame)   // frames that are neither, such as room_update and activity
+	OnError   func(ctx context.Context, b *Bot, err error)       // errors it recovers from (dials, history, Cursor saves), then the one that stops it
 	Cursor    feed.Cursor                                        // where it starts, and where it saves its place; nil starts from now
 }
+
+// Done is closed once the Bot has stopped: by Close, or because the server
+// will not have it again. Err is then why: nil after Close.
+func (b *Bot) Done() <-chan struct{}
+func (b *Bot) Err() error
 
 // Live reports whether m arrived as the bot ran, not from a catch-up:
 // a bot reacts with 👀, or types, only to live messages (bot recipe, step 3).
@@ -289,12 +300,23 @@ func (b *Bot) MarkRead(ctx context.Context, m apron.Message) error
 func (b *Bot) Typing(ctx context.Context, roomID string, d time.Duration) error
 ```
 
-All handlers run one at a time on one goroutine. Records and frames come
-through different paths, so a frame (a notice, say) can arrive ahead of a
-record that the Bot is still catching up on. A handler that blocks for a long
-time makes the Bot fall behind. It then opens its connection again and catches
-up on the records it missed, but not on notices or other frames. So slow work,
-`Ask` included, belongs on a goroutine of its own.
+All handlers run one at a time on one goroutine, in one order: the records the
+Bot catches up on, then live records and frames in the order they arrived. The
+Bot reads frames through its Feed (`Options.Frames`), and a connection's last
+frames, such as the error that ended it, come before the next connection's. A
+handler that blocks for a long time makes the Bot fall behind. It then opens
+its connection again and catches up on the records it missed, but not on
+notices or other frames. So slow work, `Ask` included, belongs on a goroutine
+of its own.
+
+A program that runs a bot until it fails waits on `Done`:
+
+```go
+<-b.Done()
+if err := b.Err(); err != nil {
+	log.Fatal(err) // such as a revoked token
+}
+```
 
 Bot has no streaming methods of its own, since `bot` must not import `client`.
 It streams with `client.StreamAppend(ctx, conn, …)` on `b.Conn()`.

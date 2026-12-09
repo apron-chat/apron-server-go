@@ -76,6 +76,10 @@ type Options struct {
 	// opened again, or, with a Cursor, since its last run, come first, in
 	// log order; Live tells them from those that arrive as it runs.
 	//
+	// Every handler gets what the bot reads in one order: the records it
+	// catches up on, then the live records and the frames as they
+	// arrived among them.
+	//
 	// It may make requests, such as Reply, and wait for their results.
 	// What arrives meanwhile waits for it to return, which keeps it in
 	// order: a handler that waits so long that more piles up than the Bot
@@ -92,11 +96,17 @@ type Options struct {
 	// that history no longer covers (feed.Event.Gap).
 	OnEvent func(ctx context.Context, b *Bot, ev feed.Event)
 	// OnFrame, if set, gets every frame the bot receives that is neither
-	// a record nor a notice, as OnMessage does: the server frame first,
-	// then notifications, such as room_update, activity, and errors about
-	// the connection. Frames come as they arrive, while records may wait
-	// behind those the bot catches up on.
+	// a record nor a notice, as OnMessage does: the server frame of each
+	// connection, and notifications, such as room_update, activity, and
+	// errors about the connection.
 	OnFrame func(ctx context.Context, b *Bot, f apron.Frame)
+	// OnError, if set, gets each error the bot recovers from, as the
+	// other handlers get what they do: a connection that failed to open,
+	// which it opens again, waiting longer each time; a page of history
+	// that failed, which it reads again; and a Cursor that failed to
+	// save, which it saves again after the next records. Last, it gets the
+	// error that stops the bot, if one does (Err).
+	OnError func(ctx context.Context, b *Bot, err error)
 	// Cursor is where the bot starts, and where it saves how far it has
 	// handled the log, as each handler returns: with one that lasts, such
 	// as a feed.File, a bot picks up after a restart where it left off.
@@ -107,8 +117,9 @@ type Options struct {
 
 // Bot is a bot: a user of the server's, on a connection the Bot keeps
 // open, which it opens again when the server ends it, such as after a
-// sign-out or when a handler falls behind, unless the server is shut
-// down. Its methods are safe for concurrent use.
+// sign-out or when a handler falls behind. It runs until Close, or until
+// the server will not have it again (Done, Err). Its methods are safe for
+// concurrent use.
 type Bot struct {
 	options Options
 	feed    *feed.Feed
@@ -119,11 +130,14 @@ type Bot struct {
 	mu   sync.Mutex
 	conn apron.Conn
 
-	// queue takes what the feed reads and the frames that arrive to the
-	// goroutine that hands them to the handlers; done is closed once it
-	// has stopped.
+	// queue takes what the feed reads to the goroutine that hands it to
+	// the handlers.
 	queue chan item
-	done  chan struct{}
+	// stopped is closed once the Bot stopped, with err set: nil after
+	// Close.
+	stopping sync.Once
+	stopped  chan struct{}
+	err      error
 	// caughtUp is the log_id of the last record from history the
 	// handlers got, which tells Live.
 	caughtUp atomic.Int64
@@ -132,14 +146,16 @@ type Bot struct {
 	waiters map[*waiter]struct{}
 }
 
-// item is an event the feed read, or a frame that arrived.
+// item is an event the feed read, or an error: one it recovered from, or,
+// fatal, the one that stops the Bot.
 type item struct {
 	ev    feed.Event
-	frame apron.Frame
+	err   error
+	fatal bool
 }
 
-// queueSize is how many events and frames wait for the handlers before
-// the bot falls behind.
+// queueSize is how many events wait for the handlers before the bot falls
+// behind.
 const queueSize = 1024
 
 // ackEvery is how many records the handlers get between saves of the
@@ -152,7 +168,7 @@ func Start(dial apron.Dialer, options Options) (*Bot, error) {
 	b := &Bot{
 		options: options,
 		queue:   make(chan item, queueSize),
-		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
 		waiters: map[*waiter]struct{}{},
 	}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
@@ -164,7 +180,7 @@ func Start(dial apron.Dialer, options Options) (*Bot, error) {
 			b.mu.Unlock()
 		}
 		return conn, err
-	}, feed.Options{Cursor: options.Cursor, OnFrame: b.receive})
+	}, feed.Options{Cursor: options.Cursor, Frames: true, OnError: func(err error) { b.push(item{err: err}) }})
 	if err != nil {
 		b.cancel()
 		return nil, err
@@ -175,11 +191,13 @@ func Start(dial apron.Dialer, options Options) (*Bot, error) {
 	return b, nil
 }
 
-// receive takes a frame that carries no record to the handlers.
-func (b *Bot) receive(frame apron.Frame) {
+// push takes it to the handlers.
+func (b *Bot) push(it item) bool {
 	select {
-	case b.queue <- item{frame: frame}:
+	case b.queue <- it:
+		return true
 	case <-b.ctx.Done():
+		return false
 	}
 }
 
@@ -188,22 +206,22 @@ func (b *Bot) read() {
 	for {
 		ev, err := b.feed.Next(b.ctx)
 		if err != nil {
-			// Closed, or the server will not have the bot again.
+			if b.ctx.Err() == nil {
+				// The server will not have the bot again.
+				b.push(item{err: err, fatal: true})
+			}
 			return
 		}
 		b.offer(ev)
-		select {
-		case b.queue <- item{ev: ev}:
-		case <-b.ctx.Done():
+		if !b.push(item{ev: ev}) {
 			return
 		}
 	}
 }
 
-// dispatch hands what arrives to the handlers, one at a time, and saves
-// the Cursor once they handled it.
+// dispatch hands what the feed reads to the handlers, one at a time, and
+// saves the Cursor once they handled it.
 func (b *Bot) dispatch() {
-	defer close(b.done)
 	var handled apron.LogID
 	since := 0
 	for {
@@ -213,17 +231,31 @@ func (b *Bot) dispatch() {
 		case <-b.ctx.Done():
 			return
 		}
-		if it.frame != nil {
-			b.handleFrame(it.frame)
-			continue
+		switch {
+		case it.err != nil:
+			b.handleError(it.err)
+			if it.fatal {
+				b.stop(it.err)
+				return
+			}
+		case it.ev.Frame != nil:
+			b.handleFrame(it.ev.Frame)
+		default:
+			b.handleEvent(it.ev)
+			handled = it.ev.LogID
+			if since++; since >= ackEvery || len(b.queue) == 0 {
+				since = 0
+				if err := b.feed.Ack(b.ctx, handled); err != nil {
+					b.handleError(err)
+				}
+			}
 		}
-		b.handleEvent(it.ev)
-		handled = it.ev.LogID
-		if since++; since >= ackEvery || len(b.queue) == 0 {
-			// The Cursor saves again on the next records if it fails.
-			b.feed.Ack(b.ctx, handled)
-			since = 0
-		}
+	}
+}
+
+func (b *Bot) handleError(err error) {
+	if b.ctx.Err() == nil && b.options.OnError != nil {
+		b.options.OnError(b.ctx, b, err)
 	}
 }
 
@@ -472,6 +504,33 @@ func (b *Bot) History(ctx context.Context, p apron.HistoryParams) (apron.History
 // nothing more, and their context is canceled. It saves nothing more with
 // the Cursor, and does not wait for a handler to return.
 func (b *Bot) Close() error {
-	b.cancel()
-	return b.feed.Close()
+	b.stop(nil)
+	return nil
+}
+
+// stop stops the Bot, the first time, for err.
+func (b *Bot) stop(err error) {
+	b.stopping.Do(func() {
+		b.cancel()
+		b.feed.Close()
+		b.err = err
+		close(b.stopped)
+	})
+}
+
+// Done is closed once the Bot has stopped: by Close, or because the server
+// will not have it again, as Err tells.
+func (b *Bot) Done() <-chan struct{} { return b.stopped }
+
+// Err is why the Bot stopped, once Done is closed: nil after Close, or
+// the error that stopped it, such as a Dialer's that wraps
+// apron.ErrClosed, or an error reply to signing in, such as error/denied
+// for a revoked token. Before Done is closed, it is nil.
+func (b *Bot) Err() error {
+	select {
+	case <-b.stopped:
+		return b.err
+	default:
+		return nil
+	}
 }

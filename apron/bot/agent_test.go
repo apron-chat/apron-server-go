@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -201,6 +203,121 @@ func TestAsk(t *testing.T) {
 		defer cancel()
 		if _, err := agent.Ask(short, apron.MessageParams{Body: apron.Body{Text: "Anyone?"}}, bot.AskOptions{}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Ask with no answer: %v", err)
+		}
+	})
+}
+
+// The handlers get messages, notices, and other frames in the order they
+// arrived.
+func TestOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChat()
+		var got []string
+		agent, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "agent"}}), bot.Options{
+			OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) { got = append(got, m.Body.Text) },
+			OnFrame: func(_ context.Context, _ *bot.Bot, f apron.Frame) {
+				if head, err := f.Head(); err == nil && head.Method == "activity" {
+					got = append(got, "activity")
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agent.Close()
+		ada, err := c.server.Local(server.LocalOptions{User: apron.User{UserID: "ada"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ada.Close()
+		typing := func() {
+			if err := ada.Notify(t.Context(), "activity", &apron.ActivityParams{Typing: apron.TypingFor(time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		post(t, c, "ada", apron.MessageParams{Body: apron.Body{Text: "one"}})
+		typing()
+		post(t, c, "ada", apron.MessageParams{Body: apron.Body{Text: "two"}})
+		typing()
+		if _, err := agent.Command(t.Context(), apron.CommandParams{Body: apron.Body{Text: "/ping"}}); err != nil {
+			t.Fatal(err)
+		}
+		post(t, c, "ada", apron.MessageParams{Body: apron.Body{Text: "three"}})
+		synctest.Wait()
+		if want := []string{"one", "activity", "two", "activity", "pong agent", "three"}; !slices.Equal(got, want) {
+			t.Fatalf("handlers got %q, want %q", got, want)
+		}
+	})
+}
+
+// failing is a Cursor that saves nothing.
+type failing struct{ feed.Memory }
+
+var errDiskFull = errors.New("disk full")
+
+func (*failing) Save(context.Context, apron.LogID) error { return errDiskFull }
+
+// OnError gets what the bot recovers from, and last what stops it, which
+// Done and Err tell.
+func TestOnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChat()
+		dial := local(c.server, server.LocalOptions{User: apron.User{UserID: "agent"}})
+		var dials atomic.Int32
+		revoked := fmt.Errorf("revoked: %w", apron.ErrClosed)
+		var errs []error
+		agent, err := bot.Start(func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+			switch dials.Add(1) {
+			case 2:
+				return nil, apron.RetryAfter("At capacity", 0)
+			case 3:
+				return nil, revoked
+			}
+			return dial(ctx, onFrame)
+		}, bot.Options{
+			Cursor:    &failing{},
+			OnMessage: func(context.Context, *bot.Bot, apron.Message) {},
+			OnError:   func(_ context.Context, _ *bot.Bot, err error) { errs = append(errs, err) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		post(t, c, "ada", apron.MessageParams{Body: apron.Body{Text: "hi"}})
+		synctest.Wait()
+		if len(errs) != 1 || !errors.Is(errs[0], errDiskFull) {
+			t.Fatalf("OnError got %v, want the Cursor's error", errs)
+		}
+		if agent.Err() != nil {
+			t.Fatalf("Err before the bot stopped: %v", agent.Err())
+		}
+
+		conn, _ := agent.Conn()
+		conn.(*server.Local).Conn().Close()
+		<-conn.Done()
+		select {
+		case <-agent.Done():
+		case <-time.After(time.Minute):
+			t.Fatal("the bot did not stop")
+		}
+		if !errors.Is(agent.Err(), revoked) {
+			t.Fatalf("Err: %v", agent.Err())
+		}
+		if len(errs) != 3 || apron.CodeOf(errs[1]) != apron.CodeRetryAfter || !errors.Is(errs[2], revoked) {
+			t.Fatalf("OnError got %v", errs)
+		}
+		if _, err := agent.Conn(); !errors.Is(err, apron.ErrClosed) {
+			t.Fatalf("Conn after it stopped: %v", err)
+		}
+
+		// Close stops a bot with no error.
+		other, err := bot.Start(dial, bot.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other.Close()
+		<-other.Done()
+		if other.Err() != nil {
+			t.Fatalf("Err after Close: %v", other.Err())
 		}
 	})
 }

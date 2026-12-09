@@ -2,11 +2,13 @@ package feed_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -394,6 +396,147 @@ func TestFileCursor(t *testing.T) {
 		}
 		if _, err := c.Load(ctx); err == nil {
 			t.Fatal("Load of a file without a log_id did not fail")
+		}
+	})
+}
+
+// next returns the next event f yields, or fails the test after ten
+// seconds.
+func next(t *testing.T, f *feed.Feed) feed.Event {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ev, err := f.Next(ctx)
+	if err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	return ev
+}
+
+// describe is what an event is, for comparing: a message's text, or a
+// frame's method.
+func describe(t *testing.T, ev feed.Event) string {
+	t.Helper()
+	switch {
+	case ev.Message != nil:
+		return ev.Message.Body.Text
+	case ev.Frame != nil:
+		head, err := ev.Frame.Head()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head.Method
+	}
+	return fmt.Sprintf("%+v", ev.Record)
+}
+
+// typing has ada type in general, which the room's others get as an
+// activity frame.
+func (p poster) typing(t *testing.T) {
+	t.Helper()
+	if err := p.conn.Notify(t.Context(), "activity", &apron.ActivityParams{Typing: apron.TypingFor(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With Frames, the frames that carry no record come in the order they
+// arrived among the live records, after the catch-up.
+func TestFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		post(t, ada, "before")
+		f := open(t, chat, feed.Options{Frames: true, From: feed.Beginning})
+		ada.typing(t)
+		post(t, ada, "one")
+		ada.typing(t)
+		post(t, ada, "two")
+		synctest.Wait()
+		var got []string
+		for len(got) == 0 || got[len(got)-1] != "two" {
+			ev := next(t, f)
+			if d := describe(t, ev); d == "before" || d == "one" || d == "two" || d == "activity" {
+				got = append(got, d)
+			}
+			if ev.Frame != nil && (ev.LogID != 0 || !ev.Live) {
+				t.Fatalf("frame event %+v", ev)
+			}
+		}
+		if want := []string{"before", "activity", "one", "activity", "two"}; !slices.Equal(got, want) {
+			t.Fatalf("events %q, want %q", got, want)
+		}
+	})
+}
+
+// The live events of a connection that ended come before the next
+// connection's, frames and all.
+func TestFramesCarriedAcrossReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		f := open(t, chat, feed.Options{Frames: true})
+		quiet(t, f)
+		post(t, ada, "a")
+		ada.typing(t)
+		synctest.Wait()
+		conn, err := f.Conn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		<-conn.Done()
+		post(t, ada, "while away")
+		var got []string
+		for len(got) == 0 || got[len(got)-1] != "while away" {
+			if d := describe(t, next(t, f)); d == "a" || d == "activity" || d == "while away" {
+				got = append(got, d)
+			}
+		}
+		if want := []string{"a", "activity", "while away"}; !slices.Equal(got, want) {
+			t.Fatalf("events %q, want %q", got, want)
+		}
+	})
+}
+
+// flaky refuses the first history request that has an after with
+// retry_after.
+type flaky struct {
+	apron.Conn
+	refused *atomic.Bool
+}
+
+func (c flaky) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
+	if p, ok := params.(apron.HistoryParams); ok && method == "history" && p.After.Set && c.refused.CompareAndSwap(false, true) {
+		return nil, apron.RetryAfter("Slow down", 2*time.Second)
+	}
+	return c.Conn.Call(ctx, method, params)
+}
+
+// A page of history that fails is read again, after OnError gets its
+// error, and the wait it asks for.
+func TestCatchUpRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		post(t, ada, "one")
+		var refused atomic.Bool
+		var errs []error
+		dial := dialer(chat)
+		f, err := feed.Open(t.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+			conn, err := dial(ctx, onFrame)
+			return flaky{conn, &refused}, err
+		}, feed.Options{From: feed.Beginning, OnError: func(err error) { errs = append(errs, err) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		start := time.Now()
+		expect(t, f, "one", false)
+		if len(errs) != 1 || apron.CodeOf(errs[0]) != apron.CodeRetryAfter {
+			t.Fatalf("OnError got %v", errs)
+		}
+		if waited := time.Since(start); waited != 2*time.Second {
+			t.Fatalf("waited %v, want the 2s retry_after asked for", waited)
 		}
 	})
 }

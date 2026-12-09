@@ -68,23 +68,32 @@ type Options struct {
 	Cursor Cursor
 	// From is where the Feed starts when the Cursor holds no place yet.
 	From Start
-	// OnFrame, if set, gets each frame the server sends that carries no
-	// record, such as activity, status, and notices, and every
-	// room_update, which carries more than records (left, users): in
-	// order, on a goroutine of the connection's own, as soon as it
-	// arrives, which may be before the Feed yields the records that
-	// arrived before it. It must not block for long.
-	OnFrame func(apron.Frame)
+	// Frames, if set, has the Feed yield the frames the server sends that
+	// carry no record too, as Events with a Frame: the server frame,
+	// notices, activity, status, user changes, errors about the
+	// connection, and every room_update, which carries more than records
+	// (left, users), before the records it carries. They come in the
+	// order they arrived among the live records, after those the Feed
+	// catches up on. Unlike records, a frame the Feed lost is lost: those
+	// that arrived before a reader fell so far behind that the Feed
+	// ended its connection.
+	Frames bool
+	// OnError, if set, gets each error the Feed recovers from, on the
+	// goroutine of Next, before it tries again: a connection that failed
+	// to open, or a page of history that failed. Next returns only the
+	// errors it does not recover from.
+	OnError func(error)
 	// PageSize is how many records each history request asks for; 0 is
 	// the server's default.
 	PageSize int
 }
 
-// Event is one logged record (§2.3), or a gap that the Feed cannot fill.
+// Event is one logged record (§2.3), a gap that the Feed cannot fill, or,
+// with Options.Frames, a frame that carries no record.
 type Event struct {
 	// Record is the record: its LogID, and exactly one of Room, Message,
 	// Membership, and Reactions. A Gap has only its LogID, the last
-	// log_id of the gap.
+	// log_id of the gap; a Frame has none, its LogID 0.
 	apron.Record
 	// Live is true for a record that arrived as it happened, and false for
 	// one that the Feed read from history as it caught up, as it opened or
@@ -94,6 +103,9 @@ type Event struct {
 	// gone: the server discarded them (history retention, §4.3.3) before
 	// the Feed could read them.
 	Gap *Gap
+	// Frame, when set, is a frame that carries no record, as it arrived,
+	// live (Options.Frames). It is shared, and read only.
+	Frame apron.Frame
 }
 
 // Gap is a stretch of the log that the server no longer holds.
@@ -140,6 +152,9 @@ type Feed struct {
 	session *session
 	// err is why the Feed cannot go on, once it cannot.
 	err error
+	// carried are the live events of a connection that ended before Next
+	// yielded them, which it yields before the next connection's.
+	carried []Event
 }
 
 // session is one connection's: its live records, and the catch-up from
@@ -151,6 +166,13 @@ type session struct {
 	mu       sync.Mutex
 	live     []Event
 	overflow bool
+	// reading is set once the reader has caught up, and reads live
+	// records: those left when the connection ends follow on from the
+	// Feed's place.
+	reading bool
+	// carried is set once the Feed carried the live events of the ended
+	// connection: frames that arrive after are carried as they arrive.
+	carried bool
 
 	// h is the latest_log_id of the user's rooms as the connection
 	// opened: the records up to it come from history, and those above it
@@ -234,11 +256,37 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 	f.reading.Lock()
 	defer f.reading.Unlock()
 	wait := minReopen
+	retry := func(err error) error {
+		if f.options.OnError != nil {
+			f.options.OnError(err)
+		}
+		delay := wait
+		if d, _, ok := apron.RetryDelay(err); ok {
+			delay = max(delay, d)
+		}
+		wait = min(2*wait, maxReopen)
+		select {
+		case <-time.After(delay):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-f.ctx.Done():
+			return apron.ErrClosed
+		}
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return Event{}, err
 		}
-		if f.ended() {
+		if ev, ok := f.takeCarried(); ok {
+			return ev, nil
+		}
+		if s := f.ended(); s != nil {
+			// Its live events come first.
+			f.carry(s)
+			if ev, ok := f.takeCarried(); ok {
+				return ev, nil
+			}
 			// The server ended the connection: wait before opening
 			// another, as a server that ends each at once would have it
 			// opened again and again.
@@ -253,36 +301,64 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 			if f.failed() != nil || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
 				return Event{}, err
 			}
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return Event{}, ctx.Err()
-			case <-f.ctx.Done():
-				return Event{}, apron.ErrClosed
+			if err := retry(err); err != nil {
+				return Event{}, err
 			}
-			wait = min(2*wait, maxReopen)
 			continue
 		}
-		wait = minReopen
 		ev, ok, err := f.step(ctx, s)
-		if err != nil || ok {
-			return ev, err
+		if err != nil {
+			// A page of history failed on a connection still open, such
+			// as with retry_after: read it again.
+			if ctx.Err() != nil {
+				return Event{}, ctx.Err()
+			}
+			if err := retry(err); err != nil {
+				return Event{}, err
+			}
+			continue
+		}
+		if ok {
+			wait = minReopen
+			return ev, nil
 		}
 	}
 }
 
-// ended reports whether the Feed's connection ended, other than because
-// its reader fell behind.
-func (f *Feed) ended() bool {
+// takeCarried returns the next event carried from a connection that
+// ended, if there is one that comes after the Feed's place.
+func (f *Feed) takeCarried() (Event, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for len(f.carried) > 0 {
+		ev := f.carried[0]
+		f.carried = f.carried[1:]
+		if ev.Frame != nil {
+			return ev, true
+		}
+		if ev.LogID > f.pos {
+			f.pos = ev.LogID
+			return ev, true
+		}
+	}
+	return Event{}, false
+}
+
+// ended returns the Feed's session if its connection ended, other than
+// because its reader fell behind.
+func (f *Feed) ended() *session {
 	f.mu.Lock()
 	s := f.session
 	f.mu.Unlock()
 	if s == nil || !done(s.conn) {
-		return false
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.overflow
+	if s.overflow {
+		return nil
+	}
+	return s
 }
 
 // step returns the next record of s, if it has one now: one it caught up
@@ -302,10 +378,14 @@ func (f *Feed) step(ctx context.Context, s *session) (Event, bool, error) {
 		return Event{}, false, f.catchUp(ctx, s)
 	}
 	s.mu.Lock()
+	s.reading = true
 	if len(s.live) > 0 {
 		ev := s.live[0]
 		s.live = s.live[1:]
 		s.mu.Unlock()
+		if ev.Frame != nil {
+			return ev, true, nil
+		}
 		if ev.LogID <= max(s.h, f.pos) {
 			return Event{}, false, nil
 		}
@@ -327,11 +407,11 @@ func (f *Feed) step(ctx context.Context, s *session) (Event, bool, error) {
 // opened, as §4.3.5 recovers a room. A page that fails on a connection
 // that ended is no error: the next connection catches up again.
 func (f *Feed) catchUp(ctx context.Context, s *session) error {
+	// The first page is read again until it succeeds.
 	first := !s.started
 	if first {
-		s.started = true
 		if f.pos >= s.h {
-			s.caughtUp = true
+			s.started, s.caughtUp = true, true
 			return nil
 		}
 		s.params = apron.HistoryParams{After: apron.At(f.pos + 1), Before: apron.At(s.h), Limit: f.options.PageSize}
@@ -343,6 +423,7 @@ func (f *Feed) catchUp(ctx context.Context, s *session) error {
 		}
 		return err
 	}
+	s.started = true
 	if bound := page.LowerBound(); first && f.pos > 0 && bound > f.pos+1 {
 		gap := &Gap{From: f.pos + 1, To: bound - 1}
 		s.pending = append(s.pending, Event{Record: apron.Record{LogID: gap.To}, Gap: gap})
@@ -372,26 +453,25 @@ func records(page apron.HistoryResult, live bool) []Event {
 	return events
 }
 
-// receive takes a frame of s's connection: its records wait for the
-// reader, and the other frames go to OnFrame.
+// receive takes a frame of s's connection: its records, and with
+// Options.Frames the frame itself when it carries no record, or is a
+// room_update, wait for the reader.
 func (f *Feed) receive(s *session, frame apron.Frame) {
-	head, err := frame.Head()
-	if err != nil {
-		return
-	}
 	var events []Event
-	switch head.Method {
-	case "message":
+	head, err := frame.Head()
+	switch {
+	case err != nil:
+	case head.Method == "message":
 		var m apron.Message
 		if json.Unmarshal(head.Params, &m) == nil && m.LogID != 0 {
 			events = append(events, Event{Record: apron.Record{LogID: m.LogID, Message: &m}, Live: true})
 		}
-	case "reactions":
+	case head.Method == "reactions":
 		var r apron.Reactions
 		if json.Unmarshal(head.Params, &r) == nil && r.LogID != 0 {
 			events = append(events, Event{Record: apron.Record{LogID: r.LogID, Reactions: &r}, Live: true})
 		}
-	case "room_update":
+	case head.Method == "room_update":
 		var u apron.RoomUpdate
 		if json.Unmarshal(head.Params, &u) == nil {
 			var page apron.HistoryResult
@@ -403,19 +483,30 @@ func (f *Feed) receive(s *session, frame apron.Frame) {
 			page.Memberships = u.Memberships
 			events = records(page, true)
 		}
-		if f.options.OnFrame != nil {
-			f.options.OnFrame(frame)
+		if f.options.Frames {
+			events = slices.Insert(events, 0, Event{Live: true, Frame: frame})
 		}
 	}
 	if len(events) == 0 {
-		if head.Method != "room_update" && f.options.OnFrame != nil {
-			f.options.OnFrame(frame)
+		if !f.options.Frames {
+			return
 		}
-		return
+		events = []Event{{Live: true, Frame: frame}}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.overflow {
+		return
+	}
+	if s.carried {
+		// The connection ended, and the Feed went on without it: its
+		// records come from the next one's catch-up, and its frames
+		// after the rest.
+		if events = slices.DeleteFunc(events, func(ev Event) bool { return ev.Frame == nil }); len(events) > 0 {
+			f.mu.Lock()
+			f.carried = append(f.carried, events...)
+			f.mu.Unlock()
+		}
 		return
 	}
 	if len(s.live)+len(events) > maxLive {
@@ -455,6 +546,7 @@ func (f *Feed) current(ctx context.Context) (*session, error) {
 			return s, nil
 		}
 		s.conn.Close()
+		f.carry(s)
 	}
 	s = &session{ready: make(chan struct{}, 1)}
 	dialCtx, cancel := context.WithCancel(ctx)
@@ -498,6 +590,26 @@ func (f *Feed) current(ctx context.Context) (*session, error) {
 	}
 	f.session = s
 	return s, nil
+}
+
+// carry keeps the live events of s, whose connection ended, that Next
+// has yet to yield: the frames, and, once s caught up, the records too,
+// which follow on from the Feed's place. Records that arrived as s caught
+// up are left to the next connection's catch-up instead.
+func (f *Feed) carry(s *session) {
+	s.mu.Lock()
+	live, reading := s.live, s.reading
+	s.live, s.carried = nil, true
+	s.mu.Unlock()
+	if !reading {
+		live = slices.DeleteFunc(live, func(ev Event) bool { return ev.Frame == nil })
+	}
+	if len(live) == 0 {
+		return
+	}
+	f.mu.Lock()
+	f.carried = append(f.carried, live...)
+	f.mu.Unlock()
 }
 
 // fatal reports whether a Dialer's error ends a Feed: one that says the
