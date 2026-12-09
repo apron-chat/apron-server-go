@@ -147,6 +147,19 @@ func (m Message) Ref() MessageRef { return MessageRef{MessageID: m.MessageID} }
 // the log_id of its first snapshot (§2.2).
 func (m Message) Created() time.Time { return m.MessageID.Time() }
 
+// IsNew reports whether m is a message's first snapshot (§3.5): not an
+// edit, a move, a deletion, or a transient notice.
+func (m Message) IsNew() bool { return m.MessageID != 0 && m.PrevLogID == 0 && !m.Deleted }
+
+// Mentions reports whether m's body.mentions names userID (§3.5.5).
+// Servers never parse text for mentions, and neither does Mentions.
+func (m Message) Mentions(userID string) bool { return slices.Contains(m.Body.Mentions, userID) }
+
+// RepliesTo reports whether m replies to one of the messages ids (§3.5.4).
+func (m Message) RepliesTo(ids ...LogID) bool {
+	return m.ReplyTo.MessageID != 0 && slices.Contains(ids, m.ReplyTo.MessageID)
+}
+
 // Notice is a transient ~private notice with text, shown in roomID, or
 // wherever the client likes when roomID is empty.
 func Notice(roomID, text string) Message {

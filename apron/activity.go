@@ -19,6 +19,20 @@ type ReactionsParams struct {
 	Ext Ext
 }
 
+// MarshalJSONTo writes the params as a client sends them: emojis [] when
+// there are none, and ext only when it has members.
+func (p *ReactionsParams) MarshalJSONTo(enc *jsontext.Encoder) error {
+	emojis := p.Emojis
+	if emojis == nil {
+		emojis = []string{}
+	}
+	return json.MarshalEncode(enc, &struct {
+		MessageID LogID    `json:"message_id"`
+		Emojis    []string `json:"emojis"`
+		Ext       Ext      `json:"ext,omitempty"`
+	}{p.MessageID, emojis, p.Ext})
+}
+
 // Reactions is a reactions record (§4.7): a reactions notification, and a
 // history result's reactions (§4.3). Each element replaces its user's set
 // of emoji on the message.
@@ -51,6 +65,16 @@ type ActivityParams struct {
 	// ReadMessageID is the message the user has read up to, 0 when the
 	// notification has none, as no message's message_id is 0.
 	ReadMessageID LogID
+}
+
+// MarshalJSONTo writes the params as a client sends them, leaving out
+// what they leave out.
+func (p *ActivityParams) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, &struct {
+		RoomID        string `json:"room_id,omitempty"`
+		Typing        Typing `json:"typing,omitzero"`
+		ReadMessageID LogID  `json:"read_message_id,omitzero"`
+	}{p.RoomID, p.Typing, p.ReadMessageID})
 }
 
 // Activity is an activity notification a server sends (§4.6): a change

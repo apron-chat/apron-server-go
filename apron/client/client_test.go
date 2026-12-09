@@ -31,8 +31,8 @@ func identity(c *server.Conn) apron.User {
 	return u
 }
 
-// *client.Conn is the network bot.Conn.
-var _ bot.Conn = (*client.Conn)(nil)
+// *client.Conn is the network apron.Conn.
+var _ apron.Conn = (*client.Conn)(nil)
 
 // chat is a test backend: guests, and the token "ada"; one room whose
 // messages everyone gets; history; profiles; and the commands /rename,
@@ -59,6 +59,10 @@ type chat struct {
 	refusal *apron.Error
 	posts   []time.Time
 	joined  []time.Time
+	// activity are the activity notifications the server got; writeURL,
+	// if set, is the write_url of each append and terminal embed.
+	activity []apron.ActivityParams
+	writeURL string
 }
 
 func newChat(config server.Config) *chat {
@@ -77,6 +81,7 @@ func newChat(config server.Config) *chat {
 		return call.Done()
 	}})
 	config.Messages, config.Profiles, config.History, config.Commands, config.Rooms = c, c, c, &c.commands, rooms{c}
+	config.Reactions, config.Activity = c, c
 	c.server = server.New(c, config)
 	return c
 }
@@ -179,7 +184,36 @@ func (c *chat) Message(_ context.Context, conn *server.Conn, p apron.MessagePara
 	}
 	c.records = append(c.records, apron.Record{LogID: id, Message: &m})
 	c.server.Broadcast(frame, nil)
-	return reply.Send(apron.MessageResult{MessageID: id})
+	result := apron.MessageResult{MessageID: id}
+	for i, raw := range p.Body.Embeds {
+		var embed struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(raw, &embed) == nil && (embed.Kind == "append" || embed.Kind == "terminal") && c.writeURL != "" {
+			result.Embeds = append(result.Embeds, apron.EmbedWrite{EmbedID: fmt.Sprintf("embed_%d", i), Kind: embed.Kind, WriteURL: c.writeURL})
+		}
+	}
+	return reply.Send(result)
+}
+
+func (c *chat) Reactions(_ context.Context, conn *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := c.clock.Next()
+	r := apron.Reactions{LogID: id, MessageID: p.MessageID, RoomID: "general", Reactions: []apron.Reaction{{From: identity(conn), Emojis: p.Emojis}}}
+	frame, err := apron.Encode(r)
+	if err != nil {
+		return err
+	}
+	c.records = append(c.records, apron.Record{LogID: id, Reactions: &r})
+	c.server.Broadcast(frame, nil)
+	return reply.Send(apron.OK{})
+}
+
+func (c *chat) Activity(_ context.Context, _ *server.Conn, p apron.ActivityParams) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.activity = append(c.activity, p)
 }
 
 func (c *chat) History(_ context.Context, _ *server.Conn, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) error {
@@ -627,7 +661,7 @@ func TestBot(t *testing.T) {
 	ctx := timeout(t)
 	c := newChat(server.Config{})
 	url := c.serve(t)
-	echo, err := bot.Start(func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+	echo, err := bot.Start(func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 		return client.Dial(ctx, url, apron.AuthParams{Scheme: "guest", Name: "echo"}, client.OnFrame(onFrame))
 	}, bot.Options{
 		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {

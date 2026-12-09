@@ -47,7 +47,7 @@ func main() {
 
 // start starts the echo bot on the server at url, signed in with auth.
 func start(url string, auth apron.AuthParams) (*bot.Bot, error) {
-	dial := func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+	dial := func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 		return client.Dial(ctx, url, auth, client.OnFrame(onFrame))
 	}
 	return bot.Start(dial, bot.Options{

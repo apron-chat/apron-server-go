@@ -206,7 +206,7 @@ func (a *Actor) conn() (*Session, error) {
 // the Actor's own methods do not cover, with package apron's params and
 // results, and the frames its user gets: such as a message request with
 // an apron.MessageParams, or a bot of package apron/bot, for which it is
-// a bot.Conn. A bot's is open from Registrar.Bot on.
+// an apron.Conn. A bot's is open from Registrar.Bot on.
 func (a *Actor) Conn() (*server.Local, error) {
 	session, err := a.conn()
 	if err != nil {

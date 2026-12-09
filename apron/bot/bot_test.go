@@ -41,6 +41,8 @@ type chat struct {
 	guests    int
 	records   []apron.Record
 	connected []string
+	// activity are the activity notifications the server got.
+	activity []apron.ActivityParams
 }
 
 func newChat() *chat {
@@ -50,7 +52,7 @@ func newChat() *chat {
 		return call.Done()
 	}})
 	c.server = server.New(c, server.Config{
-		Messages: c, History: c, Commands: &c.commands, Rooms: c,
+		Messages: c, History: c, Commands: &c.commands, Rooms: c, Reactions: c, Activity: c,
 		OnConnect: func(_ context.Context, conn *server.Conn) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -91,6 +93,32 @@ func (c *chat) Message(_ context.Context, conn *server.Conn, p apron.MessagePara
 	return reply.Send(apron.MessageResult{MessageID: id})
 }
 
+func (c *chat) Reactions(_ context.Context, conn *server.Conn, p apron.ReactionsParams, reply server.Reply[apron.OK]) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := c.clock.Next()
+	r := apron.Reactions{LogID: id, MessageID: p.MessageID, RoomID: "general", Reactions: []apron.Reaction{{From: identity(conn), Emojis: p.Emojis}}}
+	frame, err := apron.Encode(r)
+	if err != nil {
+		return err
+	}
+	c.records = append(c.records, apron.Record{LogID: id, Reactions: &r})
+	c.server.Broadcast(frame, nil)
+	return reply.Send(apron.OK{})
+}
+
+// Activity keeps p, and relays typing to everyone else.
+func (c *chat) Activity(_ context.Context, conn *server.Conn, p apron.ActivityParams) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.activity = append(c.activity, p)
+	if p.Typing.Set {
+		if frame, err := apron.Encode(apron.Activity{From: identity(conn), RoomID: "general", Typing: p.Typing}); err == nil {
+			c.server.Broadcast(frame, func(other *server.Conn) bool { return other != conn })
+		}
+	}
+}
+
 func (c *chat) History(_ context.Context, _ *server.Conn, p apron.HistoryParams, reply server.Reply[apron.HistoryResult]) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -105,12 +133,12 @@ func (c *chat) RoomList(context.Context, *server.Conn, apron.RoomListParams, ser
 	return apron.Unsupported("No rooms")
 }
 
-// *server.Local is the in-process bot.Conn.
-var _ bot.Conn = (*server.Local)(nil)
+// *server.Local is the in-process apron.Conn.
+var _ apron.Conn = (*server.Local)(nil)
 
 // local dials Local connections on s with options, as a bot's.
-func local(s *server.Server, options server.LocalOptions) bot.Dialer {
-	return func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+func local(s *server.Server, options server.LocalOptions) apron.Dialer {
+	return func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 		options.OnFrame = onFrame
 		return s.Local(options)
 	}
@@ -211,7 +239,8 @@ func TestRequests(t *testing.T) {
 }
 
 // A Bot opens its connection again when the server ends it, at once for
-// a request, and by itself when it listens; not once it is closed.
+// a request, and by itself after a second, catching up on what it
+// missed; not once it is closed.
 func TestReopen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChat()
@@ -230,9 +259,13 @@ func TestReopen(t *testing.T) {
 			t.Fatal("the connection was not opened again")
 		}
 
-		heard := make(chan string, 8)
+		type heardMessage struct {
+			text string
+			live bool
+		}
+		heard := make(chan heardMessage, 8)
 		listener, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "listener"}}), bot.Options{
-			OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) { heard <- m.Body.Text },
+			OnMessage: func(_ context.Context, b *bot.Bot, m apron.Message) { heard <- heardMessage{m.Body.Text, b.Live(m)} },
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -248,23 +281,26 @@ func TestReopen(t *testing.T) {
 		}
 		synctest.Wait()
 		select {
-		case text := <-heard:
-			t.Fatalf("heard %q before the listener opened again", text)
+		case h := <-heard:
+			t.Fatalf("heard %q before the listener opened again", h.text)
 		default:
 		}
+		// Then it catches up on what it missed, which is not live.
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
 		if _, err := quiet.Post(ctx, apron.MessageParams{Body: apron.Body{Text: "anyone?"}}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		select {
-		case text := <-heard:
-			if text != "anyone?" {
-				t.Fatalf("heard %q", text)
+		for _, want := range []heardMessage{{"early", false}, {"anyone?", true}} {
+			select {
+			case h := <-heard:
+				if h != want {
+					t.Fatalf("heard %+v, want %+v", h, want)
+				}
+			default:
+				t.Fatalf("the listener did not hear %q", want.text)
 			}
-		default:
-			t.Fatal("the listener did not come back")
 		}
 
 		listener.Close()
@@ -287,7 +323,7 @@ func TestCloseWhileReopening(t *testing.T) {
 		first := local(c.server, server.LocalOptions{User: apron.User{UserID: "stuck"}})
 		var dials atomic.Int32
 		redialed := make(chan error, 1)
-		dial := func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+		dial := func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 			if dials.Add(1) == 1 {
 				return first(ctx, onFrame)
 			}

@@ -465,6 +465,16 @@ func (c *Chat) Seed(roomID string, n int) {
 	}
 }
 
+// Discard drops the logged records below before, as history retention
+// does (§4.3.3), and moves the log's lower bound up to before.
+func (c *Chat) Discard(before apron.LogID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i, _ := slices.BinarySearchFunc(c.log, before, func(r apron.Record, id apron.LogID) int { return cmp.Compare(r.LogID, id) })
+	c.log, c.bare, c.raw = c.log[i:], c.bare[i:], c.raw[i:]
+	c.lower = max(c.lower, before)
+}
+
 // logMessage logs a message, with c.mu held.
 func (c *Chat) logMessage(m apron.Message) {
 	if c.lower == 0 {

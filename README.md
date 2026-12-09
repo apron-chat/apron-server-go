@@ -140,7 +140,9 @@ such as a script, a CLI, or a bot on a server it does not run, uses package
 [`apron/client`](apron/client), as the client examples do: a notifier for
 CI, a tail of a room, a bot over the network, and `aproncli`, a
 command-line client that also exports rooms as an archive
-([`apron/archive`](apron/archive)). See the
+([`apron/archive`](apron/archive)). An agent that resumes where it left
+off, or waits until someone mentions it, reads
+[`apron/feed`](apron/feed). See the
 [package documentation](https://pkg.go.dev/github.com/apron-chat/apron-server-go/aprond)
 and [SERVER.md](SERVER.md#extensions).
 
@@ -153,6 +155,9 @@ and [SERVER.md](SERVER.md#extensions).
 - [PROTOCOL.md](https://github.com/shazow/apron/blob/main/PROTOCOL.md): the
   Apron protocol specification.
 - [`cmd/apron-hammer`](cmd/apron-hammer/README.md): a load-testing tool.
+- [AGENT-TOOLING.md](AGENT-TOOLING.md): the proposed API for agents and
+  their tools (resumable feeds, streaming, tools for models and MCP
+  servers, owned bots).
 
 ## Related projects
 

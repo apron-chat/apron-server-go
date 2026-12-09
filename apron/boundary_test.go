@@ -9,8 +9,8 @@ import (
 
 // The packages both sides use, which a client imports, import nothing of
 // the server's: only the standard library, package apron, its internal
-// packages, package sharecheck, and the WebSocket package.
-var clientPackages = []string{".", "./archive", "./bot", "./client"}
+// packages, packages sharecheck and feed, and the WebSocket package.
+var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed"}
 
 // No package a program is built with imports package testing, which
 // package sharecheck tells a test binary without.
@@ -34,7 +34,7 @@ func TestBoundary(t *testing.T) {
 	}
 	allowed := func(path string) bool {
 		return path == apron ||
-			strings.HasPrefix(path, apron+"/internal/") || path == apron+"/sharecheck" || websocket(path)
+			strings.HasPrefix(path, apron+"/internal/") || path == apron+"/sharecheck" || path == apron+"/feed" || websocket(path)
 	}
 	for _, pkg := range programPackages {
 		client := slices.Contains(clientPackages, pkg)

@@ -18,6 +18,7 @@ var apiPointers = map[string]string{
 	"apron.Record.Message":        "a union: exactly one is set",
 	"apron.Record.Membership":     "a union: exactly one is set",
 	"apron.Record.Reactions":      "a union: exactly one is set",
+	"feed.Event.Gap":              "a union with the Record: an event is a record or a gap",
 	"server.MessageIDs.Clock":     "shared by design: one clock for the server's records",
 	"server.Config.Logger":        "slog's idiom: nil is the default",
 	"server.Config.ShutdownError": "*apron.Error is the error type: nil is the default",
@@ -34,7 +35,7 @@ var apiPointers = map[string]string{
 // any result that points to a basic type; and on an IsZero method whose
 // receiver is not a pointer, which encoding/json/v2 calls by boxing a copy.
 func TestAPIPointers(t *testing.T) {
-	checkAPIPointers(t, apiPointers, ".", "server", "server/commands", "bot", "client", "archive", "aprontest", "conformance")
+	checkAPIPointers(t, apiPointers, ".", "server", "server/commands", "bot", "client", "feed", "archive", "aprontest", "conformance")
 }
 
 // basicTypes are the types a pointer to which the API never has.
