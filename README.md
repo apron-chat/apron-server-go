@@ -153,6 +153,8 @@ and [SERVER.md](SERVER.md#extensions).
 - [PROTOCOL.md](https://github.com/shazow/apron/blob/main/PROTOCOL.md): the
   Apron protocol specification.
 - [`cmd/apron-hammer`](cmd/apron-hammer/README.md): a load-testing tool.
+- [AGENT-TOOLING.md](AGENT-TOOLING.md): the proposed API for agents and
+  their tools (resumable feeds, streaming, MCP, owned bots).
 
 ## Related projects
 
