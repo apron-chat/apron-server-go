@@ -185,7 +185,7 @@ uses the forms meant for its shape:
 - **Users who share rooms.** `PublishUserTo` tells only the connections a
   backend names of a user's change; `PublishUser`'s filter visits every
   connection.
-- **Read without copies.** `Conn.Identity`, `bot.Conn.Identity`,
+- **Read without copies.** `Conn.Identity`, `apron.Conn.Identity`,
   `Request.Fields`' values, `Request.Params`, and `apron.Frame.Head` read
   what the connection or the frame holds; what they return is shared, must not be
   changed, and is only valid as documented (a request's params for the
@@ -239,7 +239,7 @@ its own hand-overs with the same package.
 | Value | Shared or copied | Why |
 |---|---|---|
 | A frame given to `OnFrame` by `Local`, and so by `bot`, and its `FrameHead` | Shared, checked | A broadcast's frame is one buffer for every recipient: a copy for each would undo encoding once. |
-| A frame given to `OnFrame` by `client.Conn` | Its own | Read from the network for it alone: the rule would save no copy. Code for any `bot.Conn` still reads frames only. |
+| A frame given to `OnFrame` by `client.Conn` | Its own | Read from the network for it alone: the rule would save no copy. Code for any `apron.Conn` still reads frames only. |
 | `Request.Params`, `Request.Fields`' values | Shared, checked | They are parts of the request's own frame, a fresh one for each: a change breaks only that request. |
 | `Request.Fields`' names | Copied | A name kept, such as a map's key, would keep the whole frame, silently; a copy costs an allocation and about 8 B a param, with no time measured. |
 | `Conn.Identity`, and `Local`'s, `client.Conn`'s, and `bot`'s | Shared, checked; `apron.User.Clone` to change | Measured: copying a user with a role and an ext key costs 4 allocations and about 430 B a call, 14% more allocations for a message read once, and 4,000 allocations a post for a `Broadcast` filter that reads each connection's identity: asked for 2,000 posts a second, the server managed 1,200, with the GC taking 30% of the CPU. |

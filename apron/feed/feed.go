@@ -32,7 +32,7 @@
 // It relies on the server delivering live records in log_id order, as
 // aprond does.
 //
-// A Feed works on any connection a [Dialer] opens: a network one, with
+// A Feed works on any connection an [apron.Dialer] opens: a network one, with
 // package [github.com/apron-chat/apron-server-go/apron/client], or one in
 // the same program as its server, such as a server.Local. It imports only
 // package apron.
@@ -41,7 +41,6 @@ package feed
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"iter"
@@ -51,52 +50,6 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 )
-
-// Conn is a connection a Feed reads, or a bot (package apron/bot) speaks
-// on: a network client's (client.Conn), or a server's in the same program
-// (server.Local), signed in.
-type Conn interface {
-	// Call sends a request with params, any value that encodes as a JSON
-	// object, and returns its result, or its error reply as an
-	// *apron.Error. Once the connection has ended, its error wraps
-	// apron.ErrClosed, or tells why it ended.
-	Call(ctx context.Context, method string, params any) (jsontext.Value, error)
-	// Identity is who the connection is signed in as: the user it asked
-	// for, or the one the server made it, such as by a rename since, or
-	// the zero User before it signs in, as UserID's "" tells. It is
-	// shared, and read only, as server.Conn.Identity's is.
-	Identity() apron.User
-	// UserID is the connection's user_id, "" before it signs in.
-	UserID() string
-	// Done is closed once the connection has ended.
-	Done() <-chan struct{}
-	// Close ends the connection.
-	Close() error
-}
-
-// A Dialer opens a connection, signed in, and hands each frame the server
-// sends it but the replies to Call, which go to Call, to onFrame: in
-// order, on a goroutine of the connection's own, from the server frame
-// on. onFrame may be called before the Dialer returns: it waits until it
-// has, so a reply to Call must never wait behind the frames onFrame has
-// yet to take, as it does not on a server.Local. An error that wraps
-// apron.ErrClosed says the connection will never open again, such as on a
-// server that shut down, or with a token that was revoked.
-//
-// On a server.Server in the same program, a Dialer opens a Local
-// connection:
-//
-//	func(_ context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
-//		return srv.Local(server.LocalOptions{User: echo, OnFrame: onFrame})
-//	}
-//
-// On any Apron server over the network, it dials one with package
-// [github.com/apron-chat/apron-server-go/apron/client]:
-//
-//	func(ctx context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
-//		return client.Dial(ctx, url, auth, client.OnFrame(onFrame))
-//	}
-type Dialer func(ctx context.Context, onFrame func(apron.Frame)) (Conn, error)
 
 // Start says where a Feed starts when its Cursor holds no place yet.
 type Start int
@@ -164,7 +117,7 @@ var maxLive = 4096
 // Feed reads the log of every room its user joined. Its methods are safe
 // for concurrent use, though Next and Events read one at a time.
 type Feed struct {
-	dial    Dialer
+	dial    apron.Dialer
 	options Options
 	cursor  Cursor
 	ctx     context.Context
@@ -192,7 +145,7 @@ type Feed struct {
 // session is one connection's: its live records, and the catch-up from
 // history that comes before them.
 type session struct {
-	conn  Conn
+	conn  apron.Conn
 	ready chan struct{}
 
 	mu       sync.Mutex
@@ -214,7 +167,7 @@ type session struct {
 // Open opens a Feed on the connections that dial opens: it loads the
 // Cursor's place, and opens the first, which a Feed opens again when it
 // ends. Its error is the Cursor's, or the Dialer's.
-func Open(ctx context.Context, dial Dialer, o Options) (*Feed, error) {
+func Open(ctx context.Context, dial apron.Dialer, o Options) (*Feed, error) {
 	f := &Feed{dial: dial, options: o, cursor: o.Cursor}
 	if f.cursor == nil {
 		f.cursor = &Memory{}
@@ -238,7 +191,7 @@ func Open(ctx context.Context, dial Dialer, o Options) (*Feed, error) {
 
 // latestLogID is the latest log_id of the rooms the user joined, and false
 // on a server without history.
-func latestLogID(ctx context.Context, conn Conn) (apron.LogID, bool, error) {
+func latestLogID(ctx context.Context, conn apron.Conn) (apron.LogID, bool, error) {
 	page, err := history(ctx, conn, apron.HistoryParams{Limit: 1})
 	if apron.CodeOf(err) == apron.CodeUnsupported {
 		return 0, false, nil
@@ -246,7 +199,7 @@ func latestLogID(ctx context.Context, conn Conn) (apron.LogID, bool, error) {
 	return page.LatestLogID, err == nil, err
 }
 
-func history(ctx context.Context, conn Conn, p apron.HistoryParams) (apron.HistoryResult, error) {
+func history(ctx context.Context, conn apron.Conn, p apron.HistoryParams) (apron.HistoryResult, error) {
 	var page apron.HistoryResult
 	raw, err := conn.Call(ctx, "history", p)
 	if err == nil {
@@ -271,8 +224,9 @@ func (f *Feed) Events(ctx context.Context) iter.Seq2[Event, error] {
 
 // Next returns the next record: those it catches up on from history
 // first, then those that arrive live, waiting for one as long as ctx
-// lasts. When its connection ends, it opens another, waiting longer after
-// each failure, and catches up from the last record it returned. Its
+// lasts. When its connection ends, it opens another after a second,
+// waiting longer after each failure, and catches up from the last record
+// it returned. Its
 // error is ctx's, apron.ErrClosed once the Feed is closed, or why the
 // Feed cannot go on: a Dialer's that wraps apron.ErrClosed, or an error
 // reply to signing in, such as error/denied for a revoked token.
@@ -283,6 +237,16 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return Event{}, err
+		}
+		if f.ended() {
+			// The server ended the connection: wait before opening
+			// another, as a server that ends each at once would have it
+			// opened again and again.
+			select {
+			case <-time.After(minReopen):
+			case <-ctx.Done():
+			case <-f.ctx.Done():
+			}
 		}
 		s, err := f.current(ctx)
 		if err != nil {
@@ -305,6 +269,20 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 			return ev, err
 		}
 	}
+}
+
+// ended reports whether the Feed's connection ended, other than because
+// its reader fell behind.
+func (f *Feed) ended() bool {
+	f.mu.Lock()
+	s := f.session
+	f.mu.Unlock()
+	if s == nil || !done(s.conn) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.overflow
 }
 
 // step returns the next record of s, if it has one now: one it caught up
@@ -540,7 +518,7 @@ func (f *Feed) failed() error {
 	return f.err
 }
 
-func done(conn Conn) bool {
+func done(conn apron.Conn) bool {
 	select {
 	case <-conn.Done():
 		return true
@@ -568,7 +546,7 @@ func (f *Feed) Ack(ctx context.Context, id apron.LogID) error {
 // Conn returns the Feed's connection, for requests such as a reply,
 // opened again if it has ended: the records of a new one come from Next
 // as ever. Once the Feed is closed, its error is apron.ErrClosed.
-func (f *Feed) Conn() (Conn, error) {
+func (f *Feed) Conn() (apron.Conn, error) {
 	s, err := f.current(f.ctx)
 	if err != nil {
 		return nil, err

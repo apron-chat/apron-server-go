@@ -20,7 +20,7 @@ import (
 const (
 	paramsShared   = "a request's params (Request.Params, Request.Fields, and the values read from them), parts of its frame,"
 	paramsCopy     = "slices.Clone, or Fields.Map"
-	identityShared = "a connection's identity (Conn.Identity, and Local's, bot.Conn's, and bot.Bot's), its Roles, Ext, or Unknown,"
+	identityShared = "a connection's identity (Conn.Identity, and Local's, client.Conn's, and bot.Bot's), its Roles, Ext, or Unknown,"
 	identityCopy   = "apron.User.Clone"
 	frameShared    = "a frame given to OnFrame, which every connection it was sent to shares, or a FrameHead value read from it,"
 	frameCopy      = "slices.Clone"

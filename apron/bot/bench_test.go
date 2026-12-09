@@ -21,7 +21,7 @@ func BenchmarkBotEchoStorm(b *testing.B) {
 	var seen, echoed atomic.Int64
 	done := make(chan struct{}, 1)
 	var target atomic.Int64
-	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo"}, OnFrame: onFrame})
 	}, bot.Options{OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 		if b.Addressed(m) {
@@ -79,7 +79,7 @@ func BenchmarkBotEchoStorm(b *testing.B) {
 func BenchmarkBotMentioned(b *testing.B) {
 	chat := benchchat.New(server.Config{})
 	defer chat.Server.Shutdown(context.Background())
-	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "echo", Roles: []string{"bot"}, Ext: apron.Ext{"owner": []byte(`"ada"`)}}, OnFrame: onFrame})
 	}, bot.Options{})
 	if err != nil {

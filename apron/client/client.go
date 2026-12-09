@@ -24,7 +24,7 @@
 // Reconnecting is its caller's job, such as a bot's (package apron/bot),
 // which opens a Conn with Dial each time its connection ends:
 //
-//	echo, err := bot.Start(func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
+//	echo, err := bot.Start(func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 //		return client.Dial(ctx, url, auth, client.OnFrame(onFrame))
 //	}, bot.Options{OnMessage: ...})
 //
@@ -106,8 +106,8 @@ type options struct {
 // not the pongs to the Conn's own pings. f may be called before Dial
 // returns. A nil f is no option. Each frame is f's own, read from the
 // network for it alone, as are the values its Head reads, which are parts
-// of it. A bot.Conn's frames are another's, as a server.Local's are
-// shared: code for any bot.Conn reads them only.
+// of it. An apron.Conn's frames are another's, as a server.Local's are
+// shared: code for any apron.Conn reads them only.
 //
 // f may make calls on the connection and wait for their replies, which
 // never wait behind the frames f has yet to take. Those wait for f to
@@ -127,8 +127,10 @@ func Header(header http.Header) Option {
 
 // HTTPClient opens the WebSocket with client rather than
 // http.DefaultClient, such as one with a proxy, TLS roots of its own, or a
-// transport that dials in memory. Its Timeout, if any, bounds opening
-// the WebSocket, not the connection. A nil client is no option.
+// transport that dials in memory, and writes the connection's live text
+// with it (StreamAppend). Its Timeout, if any, bounds opening the
+// WebSocket, not the connection, and each write of live text. A nil client
+// is no option.
 func HTTPClient(client *http.Client) Option {
 	return func(o *options) { o.httpClient = client }
 }
@@ -160,6 +162,9 @@ type Conn struct {
 
 	// limits are the holds of HoldBack, or nil without it.
 	limits *limits
+	// httpClient is HTTPClient's, or nil for http.DefaultClient, which
+	// writes live text too (StreamAppend).
+	httpClient *http.Client
 
 	// wmu is held while a frame is written, which writeTimer bounds:
 	// writeDeadline is when the write under way must be done, in Unix
@@ -251,6 +256,8 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Conn, error) {
 		greeted: make(chan struct{}),
 		done:    make(chan struct{}),
 		calls:   map[string]*pending{},
+
+		httpClient: o.httpClient,
 	}
 	c.writeTimer = time.AfterFunc(writeTimeout, c.writeExpired)
 	c.writeTimer.Stop()
@@ -925,6 +932,20 @@ func (c *Conn) Me(ctx context.Context, p apron.MeParams) (apron.CurrentUser, err
 		You apron.CurrentUser `json:"you"`
 	}](ctx, c, "me", p)
 	return result.You, err
+}
+
+// React sets the user's emoji on a message (§4.7), replacing the set it
+// had: none clears it. The reactions notification goes to OnFrame.
+func (c *Conn) React(ctx context.Context, p apron.ReactionsParams) error {
+	_, err := c.Call(ctx, "reactions", &p)
+	return err
+}
+
+// Activity sends an activity notification (§4.6): that the user is
+// typing, or how far they have read a room, which the server keeps
+// across their connections, such as for an agent to mark what it handled.
+func (c *Conn) Activity(ctx context.Context, p apron.ActivityParams) error {
+	return c.Notify(ctx, "activity", &p)
 }
 
 // Command runs a command (§4.1), whose body.text is the command line, such

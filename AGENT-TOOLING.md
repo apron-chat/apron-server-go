@@ -1,12 +1,17 @@
 # Agent tooling: design
 
-Status: proposal, with `apron/feed` implemented (and `bot.Conn` and `bot.Dialer`
-moved into it as aliases, plus `apron.Message.IsNew`, `Mentions`, and `RepliesTo`).
-The rest is not implemented yet. This is the public API that
+Status: proposal. Phase 1 is implemented: `apron.Conn` and `apron.Dialer`,
+`apron/feed`, the `apron/client` helpers and streaming, a `Bot` that runs on a
+Feed (`Cursor`, `OnEvent`, `Live`, `React`, `MarkRead`, `Typing`, `Ask`), and
+`apron.Message.IsNew`, `Mentions`, and `RepliesTo`. The rest is not implemented
+yet. This is the public API that
 apron-server-go should end up with, so that agents and the tools around them,
 such as a CLI with state, an MCP server, and bots owned by people, can be
 built on it. The end-user tools at the bottom (`aproncli inbox`, `wait`) show
 what the API is for. They come after it.
+
+Breaking changes are fine when they improve the public API: this design
+prefers one clear way to do each thing over keeping old names as aliases.
 
 MCP is not part of the library or of aprond: no importable package imports an
 MCP SDK, and aprond does not serve MCP. The library offers what an MCP server is made of instead: a
@@ -33,10 +38,10 @@ SDK, which only that example imports.
 ## Package layout
 
 ```
-apron/          the protocol's vocabulary (unchanged)
-apron/client    one network connection        + React, Activity, MarkRead, Typing, StreamAppend, StreamTerminal
+apron/          the protocol's vocabulary   + Conn and Dialer (was bot.Conn, bot.Dialer); Message.IsNew, Mentions, RepliesTo
+apron/client    one network connection      + React, Activity; StreamAppend, StreamTerminal on any apron.Conn
 apron/feed      NEW: the log of every joined room, resumable and gap-free across reconnects; Cursor
-apron/bot       handlers on a reconnecting connection   + Options.Cursor (runs on a feed), Live, React, MarkRead, Ask
+apron/bot       handlers, now on a Feed     + Options.Cursor, OnEvent, Live, React, MarkRead, Typing, Ask
 apron/tools     NEW: tools for agents (rooms, history, inbox, ack, wait, post, …) with JSON Schemas; no transport
 aprond          + Registrar.Resource (OAuth-protected HTTP), Caller.Conn, KV.Cursor, owned bots (Server.CreateBot)
 ```
@@ -44,63 +49,87 @@ aprond          + Registrar.Resource (OAuth-protected HTTP), Caller.Conn, KV.Cur
 No package imports an MCP SDK, or any model's SDK.
 
 The dependencies go one way: `apron` ← `feed` ← `bot`, and `feed` ← `tools`,
-with `client` beside them. `feed`, `bot`, and `tools` depend only on the `bot.Conn`
-interface, which moves down to `feed.Conn` (`bot.Conn` stays as an alias), and
-never on `client`. So they work both on a network connection and on an
-in-process `server.Local`, and `bot` keeps importing no transport.
+with `client` beside them. `feed`, `bot`, and `tools` depend only on the
+`apron.Conn` interface, opened by an `apron.Dialer`, and never on `client`. So
+they work both on a network connection and on an in-process `server.Local`, and
+`bot` keeps importing no transport. One dialer serves them all:
+
+```go
+// in package apron
+type Conn interface {
+	Call(ctx context.Context, method string, params any) (jsontext.Value, error)
+	Notify(ctx context.Context, method string, params any) error
+	Identity() User
+	UserID() string
+	Done() <-chan struct{}
+	Close() error
+}
+type Dialer func(ctx context.Context, onFrame func(Frame)) (Conn, error)
+```
+
+```go
+dial := func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+	return client.Dial(ctx, url, auth, client.OnFrame(onFrame))
+}
+b, err := bot.Start(dial, bot.Options{ /* … */ })
+f, err := feed.Open(ctx, dial, feed.Options{ /* … */ })
+```
 
 ---
 
 ## `apron/client`: typed helpers and streaming (S4, S5)
 
-Pure additions. Each one wraps a request that `Call` or `Notify` can already
-send.
+Each helper wraps a request that `Call` or `Notify` can already send. They
+follow the package's one-method-per-request style; the conveniences that take a
+message (`MarkRead(m)`, `Typing(room, d)`) are on `bot.Bot`.
 
 ```go
-// Reactions replace the caller's whole set of emoji on a message (§4.7).
+// React replaces the caller's whole set of emoji on a message (§4.7).
 func (c *Conn) React(ctx context.Context, p apron.ReactionsParams) error
 
 // Activity sends an activity notification (§4.6): typing, a read cursor, or both.
 func (c *Conn) Activity(ctx context.Context, p apron.ActivityParams) error
-
-// MarkRead moves the caller's read cursor in roomID forward to id.
-func (c *Conn) MarkRead(ctx context.Context, roomID string, id apron.LogID) error
-
-// Typing shows the caller as typing in roomID for d; 0 stops.
-func (c *Conn) Typing(ctx context.Context, roomID string, d time.Duration) error
 ```
 
 Streaming posts a message with an `append` or `terminal` embed, then `PUT`s the
-content to the `write_url` the result returns (§4.8.3, §4.8.5). It uses the
-`HTTPClient` option's client, and it mirrors `aprond.LiveWriter`:
+content to the `write_url` the result returns (§4.8.3, §4.8.5, §4.8.6). The
+functions take any `apron.Conn`, so a bot streams on an in-process connection
+too. A `*client.Conn` writes with its `HTTPClient` option's client, and any
+other connection with `http.DefaultClient`. `ctx` bounds the whole write, up to
+and including `Close`.
 
 ```go
-// StreamAppend posts p with an append embed after its text, and returns
-// a writer whose bytes the server appends to the message as they arrive.
-func (c *Conn) StreamAppend(ctx context.Context, p apron.MessageParams) (*LiveWriter, error)
+func StreamAppend(ctx context.Context, conn apron.Conn, p apron.MessageParams) (*LiveWriter, error)
+func StreamTerminal(ctx context.Context, conn apron.Conn, p apron.MessageParams, title string) (*LiveWriter, error)
 
-// StreamTerminal posts p with a terminal embed titled title.
-func (c *Conn) StreamTerminal(ctx context.Context, p apron.MessageParams, title string) (*LiveWriter, error)
+type LiveWriter struct {
+	MessageID apron.LogID
+	EmbedID   string
+	// …
+}
+func (w *LiveWriter) Write(p []byte) (int, error) // fails once the server ended the write
+func (w *LiveWriter) Close() error                // ends the text; the server's reason if the write failed
 
-type LiveWriter struct{ /* … */ }
-func (w *LiveWriter) MessageID() apron.LogID
-func (w *LiveWriter) Write(p []byte) (int, error) // ErrLiveTextEnded once the server ended it
-func (w *LiveWriter) Close() error                // finishes the message
+var ErrNoEmbed error // the server reserved no write: it lacks embed:append or embed:terminal
 ```
 
 ```go
-w, err := conn.StreamAppend(ctx, apron.MessageParams{
-	RoomID:  roomID,
+conn, err := b.Conn() // or a *client.Conn
+if err != nil {
+	return err
+}
+w, err := client.StreamAppend(ctx, conn, apron.MessageParams{
+	RoomID:  m.RoomID,
 	ReplyTo: m.Ref(),
-	Body:    apron.Body{Text: "Thinking…", Format: apron.Markdown},
+	Body:    apron.Body{Text: "Thinking…\n\n", Format: apron.Markdown},
 })
 if err != nil {
 	return err
 }
-defer w.Close()
 for chunk := range model.Stream(ctx, prompt) {
 	io.WriteString(w, chunk)
 }
+return w.Close()
 ```
 
 ---
@@ -115,19 +144,6 @@ generalizes what `aproncli tail` does today for one room.
 
 ```go
 package feed
-
-// Conn is a connection a Feed reads (formerly bot.Conn).
-type Conn interface {
-	Call(ctx context.Context, method string, params any) (jsontext.Value, error)
-	Identity() apron.User
-	UserID() string
-	Done() <-chan struct{}
-	Close() error
-}
-
-// Dialer opens a connection, handing what the server sends to onFrame
-// (formerly bot.Dialer).
-type Dialer func(ctx context.Context, onFrame func(apron.Frame)) (Conn, error)
 
 // Cursor keeps a Feed's place: the log_id of the last record its reader
 // acknowledged. A Feed loads it once, when it opens, and saves it on Ack.
@@ -153,7 +169,7 @@ type Options struct {
 	PageSize int               // records per history request; 0 is the server's default
 }
 
-func Open(ctx context.Context, dial Dialer, o Options) (*Feed, error)
+func Open(ctx context.Context, dial apron.Dialer, o Options) (*Feed, error)
 
 // Event is one logged record, or a gap the Feed cannot fill.
 type Event struct {
@@ -175,8 +191,9 @@ func (f *Feed) Events(ctx context.Context) iter.Seq2[Event, error]
 // such as a tool that waits. Its error is ctx's, apron.ErrClosed once the
 // Feed is closed, or why it cannot go on: a Dialer's that wraps
 // apron.ErrClosed, or an error reply to signing in other than
-// retry_after, such as denied. Other failures to connect are retried,
-// waiting from one second up to a minute.
+// retry_after, such as denied. When the server ends a connection, it
+// waits a second before opening another; other failures to connect are
+// retried, waiting from one second up to a minute.
 func (f *Feed) Next(ctx context.Context) (Event, error)
 
 // Ack saves id as the place to start from next time: the reader has
@@ -184,7 +201,7 @@ func (f *Feed) Next(ctx context.Context) (Event, error)
 // A Feed never acks on its own, so a crash delivers again rather than drops.
 func (f *Feed) Ack(ctx context.Context, id apron.LogID) error
 
-func (f *Feed) Conn() (Conn, error) // the current connection, to post replies on
+func (f *Feed) Conn() (apron.Conn, error) // the current connection, to post replies on
 func (f *Feed) Close() error
 ```
 
@@ -247,36 +264,40 @@ room the agent never joined reaches it only through a webhook with the
 
 ## `apron/bot`: a Bot on a Feed (S3, S5, S6)
 
-With `Options.Cursor` set, a Bot runs on a Feed. `OnMessage` then also gets the
-messages it missed, and the Bot acks each one after `OnMessage` returns, which
-makes delivery at least once. Without a Cursor, a Bot behaves as it does today.
+A Bot always runs on a Feed. When its connection opens again, `OnMessage` first
+gets the messages it missed, from history, then the live ones; before, a Bot
+dropped what arrived while it was away. With a `Cursor` that lasts, such as a
+`feed.File`, it also picks up after a restart. Without one it starts from now
+and keeps its place in memory. The Bot saves the Cursor as its handlers return,
+at most every 100 records and whenever it has nothing left to handle, so
+delivery is at least once.
 
 ```go
 type Options struct {
-	OnMessage func(ctx context.Context, b *Bot, m apron.Message)
-	OnFrame   func(ctx context.Context, b *Bot, f apron.Frame)
-	// Cursor, if set, makes the Bot resume: it catches up from the
-	// Cursor's place each time its connection opens.
-	Cursor feed.Cursor
+	OnMessage func(ctx context.Context, b *Bot, m apron.Message) // messages and notices, not its own
+	OnEvent   func(ctx context.Context, b *Bot, ev feed.Event)   // the other records: rooms, memberships, reactions, gaps
+	OnFrame   func(ctx context.Context, b *Bot, f apron.Frame)   // frames that are neither, such as room_update and activity
+	Cursor    feed.Cursor                                        // where it starts, and where it saves its place; nil starts from now
 }
 
-// Live reports whether m arrived as it happened, not from a catch-up:
+// Live reports whether m arrived as the bot ran, not from a catch-up:
 // a bot reacts with 👀, or types, only to live messages (bot recipe, step 3).
 func (b *Bot) Live(m apron.Message) bool
 
 func (b *Bot) React(ctx context.Context, m apron.Message, emojis ...string) error
 func (b *Bot) MarkRead(ctx context.Context, m apron.Message) error
 func (b *Bot) Typing(ctx context.Context, roomID string, d time.Duration) error
-// LiveWriter is what StreamAppend returns: a *client.LiveWriter on a
-// network connection, an aprond one in process.
-type LiveWriter interface {
-	io.WriteCloser
-	MessageID() apron.LogID
-}
-// StreamAppend and StreamTerminal work when the Conn can stream, as
-// *client.Conn and aprond's connections can; otherwise ErrUnsupported.
-func (b *Bot) StreamAppend(ctx context.Context, p apron.MessageParams) (LiveWriter, error)
 ```
+
+All handlers run one at a time on one goroutine. Records and frames come
+through different paths, so a frame (a notice, say) can arrive ahead of a
+record that the Bot is still catching up on. A handler that blocks for a long
+time makes the Bot fall behind. It then opens its connection again and catches
+up on the records it missed, but not on notices or other frames. So slow work,
+`Ask` included, belongs on a goroutine of its own.
+
+Bot has no streaming methods of its own, since `bot` must not import `client`.
+It streams with `client.StreamAppend(ctx, conn, …)` on `b.Conn()`.
 
 ```go
 b, err := bot.Start(dial, bot.Options{
@@ -288,7 +309,7 @@ b, err := bot.Start(dial, bot.Options{
 		if b.Live(m) {
 			b.React(ctx, m, "👀")
 		}
-		go answer(b, m) // slow work off the frame goroutine, as today
+		go answer(b, m) // slow work off the handler goroutine
 	},
 })
 ```
@@ -305,11 +326,14 @@ type AskOptions struct {
 }
 type Answer struct {
 	Choice  string        // one of Choices, or "" for free text
-	Message apron.Message // the reply, when the answer is one
+	Message apron.Message // the reply; the zero Message for a reaction
 	From    apron.User
 }
 
-// Ask posts p, and waits until someone answers it, or ctx is done.
+// Ask posts p, with "Reply with one of: …" appended when there are
+// choices, and waits until someone answers it, or ctx is done. A reply
+// matches a choice whatever its case and surrounding space. Only what
+// arrives after the question counts.
 func (b *Bot) Ask(ctx context.Context, p apron.MessageParams, o AskOptions) (Answer, error)
 ```
 
@@ -488,7 +512,7 @@ These are not part of this refactor. They show how the API composes.
 aproncli inbox --json                 # feed.File($XDG_STATE_HOME/aproncli/<server>-<user>.cursor), Next until caught up
 aproncli ack 1733750400123            # Feed.Ack
 aproncli wait --mention-me --timeout 10m   # Feed.Next + Message.Mentions; exit 0, or 3 on timeout
-aproncli message --stream < build.log      # Conn.StreamAppend
+aproncli message --stream < build.log      # client.StreamAppend
 ```
 
 ## Building an MCP server
@@ -530,7 +554,7 @@ OAuth and acts as that person:
 ```go
 func (x *MCP) Init(r *aprond.Registrar) error {
 	r.Resource("/mcp", func(w http.ResponseWriter, req *http.Request, c *aprond.Caller) {
-		f, err := feed.Open(req.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
+		f, err := feed.Open(req.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 			return c.Conn(ctx, onFrame)
 		}, feed.Options{Cursor: r.Store().Cursor("mcp/" + c.User().ID)})
 		// …

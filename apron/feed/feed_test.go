@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -18,10 +19,10 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
-// A network connection and an in-process one are feed.Conns.
+// A network connection and an in-process one are apron.Conns.
 var (
-	_ feed.Conn = (*client.Conn)(nil)
-	_ feed.Conn = (*server.Local)(nil)
+	_ apron.Conn = (*client.Conn)(nil)
+	_ apron.Conn = (*server.Local)(nil)
 )
 
 // serve returns a backend of rooms with one log, whose server shuts down
@@ -39,8 +40,8 @@ func serve(t *testing.T) *benchchat.Chat {
 
 // dialer connects to chat in process as the user agent, in the room
 // general.
-func dialer(chat *benchchat.Chat) feed.Dialer {
-	return func(_ context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
+func dialer(chat *benchchat.Chat) apron.Dialer {
+	return func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
 		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "agent", Name: "Agent"}, OnFrame: onFrame})
 	}
 }
@@ -137,240 +138,262 @@ func post(t *testing.T, p poster, texts ...string) apron.LogID {
 }
 
 func TestCatchUpThenLive(t *testing.T) {
-	chat := serve(t)
-	ada := newPoster(t, chat)
-	post(t, ada, "one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		post(t, ada, "one", "two")
 
-	f := open(t, chat, feed.Options{From: feed.Beginning, PageSize: 2})
-	expect(t, f, "one", false)
-	expect(t, f, "two", false)
-	post(t, ada, "three")
-	expect(t, f, "three", true)
-	quiet(t, f)
+		f := open(t, chat, feed.Options{From: feed.Beginning, PageSize: 2})
+		expect(t, f, "one", false)
+		expect(t, f, "two", false)
+		post(t, ada, "three")
+		expect(t, f, "three", true)
+		quiet(t, f)
+	})
 }
 
 func TestFromNow(t *testing.T) {
-	chat := serve(t)
-	ada := newPoster(t, chat)
-	post(t, ada, "before")
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		post(t, ada, "before")
 
-	f := open(t, chat, feed.Options{})
-	post(t, ada, "after")
-	expect(t, f, "after", true)
-	quiet(t, f)
+		f := open(t, chat, feed.Options{})
+		post(t, ada, "after")
+		expect(t, f, "after", true)
+		quiet(t, f)
+	})
 }
 
 func TestResume(t *testing.T) {
-	chat := serve(t)
-	ada := newPoster(t, chat)
-	path := filepath.Join(t.TempDir(), "state", "agent.cursor")
-	post(t, ada, "one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		path := filepath.Join(t.TempDir(), "state", "agent.cursor")
+		post(t, ada, "one", "two")
 
-	f := open(t, chat, feed.Options{Cursor: feed.File(path), From: feed.Beginning})
-	one := expect(t, f, "one", false)
-	if err := f.Ack(t.Context(), one.LogID); err != nil {
-		t.Fatal(err)
-	}
-	// Read, but not acknowledged: the next run yields it again.
-	expect(t, f, "two", false)
-	f.Close()
-	if _, err := f.Next(t.Context()); !errors.Is(err, apron.ErrClosed) {
-		t.Fatalf("Next after Close: %v", err)
-	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("cursor file: %v, %v", info, err)
-	}
+		f := open(t, chat, feed.Options{Cursor: feed.File(path), From: feed.Beginning})
+		one := expect(t, f, "one", false)
+		if err := f.Ack(t.Context(), one.LogID); err != nil {
+			t.Fatal(err)
+		}
+		// Read, but not acknowledged: the next run yields it again.
+		expect(t, f, "two", false)
+		f.Close()
+		if _, err := f.Next(t.Context()); !errors.Is(err, apron.ErrClosed) {
+			t.Fatalf("Next after Close: %v", err)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("cursor file: %v, %v", info, err)
+		}
 
-	post(t, ada, "three")
-	f = open(t, chat, feed.Options{Cursor: feed.File(path), From: feed.Beginning})
-	expect(t, f, "two", false)
-	expect(t, f, "three", false)
-	post(t, ada, "four")
-	expect(t, f, "four", true)
-	quiet(t, f)
+		post(t, ada, "three")
+		f = open(t, chat, feed.Options{Cursor: feed.File(path), From: feed.Beginning})
+		expect(t, f, "two", false)
+		expect(t, f, "three", false)
+		post(t, ada, "four")
+		expect(t, f, "four", true)
+		quiet(t, f)
+	})
 }
 
 func TestReconnectCatchesUp(t *testing.T) {
-	chat := serve(t)
-	ada := newPoster(t, chat)
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
 
-	f := open(t, chat, feed.Options{})
-	post(t, ada, "first")
-	expect(t, f, "first", true)
+		f := open(t, chat, feed.Options{})
+		post(t, ada, "first")
+		expect(t, f, "first", true)
 
-	conn, err := f.Conn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	<-conn.Done()
-	post(t, ada, "while away")
-	expect(t, f, "while away", false)
-	post(t, ada, "back")
-	expect(t, f, "back", true)
-	quiet(t, f)
+		conn, err := f.Conn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		<-conn.Done()
+		post(t, ada, "while away")
+		expect(t, f, "while away", false)
+		post(t, ada, "back")
+		expect(t, f, "back", true)
+		quiet(t, f)
+	})
 }
 
 func TestFallingBehindCatchesUp(t *testing.T) {
-	defer feed.SetMaxLive(2)()
-	chat := serve(t)
-	ada := newPoster(t, chat)
+	synctest.Test(t, func(t *testing.T) {
+		defer feed.SetMaxLive(2)()
+		chat := serve(t)
+		ada := newPoster(t, chat)
 
-	f := open(t, chat, feed.Options{})
-	conn, err := f.Conn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	post(t, ada, "1", "2", "3", "4", "5")
-	// More live records than the Feed holds end its connection.
-	select {
-	case <-conn.Done():
-	case <-time.After(10 * time.Second):
-		t.Fatal("the connection did not end")
-	}
-	for i := 1; i <= 5; i++ {
-		expect(t, f, fmt.Sprint(i), false)
-	}
-	quiet(t, f)
+		f := open(t, chat, feed.Options{})
+		conn, err := f.Conn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		post(t, ada, "1", "2", "3", "4", "5")
+		// More live records than the Feed holds end its connection.
+		select {
+		case <-conn.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("the connection did not end")
+		}
+		for i := 1; i <= 5; i++ {
+			expect(t, f, fmt.Sprint(i), false)
+		}
+		quiet(t, f)
+	})
 }
 
 func TestGap(t *testing.T) {
-	chat := serve(t)
-	ada := newPoster(t, chat)
-	cursor := &feed.Memory{}
-	post(t, ada, "zero")
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		cursor := &feed.Memory{}
+		post(t, ada, "zero")
 
-	f := open(t, chat, feed.Options{Cursor: cursor, From: feed.Beginning})
-	zero := expect(t, f, "zero", false)
-	if err := f.Ack(t.Context(), zero.LogID); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+		f := open(t, chat, feed.Options{Cursor: cursor, From: feed.Beginning})
+		zero := expect(t, f, "zero", false)
+		if err := f.Ack(t.Context(), zero.LogID); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
 
-	post(t, ada, "1", "2", "3")
-	four := post(t, ada, "4")
-	post(t, ada, "5")
-	// History retention discards what came before 4.
-	chat.Discard(four)
-	f = open(t, chat, feed.Options{Cursor: cursor})
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	ev, err := f.Next(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (feed.Gap{From: zero.LogID + 1, To: four - 1}); ev.Gap == nil || *ev.Gap != want || ev.LogID != want.To || ev.Message != nil {
-		t.Fatalf("first event %+v, want the gap %+v", ev, want)
-	}
-	expect(t, f, "4", false)
-	expect(t, f, "5", false)
-	quiet(t, f)
+		post(t, ada, "1", "2", "3")
+		four := post(t, ada, "4")
+		post(t, ada, "5")
+		// History retention discards what came before 4.
+		chat.Discard(four)
+		f = open(t, chat, feed.Options{Cursor: cursor})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		ev, err := f.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (feed.Gap{From: zero.LogID + 1, To: four - 1}); ev.Gap == nil || *ev.Gap != want || ev.LogID != want.To || ev.Message != nil {
+			t.Fatalf("first event %+v, want the gap %+v", ev, want)
+		}
+		expect(t, f, "4", false)
+		expect(t, f, "5", false)
+		quiet(t, f)
+	})
 }
 
 func TestFatalDialEndsFeed(t *testing.T) {
-	chat := serve(t)
-	dial := dialer(chat)
-	var dials atomic.Int32
-	f, err := feed.Open(t.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
-		if dials.Add(1) > 1 {
-			return nil, fmt.Errorf("revoked: %w", apron.ErrClosed)
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		dial := dialer(chat)
+		var dials atomic.Int32
+		f, err := feed.Open(t.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+			if dials.Add(1) > 1 {
+				return nil, fmt.Errorf("revoked: %w", apron.ErrClosed)
+			}
+			return dial(ctx, onFrame)
+		}, feed.Options{})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return dial(ctx, onFrame)
-	}, feed.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	conn, err := f.Conn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	<-conn.Done()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if _, err := f.Next(ctx); !errors.Is(err, apron.ErrClosed) {
-		t.Fatalf("Next: %v, want the Dialer's error", err)
-	}
-	// It stays failed.
-	if _, err := f.Next(ctx); !errors.Is(err, apron.ErrClosed) || dials.Load() != 2 {
-		t.Fatalf("Next again: %v, after %d dials", err, dials.Load())
-	}
+		defer f.Close()
+		conn, err := f.Conn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		<-conn.Done()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if _, err := f.Next(ctx); !errors.Is(err, apron.ErrClosed) {
+			t.Fatalf("Next: %v, want the Dialer's error", err)
+		}
+		// It stays failed.
+		if _, err := f.Next(ctx); !errors.Is(err, apron.ErrClosed) || dials.Load() != 2 {
+			t.Fatalf("Next again: %v, after %d dials", err, dials.Load())
+		}
+	})
 }
 
 func TestDeniedSignInEndsFeed(t *testing.T) {
-	_, err := feed.Open(t.Context(), func(context.Context, func(apron.Frame)) (feed.Conn, error) {
-		return nil, apron.Denied("This token was revoked")
-	}, feed.Options{})
-	if apron.CodeOf(err) != apron.CodeDenied {
-		t.Fatalf("Open: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		_, err := feed.Open(t.Context(), func(context.Context, func(apron.Frame)) (apron.Conn, error) {
+			return nil, apron.Denied("This token was revoked")
+		}, feed.Options{})
+		if apron.CodeOf(err) != apron.CodeDenied {
+			t.Fatalf("Open: %v", err)
+		}
+	})
 }
 
 func TestTransientDialRetries(t *testing.T) {
-	chat := serve(t)
-	ada := newPoster(t, chat)
-	dial := dialer(chat)
-	var dials atomic.Int32
-	f, err := feed.Open(t.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (feed.Conn, error) {
-		if dials.Add(1) == 2 {
-			return nil, apron.RetryAfter("At capacity", 0)
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		ada := newPoster(t, chat)
+		dial := dialer(chat)
+		var dials atomic.Int32
+		f, err := feed.Open(t.Context(), func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+			if dials.Add(1) == 2 {
+				return nil, apron.RetryAfter("At capacity", 0)
+			}
+			return dial(ctx, onFrame)
+		}, feed.Options{})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return dial(ctx, onFrame)
-	}, feed.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	conn, err := f.Conn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.Close()
-	<-conn.Done()
-	post(t, ada, "later")
-	expect(t, f, "later", false)
-	if n := dials.Load(); n != 3 {
-		t.Fatalf("%d dials, want 3", n)
-	}
+		defer f.Close()
+		conn, err := f.Conn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		<-conn.Done()
+		post(t, ada, "later")
+		expect(t, f, "later", false)
+		if n := dials.Load(); n != 3 {
+			t.Fatalf("%d dials, want 3", n)
+		}
+	})
 }
 
 func TestAckOnlyMovesForward(t *testing.T) {
-	chat := serve(t)
-	cursor := &feed.Memory{}
-	f := open(t, chat, feed.Options{Cursor: cursor})
-	for _, id := range []apron.LogID{5, 3, 7, 7} {
-		if err := f.Ack(t.Context(), id); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		chat := serve(t)
+		cursor := &feed.Memory{}
+		f := open(t, chat, feed.Options{Cursor: cursor})
+		for _, id := range []apron.LogID{5, 3, 7, 7} {
+			if err := f.Ack(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if got, _ := cursor.Load(t.Context()); got != 7 {
-		t.Fatalf("saved %v, want 7", got)
-	}
+		if got, _ := cursor.Load(t.Context()); got != 7 {
+			t.Fatalf("saved %v, want 7", got)
+		}
+	})
 }
 
 func TestFileCursor(t *testing.T) {
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "a", "b", "cursor")
-	c := feed.File(path)
-	if id, err := c.Load(ctx); id != 0 || err != nil {
-		t.Fatalf("Load of no file: %v, %v", id, err)
-	}
-	for _, id := range []apron.LogID{1733750400123, 1733750400124} {
-		if err := c.Save(ctx, id); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		path := filepath.Join(t.TempDir(), "a", "b", "cursor")
+		c := feed.File(path)
+		if id, err := c.Load(ctx); id != 0 || err != nil {
+			t.Fatalf("Load of no file: %v, %v", id, err)
+		}
+		for _, id := range []apron.LogID{1733750400123, 1733750400124} {
+			if err := c.Save(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := c.Load(ctx); got != id || err != nil {
+				t.Fatalf("Load: %v, %v, want %v", got, err, id)
+			}
+		}
+		if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+			t.Fatalf("the directory holds %d files, want only the cursor", len(entries))
+		}
+		if err := os.WriteFile(path, []byte("nope\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := c.Load(ctx); got != id || err != nil {
-			t.Fatalf("Load: %v, %v, want %v", got, err, id)
+		if _, err := c.Load(ctx); err == nil {
+			t.Fatal("Load of a file without a log_id did not fail")
 		}
-	}
-	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
-		t.Fatalf("the directory holds %d files, want only the cursor", len(entries))
-	}
-	if err := os.WriteFile(path, []byte("nope\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Load(ctx); err == nil {
-		t.Fatal("Load of a file without a log_id did not fail")
-	}
+	})
 }

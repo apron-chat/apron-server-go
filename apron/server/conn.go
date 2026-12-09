@@ -58,7 +58,7 @@ type Pending interface {
 // Identity returns who the connection is signed in as, or the zero User
 // before it signs in, as UserID's "" tells. The user is shared with the connection, never changed once set: the
 // caller reads it, and changes a Clone of it (apron.User.Clone). Every
-// connection type's Identity, Local's, client.Conn's, bot.Conn's, and
+// connection type's Identity, Local's, client.Conn's, and
 // bot.Bot's, follows this rule, which a test binary checks (package
 // sharecheck).
 func (c *Conn) Identity() apron.User {
