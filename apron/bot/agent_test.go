@@ -321,3 +321,35 @@ func TestOnError(t *testing.T) {
 		}
 	})
 }
+
+// A Bot closed while a handler runs saves neither that record nor those
+// after it, which no handler saw: they come again on the next run.
+func TestCloseSavesNothingMore(t *testing.T) {
+	for range 20 {
+		synctest.Test(t, func(t *testing.T) {
+			c := newChat()
+			cursor := &feed.Memory{}
+			started, release := make(chan apron.LogID, 8), make(chan struct{})
+			agent, err := bot.Start(local(c.server, server.LocalOptions{User: apron.User{UserID: "agent"}}), bot.Options{
+				Cursor: cursor,
+				OnMessage: func(_ context.Context, _ *bot.Bot, m apron.Message) {
+					started <- m.LogID
+					<-release
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			post(t, c, "ada", apron.MessageParams{Body: apron.Body{Text: "a"}})
+			post(t, c, "ada", apron.MessageParams{Body: apron.Body{Text: "b"}})
+			first := <-started
+			synctest.Wait()
+			agent.Close()
+			close(release)
+			synctest.Wait()
+			if saved, _ := cursor.Load(t.Context()); saved >= first {
+				t.Fatalf("saved %v after Close, past the record %v its handler was closed in", saved, first)
+			}
+		})
+	}
+}

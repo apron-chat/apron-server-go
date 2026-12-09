@@ -74,7 +74,9 @@ type Options struct {
 	// connection, and every room_update, which carries more than records
 	// (left, users), before the records it carries. They come in the
 	// order they arrived among the live records, after those the Feed
-	// catches up on. Unlike records, a frame the Feed lost is lost: those
+	// catches up on, and those of a connection that ended before the next
+	// connection's, but for any its connection hands over after the next
+	// one opened, which come as they arrive. Unlike records, a frame the Feed lost is lost: those
 	// that arrived before a reader fell so far behind that the Feed
 	// ended its connection.
 	Frames bool
@@ -278,6 +280,9 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 		if err := ctx.Err(); err != nil {
 			return Event{}, err
 		}
+		if f.ctx.Err() != nil {
+			return Event{}, apron.ErrClosed
+		}
 		if ev, ok := f.takeCarried(); ok {
 			return ev, nil
 		}
@@ -430,7 +435,10 @@ func (f *Feed) catchUp(ctx context.Context, s *session) error {
 		return err
 	}
 	s.started = true
-	if bound := page.LowerBound(); first && f.pos > 0 && bound > f.pos+1 {
+	// The gap ends at H at most: a bound past it, such as the
+	// latest_log_id of a server that keeps no history, covers records
+	// that arrive live.
+	if bound := min(page.LowerBound(), s.h+1); first && f.pos > 0 && bound > f.pos+1 {
 		gap := &Gap{From: f.pos + 1, To: bound - 1}
 		s.pending = append(s.pending, Event{Record: apron.Record{LogID: gap.To}, Gap: gap})
 	}

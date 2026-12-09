@@ -104,7 +104,7 @@ type Options struct {
 	// other handlers get what they do: a connection that failed to open,
 	// which it opens again, waiting longer each time; a page of history
 	// that failed, which it reads again; and a Cursor that failed to
-	// save, which it saves again after the next records. Last, it gets the
+	// save, which it tries again with the next record it handles. Last, it gets the
 	// error that stops the bot, if one does (Err).
 	OnError func(ctx context.Context, b *Bot, err error)
 	// Cursor is where the bot starts, and where it saves how far it has
@@ -241,7 +241,15 @@ func (b *Bot) dispatch() {
 		case it.ev.Frame != nil:
 			b.handleFrame(it.ev.Frame)
 		default:
+			if b.ctx.Err() != nil {
+				// Closed: what the handlers did not see, or saw with a
+				// canceled context, is not saved as handled.
+				return
+			}
 			b.handleEvent(it.ev)
+			if b.ctx.Err() != nil {
+				return
+			}
 			handled = it.ev.LogID
 			if since++; since >= ackEvery || len(b.queue) == 0 {
 				since = 0

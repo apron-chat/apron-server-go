@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -141,6 +142,24 @@ func TestStream(t *testing.T) {
 		t.Fatalf("writes %q, want %q", w.got, want)
 	}
 	w.mu.Unlock()
+
+	// With the caller's own terminal embed before it, the write is the
+	// stream's own, the second.
+	own, err := json.Marshal(map[string]string{"kind": "terminal", "title": "theirs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lw, err = client.StreamTerminal(ctx, conn, apron.MessageParams{Body: apron.Body{Embeds: []jsontext.Value{own}}}, "ours")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lw.EmbedID != "embed_1" {
+		t.Fatalf("wrote to %s, want the stream's embed_1", lw.EmbedID)
+	}
+	io.WriteString(lw, "ok")
+	if err := lw.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	// A write the server refuses fails with its reason.
 	w.status = http.StatusRequestEntityTooLarge

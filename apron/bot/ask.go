@@ -37,6 +37,10 @@ type Answer struct {
 // ErrNoChoice is the error of a question with a choice that is empty.
 var ErrNoChoice = errors.New("bot: a choice is empty")
 
+// ErrNotPosted is the error of a question the server saved no message
+// for, such as one with an empty body, which nobody can reply to.
+var ErrNotPosted = errors.New("bot: the question was not posted")
+
 // Ask posts a question, and waits until someone answers it, as ctx lasts:
 // with a reply to it, or, if it has choices, a reaction with one, from
 // one of AskOptions.From. Its result is the first answer that counts,
@@ -72,6 +76,9 @@ func (b *Bot) Ask(ctx context.Context, p apron.MessageParams, o AskOptions) (Ans
 	result, err := b.Post(ctx, p)
 	if err != nil {
 		return Answer{}, err
+	}
+	if result.MessageID == 0 {
+		return Answer{}, ErrNotPosted
 	}
 	w.asked(result.MessageID)
 	select {

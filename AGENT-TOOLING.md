@@ -303,7 +303,9 @@ func (b *Bot) Typing(ctx context.Context, roomID string, d time.Duration) error
 All handlers run one at a time on one goroutine, in one order: the records the
 Bot catches up on, then live records and frames in the order they arrived. The
 Bot reads frames through its Feed (`Options.Frames`), and a connection's last
-frames, such as the error that ended it, come before the next connection's. A
+frames, such as the error that ended it, come before the next connection's,
+unless they arrive only after the next one opened (as when a request reopens it
+at once). A
 handler that blocks for a long time makes the Bot fall behind. It then opens
 its connection again and catches up on the records it missed, but not on
 notices or other frames. So slow work, `Ask` included, belongs on a goroutine

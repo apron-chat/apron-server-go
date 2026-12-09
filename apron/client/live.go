@@ -74,6 +74,14 @@ func stream(ctx context.Context, conn apron.Conn, p apron.MessageParams, embed l
 	if err != nil {
 		return nil, err
 	}
+	// The caller's embeds of the same kind come before this one.
+	before := 0
+	for _, e := range p.Body.Embeds {
+		var other liveEmbed
+		if json.Unmarshal(e, &other) == nil && other.Kind == embed.Kind {
+			before++
+		}
+	}
 	p.Body.Embeds = append(slices.Clip(p.Body.Embeds), raw)
 	result, err := conn.Call(ctx, "message", p)
 	if err != nil {
@@ -83,18 +91,18 @@ func stream(ctx context.Context, conn apron.Conn, p apron.MessageParams, embed l
 	if err := json.Unmarshal(result, &posted); err != nil {
 		return nil, fmt.Errorf("client: message result: %w", err)
 	}
-	// The result lists the writes in the order of the embeds that have
-	// them, this one last (§4.8.3).
-	var write *apron.EmbedWrite
-	for j := len(posted.Embeds) - 1; j >= 0; j-- {
+	// The result lists the writes in request order (§4.8.3): this one's
+	// is the last of its kind, once every embed of the kind has one.
+	var writes []*apron.EmbedWrite
+	for j := range posted.Embeds {
 		if posted.Embeds[j].Kind == embed.Kind {
-			write = &posted.Embeds[j]
-			break
+			writes = append(writes, &posted.Embeds[j])
 		}
 	}
-	if write == nil || write.WriteURL == "" {
+	if len(writes) != before+1 || writes[before].WriteURL == "" {
 		return nil, ErrNoEmbed
 	}
+	write := writes[before]
 	httpClient := http.DefaultClient
 	if c, ok := conn.(*Conn); ok && c.httpClient != nil {
 		httpClient = c.httpClient
