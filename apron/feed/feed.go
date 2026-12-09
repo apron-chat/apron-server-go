@@ -200,7 +200,7 @@ func Open(ctx context.Context, dial apron.Dialer, o Options) (*Feed, error) {
 	}
 	f.pos, f.acked = pos, pos
 	f.ctx, f.cancel = context.WithCancel(context.Background())
-	s, err := f.current(ctx)
+	s, err := f.current(ctx, true)
 	if err != nil {
 		f.cancel()
 		return nil, err
@@ -255,7 +255,7 @@ func (f *Feed) Events(ctx context.Context) iter.Seq2[Event, error] {
 func (f *Feed) Next(ctx context.Context) (Event, error) {
 	f.reading.Lock()
 	defer f.reading.Unlock()
-	wait := minReopen
+	wait, reopen := minReopen, false
 	retry := func(err error) error {
 		if f.options.OnError != nil {
 			f.options.OnError(err)
@@ -295,8 +295,14 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 			case <-ctx.Done():
 			case <-f.ctx.Done():
 			}
+			reopen = true
 		}
-		s, err := f.current(ctx)
+		s, err := f.current(ctx, reopen)
+		reopen = false
+		if errors.Is(err, errEnded) {
+			// It ended since ended looked: wait first.
+			continue
+		}
 		if err != nil {
 			if f.failed() != nil || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
 				return Event{}, err
@@ -525,8 +531,14 @@ func (f *Feed) receive(s *session, frame apron.Frame) {
 	}
 }
 
-// current returns the Feed's open connection, or opens one.
-func (f *Feed) current(ctx context.Context) (*session, error) {
+// errEnded is current's error, to Next, for a connection the server
+// ended, which Next waits before it opens again.
+var errEnded = errors.New("feed: the connection ended")
+
+// current returns the Feed's open connection, or opens one. A connection
+// the server ended it opens again only if reopen is set, and otherwise
+// reports errEnded.
+func (f *Feed) current(ctx context.Context, reopen bool) (*session, error) {
 	f.dialing.Lock()
 	defer f.dialing.Unlock()
 	f.mu.Lock()
@@ -545,8 +557,16 @@ func (f *Feed) current(ctx context.Context) (*session, error) {
 		if !overflow && !done(s.conn) {
 			return s, nil
 		}
+		if !overflow && !reopen {
+			return nil, errEnded
+		}
 		s.conn.Close()
 		f.carry(s)
+		// Gone, even if the next fails to open: Next then waits as a
+		// failure has it wait, not again as for an end.
+		f.mu.Lock()
+		f.session = nil
+		f.mu.Unlock()
 	}
 	s = &session{ready: make(chan struct{}, 1)}
 	dialCtx, cancel := context.WithCancel(ctx)
@@ -659,7 +679,7 @@ func (f *Feed) Ack(ctx context.Context, id apron.LogID) error {
 // opened again if it has ended: the records of a new one come from Next
 // as ever. Once the Feed is closed, its error is apron.ErrClosed.
 func (f *Feed) Conn() (apron.Conn, error) {
-	s, err := f.current(f.ctx)
+	s, err := f.current(f.ctx, true)
 	if err != nil {
 		return nil, err
 	}
