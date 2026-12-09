@@ -49,39 +49,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/feed"
 )
 
 // Conn is a connection a bot makes its requests on, signed in as the
 // bot: an in-process one (*server.Local), or a network one. A Dialer opens
-// one.
-type Conn interface {
-	// Call sends a request with params, any value that encodes as a JSON
-	// object, and returns its result, or its error reply as an
-	// *apron.Error. Once the connection has ended, its error wraps
-	// apron.ErrClosed, or tells why it ended.
-	Call(ctx context.Context, method string, params any) (jsontext.Value, error)
-	// Identity is who the connection is signed in as: the user it asked
-	// for, or the one the server made it, such as by a rename since, or
-	// the zero User before it signs in, as UserID's "" tells. It is
-	// shared, and read only, as server.Conn.Identity's is.
-	Identity() apron.User
-	// UserID is the connection's user_id, "" before it signs in.
-	UserID() string
-	// Done is closed once the connection has ended.
-	Done() <-chan struct{}
-	// Close ends the connection.
-	Close() error
-}
+// one. It is package feed's, which a bot shares, so that a Dialer opens
+// connections for both.
+type Conn = feed.Conn
 
 // A Dialer opens a connection for a bot, signed in as the user the bot is
-// to be, and hands each frame the server sends it but the replies to Call,
-// which go to Call, to onFrame: in order, on a goroutine of the
-// connection's own, from the server frame on. onFrame is nil when the bot
-// has no handler for them, and may be called before the Dialer returns:
-// it waits until it has, so a reply to Call must never wait behind the
-// frames onFrame has yet to take, as it does not on a server.Local. Its
-// error wraps apron.ErrClosed when the connection will never open again,
-// such as on a server that shut down: the bot then stops opening it.
+// to be, as feed.Dialer says. onFrame is nil when the bot has no handler
+// for the frames. Its error wraps apron.ErrClosed when the connection will
+// never open again, such as on a server that shut down: the bot then stops
+// opening it.
 //
 // On a server.Server in the same program, a Dialer opens a Local
 // connection:
@@ -96,7 +77,7 @@ type Conn interface {
 //	func(ctx context.Context, onFrame func(apron.Frame)) (bot.Conn, error) {
 //		return client.Dial(ctx, url, auth, client.OnFrame(onFrame))
 //	}
-type Dialer func(ctx context.Context, onFrame func(apron.Frame)) (Conn, error)
+type Dialer = feed.Dialer
 
 // call sends a request on conn, and decodes its result.
 func call[T any](ctx context.Context, conn Conn, method string, params any) (T, error) {
@@ -329,7 +310,7 @@ func (r *receiver) receive(frame apron.Frame) {
 // body.mentions count; Addressed also takes the bot's name in the text.
 func (b *Bot) Mentioned(m apron.Message) bool {
 	self := b.UserID()
-	return fresh(m, self) && slices.Contains(m.Body.Mentions, self)
+	return fresh(m, self) && m.Mentions(self)
 }
 
 // Addressed reports whether m is a new message from someone else meant
@@ -346,7 +327,7 @@ func (b *Bot) Addressed(m apron.Message) bool {
 // fresh reports whether m is a new message, with a body, from another
 // than self.
 func fresh(m apron.Message, self string) bool {
-	return m.MessageID != 0 && m.PrevLogID == 0 && !m.Deleted && m.From.UserID != self && !m.Body.IsZero()
+	return m.IsNew() && m.From.UserID != self && !m.Body.IsZero()
 }
 
 // Addresses reports whether text addresses name as people do in plain

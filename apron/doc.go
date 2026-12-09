@@ -12,6 +12,9 @@
 //     command capability (§4.1) for any backend of apron/server;
 //   - [github.com/apron-chat/apron-server-go/apron/bot]: bots, on any
 //     connection they are given, such as an in-process one of apron/server;
+//   - [github.com/apron-chat/apron-server-go/apron/feed]: the log of every
+//     room a user joined, read from where its reader left off, across
+//     reconnects and runs, such as for an agent;
 //   - [github.com/apron-chat/apron-server-go/apron/client]: a network
 //     client of any Apron server, on which a bot runs over the network too;
 //   - [github.com/apron-chat/apron-server-go/apron/archive]: archives, a
@@ -22,7 +25,7 @@
 //   - [github.com/apron-chat/apron-server-go/apron/conformance]: the
 //     protocol's core conformance checks, as Go tests against any server.
 //
-// Packages apron, archive, bot, and client import nothing of apron/server,
+// Packages apron, archive, bot, client, and feed import nothing of apron/server,
 // so that a client imports them without the engine.
 //
 // # The vocabulary

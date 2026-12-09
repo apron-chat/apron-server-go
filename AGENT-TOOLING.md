@@ -1,17 +1,21 @@
 # Agent tooling: design
 
-Status: proposal. Nothing here is implemented yet. This is the public API that
+Status: proposal, with `apron/feed` implemented (and `bot.Conn` and `bot.Dialer`
+moved into it as aliases, plus `apron.Message.IsNew`, `Mentions`, and `RepliesTo`).
+The rest is not implemented yet. This is the public API that
 apron-server-go should end up with, so that agents and the tools around them,
 such as a CLI with state, an MCP server, and bots owned by people, can be
 built on it. The end-user tools at the bottom (`aproncli inbox`, `wait`) show
 what the API is for. They come after it.
 
-MCP is not part of the library or of aprond. Neither imports an MCP SDK nor
-serves MCP. The library offers what an MCP server is made of instead: a
+MCP is not part of the library or of aprond: no importable package imports an
+MCP SDK, and aprond does not serve MCP. The library offers what an MCP server is made of instead: a
 transport-neutral set of tools with JSON Schemas (`apron/tools`), and
 OAuth-protected HTTP routes in aprond (`Registrar.Resource`). Anyone can then
 wrap these in the MCP SDK they choose, or hand them to a model's tool use
 directly, in a few dozen lines ([Building an MCP server](#building-an-mcp-server)).
+`examples/mcp` is the tested reference: a `main` package on the official Go MCP
+SDK, which only that example imports.
 
 ## Scenarios
 
@@ -128,23 +132,25 @@ type Dialer func(ctx context.Context, onFrame func(apron.Frame)) (Conn, error)
 // Cursor keeps a Feed's place: the log_id of the last record its reader
 // acknowledged. A Feed loads it once, when it opens, and saves it on Ack.
 type Cursor interface {
-	Load(ctx context.Context) (apron.LogID, error) // 0: start from now
+	Load(ctx context.Context) (apron.LogID, error) // 0: none saved yet
 	Save(ctx context.Context, id apron.LogID) error
 }
 
 func File(path string) Cursor // atomic rename, mode 0600, makes the directory
-type Memory struct{ /* … */ } // the zero Memory starts from now
+type Memory struct{ /* … */ } // in memory; the zero Memory holds no place
+
+type Start int
+
+const (
+	Now       Start = iota // after the latest record as the Feed connects
+	Beginning              // the oldest record the server retains
+)
 
 type Options struct {
-	// Cursor is where the Feed starts, and what Ack saves. Nil is a Memory.
-	Cursor Cursor
-	// From, when Cursor holds nothing yet: Now (the default) starts at the
-	// latest log_id, so only what comes after; Beginning reads everything
-	// retained.
-	From Start
-	// OnFrame gets every frame that is not a record, such as activity or
-	// status, as client.OnFrame does.
-	OnFrame func(apron.Frame)
+	Cursor   Cursor            // where the Feed starts, and what Ack saves; nil is a new Memory
+	From     Start             // where it starts when Cursor holds no place yet
+	OnFrame  func(apron.Frame) // frames with no record (activity, status, notices), and every room_update
+	PageSize int               // records per history request; 0 is the server's default
 }
 
 func Open(ctx context.Context, dial Dialer, o Options) (*Feed, error)
@@ -157,16 +163,20 @@ type Event struct {
 	Live bool
 	// Gap, when set, says that records from Gap.From to Gap.To are gone:
 	// retention discarded them before the Feed could read them (§4.3.5).
+	// Its LogID is Gap.To, so that Ack moves past it.
 	Gap *Gap
 }
 
 // Events yields each record once, in log_id order, catching up first and
-// then live, across reconnects, until ctx is done or the Feed cannot go on:
-// the server denies auth, or is shut down.
+// then live, across reconnects, until ctx is done or the Feed cannot go on.
 func (f *Feed) Events(ctx context.Context) iter.Seq2[Event, error]
 
 // Next is Events one at a time, for a caller that polls with a deadline,
-// such as an MCP tool. It returns ctx's error when nothing came in time.
+// such as a tool that waits. Its error is ctx's, apron.ErrClosed once the
+// Feed is closed, or why it cannot go on: a Dialer's that wraps
+// apron.ErrClosed, or an error reply to signing in other than
+// retry_after, such as denied. Other failures to connect are retried,
+// waiting from one second up to a minute.
 func (f *Feed) Next(ctx context.Context) (Event, error)
 
 // Ack saves id as the place to start from next time: the reader has
@@ -177,6 +187,13 @@ func (f *Feed) Ack(ctx context.Context, id apron.LogID) error
 func (f *Feed) Conn() (Conn, error) // the current connection, to post replies on
 func (f *Feed) Close() error
 ```
+
+How it reads: as each connection opens, the Feed takes the latest `log_id` of
+the user's rooms (H) from a one-record `history` page, and holds back the live
+records that arrive. It then pages forward from its place to H, and after that
+yields the held-back records above H, as §4.3.5 recovers a room. A reader that
+falls more than 4096 live records behind has its connection closed, and the
+next one catches up from history.
 
 S1: everything since the last run.
 
@@ -477,8 +494,14 @@ aproncli message --stream < build.log      # Conn.StreamAppend
 ## Building an MCP server
 
 These are sketches of what someone writes in their own program, with the
-official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`). None of it is in
-this repository.
+official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`).
+
+`examples/mcp` will be the tested reference for the stdio one, once
+`apron/tools` exists. It is a `main` package like every example, so the SDK
+joins `go.mod` as a requirement, but no importable package imports it, and
+a program that imports the library builds none of it. `TestBoundary` keeps
+it out of `apron/`. Its test runs it against `aprondtest`, through an
+`initialize`, `tools/list`, and a `tools/call`.
 
 Over stdio, against any Apron server:
 

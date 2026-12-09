@@ -195,3 +195,23 @@ func TestClientParams(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagePredicates(t *testing.T) {
+	m := apron.Message{MessageID: 10, LogID: 10, From: apron.User{UserID: "ada"},
+		Body: apron.Body{Text: "hi @bo", Mentions: []string{"bo"}}, ReplyTo: apron.MessageRef{MessageID: 7}}
+	if !m.IsNew() || !m.Mentions("bo") || m.Mentions("ada") || !m.RepliesTo(3, 7) || m.RepliesTo(3) {
+		t.Errorf("a new message: IsNew %t, Mentions(bo) %t, Mentions(ada) %t, RepliesTo(3, 7) %t, RepliesTo(3) %t",
+			m.IsNew(), m.Mentions("bo"), m.Mentions("ada"), m.RepliesTo(3, 7), m.RepliesTo(3))
+	}
+	edit := m
+	edit.LogID, edit.PrevLogID = 12, 10
+	deleted := apron.Message{MessageID: 10, LogID: 13, PrevLogID: 12, Deleted: true}
+	for name, m := range map[string]apron.Message{"edit": edit, "deletion": deleted, "notice": apron.Notice("general", "hi")} {
+		if m.IsNew() {
+			t.Errorf("%s: IsNew", name)
+		}
+	}
+	if (apron.Message{}).RepliesTo(0) {
+		t.Error("a message that replies to nothing RepliesTo(0)")
+	}
+}
