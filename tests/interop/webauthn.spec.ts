@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { closePreferences, editMessage, openChat, openConnectScreen, openProfile, preferencesButton, preferencesDialog, sendMessage, waitForMessage } from './test-helpers';
+import { closePreferences, editMessage, openChat, openProfile, preferencesButton, preferencesDialog, sendMessage, waitForMessage } from './test-helpers';
 
 test.use({ baseURL: 'http://localhost:5173' });
 
@@ -176,9 +176,19 @@ test('cancelling an active passkey prompt leaves sign-in and server changes usab
 	await createAccount(page).click();
 	await expect(card.getByRole('button', { name: 'Signing in…', exact: true })).toBeVisible();
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
-	// The connect screen as it is, from the server pane's Connect to another server… button: Continue reads the other
-	// server's greeting, then its Guest joins it. The server lists guest last, so it isn't chosen first.
-	await openConnectScreen(page);
+	await expect(card).toHaveCount(0);
+	// Nothing is left signing in on this connection: the passkey sign-in is offered again, ready.
+	await openPasskeySignIn(page);
+	await expect(card.getByRole('button', { name: 'Signing in…', exact: true })).toHaveCount(0);
+	await expect(signInWithPasskey(page)).toBeEnabled();
+	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card).toHaveCount(0);
+	// Another server, from the connect screen the server pane's Disconnect leaves, so it joins in this tab (Connect to
+	// another server… opens another server in a new tab): Continue reads its greeting, then its Guest joins it. The
+	// server lists guest last, so it isn't chosen first.
+	await page.getByRole('button', { name: /^Server: / }).click();
+	await page.getByTestId('server-pane').getByRole('button', { name: 'Disconnect', exact: true }).click();
+	await expect(card).toBeVisible();
 	await page.getByTestId('server-url-input').fill('ws://localhost:8080/ws');
 	await card.getByRole('button', { name: 'Continue', exact: true }).click();
 	await expect(card.getByTestId('connect-server')).toContainText('ws://localhost:8080/ws');
