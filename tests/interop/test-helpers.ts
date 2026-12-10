@@ -119,12 +119,11 @@ export async function closePreferences(page: Page): Promise<void> {
 }
 
 /**
- * The connect screen for another server, from the server pane that the rooms list's head opens. It works in two steps:
- * it opens at choosing the server, the Server field (`server-url-input`) alone, and Continue reads that server's
- * greeting, then offers its ways in, with the server as it shows itself (`connect-server`) at the top. Continue is for
- * the server already in the field, the connected one; another server typed there reads Connect, which opens it in a
- * new tab (to join another in this tab, Disconnect first). With `signIn`, Continue goes on to that second step for the
- * connected server. Returns the form.
+ * The connect screen from the server pane's Connect to another server…, which the rooms list's head opens. It opens at
+ * choosing the server, the Server field (`server-url-input`) alone. Continue is for the server already in the field, the
+ * connected one: it offers that server's ways in, with the server as it shows itself (`connect-server`) at the top.
+ * Another server typed there reads Connect (named "Connect, in a new tab"), which opens it in a new tab; to join
+ * another in this tab, Disconnect first. With `signIn`, Continue goes on to the ways in. Returns the form.
  */
 export async function openConnectScreen(page: Page, options: { signIn?: boolean } = {}): Promise<Locator> {
 	await page.getByRole('button', { name: /^Server: / }).click();

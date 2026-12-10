@@ -176,6 +176,13 @@ test('cancelling an active passkey prompt leaves sign-in and server changes usab
 	await createAccount(page).click();
 	await expect(card.getByRole('button', { name: 'Signing in…', exact: true })).toBeVisible();
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card).toHaveCount(0);
+	// Nothing is left signing in on this connection: the passkey sign-in is offered again, ready.
+	await openPasskeySignIn(page);
+	await expect(card.getByRole('button', { name: 'Signing in…', exact: true })).toHaveCount(0);
+	await expect(signInWithPasskey(page)).toBeEnabled();
+	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card).toHaveCount(0);
 	// Another server, from the connect screen the server pane's Disconnect leaves, so it joins in this tab (Connect to
 	// another server… opens another server in a new tab): Continue reads its greeting, then its Guest joins it. The
 	// server lists guest last, so it isn't chosen first.
