@@ -2035,17 +2035,19 @@ with the records that match its triggers. The server's policies:
   as in any room the call lists; the account does not join it. Only an
   account with the role `bot` may have `all_public_rooms` (`denied`
   otherwise, "Only a bot may follow the reactions of every public room on
-  this server; …"); a webhook needs the role anyway, so the rule matters
-  only should that change. `all_public_rooms` also needs `emojis` in the
+  this server; …"), checked when the webhook registers: an account that
+  loses the role keeps the filter, but its webhooks are no longer called
+  at all. `all_public_rooms` also needs `emojis` in the
   same registration (`denied` otherwise, "all_public_rooms needs an emojis
   filter on this server; …"), so that a bot follows every public room only
   for the emoji it acts on. Each filter is `invalid_params`, and the
   registration is not made, when the server does not apply it: a trigger
   other than `reactions` in `push_filters`, a filter other than these two,
   either of another type, `emojis` empty or with an entry that is not an
-  emoji's (`too_large` over 64 bytes), and a filter of `reactions` without
+  emoji's (`too_large` over 64 bytes), and the key `reactions` without
   that trigger among the registration's, such as with the default triggers
-  or for `webpush`. Registering the `url` again replaces the filters, none
+  or for `webpush`, even when it filters nothing, as `{"reactions":
+  {"all_public_rooms": false}}` does. Registering the `url` again replaces the filters, none
   without `ext.push_filters`. The filters are kept in the store with the
   registration; a stored registration with a filter this server does not
   apply, such as one a newer server stored, is dropped at start rather

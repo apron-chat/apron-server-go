@@ -323,8 +323,9 @@ func (s *Server) webhookAllowedLocked(p *pushRegistration) bool {
 // match in every public room, joined or not: the server's policy lets
 // only an account with the role bot, as the extension suggests, so that
 // an account with none does not follow what everyone reacts to, without
-// joining. A webhook needs the role already (mayHaveWebhook); this keeps
-// the rule should that change.
+// joining. It is checked only when the webhook registers: an account that
+// loses the role later keeps the filter on its registration, but its
+// webhooks are no longer called at all (webhookAllowedLocked).
 func mayFilterAllPublicRooms(u *userState) bool {
 	return u != nil && u.Account() && u.hasRole(RoleBot)
 }

@@ -235,11 +235,14 @@ func parsePushFilters(r *server.Request, chosen triggers) (push.Filters, *Error)
 	if !has {
 		return push.Filters{}, nil
 	}
-	filters, problem := push.ParseFilters(rawFilters)
+	filters, keyed, problem := push.ParseFilters(rawFilters)
 	if problem != "" {
 		return push.Filters{}, invalidParams("%s", problem)
 	}
-	if missing := filters.Triggers() &^ chosen; missing != 0 {
+	// A trigger's key fails the registration without the trigger even
+	// when it filters nothing, as {"reactions":{"all_public_rooms":false}}
+	// does, the same as one that does.
+	if missing := keyed &^ chosen; missing != 0 {
 		return push.Filters{}, invalidParams("ext.push_filters has filters of %s, which the registration's triggers do not have, so the server would not apply them", strings.Join(missing.Names(), " and "))
 	}
 	if filters.Emojis != nil {

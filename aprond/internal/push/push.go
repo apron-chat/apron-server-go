@@ -548,9 +548,10 @@ func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registrati
 		}
 		filtered := true
 		if len(s.Filters) > 0 {
+			var keyed Triggers
 			var problem string
-			p.Filters, problem = ParseFilters(s.Filters)
-			filtered = problem == "" && p.Filters.Triggers()&^p.Triggers == 0
+			p.Filters, keyed, problem = ParseFilters(s.Filters)
+			filtered = problem == "" && keyed&^p.Triggers == 0
 		}
 		usable := filtered && p.Triggers != 0 && (p.Kind == WebPush && p.Keys != nil || p.Kind == Webhook && p.EndpointID != "" && t.byEndpoint[p.EndpointID] == nil)
 		if usable && keep(p) {

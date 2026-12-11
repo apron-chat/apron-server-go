@@ -34,14 +34,6 @@ type Filters struct {
 // IsZero reports whether f filters nothing.
 func (f Filters) IsZero() bool { return f.Emojis == nil && !f.AllPublicRooms }
 
-// Triggers is the set of triggers that f has filters of.
-func (f Filters) Triggers() Triggers {
-	if f.IsZero() {
-		return 0
-	}
-	return Reactions
-}
-
 // ReactionChange reports whether a change of a user's reaction set, from
 // before to after, passes the filter emojis: it adds or removes one of
 // Emojis, compared without U+FE0F (§4.7). Every change passes without
@@ -63,7 +55,7 @@ func (f Filters) ReactionChange(before, after []string) bool {
 }
 
 // withoutVS16 is an emoji without U+FE0F, as §4.7 compares them.
-func withoutVS16(emoji string) string { return strings.ReplaceAll(emoji, "️", "") }
+func withoutVS16(emoji string) string { return strings.ReplaceAll(emoji, "\uFE0F", "") }
 
 // wireFilters are Filters as push_register's params.ext.push_filters has
 // them, and as the store keeps them.
@@ -91,13 +83,14 @@ func (f Filters) Encode() jsontext.Value {
 // does not apply, and a type that is not the filter's makes it malformed:
 // either is the problem returned, which fails the registration with
 // invalid_params (ext:push_filters). The emojis are as given, at least
-// one; the caller normalizes them.
-func ParseFilters(raw jsontext.Value) (Filters, string) {
+// one; the caller normalizes them. keyed is the set of triggers that raw
+// has a key of, even one with no filter in it, such as {"reactions":{}}:
+// the registration must have each (ext:push_filters).
+func ParseFilters(raw jsontext.Value) (f Filters, keyed Triggers, problem string) {
 	const name = "ext." + FiltersExt
-	var f Filters
 	triggers, problem := members(raw, name)
 	if problem != "" {
-		return f, problem
+		return f, 0, problem
 	}
 	for _, trigger := range slices.Sorted(func(yield func(string) bool) {
 		for key := range triggers {
@@ -107,35 +100,35 @@ func ParseFilters(raw jsontext.Value) (Filters, string) {
 		}
 	}) {
 		if trigger != "reactions" {
-			return f, fmt.Sprintf("%s has filters of %q, which this server does not apply; it has filters only of reactions", name, trigger)
+			return f, 0, fmt.Sprintf("%s has filters of %q, which this server does not apply; it has filters only of reactions", name, trigger)
 		}
 	}
 	reactions, has := triggers["reactions"]
 	if !has {
-		return f, ""
+		return f, 0, ""
 	}
 	filters, problem := members(reactions, name+".reactions")
 	if problem != "" {
-		return f, problem
+		return f, 0, problem
 	}
 	for key, value := range filters {
 		switch key {
 		case "emojis":
 			if value.Kind() != '[' || json.Unmarshal(value, &f.Emojis) != nil {
-				return Filters{}, name + ".reactions.emojis must be an array of emoji"
+				return Filters{}, 0, name + ".reactions.emojis must be an array of emoji"
 			}
 			if len(f.Emojis) == 0 {
-				return Filters{}, name + ".reactions.emojis needs at least one emoji"
+				return Filters{}, 0, name + ".reactions.emojis needs at least one emoji"
 			}
 		case "all_public_rooms":
 			if json.Unmarshal(value, &f.AllPublicRooms) != nil || value.Kind() != 't' && value.Kind() != 'f' {
-				return Filters{}, name + ".reactions.all_public_rooms must be true or false"
+				return Filters{}, 0, name + ".reactions.all_public_rooms must be true or false"
 			}
 		default:
-			return Filters{}, fmt.Sprintf("%s.reactions has the filter %q, which this server does not apply; it applies emojis and all_public_rooms", name, key)
+			return Filters{}, 0, fmt.Sprintf("%s.reactions has the filter %q, which this server does not apply; it applies emojis and all_public_rooms", name, key)
 		}
 	}
-	return f, ""
+	return f, Reactions, ""
 }
 
 // members decodes a JSON object's members, or says that the value named

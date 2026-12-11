@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/store"
@@ -488,6 +489,10 @@ func TestWebhookPushFiltersRefused(t *testing.T) {
 		"push_filters not an object":   {"triggers": []any{"reactions"}, "ext": map[string]any{"push_filters": true}},
 		"without the trigger":          reactionFilters([]any{"mentions", "records"}, map[string]any{"emojis": []any{"🐛"}}),
 		"with the default triggers":    {"ext": map[string]any{"push_filters": map[string]any{"reactions": map[string]any{"all_public_rooms": true}}}},
+		// A key of reactions fails without the trigger even when it
+		// filters nothing.
+		"all_public_rooms false without the trigger": reactionFilters([]any{"records"}, map[string]any{"all_public_rooms": false}),
+		"no filter without the trigger":              reactionFilters([]any{"records"}, map[string]any{}),
 	} {
 		params["kind"], params["url"] = "webhook", bot.URL+"/refused"
 		if failure, _ := robo.call(t, "push_register", "refused-"+strings.ReplaceAll(name, " ", "-"), params)["error"].(map[string]any); failure["code"] != float64(CodeInvalidParams) ||
@@ -566,5 +571,155 @@ func TestWebhookPushFiltersAfterRestart(t *testing.T) {
 	set := react(t, alice, "bug", id, "👍", "🐛")
 	if p := callsTo(t, bot, 1)["/bugs"].params; !reflect.DeepEqual(p["reactions"], []any{set}) {
 		t.Fatalf("call after a restart: %v", p)
+	}
+}
+
+// A move logs the message's reaction sets again in its new room, a
+// reactions record of sets that no one changed: the trigger records
+// selects it, in a room the bot joined, and the trigger reactions does
+// not (§4.9.2).
+func TestWebhookMoveReactionsRecordOnlyRecords(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, _ := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/records":   {"triggers": []any{"records"}},
+		"/reactions": {"triggers": []any{"reactions"}},
+	})
+	alice := dialTestClient(t, httpServer)
+	callsTo(t, bot, 1) // alice's join, a record
+	side, _ := saveRoom(t, alice, "side", map[string]any{"title": "Side"})
+	robo.drain(t)
+	robo.request(t, "room_join", "join-side", map[string]any{"room_id": side})
+	callsTo(t, bot, 2) // the bot's join calls each of its webhooks
+	alice.drain(t)
+	id, _ := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
+	callsTo(t, bot, 1)
+	set := react(t, alice, "bug", id, "🐛")
+	if got := callsTo(t, bot, 2); !reflect.DeepEqual(got["/reactions"].params["reactions"], []any{set}) {
+		t.Fatalf("call of the reaction: %s", got["/reactions"].body)
+	}
+	robo.drain(t)
+
+	before, _ := alice.request(t, "message", "move", map[string]any{"message_id": id, "room_id": side, "body": map[string]any{"text": "Crash on start"}})
+	if !reflect.DeepEqual(methods(before), []string{"message", "reactions"}) {
+		t.Fatalf("move frames: %#v", before)
+	}
+	carried := notificationParams(t, before[1], "reactions")
+	p := callsTo(t, bot, 1)["/records"].params
+	if !reflect.DeepEqual(p["reactions"], []any{carried}) || len(p["messages"].([]any)) != 1 {
+		t.Fatalf("records call of the move: %v", p)
+	}
+}
+
+// A reacted message's snapshot is left out of a call when the bot cannot
+// see the room the message is in by then, and so is that room from the
+// call's token (§4.9.4). A message moves only to a room as many can see,
+// so here it moves from ops to an open thread of secret, two private rooms
+// of alice and the bot, and the bot is removed from secret, which hides
+// the thread, before the call: the bot's leave of secret calls with the
+// set, left lists secret and the thread it hides, and the token names
+// secret, whose membership record the call carries, but not the thread.
+func TestWebhookReactedMessageMovedOutOfSight(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/reactions": {"triggers": []any{"reactions"}},
+	})
+	alice := dialTestClient(t, httpServer)
+	ops, _ := saveRoom(t, alice, "ops", map[string]any{"title": "Ops", "private": true})
+	secret, _ := saveRoom(t, alice, "secret", map[string]any{"title": "Secret", "private": true})
+	for _, room := range []string{ops, secret} {
+		alice.request(t, "room_join", "add-robo-"+room, map[string]any{"room_id": room, "user_id": "robo"})
+	}
+	// The bot's joins, each called.
+	for range 2 {
+		next(t, bot.calls, "call of a join")
+	}
+	_ = robo.ws.CloseNow()
+	open, _ := saveRoom(t, alice, "open", map[string]any{"title": "Open", "parent_room_id": secret, "private": false})
+	id, _ := save(t, alice, "report", map[string]any{"room_id": ops, "body": map[string]any{"text": "Crash on start"}})
+	callsTo(t, bot, 0)
+
+	// The calls are held while the message moves and the bot is removed,
+	// so that the set rides in the next call.
+	hold, arrived := make(chan struct{}), make(chan struct{}, 1)
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		<-hold
+		bot.serve(w, r)
+	}))
+	defer gate.Close()
+	app.mu.Lock()
+	p := app.pushes.Endpoint(ids["/reactions"])
+	app.pushes.Remove(p)
+	p.URL = gate.URL + "/reactions"
+	app.pushes.Add(p)
+	app.unlock()
+	react(t, alice, "held", id, "👀")
+	<-arrived
+	set := react(t, alice, "bug", id, "🐛")
+	alice.request(t, "message", "move", map[string]any{"message_id": id, "room_id": open, "body": map[string]any{"text": "Crash on start"}})
+	alice.request(t, "room_leave", "remove-robo", map[string]any{"room_id": secret, "user_id": "robo"})
+	close(hold)
+	next(t, bot.calls, "held call")
+	call := callsTo(t, bot, 1)["/reactions"]
+	params := call.params
+	if !reflect.DeepEqual(params["reactions"], []any{set}) || params["messages"] != nil ||
+		!reflect.DeepEqual(params["left"], []any{map[string]any{"room_id": secret}, map[string]any{"room_id": open}}) {
+		t.Fatalf("call of a set whose message the bot no longer sees: %s", call.body)
+	}
+	for _, room := range params["rooms"].([]any) {
+		if room.(map[string]any)["room_id"] == open {
+			t.Fatalf("rooms list the hidden thread: %#v", params["rooms"])
+		}
+	}
+	grant, ok := app.hookTokens.Parse(params["token"].(string), time.Now())
+	if !ok || !app.hookTokens.NamesRoom(grant, ops) || !app.hookTokens.NamesRoom(grant, secret) || app.hookTokens.NamesRoom(grant, open) {
+		t.Fatalf("the token names ops %v, secret %v, the thread %v", app.hookTokens.NamesRoom(grant, ops), app.hookTokens.NamesRoom(grant, secret), app.hookTokens.NamesRoom(grant, open))
+	}
+}
+
+// all_public_rooms matches in a thread of a public room, which the bot
+// has not joined, as in any public room (ext:push_filters). A thread of a
+// private room the bot is not in is hidden from it (§4.2.4), and matches
+// nothing: one that takes the room's private, as a thread does by
+// default, and one made not private, which only the room hides.
+func TestWebhookReactionsInThreads(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, _ := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/joined": {"triggers": []any{"reactions"}},
+		"/public": reactionFilters([]any{"reactions"}, map[string]any{"all_public_rooms": true, "emojis": []any{"🐛"}}),
+	})
+	alice := dialTestClient(t, httpServer)
+	_ = robo.ws.CloseNow()
+	thread, _ := saveRoom(t, alice, "thread", map[string]any{"title": "Thread", "parent_room_id": "general"})
+	secret, _ := saveRoom(t, alice, "secret", map[string]any{"title": "Secret", "private": true})
+	hidden, _ := saveRoom(t, alice, "hidden", map[string]any{"title": "Hidden", "parent_room_id": secret})
+	open, _ := saveRoom(t, alice, "open", map[string]any{"title": "Open", "parent_room_id": secret, "private": false})
+	inThread, _ := save(t, alice, "thread-report", map[string]any{"room_id": thread, "body": map[string]any{"text": "Crash on start"}})
+	inHidden, _ := save(t, alice, "hidden-report", map[string]any{"room_id": hidden, "body": map[string]any{"text": "Crash on start"}})
+	inOpen, _ := save(t, alice, "open-report", map[string]any{"room_id": open, "body": map[string]any{"text": "Crash on start"}})
+	app.mu.RLock()
+	hiddenPrivate, openPrivate := app.rooms.Get(hidden).Private(), app.rooms.Get(open).Private()
+	app.mu.RUnlock()
+	if !hiddenPrivate || openPrivate {
+		t.Fatalf("hidden private %v, open private %v", hiddenPrivate, openPrivate)
+	}
+	callsTo(t, bot, 0)
+
+	react(t, alice, "hidden-bug", inHidden, "🐛")
+	callsTo(t, bot, 0)
+	react(t, alice, "open-bug", inOpen, "🐛")
+	callsTo(t, bot, 0)
+
+	set := react(t, alice, "thread-bug", inThread, "🐛")
+	call := callsTo(t, bot, 1)["/public"]
+	p := call.params
+	if !reflect.DeepEqual(p["reactions"], []any{set}) || len(p["messages"].([]any)) != 1 || p["messages"].([]any)[0].(map[string]any)["message_id"] != inThread {
+		t.Fatalf("call of a reaction in a public room's thread: %s", call.body)
+	}
+	if rooms := p["rooms"].([]any); len(rooms) != 1 || rooms[0].(map[string]any)["room_id"] != thread {
+		t.Fatalf("rooms: %#v", p["rooms"])
 	}
 }

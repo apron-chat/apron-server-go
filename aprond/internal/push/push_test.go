@@ -180,9 +180,14 @@ func TestParseFilters(t *testing.T) {
 		`{"reactions":{"emojis":["🐛","❤"]}}`:                           {Emojis: []string{"🐛", "❤"}},
 		` {"reactions": {"all_public_rooms": true, "emojis": ["🐛"]}} `: {Emojis: []string{"🐛"}, AllPublicRooms: true},
 	} {
-		got, problem := ParseFilters(jsontext.Value(raw))
-		if problem != "" || !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: %#v, %q", raw, got, problem)
+		got, keyed, problem := ParseFilters(jsontext.Value(raw))
+		// Each key of a trigger is keyed, even one that filters nothing.
+		wantKeyed := Reactions
+		if raw == `{}` {
+			wantKeyed = 0
+		}
+		if problem != "" || !reflect.DeepEqual(got, want) || keyed != wantKeyed {
+			t.Errorf("%s: %#v, %v, %q", raw, got, keyed, problem)
 		}
 	}
 	for _, raw := range []string{
@@ -191,7 +196,7 @@ func TestParseFilters(t *testing.T) {
 		`{"reactions":{"emojis":[1]}}`, `{"reactions":{"all_public_rooms":1}}`, `{"reactions":{"all_public_rooms":null}}`,
 		`{"reactions":{"emojis":["🐛"],"emojis":["👍"]}}`,
 	} {
-		if got, problem := ParseFilters(jsontext.Value(raw)); problem == "" || !got.IsZero() {
+		if got, _, problem := ParseFilters(jsontext.Value(raw)); problem == "" || !got.IsZero() {
 			t.Errorf("%s: %#v, no problem", raw, got)
 		}
 	}
