@@ -2,6 +2,7 @@ package push
 
 import (
 	"encoding/json/jsontext"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,13 +13,17 @@ func TestTriggers(t *testing.T) {
 	if got := (Urgent | Records).Names(); !slices.Equal(got, []string{"mentions", "replies", "private", "records"}) {
 		t.Fatalf("Names = %v", got)
 	}
+	if got := Supported(Webhook).Names(); !slices.Equal(got, []string{"mentions", "replies", "private", "joined", "reactions", "records"}) {
+		t.Fatalf("webhook's Names = %v", got)
+	}
 	if got := Triggers(0).Names(); got == nil || len(got) != 0 {
 		t.Fatalf("no triggers = %#v, want []", got)
 	}
 	if ParseTriggers([]string{"joined", "ext:later", "unknown", "replies"}) != Joined|Replies {
 		t.Fatal("ParseTriggers")
 	}
-	if Supported(WebPush)&Records != 0 || Supported(WebPush)&Unread == 0 || Supported(Webhook)&Unread != 0 || Supported(Webhook)&Records == 0 || Supported("other") != 0 {
+	if Supported(WebPush)&Records != 0 || Supported(WebPush)&Unread == 0 || Supported(Webhook)&Unread != 0 || Supported(Webhook)&Records == 0 || Supported("other") != 0 ||
+		Supported(WebPush)&Reactions != 0 || Supported(Webhook)&Reactions == 0 {
 		t.Fatal("Supported")
 	}
 	if Default(WebPush) != Mentions|Replies || Default(Webhook) != Mentions|Replies|Private {
@@ -161,5 +166,96 @@ func TestRestore(t *testing.T) {
 	}
 	if table.Restore(map[string]jsontext.Value{"k": jsontext.Value(`{"user":"ada","kind":"webpush","p256dh":"x","auth":"y","wake":[]}`)}, func(*Registration) bool { return true }) == nil {
 		t.Fatal("bad keys restore")
+	}
+}
+
+// ParseFilters reads ext.push_filters: filters of reactions alone, emojis
+// and all_public_rooms, as given; anything else is a problem, which fails
+// the registration.
+func TestParseFilters(t *testing.T) {
+	for raw, want := range map[string]Filters{
+		`{}`:               {},
+		`{"reactions":{}}`: {},
+		`{"reactions":{"all_public_rooms":false}}`:                     {},
+		`{"reactions":{"emojis":["🐛","❤"]}}`:                           {Emojis: []string{"🐛", "❤"}},
+		` {"reactions": {"all_public_rooms": true, "emojis": ["🐛"]}} `: {Emojis: []string{"🐛"}, AllPublicRooms: true},
+	} {
+		got, keyed, problem := ParseFilters(jsontext.Value(raw))
+		// Each key of a trigger is keyed, even one that filters nothing.
+		wantKeyed := Reactions
+		if raw == `{}` {
+			wantKeyed = 0
+		}
+		if problem != "" || !reflect.DeepEqual(got, want) || keyed != wantKeyed {
+			t.Errorf("%s: %#v, %v, %q", raw, got, keyed, problem)
+		}
+	}
+	for _, raw := range []string{
+		`[]`, `null`, `"reactions"`, `{"mentions":{}}`, `{"reactions":{},"ext:later":{}}`, `{"reactions":null}`, `{"reactions":[]}`,
+		`{"reactions":{"users":["ada"]}}`, `{"reactions":{"emojis":"🐛"}}`, `{"reactions":{"emojis":null}}`, `{"reactions":{"emojis":[]}}`,
+		`{"reactions":{"emojis":[1]}}`, `{"reactions":{"all_public_rooms":1}}`, `{"reactions":{"all_public_rooms":null}}`,
+		`{"reactions":{"emojis":["🐛"],"emojis":["👍"]}}`,
+	} {
+		if got, _, problem := ParseFilters(jsontext.Value(raw)); problem == "" || !got.IsZero() {
+			t.Errorf("%s: %#v, no problem", raw, got)
+		}
+	}
+}
+
+// The filter emojis passes a change that adds or removes one of them,
+// compared without U+FE0F (§4.7), and every change without it.
+func TestReactionChange(t *testing.T) {
+	bugs := Filters{Emojis: []string{"🐛", "❤\uFE0F"}}
+	for _, step := range []struct {
+		before, after []string
+		passes        bool
+	}{
+		{nil, []string{"👍"}, false},
+		{[]string{"👍"}, []string{"👍", "🐛"}, true},
+		{[]string{"👍", "🐛"}, []string{"🐛"}, false},
+		{[]string{"🐛"}, nil, true},
+		{nil, []string{"❤"}, true},
+		{[]string{"❤"}, []string{"❤\uFE0F"}, false},
+		{[]string{"❤\uFE0F", "👍"}, []string{"👍"}, true},
+		{[]string{"🐛"}, []string{"🐛"}, false},
+	} {
+		if got := bugs.ReactionChange(step.before, step.after); got != step.passes {
+			t.Errorf("%q to %q: %v", step.before, step.after, got)
+		}
+		if !(Filters{AllPublicRooms: true}).ReactionChange(step.before, step.after) {
+			t.Errorf("%q to %q: without emojis, no change passes", step.before, step.after)
+		}
+	}
+}
+
+// The store keeps a registration's filters, as ext.push_filters has them;
+// one with a filter this server does not apply, or of a trigger it does
+// not have, is deleted, as the registration depends on it.
+func TestRestoreFilters(t *testing.T) {
+	table := NewTable(nil)
+	filters := Filters{Emojis: []string{"🐛"}, AllPublicRooms: true}
+	table.Add(New(Registration{User: "bot", Kind: Webhook, URL: "https://bot.example", EndpointID: "wh_1", Triggers: Reactions | Mentions, Filters: filters}))
+	table.Add(New(Registration{User: "bot", Kind: Webhook, URL: "https://plain.example", EndpointID: "wh_2", Triggers: Mentions}))
+	stored := make(map[string]jsontext.Value)
+	for _, e := range table.Snapshot() {
+		stored[e.ID] = e.Value
+	}
+	if value := string(stored["bot https://bot.example"]); !strings.Contains(value, `"filters":{"reactions":{"all_public_rooms":true,"emojis":["🐛"]}}`) || strings.Contains(string(stored["bot https://plain.example"]), "filters") {
+		t.Fatalf("stored %s", value)
+	}
+	stored["bot https://later.example"] = jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://later.example","wake":["reactions"],"endpoint_id":"wh_3","filters":{"reactions":{"rooms":["general"]}}}`)
+	stored["bot https://other.example"] = jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://other.example","wake":["mentions","ext:later"],"endpoint_id":"wh_4","filters":{"reactions":{"emojis":["🐛"]}}}`)
+	restored := NewTable(nil)
+	if err := restored.Restore(stored, func(*Registration) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if p := restored.Endpoint("wh_1"); p == nil || !reflect.DeepEqual(p.Filters, filters) || p.Triggers != Reactions|Mentions {
+		t.Fatalf("restored %#v", p)
+	}
+	if p := restored.Endpoint("wh_2"); p == nil || !p.Filters.IsZero() {
+		t.Fatalf("restored %#v", p)
+	}
+	if restored.Endpoint("wh_3") != nil || restored.Endpoint("wh_4") != nil {
+		t.Fatal("restored a registration with a filter that this server does not apply")
 	}
 }

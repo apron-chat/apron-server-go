@@ -64,7 +64,7 @@ func TestServerFrame(t *testing.T) {
 	for _, capability := range asList(params["capabilities"]) {
 		capabilities = append(capabilities, capability.(string))
 	}
-	if slices.Sort(capabilities); !reflect.DeepEqual(capabilities, []string{"activity", "command", "edit", "embed:append", "embed:terminal", "embed:upload", "ext", "ext:command_list", "ext:editors", "ext:emoji", "history", "reactions", "rooms", "status"}) {
+	if slices.Sort(capabilities); !reflect.DeepEqual(capabilities, []string{"activity", "command", "edit", "embed:append", "embed:terminal", "embed:upload", "ext", "ext:command_list", "ext:editors", "ext:emoji", "ext:push_filters", "history", "reactions", "rooms", "status"}) {
 		t.Fatalf("capabilities: %#v", params["capabilities"])
 	}
 	// With capability status, server.status lists the optional statuses
@@ -77,7 +77,8 @@ func TestServerFrame(t *testing.T) {
 	}
 	// push offers webpush, with the server's VAPID key, and webhook, with
 	// the keys its calls are signed with and its modes, each with the
-	// triggers it supports (§4.9).
+	// triggers it supports (§4.9): reactions only webhook, whose filters
+	// ext:push_filters adds.
 	push, _ := params["push"].(map[string]any)
 	web, _ := push["webpush"].(map[string]any)
 	key, _ := web["vapid_key"].(string)
@@ -87,7 +88,7 @@ func TestServerFrame(t *testing.T) {
 	}
 	hook, _ := push["webhook"].(map[string]any)
 	signing, _ := hook["signature_keys"].([]any)
-	if len(signing) != 1 || !strings.HasPrefix(signing[0].(string), "whpk_") || !reflect.DeepEqual(hook["triggers"], append(triggers, "records")) ||
+	if len(signing) != 1 || !strings.HasPrefix(signing[0].(string), "whpk_") || !reflect.DeepEqual(hook["triggers"], append(triggers, "reactions", "records")) ||
 		!reflect.DeepEqual(hook["modes"], []any{"full", "thin"}) || len(hook) != 3 {
 		t.Fatalf("push.webhook: %#v", push["webhook"])
 	}

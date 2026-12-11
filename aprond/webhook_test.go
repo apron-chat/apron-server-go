@@ -275,7 +275,7 @@ func keysOf(value any) []string {
 func TestWebhookCallsABot(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, config := signInBot(t, httpServer, token)
-	if !reflect.DeepEqual(config["triggers"], []any{"mentions", "replies", "private", "joined", "records"}) || !reflect.DeepEqual(config["modes"], []any{"full", "thin"}) {
+	if !reflect.DeepEqual(config["triggers"], []any{"mentions", "replies", "private", "joined", "reactions", "records"}) || !reflect.DeepEqual(config["modes"], []any{"full", "thin"}) {
 		t.Fatalf("server.push.webhook: %#v", config)
 	}
 	bot := newTestBot(t, config["signature_keys"].([]any))
@@ -583,7 +583,7 @@ func TestWebhookErrorCalls(t *testing.T) {
 	}
 
 	// A call that carries one message runs 10 + 2 frames.
-	limit := maxAnswerFrames + answerFramesPerMessage
+	limit := maxAnswerFrames + answerFramesPerRecord
 	lines := []string{
 		`not json`,
 		`{"x":1}`,
@@ -1587,7 +1587,7 @@ func TestWebhookFullCallFitsWithItsToken(t *testing.T) {
 	}
 	// Without its token, the call of every item takes base bytes and pad.
 	u := app.users.Get("robo")
-	base := len(notification("webhook", app.buildFullCallLocked(webhookParams{Server: p.Server, You: u.object(completeUser, true)}, u, items(0), false, false)))
+	base := len(notification("webhook", app.buildFullCallLocked(webhookParams{Server: p.Server, You: u.object(completeUser, true)}, u, items(0), nil, false, false)))
 	whole := 0
 	for pad := maxWebhookCallBytes - base - 2048; pad <= maxWebhookCallBytes-base; pad += 64 {
 		h.queue, h.since = items(pad), ""
@@ -1609,7 +1609,7 @@ func TestWebhookFullCallFitsWithItsToken(t *testing.T) {
 	}
 }
 
-// An answer runs 2 frames for each message the call carries, beyond the
+// An answer runs 2 frames for each record that called, beyond the
 // 10 any answer may hold (recipes/bot.md): a bot that reacts to and
 // answers each of a batch of mentions loses none of its answers.
 func TestWebhookAnswerFramesPerMessage(t *testing.T) {

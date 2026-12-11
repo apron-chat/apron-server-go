@@ -2088,7 +2088,7 @@ func TestRoomLinks(t *testing.T) {
 		"from": map[string]any{"user_id": guest.userID}, "body": map[string]any{"text": "hello"},
 	})
 	message.Rooms, message.Message = []string{"general"}, formatID(1_000_001)
-	call := app.buildFullCallLocked(webhookParams{}, u, []webhookItem{{logID: 1_000_000, record: roomRecord}, {logID: 1_000_001, record: message}}, false, false)
+	call := app.buildFullCallLocked(webhookParams{}, u, []webhookItem{{logID: 1_000_000, record: roomRecord}, {logID: 1_000_001, record: message}}, nil, false, false)
 	app.mu.Unlock()
 	if len(call.Rooms) != 2 {
 		t.Fatalf("the call's rooms %s", call.Rooms)

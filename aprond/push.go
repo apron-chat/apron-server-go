@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"iter"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron/server"
+	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webpush"
@@ -54,7 +56,9 @@ const (
 	triggerPrivate  = push.Private
 	triggerJoined   = push.Joined
 	triggerRecords  = push.Records
-	urgentTriggers  = push.Urgent
+	// triggerReactions is a webhook's alone (webhookReactionLocked).
+	triggerReactions = push.Reactions
+	urgentTriggers   = push.Urgent
 )
 
 // pushResult is a push_register result (§4.9.1): the registration's state,
@@ -164,8 +168,12 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 			return invalidParams("triggers has none of the triggers this server supports for %s: %s", kind, strings.Join(supported.Names(), ", "))
 		}
 	}
+	filters, err := parsePushFilters(r, chosen)
+	if err != nil {
+		return err
+	}
 	if kind == push.Webhook {
-		return s.registerWebhook(c, r, reply, endpoint, chosen)
+		return s.registerWebhook(c, r, reply, endpoint, chosen, filters)
 	}
 	pushID, keys, err := parseWebPushParams(r)
 	if err != nil {
@@ -197,6 +205,60 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 	s.pushes.Add(p)
 	_ = reply.Send(resultOf(p))
 	return nil
+}
+
+// maxFilterEmojis bounds the emoji of a filter emojis (ext:push_filters),
+// as many as a reaction set holds.
+const maxFilterEmojis = messages.MaxDistinctEmoji
+
+// parsePushFilters reads push_register's params.ext.push_filters
+// (ext:push_filters): the filters of the trigger reactions, emojis and
+// all_public_rooms, which apply only while the registration has that
+// trigger. A registration depends on each of its filters: one that the
+// server does not apply, such as one it does not know, or one of a
+// trigger the registration does not have, such as reactions for webpush,
+// which does not support it, fails it with invalid_params. The emojis are
+// kept fully qualified, as reaction sets are (§4.7). Who may have
+// all_public_rooms is the server's policy (registerWebhook).
+func parsePushFilters(r *server.Request, chosen triggers) (push.Filters, *Error) {
+	raw, has := r.Fields().Get("ext")
+	if !has {
+		return push.Filters{}, nil
+	}
+	var ext map[string]jsontext.Value
+	if json.Unmarshal(raw, &ext) != nil {
+		// An ext that is not an object holds no filter: push_register
+		// ignores it, as it does any other field it does not read.
+		return push.Filters{}, nil
+	}
+	rawFilters, has := ext[push.FiltersExt]
+	if !has {
+		return push.Filters{}, nil
+	}
+	filters, keyed, problem := push.ParseFilters(rawFilters)
+	if problem != "" {
+		return push.Filters{}, invalidParams("%s", problem)
+	}
+	// A trigger's key fails the registration without the trigger even
+	// when it filters nothing, as {"reactions":{"all_public_rooms":false}}
+	// does, the same as one that does.
+	if missing := keyed &^ chosen; missing != 0 {
+		return push.Filters{}, invalidParams("ext.push_filters has filters of %s, which the registration's triggers do not have, so the server would not apply them", strings.Join(missing.Names(), " and "))
+	}
+	if filters.Emojis != nil {
+		if len(filters.Emojis) > maxFilterEmojis {
+			return push.Filters{}, invalidParams("ext.push_filters.reactions.emojis holds at most %d emoji", maxFilterEmojis)
+		}
+		emojis, err := messages.Emojis(filters.Emojis)
+		if err != nil && err.Code == CodeInvalidParams {
+			return push.Filters{}, invalidParams("ext.push_filters.reactions.emojis must be non-empty strings")
+		}
+		if err != nil {
+			return push.Filters{}, err
+		}
+		filters.Emojis = emojis
+	}
+	return filters, nil
 }
 
 // parseWebPushParams reads a webpush registration's push_id, optional, and

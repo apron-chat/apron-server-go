@@ -83,6 +83,10 @@ const (
 	// Unread selects each change to the user's unread count (§4.9.2),
 	// which webpush pushes without a message (§4.9.3).
 	Unread
+	// Reactions selects other users' new reaction sets (§4.7) in the rooms
+	// the user joined (§4.9.2), and with Filters.AllPublicRooms in public
+	// rooms too (ext:push_filters).
+	Reactions
 	// Urgent are the triggers that push with Urgency high; joined is
 	// normal (§4.9.3).
 	Urgent = Mentions | Replies | Private
@@ -95,16 +99,17 @@ const (
 var triggerNames = []struct {
 	name    string
 	trigger Triggers
-}{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"records", Records}, {"unread", Unread}}
+}{{"mentions", Mentions}, {"replies", Replies}, {"private", Private}, {"joined", Joined}, {"reactions", Reactions}, {"records", Records}, {"unread", Unread}}
 
 // Supported is the set of triggers this server supports for a kind
-// (§4.9.2), none for a kind it does not offer.
+// (§4.9.2), none for a kind it does not offer: reactions only for a
+// webhook, as a webpush payload has no reaction (§4.9.3).
 func Supported(kind string) Triggers {
 	switch kind {
 	case WebPush:
 		return Messages | Unread
 	case Webhook:
-		return Messages | Records
+		return Messages | Reactions | Records
 	}
 	return 0
 }
@@ -167,6 +172,9 @@ type Registration struct {
 	// Keys, for webpush, encrypt the payload.
 	Keys     *webpush.Keys
 	Triggers Triggers
+	// Filters are the filters of its triggers (ext:push_filters), which
+	// registering again replaces.
+	Filters Filters
 	// Renewed is when the client last registered it; a webpush
 	// registration expires Expiry later.
 	Renewed time.Time
@@ -418,6 +426,9 @@ type stored struct {
 	// which older servers read.
 	Wake    []string  `json:"wake"`
 	Renewed time.Time `json:"renewed,omitzero"`
+	// Filters are the filters of its triggers, as push_register's
+	// params.ext.push_filters has them (ext:push_filters).
+	Filters jsontext.Value `json:"filters,omitzero"`
 	// A webhook's settings and state. Format is its mode, under its older
 	// name, with thin as its older name, knock, which older servers read.
 	Format     string `json:"format,omitzero"`
@@ -477,7 +488,7 @@ func (t *Table) Entries() []store.Entry {
 			s := stored{
 				User: p.User, Kind: p.Kind, URL: p.URL, PushID: p.PushID,
 				Device: hexKey(p.Device), Session: hexKey(p.Session), Service: hexKey(p.Service),
-				Wake: p.Triggers.Names(), Renewed: p.Renewed, Failing: p.Failing, Error: p.Reason,
+				Wake: p.Triggers.Names(), Filters: p.Filters.Encode(), Renewed: p.Renewed, Failing: p.Failing, Error: p.Reason,
 				Format: storedMode(p.Mode), EndpointID: p.EndpointID, Server: p.Server,
 				Verified: p.Verified, Paused: p.Paused, Stopped: p.Stopped,
 			}
@@ -509,7 +520,9 @@ func (t *Table) Snapshot() []store.Entry {
 // Restore takes the stored registrations that keep accepts, such as those
 // of a user that returns and has not expired, and deletes the others from
 // the store: those keep refuses, and those this server cannot use, such as
-// one whose triggers this server supports none of for its kind (§4.9.2).
+// one whose triggers this server supports none of for its kind (§4.9.2),
+// or one with a filter this server does not apply (ext:push_filters),
+// which a registration depends on.
 // A registration stored by its url alone is kept by Key, and the entry of
 // its url stays.
 func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registration) bool) error {
@@ -533,7 +546,14 @@ func (t *Table) Restore(entries map[string]jsontext.Value, keep func(*Registrati
 			}
 			p.Keys = &keys
 		}
-		usable := p.Triggers != 0 && (p.Kind == WebPush && p.Keys != nil || p.Kind == Webhook && p.EndpointID != "" && t.byEndpoint[p.EndpointID] == nil)
+		filtered := true
+		if len(s.Filters) > 0 {
+			var keyed Triggers
+			var problem string
+			p.Filters, keyed, problem = ParseFilters(s.Filters)
+			filtered = problem == "" && keyed&^p.Triggers == 0
+		}
+		usable := filtered && p.Triggers != 0 && (p.Kind == WebPush && p.Keys != nil || p.Kind == Webhook && p.EndpointID != "" && t.byEndpoint[p.EndpointID] == nil)
 		if usable && keep(p) {
 			t.Add(p)
 		} else {

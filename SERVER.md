@@ -1,9 +1,14 @@
 # aprond
 
 `cmd/aprond` serves the reference Apron backend: it implements protocol v11
-as of apron [37d4040](https://github.com/shazow/apron/blob/37d4040114e0311459e275296dab81fd430cd232/PROTOCOL.md),
-the commit `testdata/apron` pins
-([PROTOCOL.md](https://github.com/shazow/apron/blob/main/PROTOCOL.md)), every capability, private rooms,
+as of apron [37d4040](https://github.com/shazow/apron/blob/37d4040114e0311459e275296dab81fd430cd232/PROTOCOL.md)
+([PROTOCOL.md](https://github.com/shazow/apron/blob/main/PROTOCOL.md)),
+with the changes of the draft
+[shazow/apron#153](https://github.com/shazow/apron/pull/153): the push
+trigger `reactions`, `"full"` webhook calls that carry the reacted message,
+and the extension `ext:push_filters` ([Webhooks](#webhooks)), whose head,
+[aea0b9e](https://github.com/shazow/apron/blob/aea0b9e497bfcbbf11c06c00e695b737fdbda446/PROTOCOL.md),
+`testdata/apron` pins until it merges; every capability, private rooms,
 roles, passkey and email sign-in, and liveness ping, but not the designs
 under consideration in
 [Appendix C](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-c--under-consideration):
@@ -56,7 +61,8 @@ Defaults:
   (below); `server.push`: kinds `webpush` (with the server's VAPID key as
   `vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`,
   `unread`) and `webhook` (with its `signature_keys`, `triggers`: the
-  first four and `records`, and `modes`: `full`, `thin`);
+  first four, `reactions`, and `records`, and `modes`: `full`, `thin`),
+  and with `webhook`, `ext:push_filters`;
   `server.status`: `dnd`, `invisible`; `server.ping`: 30 seconds
 - seeded default room: `general` (title `General`)
 - authentication (`server.auth`, in this order): WebAuthn passkeys, email
@@ -365,7 +371,7 @@ state and reactions, read cursors, accounts (passkey, email, and external
 sign-in users) with their identities, passkey credentials, the roles
 their external sign-in granted, and the apps they allowed on the external
 sign-in page, profiles, memberships, push registrations
-(with their keys, `push_id`, triggers, when they were last registered,
+(with their keys, `push_id`, triggers and their filters, when they were last registered,
 and whether they are failing, with the `reason`; and a webhook's mode,
 `endpoint_id`, server address, and state: whether it passed a
 verification, and whether its owner paused it or the server stopped its
@@ -1601,10 +1607,12 @@ the valid fields beside an invalid one included:
 `server.push` offers two kinds (§4.9), each with the triggers it
 supports (§4.9.2): `webpush`, with the server's VAPID public key as
 `vapid_key`, and `triggers`: `mentions`, `replies`, `private`, `joined`,
-and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four
-and `records`, and `modes`: `full` and `thin`.
+and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four,
+`reactions`, and `records`, and `modes`: `full` and `thin`. With
+`webhook`, the server also offers `ext:push_filters`, the filters of the
+trigger `reactions` ([Webhooks](#webhooks)).
 
-`push_register` takes `{kind, url, triggers?}`, and the fields of its
+`push_register` takes `{kind, url, triggers?, ext?}`, and the fields of its
 kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
 `webhook`:
 
@@ -1624,11 +1632,17 @@ kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
   every payload to the registration.
 - `triggers` is an array of names; one that is not an array of strings is
   `invalid_params`. Names past the first 16, names over 64 bytes, and
-  names this server does not support for the kind, such as `records` for
-  `webpush`, `unread` for `webhook`, and `ext:` ones, are ignored;
+  names this server does not support for the kind, such as `records` and
+  `reactions` for `webpush`, whose payload has no reaction, `unread` for
+  `webhook`, and `ext:` ones, are ignored;
   `triggers` left with none, `[]` included, is `invalid_params` (§4.9.2).
   Without `triggers`, `mentions` and `replies`, and `private` too for a
   `webhook`.
+- `ext.push_filters` holds the filters of the registration's triggers
+  (`ext:push_filters`, [Webhooks](#webhooks)), which it depends on: one
+  that the server does not apply is `invalid_params`, and the
+  registration is not made. Other members of `ext`, and an `ext` that is
+  not an object, are ignored.
 - Other fields are ignored.
 
 The result is the registration's `state`, with `reason` while something
@@ -1681,10 +1695,10 @@ A new message with an `append` embed is selected when its text ends
 save removes the embed, as a new message with its snapshot then, so that
 the push carries the whole text; one deleted before then is not pushed.
 An edit matches only `mentions`, of the users it adds to
-`body.mentions`. Deletions, moves, reactions, and commands match no
-trigger, and a user's own message none of theirs but `records`. These are
-every kind's triggers; `records` is a webhook's alone
-([Webhooks](#webhooks)).
+`body.mentions`. Deletions, moves, and commands match no trigger, and
+reactions only `reactions`; a user's own records match none of theirs but
+`records`. These are every kind's triggers; `reactions` and `records` are a
+webhook's alone ([Webhooks](#webhooks)).
 
 For `webpush`, a matched user is pushed to only when no connection of
 theirs is attended ([Status](#status)). Their mute without `room_id`, a
@@ -1825,8 +1839,8 @@ with the records that match its triggers. The server's policies:
 - `mode` is `full` (the default) or `thin`; any other is `invalid_params`.
 - The result is `{endpoint_id, state, reason?}`. `endpoint_id` is `wh_`
   and 16 random letters and digits. Registering the same `url` again keeps
-  the `endpoint_id`, the state, and the reason, takes the new `triggers`
-  and `mode`, and answers the state, so that a bot can register on each
+  the `endpoint_id`, the state, and the reason, takes the new `triggers`,
+  filters, and `mode`, and answers the state, so that a bot can register on each
   start and see how its webhook is doing. The server records the address
   the registering connection came through as the calls' `server`: `ws`, or
   `wss` over TLS, its `Host`, and the path it requested; a connection to
@@ -1858,10 +1872,14 @@ with the records that match its triggers. The server's policies:
   fails in a call's response does not set it: an error call says that
   (below). `/webhook` tells both as prose.
 - Triggers: those of [Push](#push), whoever attends the account and
-  whatever its mutes and `dnd` (those are for people, §4.9.3), and
-  `records`: every record logged in the rooms the account joined, its own
-  included, and the membership records that list it, so that its own leave
-  reaches it. The membership record of its own join or leave always
+  whatever its mutes and `dnd` (those are for people, §4.9.3);
+  `reactions`: each reaction set that another user changes, an emptied one
+  included, on a message in a room the account joined and sees, as the
+  `reactions` request logs it (§4.7); and `records`: every record logged
+  in the rooms the account joined, its own included, and the membership
+  records that list it, so that its own leave reaches it. The account's
+  own reaction sets match only `records`, and so do the sets that a move
+  logs again in the message's new room (§4.4), which no one changed. The membership record of its own join or leave always
   calls, with the room in `joined` (as `room_update` carries it, with its
   members) or `left`; a `full` call carries the record in `memberships`,
   once, whatever the triggers. A thread the account could see but had not
@@ -1885,7 +1903,21 @@ with the records that match its triggers. The server's policies:
   values, `"roles": []` for a guest too, so a bot reads the roles from
   `users`. A call stays within 256 KiB: to fit, `reply_to` goes bare, then
   `rooms` and `users` go, then the records are split over several calls; a
-  record too large for any call is left out. A `thin` call carries
+  record too large for any call is left out.
+  For each reaction set that `reactions` matched, a `full` call also
+  carries the current snapshot of its message, in
+  `messages` in `log_id` order with the rest, so that the bot sees what was
+  reacted to (§4.9.4): once, and not when the call carries that snapshot
+  already; an edit's or a deletion's (the tombstone) when the message
+  changed after the reaction, even one newer than `last_log_id`; none
+  when the account cannot see the room the message is in now. A set that
+  called only by `records`, such as the account's own, brings none:
+  `records` carries every message already. Such a
+  snapshot did not call: `first_log_id` and `last_log_id` bound only the
+  records that called, `matches` has no entry for it, and `since` does not
+  move past it. It adds no frames to the answer (below), but its room is
+  one the call lists, and its sender is in `users`. A call of one reaction set leaves its snapshot out only when the
+  two fit in no call. A `thin` call carries
   `latest_log_id`, the newest record that called the webhook (one that
   matched, or the membership record of a join or leave of the account),
   and `rooms`, each room the account sees that has such a record, with
@@ -1951,8 +1983,11 @@ with the records that match its triggers. The server's policies:
   again, which ends the stop and verifies the `url` again, or its owner
   resumes it. The stop is kept in the store.
 - Frames: the body of a 2xx, up to 1 MiB, whatever its `Content-Type`, may
-  hold up to 10 frames, and 2 more for each message the call carries,
-  such as a reaction and an answer to each, one a line, empty and
+  hold up to 10 frames, and 2 more for each record in a `full` call that
+  called the webhook, of any kind (messages, reaction sets, memberships,
+  the account's own included, and room records), but not for a reacted
+  message's snapshot, such as a reaction and an answer to each message; a
+  `thin` call's answer holds 10, one a line, empty and
   whitespace lines skipped (§1), which run in order as the account, within
   what the call's token allows, on a connection of their own that signs in
   with it: it receives no broadcast and shows the account to nobody, and
@@ -1987,13 +2022,48 @@ with the records that match its triggers. The server's policies:
   one account's webhooks; one that waited for a slot goes out only if it
   is still wanted once it has one: a call whose webhook is still
   registered and may be called, a verification that nothing replaced.
+- Filters (`ext:push_filters`, the protocol's
+  `extensions/ext_push_filters.md`): `push_register`'s
+  `ext.push_filters.reactions` may hold `emojis`, one or more reaction
+  entries (§4.7), at most as many as a reaction set holds, with which
+  `reactions` matches only a change that adds one of them to a user's set
+  or removes one from it, compared without U+FE0F, so `❤` and `❤️` are the
+  same; and `all_public_rooms`, with which `reactions` also matches in
+  every public room the account sees but has not joined: one that is
+  neither private nor a thread of a private room, within the account's
+  scope ([Room scopes](#room-scopes)). A call's token acts in such a room
+  as in any room the call lists; the account does not join it. Only an
+  account with the role `bot` may have `all_public_rooms` (`denied`
+  otherwise, "Only a bot may follow the reactions of every public room on
+  this server; …"), checked when the webhook registers: an account that
+  loses the role keeps the filter, but its webhooks are no longer called
+  at all. `all_public_rooms` also needs `emojis` in the
+  same registration (`denied` otherwise, "all_public_rooms needs an emojis
+  filter on this server; …"), so that a bot follows every public room only
+  for the emoji it acts on. Each filter is `invalid_params`, and the
+  registration is not made, when the server does not apply it: a trigger
+  other than `reactions` in `push_filters`, a filter other than these two,
+  either of another type, `emojis` empty or with an entry that is not an
+  emoji's (`too_large` over 64 bytes), and the key `reactions` without
+  that trigger among the registration's, such as with the default triggers
+  or for `webpush`, even when it filters nothing, as `{"reactions":
+  {"all_public_rooms": false}}` does. Registering the `url` again replaces the filters, none
+  without `ext.push_filters`. The filters are kept in the store with the
+  registration; a stored registration with a filter this server does not
+  apply, such as one a newer server stored, is dropped at start rather
+  than called without it. Reactions in a public room the bot has not
+  joined are not in the `history` that a call's token reads without
+  `room_id`, nor may the token read such a room until a call lists it: a
+  call without `since` leaves the bot no way back to the ones it missed
+  there.
 - Owner controls: `/webhook [@bot]` shows a bot's webhooks, its own for a
   bot, any account's for an admin; `/webhook pause`, `/webhook resume`, and
   `/webhook remove` pause, resume, and remove them. A pause keeps the
   settings, drops what waits, and closes the connections its call tokens
   signed in; a resume also ends the server's stop of failing calls.
   Extensions have `Host.Webhooks` (each with its `State`, `Reason`,
-  `Triggers`, and `Mode`), `Host.PauseWebhook`, and `Host.RemoveWebhook`.
+  `Triggers`, `Mode`, and filters, `ReactionEmojis` and
+  `AllPublicRooms`), `Host.PauseWebhook`, and `Host.RemoveWebhook`.
 - Calls connect only to public addresses, as webpush deliveries do,
   unless `--push.allow-insecure`.
 

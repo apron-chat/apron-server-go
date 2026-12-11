@@ -40,8 +40,9 @@ import (
 // log_id order, and the records that come while one is out ride in the
 // next. A record reaches the queues as it is logged, holding s.mu: from
 // the log (webhookRecordLocked, trigger records), from wakeLocked (the
-// other triggers), and from the membership records of the account's joins
-// and leaves (webhookJoinedLocked, webhookLeftLocked), which always call.
+// triggers of messages), from react (webhookReactionLocked, the trigger
+// reactions), and from the membership records of the account's joins and
+// leaves (webhookJoinedLocked, webhookLeftLocked), which always call.
 
 const (
 	// webhookRole is the role an account needs to register a webhook: the
@@ -73,12 +74,15 @@ const (
 	// maxWebhookRetryAfter bounds how long a Retry-After delays a retry.
 	maxWebhookRetryAfter = time.Hour
 	// maxAnswerFrames bounds the frames of one answer that run, besides
-	// answerFramesPerMessage for each message the call carries, such as a
-	// reaction and a reply to each (recipes/bot.md); maxAnswerFrameBytes
-	// bounds each frame.
-	maxAnswerFrames        = 10
-	answerFramesPerMessage = 2
-	maxAnswerFrameBytes    = 256 << 10
+	// answerFramesPerRecord for each record in the call that called the
+	// webhook, of any kind, such as a reaction and a reply to each message
+	// (§4.9.4, recipes/bot.md), but not for a record that only helps read
+	// the call, such as a reacted message's snapshot, and none in a thin
+	// call, which carries no record;
+	// maxAnswerFrameBytes bounds each frame.
+	maxAnswerFrames       = 10
+	answerFramesPerRecord = 2
+	maxAnswerFrameBytes   = 256 << 10
 	// maxWebhookReasonRunes bounds a registration's reason.
 	maxWebhookReasonRunes = 300
 )
@@ -235,6 +239,11 @@ type webhookCall struct {
 	// rooms are the rooms the call lists, which its token names
 	// (callRooms).
 	rooms []string
+	// called counts the records that a full call carries that called the
+	// webhook, memberships and room records too, the account's own
+	// included: its answer may run answerFramesPerRecord frames for each
+	// (callWebhook). A thin call carries none.
+	called int
 	// link is set for a call of a link's account, which carries no token:
 	// the link signs in with its own (ext:remote).
 	link bool
@@ -309,14 +318,35 @@ func (s *Server) webhookAllowedLocked(p *pushRegistration) bool {
 	return mayHaveWebhook(u) && s.admittedLocked(u)
 }
 
+// mayFilterAllPublicRooms reports whether u may have the filter
+// all_public_rooms (ext:push_filters), which has the trigger reactions
+// match in every public room, joined or not: the server's policy lets
+// only an account with the role bot, as the extension suggests, so that
+// an account with none does not follow what everyone reacts to, without
+// joining. It is checked only when the webhook registers: an account that
+// loses the role later keeps the filter on its registration, but its
+// webhooks are no longer called at all (webhookAllowedLocked).
+func mayFilterAllPublicRooms(u *userState) bool {
+	return u != nil && u.Account() && u.hasRole(RoleBot)
+}
+
+// allPublicRoomsDenied is the refusal of all_public_rooms to an account
+// that may not have it (mayFilterAllPublicRooms).
+const allPublicRoomsDenied = "Only a bot may follow the reactions of every public room on this server; an admin makes an account a bot with the role bot"
+
+// allPublicRoomsWithoutEmojis is the refusal of all_public_rooms without
+// the filter emojis: the server's policy lets a bot follow every public
+// room only for the emoji it acts on, not every reaction there.
+const allPublicRoomsWithoutEmojis = "all_public_rooms needs an emojis filter on this server: follow every public room only for the emoji the bot acts on"
+
 // registerWebhook registers a webhook for the caller (§4.9.4): its url, its
-// triggers, and its mode. A new one gets an endpoint ID, and its url is
-// verified after the result, which carries the endpoint ID that the
-// answer needs. Registering the url again keeps the endpoint ID and the
+// triggers and their filters (ext:push_filters), and its mode. A new one
+// gets an endpoint ID, and its url is verified after the result, which
+// carries the endpoint ID that the answer needs. Registering the url again keeps the endpoint ID and the
 // state, and verifies the url again while it is verifying or failing,
 // which stays failing until the url passes; it ends a stop of the calls
 // that failed for long enough (Registration.Stopped).
-func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Reply[any], endpoint string, chosen triggers) *Error {
+func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Reply[any], endpoint string, chosen triggers, filters push.Filters) *Error {
 	d := r.Decoder()
 	mode := d.String("mode", optional)
 	if err := paramError(d.Err()); err != nil {
@@ -337,10 +367,16 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 	if !mayRegisterWebhook(c) {
 		return &Error{Code: CodeDenied, Message: webhookDenied}
 	}
+	if filters.AllPublicRooms && !mayFilterAllPublicRooms(u) {
+		return &Error{Code: CodeDenied, Message: allPublicRoomsDenied}
+	}
+	if filters.AllPublicRooms && len(filters.Emojis) == 0 {
+		return &Error{Code: CodeDenied, Message: allPublicRoomsWithoutEmojis}
+	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)
 	p := push.New(pushRegistration{
-		User: u.id, Kind: push.Webhook, URL: endpoint, Triggers: chosen, Mode: mode,
+		User: u.id, Kind: push.Webhook, URL: endpoint, Triggers: chosen, Filters: filters, Mode: mode,
 		Server: cmp.Or(c.address, webSocketURL(c.baseURL)), Device: c.device, Session: c.sessionKeyLocked(), Service: c.service, Renewed: now,
 	})
 	verify := true
@@ -782,6 +818,42 @@ func (s *Server) webhookRecordLocked(record *roomlog.Record) {
 	}
 }
 
+// webhookReactionLocked queues the reactions record of a reaction set
+// that from changed on m, from before to after, for the webhooks with the
+// trigger reactions whose accounts it matches (§4.9.2): another user's,
+// in a room the account joined and sees, and, with the filter
+// all_public_rooms, in a public room it sees but has not joined
+// (ext:push_filters). With the filter emojis, only a change that adds or
+// removes one of them matches. A record of sets that no one changed, such
+// as those a move logs again in the message's new room, is no new
+// reaction set, and matches none; the trigger records selects it
+// (webhookRecordLocked), whose item this merges into.
+func (s *Server) webhookReactionLocked(from *userState, m *messageState, before, after []string, record *roomlog.Record) {
+	if s.pushes == nil || s.pushes.Len() == 0 {
+		return
+	}
+	r := s.rooms.Get(m.RoomID())
+	if r == nil {
+		return
+	}
+	public, _ := r.Audience()
+	for p := range s.pushes.Webhooks() {
+		if p.Triggers&triggerReactions == 0 || p.User == from.id {
+			continue
+		}
+		u := s.users.Get(p.User)
+		if u == nil || !r.VisibleTo(u) {
+			continue
+		}
+		if u.joined[r.ID()] == nil && !(public && p.Filters.AllPublicRooms) {
+			continue
+		}
+		if p.Filters.ReactionChange(before, after) {
+			s.enqueueWebhookLocked(p, webhookItem{logID: record.ID, record: record, matched: triggerReactions})
+		}
+	}
+}
+
 // membershipUsers lists the user_ids a membership record lists.
 func membershipUsers(raw jsontext.Value) []string {
 	var m roomlog.Membership
@@ -892,6 +964,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 			h.queue, h.since = slices.Clone(items[1:]), ""
 			return s.nextWebhookCallLocked(h)
 		}
+		call.called = calledRecords(items[:taken])
 		h.queue = slices.Clone(items[taken:])
 	}
 	if since := cmp.Or(call.params.LastLogID, call.params.LatestLogID); since != "" {
@@ -906,6 +979,20 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	first := cmp.Or(call.params.FirstLogID, call.params.LatestLogID, formatID(s.log.Last()))
 	call.msgID = fmt.Sprintf("msg_%s_%d_%s", first, h.seq, strings.TrimPrefix(p.EndpointID, "wh_"))
 	return call
+}
+
+// calledRecords counts the records of items, each of which called the
+// webhook: queued items hold each record once (enqueueWebhookLocked), and
+// a room the account no longer sees, which no record of its own left, is
+// none.
+func calledRecords(items []webhookItem) int {
+	n := 0
+	for _, item := range items {
+		if item.record != nil {
+			n++
+		}
+	}
+	return n
 }
 
 // thinCallLocked is a "thin" call of items (§4.9.4): latest_log_id, the
@@ -938,22 +1025,64 @@ func (s *Server) thinCallLocked(params webhookParams, u *userState, items []webh
 	return params
 }
 
-// recordRooms are the rooms of the records of items, each once, in the
-// order they come: those a full call carries records of (§4.9.4), which
-// its token names.
-func recordRooms(items []webhookItem) []string {
+// recordRooms are the rooms of the records of items, and of the other
+// records a full call carries with them, each once, in the order they
+// come: those a full call carries records of (§4.9.4), which its token
+// names.
+func recordRooms(items []webhookItem, others []*roomlog.Record) []string {
 	var rooms []string
-	for _, item := range items {
-		if item.record == nil {
-			continue
-		}
-		for _, id := range item.record.Rooms {
+	add := func(record *roomlog.Record) {
+		for _, id := range record.Rooms {
 			if !slices.Contains(rooms, id) {
 				rooms = append(rooms, id)
 			}
 		}
 	}
+	for _, item := range items {
+		if item.record != nil {
+			add(item.record)
+		}
+	}
+	for _, record := range others {
+		add(record)
+	}
 	return rooms
+}
+
+// reactedSnapshotsLocked are the records that a full call of items carries
+// besides them, to help read it (§4.9.4): for each reaction set that the
+// trigger reactions matched, the current snapshot of its message, unless
+// the call carries that snapshot already, or the account cannot see the room
+// the message is in now, such as a private room it moved to. A deleted
+// message's current snapshot is its tombstone. They are in log_id order,
+// each once.
+func (s *Server) reactedSnapshotsLocked(items []webhookItem, u *userState) []*roomlog.Record {
+	var snapshots []*roomlog.Record
+	carried := make(map[*roomlog.Record]bool, len(items))
+	for _, item := range items {
+		carried[item.record] = true
+	}
+	for _, item := range items {
+		// A set that called only by records brings none: the trigger
+		// records carries every message already.
+		if item.record == nil || item.record.Kind != roomlog.KindReactions || item.matched&triggerReactions == 0 {
+			continue
+		}
+		m := s.rooms.Message(decodeRecord[roomlog.Reactions](item.record.Raw).MessageID)
+		if m == nil {
+			continue
+		}
+		if r := s.rooms.Get(m.RoomID()); r == nil || !r.VisibleTo(u) {
+			continue
+		}
+		records := m.Records()
+		if snapshot := records[len(records)-1]; !carried[snapshot] {
+			carried[snapshot] = true
+			snapshots = append(snapshots, snapshot)
+		}
+	}
+	slices.SortFunc(snapshots, func(a, b *roomlog.Record) int { return cmp.Compare(a.ID, b.ID) })
+	return snapshots
 }
 
 // thinRoom is a room as a thin call lists it (§4.9.4).
@@ -968,14 +1097,25 @@ type thinRoom struct {
 // took: none when the first fits in no call. A call is measured as its
 // last attempt sends it, with a token minted for its rooms, which grows
 // with them, a few bytes for each. To fit, it first sends reply_to bare,
-// then leaves out the rooms and users, then takes fewer items.
+// then leaves out the rooms and users, then takes fewer items; a single
+// item, last, leaves out the snapshots of reacted messages too
+// (reactedSnapshotsLocked).
 func (s *Server) fullCallLocked(call *webhookCall, base webhookParams, u *userState, items []webhookItem) int {
 	lastAttempt := len(s.hookRetry) + 1
 	n := min(len(items), maxWebhookCallRecords)
 	for n > 0 {
-		call.rooms = recordRooms(items[:n])
-		for _, lean := range []struct{ bareReplies, noExtras bool }{{false, false}, {true, false}, {true, true}} {
-			call.params = s.buildFullCallLocked(base, u, items[:n], lean.bareReplies, lean.noExtras)
+		snapshots := s.reactedSnapshotsLocked(items[:n], u)
+		leans := []struct {
+			bareReplies, noExtras bool
+			snapshots             []*roomlog.Record
+		}{{false, false, snapshots}, {true, false, snapshots}, {true, true, snapshots}}
+		if n == 1 && len(snapshots) > 0 {
+			leans = append(leans, leans[2])
+			leans[3].snapshots = nil
+		}
+		for _, lean := range leans {
+			call.rooms = recordRooms(items[:n], lean.snapshots)
+			call.params = s.buildFullCallLocked(base, u, items[:n], lean.snapshots, lean.bareReplies, lean.noExtras)
 			if len(s.webhookBody(call, lastAttempt, time.Now())) <= maxWebhookCallBytes {
 				return n
 			}
@@ -986,17 +1126,29 @@ func (s *Server) fullCallLocked(call *webhookCall, base webhookParams, u *userSt
 }
 
 // buildFullCallLocked is a "full" call of items: the records that called
-// the webhook in log_id order, split by kind as in a history result (§4.3),
-// the membership records of the account's own joins and leaves among them,
-// with their user objects as recorded (callRecordLocked); matches,
-// every trigger each message matches, of every snapshot of it the call
-// carries; the rooms the records refer to; the
-// account's room changes; and the complete current objects of the users
-// the call refers to but the account, which you carries (§4.9.4). Each
-// reply_to is the full snapshot of the message it refers to, unless
-// bareReplies, and rooms and users are left out with noExtras.
-func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items []webhookItem, bareReplies, noExtras bool) webhookParams {
+// the webhook, and with them snapshots, the current snapshots of reacted
+// messages (reactedSnapshotsLocked), in log_id order, split by kind as in
+// a history result (§4.3), the membership records of the account's own
+// joins and leaves among them, with their user objects as recorded
+// (callRecordLocked); first_log_id and last_log_id, the oldest and newest
+// record that called the webhook; matches, every trigger each message
+// that called matches, of every snapshot of it that called; the rooms
+// the records refer to; the account's room changes; and the complete
+// current objects of the users the call refers to but the account, which
+// you carries (§4.9.4). Each reply_to is the full snapshot of the message
+// it refers to, unless bareReplies, and rooms and users are left out with
+// noExtras.
+func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items []webhookItem, snapshots []*roomlog.Record, bareReplies, noExtras bool) webhookParams {
 	items = slices.Clone(items)
+	// A snapshot is an item that did not call: it has no triggers, nor
+	// a change to the account's rooms, and called is false.
+	called := make(map[*roomlog.Record]bool, len(items))
+	for _, item := range items {
+		called[item.record] = true
+	}
+	for _, snapshot := range snapshots {
+		items = append(items, webhookItem{logID: snapshot.ID, record: snapshot})
+	}
 	slices.SortStableFunc(items, func(a, b webhookItem) int { return cmp.Compare(a.logID, b.logID) })
 	users := make(map[string]bool)
 	rooms := make(map[string]bool)
@@ -1017,11 +1169,13 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 		if record == nil {
 			continue
 		}
-		id := formatID(record.ID)
-		if params.FirstLogID == "" {
-			params.FirstLogID = id
+		if called[record] {
+			id := formatID(record.ID)
+			if params.FirstLogID == "" {
+				params.FirstLogID = id
+			}
+			params.LastLogID = id
 		}
-		params.LastLogID = id
 		for _, roomID := range record.Rooms {
 			if !slices.Contains(roomRecords, roomID) {
 				roomRecords = append(roomRecords, roomID)
@@ -1036,9 +1190,10 @@ func (s *Server) buildFullCallLocked(params webhookParams, u *userState, items [
 			rooms[roomID] = true
 		case roomlog.KindMessage:
 			params.Messages = append(params.Messages, raw)
-			// matches has an entry for each message the call carries, with
-			// every trigger it matches, of every snapshot of it (§4.9.4).
-			if record.Message != "" {
+			// matches has an entry for each message that called the
+			// webhook, with every trigger it matches, of every snapshot of
+			// it that called (§4.9.4).
+			if record.Message != "" && called[record] {
 				i := slices.IndexFunc(params.Matches, func(m webhookMatch) bool { return m.MessageID == record.Message })
 				if i < 0 {
 					params.Matches = append(params.Matches, webhookMatch{MessageID: record.Message})
@@ -1237,7 +1392,7 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	case response.TooLarge:
 		errs = []errorReply{{Error: &Error{Code: CodeTooLarge, Message: fmt.Sprintf("response: over %d bytes, so no frame ran", webhook.MaxAnswerBytes)}}}
 	case len(bytes.TrimSpace(response.Body)) > 0:
-		errs = s.runAnswer(token, response.Body, maxAnswerFrames+answerFramesPerMessage*len(call.params.Messages))
+		errs = s.runAnswer(token, response.Body, maxAnswerFrames+answerFramesPerRecord*call.called)
 	}
 	if len(errs) > 0 {
 		s.sendErrorCall(h, call, errs)
@@ -1674,11 +1829,20 @@ type Webhook struct {
 	State, Reason string
 	Triggers      []string
 	Mode          string
+	// ReactionEmojis and AllPublicRooms are the filters of the trigger
+	// reactions (ext:push_filters): the emoji whose changes it selects,
+	// nil for every change, and whether it selects in every public room
+	// too, joined or not.
+	ReactionEmojis []string
+	AllPublicRooms bool
 }
 
 func describeWebhook(p *pushRegistration) Webhook {
 	state, reason := p.StateReason()
-	return Webhook{UserID: p.User, URL: p.URL, EndpointID: p.EndpointID, State: state, Reason: reason, Triggers: p.Triggers.Names(), Mode: cmp.Or(p.Mode, push.ModeFull)}
+	return Webhook{
+		UserID: p.User, URL: p.URL, EndpointID: p.EndpointID, State: state, Reason: reason, Triggers: p.Triggers.Names(), Mode: cmp.Or(p.Mode, push.ModeFull),
+		ReactionEmojis: slices.Clone(p.Filters.Emojis), AllPublicRooms: p.Filters.AllPublicRooms,
+	}
 }
 
 // Webhooks lists the webhooks of the account userID, by url.
@@ -1816,6 +1980,12 @@ func (s *Server) webhookCommand(c *client, r *roomState, body *apron.Body, args,
 	for _, p := range hooks {
 		d := describeWebhook(p)
 		line := fmt.Sprintf("- `%s` (%s) is %s. It is called for %s, in %s mode.", d.URL, d.EndpointID, d.State, strings.Join(d.Triggers, ", "), d.Mode)
+		if d.ReactionEmojis != nil {
+			line += fmt.Sprintf(" Its reactions are those that add or remove %s.", strings.Join(d.ReactionEmojis, " "))
+		}
+		if d.AllPublicRooms {
+			line += " Its reactions come from every public room, joined or not."
+		}
 		if d.Reason != "" {
 			line += " " + reasonProse(d.Reason)
 		}
