@@ -87,6 +87,7 @@ var checks = []check{
 	{id: "rooms.list.sign-in-joined", ref: "4.2.1", title: "a room that a sign-in joins is in room_list joined", needs: capability("rooms"), fn: signInJoined},
 	{id: "rooms.membership.unknown-room", ref: "4.2.2", title: "joining an unknown room is error/invalid_params", needs: capability("rooms"), fn: joinUnknownRoom},
 	{id: "rooms.set.private", ref: "4.2.4", title: "a private room is kept private or refused as error/unsupported", needs: capability("rooms"), fn: privateRoom},
+	{id: "rooms.set.move", ref: "4.2.4", title: "a save with a new parent_room_id moves the thread, or is refused", needs: capability("rooms"), fn: moveThread},
 	{id: "reactions.shape.broadcast", ref: "4.7", title: "reactions are logged and broadcast before the result", needs: capability("reactions"), fn: reactionsBroadcast},
 	{id: "activity.shape.notification", ref: "4.6", title: "activity is a notification and gets no reply", needs: capability("activity"), fn: activityNotification},
 	{id: "status.shape.request", ref: "4.5.3", title: "status reports idle, and sends mutes to the user's connections", needs: capability("status"), fn: statusRequest},
@@ -1103,6 +1104,30 @@ func privateRoom(c *checker) {
 	b := c.open(true, "Conformance", false)
 	listing := c.call(b, "room_list", obj{"filter": "not_joined"})
 	c.must(!slices.ContainsFunc(list(listing["not_joined"]), func(r any) bool { return get(r, "room_id") == room }), "a non-member sees it")
+}
+
+// moveThread moves a new thread of the default room into the room
+// rooms.set.create made: a server that answers the save moves it, and one
+// that does not move it refuses the save rather than ignore
+// parent_room_id (§4.2.4).
+func moveThread(c *checker) {
+	target := c.r.newRoom
+	if target == "" {
+		c.skip("no room was created")
+	}
+	a := c.joined("Conformance", false)
+	reply := c.replyTo(a, "room_set", obj{"parent_room_id": c.r.room, "title": "Conformance move"})
+	c.unlessPolicy(reply, "a new thread", nil)
+	c.must(has(reply, "result"), "creating a thread got %s", describe(reply))
+	thread := str(reply, "result", "room_id")
+	start := a.count()
+	i, reply := c.request(a, "room_set", obj{"room_id": thread, "parent_room_id": target}, "")
+	c.unlessPolicy(reply, "a thread move", nil)
+	c.must(get(reply, "result", "room_id") == thread, "moving got %s", describe(reply))
+	j, update := a.wait(roomUpdate("updated", thread), start, waitFor)
+	c.must(update != nil && j < i, "no room_update updated before the result")
+	parent := records(update, "updated", thread)[0]["parent_room_id"]
+	c.must(parent == target, "the server answered the move, but parent_room_id is %v, not %q", parent, target)
 }
 
 func reactionsBroadcast(c *checker) {

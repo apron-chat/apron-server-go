@@ -24,7 +24,8 @@ import (
 type EventKind string
 
 const (
-	// EventRoom is a room's record: its creation or a room_set (§4.2.4).
+	// EventRoom is a room's record: its creation or a room_set (§4.2.4),
+	// which may move a thread (Rooms).
 	EventRoom EventKind = "room"
 	// EventMessage is a message snapshot (§3.5): new, edited, moved, or a
 	// deletion's tombstone (§4.4). DecodeMessage reads it.
@@ -50,8 +51,9 @@ type Event struct {
 	Kind EventKind
 	// LogID orders the events (§2.1): each is greater than the last.
 	LogID apron.LogID
-	// Rooms are the rooms whose logs hold the record: one, or both rooms
-	// of a move (§4.3.1).
+	// Rooms are the rooms whose logs hold the record: one, both rooms of
+	// a message's move, or, for a thread's move, the thread, the room it
+	// left, and the room it moved into, the thread first (§4.3.1).
 	Rooms []string
 	// Record is the record as clients receive it, in history and as it is
 	// broadcast, which PROTOCOL.md defines. A deletion redacts the

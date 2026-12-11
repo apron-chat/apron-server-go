@@ -499,7 +499,8 @@ a client uses its creation `log_id` as its `room_id`. Room records and message
 snapshots after the first for their key carry `prev_log_id`: an edit names the
 previous snapshot and a room update the previous room record. A move snapshot
 also carries `prev_room_id`, the source room, whose log holds the earlier
-snapshots. Reaction sets and memberships carry neither. Nothing is compacted,
+snapshots. A thread's move is a room record in the thread's log and in the
+logs of both rooms it moved between ([moves](#rooms-threads-and-membership)). Reaction sets and memberships carry neither. Nothing is compacted,
 and unless [history retention](#history-retention) is on, nothing is
 discarded: each room's `history_log_id` is then the `log_id` of its creation
 record. `latest_log_id` is the newest record in that room's log, memberships
@@ -586,7 +587,8 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
   every one of the rooms' records is there; records of rooms that kept
   more are left out of it, but are in their own rooms' history.
 - **Messages.** A record that no room's log holds any more, a move
-  snapshot only once both rooms let it go, is taken out of the server's
+  snapshot only once both rooms let it go (and a thread's move record once
+  all three), is taken out of the server's
   log and deleted from the store. A message none of whose snapshots is
   left goes with them: its state, its store entry, and its reactions; its
   uploads are released, as a deletion releases them, and their files are
@@ -748,7 +750,7 @@ address, the account with that address; any other identity is named only as
 the server does not know, stops the
 server from starting. Roles are sent in current user objects (below), sorted, and are
 shown beside names; `admin` and `moderator` may also remove people from
-rooms and delete any message they can see, and `admin` may replace and remove any
+rooms, delete any message they can see, and [move threads](#rooms-threads-and-membership), and `admin` may replace and remove any
 [custom emoji](#custom-emoji) and set the server's title, description, and
 avatar with [`/server`](#commands). Role names are lowercased, so `--role Admin=ada` grants `admin`.
 A role a user holds grants what it permits; the server may also show roles
@@ -952,20 +954,66 @@ account's join to `general`, and a guest's leaves when it is retired.
   the membership, then the result. A new thread that is not private goes to the parent's other members
   as `room_update` `updated`, without joining them. With `room_id` it
   merges its fields into the room's client fields (§4.2.4): a field it
-  leaves out keeps its value, and `""` clears it. `parent_room_id` and
-  `private` are fixed at creation and kept, and `ext` merges as `me`'s does
-  (§4.12). The merged `ext` is at most
+  leaves out keeps its value, and `""` clears it. `private` is fixed at
+  creation and kept; `parent_room_id` left out, or the thread's own, keeps
+  the room where it is, and another moves the thread (below); and `ext`
+  merges as `me`'s does (§4.12). The merged `ext` is at most
   16 KiB of JSON, or the request is `too_large`. The edit goes as
   `room_update` `updated` to the room's members, to the parent's members for
   a thread that is not private, and to the editor. Both return
   `{"room_id": ...}` after the `room_update`. Any authenticated user may
   create top-level rooms or threads (nested threads are allowed) and edit
   any room they can see, such as a bot keeping a thread's `description`
-  current. `title` is a string of at most 1 KiB and `description` one of
+  current. An edit that moves a thread is not every user's (below). `title` is a string of at most 1 KiB and `description` one of
   at most 16 KiB (longer ones are `too_large`), CommonMark by convention; the server never parses it. A thread saved without a title is
   titled from the first line of its description, or `Thread`.
 - Posting does not require joining a room one can see: a poster who has not
   joined gets the result but not the broadcast.
+
+A `room_set` with `room_id` and another `parent_room_id` **moves** the
+thread into that room (§4.2.4). The thread keeps its `room_id`, members,
+log, and threads. Its new room record, with the new `parent_room_id` and
+`prev_log_id` its previous record, is logged once, in the thread's log and
+in the logs of the room it left and of the room it moved into, as a move
+snapshot is in both its rooms (§4.3.1): each room's `history` returns it,
+and it is each room's `latest_log_id`, so that a client that catches up on
+either room learns of the move. It goes as `room_update` `updated` to the
+members of the thread, of both rooms, and to the mover, before the
+result. Among the new room's threads it takes its place by its creation,
+as `room_list` and a restart list them. The server refuses a move:
+
+- by anyone but a user with the `admin` or `moderator` role (`denied`):
+  the users who may remove people from any room. Moving other users'
+  messages is nobody's (only a message's author moves it), so there is no
+  `move_any` to follow, and the server does not offer `ext:permissions`,
+  so it does not advertise `move_rooms` either;
+- of a private thread or a thread of a private room, at any depth, or into
+  a private room or one of its threads (`denied`): only a thread everyone
+  sees moves, into a room everyone sees, so a move changes who can see the
+  thread for nobody, and no move snapshot of a private room's thread names
+  it to others;
+- into or out of a room that a [link](#links-remote-users-and-delegation)
+  shares, or one of its threads (`denied`), as a federation's mirror keeps
+  each thread under the room where it started, and a bridge's remote room
+  would keep it too; and a link's act that moves a thread is refused unless
+  both the thread and the room it moves into are the link's;
+- into a room the mover cannot see (`invalid_params`, as an unknown room),
+  into the thread itself or one of its threads at any depth, which would
+  make a cycle (`invalid_params`), and of a top-level room, which a save
+  never makes a thread (`invalid_params`); an empty `parent_room_id`, which
+  would make a thread top-level, is `invalid_params` too, as is any
+  `room_id` that is not one.
+
+A move changes no audience, but it may change what a
+[scoped](#room-scopes) account sees: one that saw the thread through the
+room it left and does not see it through the room it moved into leaves it
+and its threads, if it was in them, and its connections receive `room_update`
+`left` for those it knew of from the room above without being in them; one
+that sees it now through the new room receives it with that room's members.
+Unread counts of users with push registrations who muted a room above
+either room are counted again, as after a change of mute. This server
+never deletes a room, a thread included, so a room record of a thread in
+another room's log, a move's, is never one of a room that is gone.
 
 On the requesting connection, every notification a request causes comes
 before its result, and every result is queued while the state it describes
@@ -1257,8 +1305,9 @@ of its params: it must be an object, and is not kept. The `server` frame's
 without either, it is absent. The server does not offer `ext:permissions`,
 so clients offer what PROTOCOL.md allows and handle `denied`, as the
 extension asks of them without it: every user may write, any member of a
-room may add others to it with `room_join` and a `user_id`, and only a
-message's author may move it.
+room may add others to it with `room_join` and a `user_id`, only a
+message's author may move it, and only admins and moderators move threads
+(`move_rooms`).
 
 The server offers [`ext:editors`](https://github.com/shazow/apron/blob/main/extensions/ext_editors.md):
 a message whose current snapshot has `ext.editors` `{"body.text":
@@ -3149,7 +3198,8 @@ brings in is shared too, such as a channel a bridge copies in alone; but
 not by a link that hosts it (`LinkRoom.Hosted`): a mirror room carries
 its owner's `server` and `room_id`, and the links of others that share
 it on. A thread carries its room's links, but a private one, which no
-link acts in. The server computes it from its links as it
+link acts in. A thread does not move into or out of a shared room, so
+moves change no room's links. The server computes it from its links as it
 sends the record (Go clients read it with `apron.Ext.Remote`, which
 reports a room's `remote` with links alone too, as `apron.Remote.Links`), so a
 room record of the log, in `history` or a webhook's call, carries the
@@ -3892,7 +3942,10 @@ the account's connections, its bot's in-process ones, and those its
 - cannot post, edit, react, start live text, or upload into one, and is
   never woken or counted unread by a mention there;
 - makes no top-level room, and a thread only when its scope takes threads
-  in.
+  in;
+- loses a thread that [moves](#rooms-threads-and-membership) out of its
+  scope, as when its scope narrows, and is sent one that moves into it, as
+  a new thread.
 
 The scope is stored with the account, and lifted with a nil scope. It
 limits what the account sees, not who sees the account: its profile still

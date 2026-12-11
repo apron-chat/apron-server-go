@@ -565,10 +565,11 @@ func TestRoomSetCreatesAndEditsRoomsAndThreads(t *testing.T) {
 	}
 	observer.expectQuiet(t)
 
-	// Edits merge into the client fields, parent_room_id fixed, and reach the
-	// room's members and, for a thread, the parent's.
+	// Edits merge into the client fields, the same parent_room_id keeping
+	// the thread where it is (a new one moves it: move_test.go), and reach
+	// the room's members and, for a thread, the parent's.
 	ext := map[string]any{"app": map[string]any{"pinned": true}}
-	sameID, updated := saveRoom(t, c, "update", map[string]any{"room_id": thread, "parent_room_id": "ignored", "title": "Renamed", "ext": ext})
+	sameID, updated := saveRoom(t, c, "update", map[string]any{"room_id": thread, "parent_room_id": "general", "title": "Renamed", "ext": ext})
 	if observed := roomUpdated(t, observer, "updated"); !reflect.DeepEqual(observed, updated) {
 		t.Fatalf("observer update %#v differs from %#v", observed, updated)
 	}
