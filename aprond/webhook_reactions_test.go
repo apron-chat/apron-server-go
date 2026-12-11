@@ -130,12 +130,13 @@ func TestWebhookReactionsTrigger(t *testing.T) {
 	}
 }
 
-// For each reaction set that called, by reactions or by records, a full
-// call carries the current snapshot of its message (§4.9.4), once, in
+// For each reaction set that the trigger reactions matched, a full call
+// carries the current snapshot of its message (§4.9.4), once, in
 // log_id order with the records that called: not again when the call
 // carries that snapshot already, and the current one when the message
 // changed after the reaction, even past last_log_id. matches has an entry
-// only for a message that called.
+// only for a message that called. A set that called only by records
+// brings none: records carries every message already.
 func TestWebhookReactedMessageSnapshots(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
@@ -146,14 +147,14 @@ func TestWebhookReactedMessageSnapshots(t *testing.T) {
 	callsTo(t, bot, 1) // alice's join, a record
 	robo.drain(t)
 
-	// The bot's own reaction set calls records, with the message.
-	id, message := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
+	// The bot's own reaction set calls records, without the message.
+	id, _ := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
 	callsTo(t, bot, 1)
 	robo.drain(t)
 	own := react(t, robo, "own", id, "👀")
 	alice.notification(t, "reactions")
 	p := callsTo(t, bot, 1)["/records"].params
-	if !reflect.DeepEqual(p["reactions"], []any{own}) || !reflect.DeepEqual(p["messages"], []any{message}) || p["matches"] != nil ||
+	if !reflect.DeepEqual(p["reactions"], []any{own}) || p["messages"] != nil || p["matches"] != nil ||
 		p["first_log_id"] != own["log_id"] || p["last_log_id"] != own["log_id"] {
 		t.Fatalf("records call of the bot's own reaction: %v", p)
 	}
@@ -182,9 +183,9 @@ func TestWebhookReactedMessageSnapshots(t *testing.T) {
 	for range 2 {
 		<-arrived
 	}
-	// records: a new message, a reaction to it, and an edit of it, which
-	// is its current snapshot, all of which called; then another message,
-	// a reaction, and its deletion. reactions: only the reaction sets
+	// records: a new message, a reaction to it, and an edit of it; then
+	// another message, a reaction, and its deletion, all of which called,
+	// and no snapshot besides. reactions: only the reaction sets
 	// called, and their snapshots are the edit, newer than the set, and
 	// the tombstone.
 	second, posted := save(t, alice, "second", map[string]any{"body": map[string]any{"text": "Slow login"}})
@@ -214,6 +215,32 @@ func TestWebhookReactedMessageSnapshots(t *testing.T) {
 	}
 	if parseID(t, edit["log_id"]) <= parseID(t, set["log_id"]) || parseID(t, tombstone["log_id"]) <= parseID(t, p["last_log_id"]) {
 		t.Fatalf("the edit %v is not after the set %v, or the tombstone %v not after last_log_id", edit["log_id"], set["log_id"], tombstone["log_id"])
+	}
+}
+
+// A registration with records and reactions gets the snapshot of the
+// message for the sets that reactions matched, another user's, and not
+// for its own, which only records matched.
+func TestWebhookRecordsAndReactionsSnapshots(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, _ := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/both": {"triggers": []any{"records", "reactions"}},
+	})
+	alice := dialTestClient(t, httpServer)
+	callsTo(t, bot, 1) // alice's join, a record
+	robo.drain(t)
+	id, message := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
+	callsTo(t, bot, 1)
+	robo.drain(t)
+	own := react(t, robo, "own", id, "👀")
+	alice.notification(t, "reactions")
+	if p := callsTo(t, bot, 1)["/both"].params; !reflect.DeepEqual(p["reactions"], []any{own}) || p["messages"] != nil {
+		t.Fatalf("call of the bot's own set: %v", p)
+	}
+	set := react(t, alice, "bug", id, "🐛")
+	if p := callsTo(t, bot, 1)["/both"].params; !reflect.DeepEqual(p["reactions"], []any{set}) || !reflect.DeepEqual(p["messages"], []any{message}) ||
+		p["matches"] != nil || p["first_log_id"] != set["log_id"] || p["last_log_id"] != set["log_id"] {
+		t.Fatalf("call of another user's set: %v", p)
 	}
 }
 

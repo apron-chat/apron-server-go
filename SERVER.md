@@ -1904,13 +1904,15 @@ with the records that match its triggers. The server's policies:
   `users`. A call stays within 256 KiB: to fit, `reply_to` goes bare, then
   `rooms` and `users` go, then the records are split over several calls; a
   record too large for any call is left out.
-  For each reaction set that called, by `reactions` or by `records`, a
-  `full` call also carries the current snapshot of its message, in
+  For each reaction set that `reactions` matched, a `full` call also
+  carries the current snapshot of its message, in
   `messages` in `log_id` order with the rest, so that the bot sees what was
   reacted to (§4.9.4): once, and not when the call carries that snapshot
   already; an edit's or a deletion's (the tombstone) when the message
   changed after the reaction, even one newer than `last_log_id`; none
-  when the account cannot see the room the message is in now. Such a
+  when the account cannot see the room the message is in now. A set that
+  called only by `records`, such as the account's own, brings none:
+  `records` carries every message already. Such a
   snapshot did not call: `first_log_id` and `last_log_id` bound only the
   records that called, `matches` has no entry for it, and `since` does not
   move past it. It counts as a message the call carries for the frames of

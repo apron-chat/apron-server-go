@@ -1018,9 +1018,9 @@ func recordRooms(items []webhookItem, others []*roomlog.Record) []string {
 }
 
 // reactedSnapshotsLocked are the records that a full call of items carries
-// besides them, to help read it (§4.9.4): for each reaction set that
-// called the webhook, the current snapshot of its message, unless the
-// call carries that snapshot already, or the account cannot see the room
+// besides them, to help read it (§4.9.4): for each reaction set that the
+// trigger reactions matched, the current snapshot of its message, unless
+// the call carries that snapshot already, or the account cannot see the room
 // the message is in now, such as a private room it moved to. A deleted
 // message's current snapshot is its tombstone. They are in log_id order,
 // each once.
@@ -1031,7 +1031,9 @@ func (s *Server) reactedSnapshotsLocked(items []webhookItem, u *userState) []*ro
 		carried[item.record] = true
 	}
 	for _, item := range items {
-		if item.record == nil || item.record.Kind != roomlog.KindReactions {
+		// A set that called only by records brings none: the trigger
+		// records carries every message already.
+		if item.record == nil || item.record.Kind != roomlog.KindReactions || item.matched&triggerReactions == 0 {
 			continue
 		}
 		m := s.rooms.Message(decodeRecord[roomlog.Reactions](item.record.Raw).MessageID)
