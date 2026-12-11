@@ -74,12 +74,15 @@ const (
 	// maxWebhookRetryAfter bounds how long a Retry-After delays a retry.
 	maxWebhookRetryAfter = time.Hour
 	// maxAnswerFrames bounds the frames of one answer that run, besides
-	// answerFramesPerMessage for each message the call carries, such as a
-	// reaction and a reply to each (recipes/bot.md); maxAnswerFrameBytes
-	// bounds each frame.
-	maxAnswerFrames        = 10
-	answerFramesPerMessage = 2
-	maxAnswerFrameBytes    = 256 << 10
+	// answerFramesPerRecord for each record in the call that called the
+	// webhook, of any kind, such as a reaction and a reply to each message
+	// (§4.9.4, recipes/bot.md), but not for a record that only helps read
+	// the call, such as a reacted message's snapshot, and none in a thin
+	// call, which carries no record;
+	// maxAnswerFrameBytes bounds each frame.
+	maxAnswerFrames       = 10
+	answerFramesPerRecord = 2
+	maxAnswerFrameBytes   = 256 << 10
 	// maxWebhookReasonRunes bounds a registration's reason.
 	maxWebhookReasonRunes = 300
 )
@@ -236,6 +239,11 @@ type webhookCall struct {
 	// rooms are the rooms the call lists, which its token names
 	// (callRooms).
 	rooms []string
+	// called counts the records that a full call carries that called the
+	// webhook, memberships and room records too, the account's own
+	// included: its answer may run answerFramesPerRecord frames for each
+	// (callWebhook). A thin call carries none.
+	called int
 	// link is set for a call of a link's account, which carries no token:
 	// the link signs in with its own (ext:remote).
 	link bool
@@ -325,6 +333,11 @@ func mayFilterAllPublicRooms(u *userState) bool {
 // that may not have it (mayFilterAllPublicRooms).
 const allPublicRoomsDenied = "Only a bot may follow the reactions of every public room on this server; an admin makes an account a bot with the role bot"
 
+// allPublicRoomsWithoutEmojis is the refusal of all_public_rooms without
+// the filter emojis: the server's policy lets a bot follow every public
+// room only for the emoji it acts on, not every reaction there.
+const allPublicRoomsWithoutEmojis = "all_public_rooms needs an emojis filter on this server: follow every public room only for the emoji the bot acts on"
+
 // registerWebhook registers a webhook for the caller (§4.9.4): its url, its
 // triggers and their filters (ext:push_filters), and its mode. A new one
 // gets an endpoint ID, and its url is verified after the result, which
@@ -355,6 +368,9 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 	}
 	if filters.AllPublicRooms && !mayFilterAllPublicRooms(u) {
 		return &Error{Code: CodeDenied, Message: allPublicRoomsDenied}
+	}
+	if filters.AllPublicRooms && len(filters.Emojis) == 0 {
+		return &Error{Code: CodeDenied, Message: allPublicRoomsWithoutEmojis}
 	}
 	now := time.Now()
 	s.expirePushesLocked(u, now)
@@ -947,6 +963,7 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 			h.queue, h.since = slices.Clone(items[1:]), ""
 			return s.nextWebhookCallLocked(h)
 		}
+		call.called = calledRecords(items[:taken])
 		h.queue = slices.Clone(items[taken:])
 	}
 	if since := cmp.Or(call.params.LastLogID, call.params.LatestLogID); since != "" {
@@ -961,6 +978,20 @@ func (s *Server) nextWebhookCallLocked(h *webhookState) *webhookCall {
 	first := cmp.Or(call.params.FirstLogID, call.params.LatestLogID, formatID(s.log.Last()))
 	call.msgID = fmt.Sprintf("msg_%s_%d_%s", first, h.seq, strings.TrimPrefix(p.EndpointID, "wh_"))
 	return call
+}
+
+// calledRecords counts the records of items, each of which called the
+// webhook: queued items hold each record once (enqueueWebhookLocked), and
+// a room the account no longer sees, which no record of its own left, is
+// none.
+func calledRecords(items []webhookItem) int {
+	n := 0
+	for _, item := range items {
+		if item.record != nil {
+			n++
+		}
+	}
+	return n
 }
 
 // thinCallLocked is a "thin" call of items (§4.9.4): latest_log_id, the
@@ -1360,7 +1391,7 @@ func (s *Server) callWebhook(h *webhookState, call *webhookCall) {
 	case response.TooLarge:
 		errs = []errorReply{{Error: &Error{Code: CodeTooLarge, Message: fmt.Sprintf("response: over %d bytes, so no frame ran", webhook.MaxAnswerBytes)}}}
 	case len(bytes.TrimSpace(response.Body)) > 0:
-		errs = s.runAnswer(token, response.Body, maxAnswerFrames+answerFramesPerMessage*len(call.params.Messages))
+		errs = s.runAnswer(token, response.Body, maxAnswerFrames+answerFramesPerRecord*call.called)
 	}
 	if len(errs) > 0 {
 		s.sendErrorCall(h, call, errs)

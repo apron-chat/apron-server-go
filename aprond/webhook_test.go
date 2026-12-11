@@ -583,7 +583,7 @@ func TestWebhookErrorCalls(t *testing.T) {
 	}
 
 	// A call that carries one message runs 10 + 2 frames.
-	limit := maxAnswerFrames + answerFramesPerMessage
+	limit := maxAnswerFrames + answerFramesPerRecord
 	lines := []string{
 		`not json`,
 		`{"x":1}`,
@@ -1609,7 +1609,7 @@ func TestWebhookFullCallFitsWithItsToken(t *testing.T) {
 	}
 }
 
-// An answer runs 2 frames for each message the call carries, beyond the
+// An answer runs 2 frames for each record that called, beyond the
 // 10 any answer may hold (recipes/bot.md): a bot that reacts to and
 // answers each of a batch of mentions loses none of its answers.
 func TestWebhookAnswerFramesPerMessage(t *testing.T) {

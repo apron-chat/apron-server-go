@@ -1915,9 +1915,8 @@ with the records that match its triggers. The server's policies:
   `records` carries every message already. Such a
   snapshot did not call: `first_log_id` and `last_log_id` bound only the
   records that called, `matches` has no entry for it, and `since` does not
-  move past it. It counts as a message the call carries for the frames of
-  the answer (below), its room is one the call lists, and its sender is in
-  `users`. A call of one reaction set leaves its snapshot out only when the
+  move past it. It adds no frames to the answer (below), but its room is
+  one the call lists, and its sender is in `users`. A call of one reaction set leaves its snapshot out only when the
   two fit in no call. A `thin` call carries
   `latest_log_id`, the newest record that called the webhook (one that
   matched, or the membership record of a join or leave of the account),
@@ -1984,9 +1983,11 @@ with the records that match its triggers. The server's policies:
   again, which ends the stop and verifies the `url` again, or its owner
   resumes it. The stop is kept in the store.
 - Frames: the body of a 2xx, up to 1 MiB, whatever its `Content-Type`, may
-  hold up to 10 frames, and 2 more for each message the call carries, the
-  snapshots of reacted messages included,
-  such as a reaction and an answer to each, one a line, empty and
+  hold up to 10 frames, and 2 more for each record in a `full` call that
+  called the webhook, of any kind (messages, reaction sets, memberships,
+  the account's own included, and room records), but not for a reacted
+  message's snapshot, such as a reaction and an answer to each message; a
+  `thin` call's answer holds 10, one a line, empty and
   whitespace lines skipped (§1), which run in order as the account, within
   what the call's token allows, on a connection of their own that signs in
   with it: it receives no broadcast and shows the account to nobody, and
@@ -2035,7 +2036,10 @@ with the records that match its triggers. The server's policies:
   account with the role `bot` may have `all_public_rooms` (`denied`
   otherwise, "Only a bot may follow the reactions of every public room on
   this server; …"); a webhook needs the role anyway, so the rule matters
-  only should that change. Each filter is `invalid_params`, and the
+  only should that change. `all_public_rooms` also needs `emojis` in the
+  same registration (`denied` otherwise, "all_public_rooms needs an emojis
+  filter on this server; …"), so that a bot follows every public room only
+  for the emoji it acts on. Each filter is `invalid_params`, and the
   registration is not made, when the server does not apply it: a trigger
   other than `reactions` in `push_filters`, a filter other than these two,
   either of another type, `emojis` empty or with an entry that is not an

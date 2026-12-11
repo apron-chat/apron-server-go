@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -244,6 +245,109 @@ func TestWebhookRecordsAndReactionsSnapshots(t *testing.T) {
 	}
 }
 
+// An answer runs 2 frames for each record that called, reaction sets as
+// messages, but none for a reacted message's snapshot (§4.9.4): two sets
+// on one message, which share its snapshot, allow 10 + 4.
+func TestWebhookAnswerFramesPerReactionSet(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/reactions": {"triggers": []any{"reactions"}},
+	})
+	_ = robo.ws.CloseNow()
+	alice := dialTestClient(t, httpServer)
+	bob := dialTestClient(t, httpServer)
+	alice.drain(t)
+	id, _ := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
+	bob.drain(t)
+	// The first call is held while the two sets come, so that they ride
+	// in the next.
+	hold, arrived := make(chan struct{}), make(chan struct{}, 1)
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		<-hold
+		bot.serve(w, r)
+	}))
+	defer gate.Close()
+	app.mu.Lock()
+	p := app.pushes.Endpoint(ids["/reactions"])
+	app.pushes.Remove(p)
+	p.URL = gate.URL + "/reactions"
+	app.pushes.Add(p)
+	app.unlock()
+	react(t, alice, "held", id, "👀")
+	bob.drain(t)
+	<-arrived
+	aliceSet := react(t, alice, "bug", id, "🐛")
+	bob.drain(t)
+	bobSet := react(t, bob, "bug", id, "🐛")
+	alice.drain(t)
+
+	limit := maxAnswerFrames + 2*answerFramesPerRecord
+	var lines []string
+	for i := range limit + 1 {
+		lines = append(lines, `{"method":"history","id":"h-`+strconv.Itoa(i)+`","params":{"room_id":"general","limit":1}}`)
+	}
+	bot.answer("/reactions", botAnswer{status: http.StatusAccepted}, botAnswer{status: http.StatusOK, body: strings.Join(lines, "\n")})
+	close(hold)
+	next(t, bot.calls, "held call")
+	call := next(t, bot.calls, "call")
+	if !reflect.DeepEqual(call.params["reactions"], []any{aliceSet, bobSet}) || len(call.params["messages"].([]any)) != 1 {
+		t.Fatalf("call of two sets: %s", call.body)
+	}
+	errorCall := next(t, bot.calls, "error call")
+	want := []any{map[string]any{"id": "h-" + strconv.Itoa(limit), "error": map[string]any{"code": float64(CodeDenied), "message": "history: past the " + strconv.Itoa(limit) + " frames this response may run"}}}
+	if !reflect.DeepEqual(errorCall.params["errors"], want) {
+		t.Fatalf("error call: %s, want errors %v", errorCall.body, want)
+	}
+}
+
+// Every record in a full call that called counts toward its answer's
+// frames, a membership too, here alice's join; a thin call carries no
+// record, and its answer runs only the 10 of any answer.
+func TestWebhookAnswerFramesOfMembershipsAndThin(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, _ := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/full": {"triggers": []any{"records"}},
+		"/thin": {"triggers": []any{"records"}, "mode": "thin"},
+	})
+	_ = robo.ws.CloseNow()
+	var lines []string
+	for i := range maxAnswerFrames + answerFramesPerRecord + 1 {
+		lines = append(lines, `{"method":"history","id":"h-`+strconv.Itoa(i)+`","params":{"room_id":"general","limit":1}}`)
+	}
+	bot.answer("/full", botAnswer{status: http.StatusOK, body: strings.Join(lines, "\n")})
+	bot.answer("/thin", botAnswer{status: http.StatusOK, body: strings.Join(lines, "\n")})
+	dialTestClient(t, httpServer)
+	past := func(from, limit int) []any {
+		var errs []any
+		for i := from; i < len(lines); i++ {
+			errs = append(errs, map[string]any{"id": "h-" + strconv.Itoa(i), "error": map[string]any{"code": float64(CodeDenied), "message": "history: past the " + strconv.Itoa(limit) + " frames this response may run"}})
+		}
+		return errs
+	}
+	want := map[string][]any{
+		"/full": past(maxAnswerFrames+answerFramesPerRecord, maxAnswerFrames+answerFramesPerRecord),
+		"/thin": past(maxAnswerFrames, maxAnswerFrames),
+	}
+	errorCalls := make(map[string]botCall)
+	for range 4 {
+		call := next(t, bot.calls, "call")
+		if call.params["errors"] != nil {
+			errorCalls[call.path] = call
+		} else if call.path == "/full" && len(call.params["memberships"].([]any)) != 1 {
+			t.Fatalf("call of a join: %s", call.body)
+		}
+	}
+	for path, errs := range want {
+		if call := errorCalls[path]; !reflect.DeepEqual(call.params["errors"], errs) {
+			t.Errorf("%s error call: %s, want errors %v", path, call.body, errs)
+		}
+	}
+}
+
 // With ext:push_filters' emojis, the trigger reactions matches only a
 // change that adds or removes one of them, compared without U+FE0F (§4.7);
 // registering again replaces the filters.
@@ -365,7 +469,7 @@ func TestWebhookReactionsInAllPublicRooms(t *testing.T) {
 // the server does not apply, an unknown one included, or a filter of a
 // trigger the registration does not have, fails it with invalid_params,
 // and registers nothing. all_public_rooms is the server's policy's: a
-// bot's alone (denied).
+// bot's alone, and only with emojis (denied).
 func TestWebhookPushFiltersRefused(t *testing.T) {
 	app, httpServer, _, _, token := webhookTestServer(t)
 	robo, config := signInBot(t, httpServer, token)
@@ -412,6 +516,21 @@ func TestWebhookPushFiltersRefused(t *testing.T) {
 	}
 	if left != 0 {
 		t.Fatalf("the refused registrations left %d", left)
+	}
+	// all_public_rooms needs emojis, by the server's policy: a bot follows
+	// every public room only for the emoji it acts on.
+	everything := reactionFilters([]any{"reactions"}, map[string]any{"all_public_rooms": true})
+	everything["kind"], everything["url"] = "webhook", bot.URL+"/everything"
+	robo.drain(t)
+	if failure, _ := robo.call(t, "push_register", "everything", everything)["error"].(map[string]any); failure["code"] != float64(CodeDenied) ||
+		failure["message"] != allPublicRoomsWithoutEmojis {
+		t.Fatalf("all_public_rooms without emojis: %#v", failure)
+	}
+	app.mu.RLock()
+	left = app.pushes.Count("robo")
+	app.mu.RUnlock()
+	if left != 0 {
+		t.Fatalf("all_public_rooms without emojis registered %d", left)
 	}
 	// Other members of ext are no filters, and an ext that is no object
 	// holds none: push_register ignores them, as other fields.
