@@ -1,0 +1,424 @@
+package aprond
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
+	"github.com/apron-chat/apron-server-go/store"
+)
+
+// reactionsHooks signs the bot in, and registers a webhook at each path
+// with its params, each verified and on. It returns the bot's connection,
+// the test bot, and the endpoint_ids by path.
+func reactionsHooks(t *testing.T, app *Server, httpServer *httptest.Server, token string, hooks map[string]map[string]any) (*testClient, *testBot, map[string]string) {
+	t.Helper()
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	ids := make(map[string]string)
+	for _, path := range slices.Sorted(func(yield func(string) bool) {
+		for path := range hooks {
+			if !yield(path) {
+				return
+			}
+		}
+	}) {
+		ids[path] = registerHook(t, robo, bot, path, hooks[path])["endpoint_id"].(string)
+		next(t, bot.verifications, "verification")
+		waitHook(t, app, ids[path], "on")
+	}
+	robo.drain(t)
+	return robo, bot, ids
+}
+
+// callsTo takes n calls, by path, and checks that no other comes.
+func callsTo(t *testing.T, bot *testBot, n int) map[string]botCall {
+	t.Helper()
+	got := make(map[string]botCall)
+	for range n {
+		call := next(t, bot.calls, "call")
+		if _, twice := got[call.path]; twice {
+			t.Fatalf("two calls to %s: %s", call.path, call.body)
+		}
+		got[call.path] = call
+	}
+	none(t, bot.calls, "call")
+	return got
+}
+
+// reactionFilters are push_register params with ext.push_filters.reactions.
+func reactionFilters(triggers []any, filters map[string]any) map[string]any {
+	return map[string]any{"triggers": triggers, "ext": map[string]any{"push_filters": map[string]any{"reactions": filters}}}
+}
+
+// The trigger reactions calls with other users' new reaction sets in the
+// rooms the bot joined (§4.9.2), never with the bot's own. A full call
+// carries the current snapshot of the reacted message besides, which
+// called nothing: first_log_id and last_log_id bound only the reaction
+// set, and there are no matches (§4.9.4). A thin call names the reaction
+// set as it names any record that called.
+func TestWebhookReactionsTrigger(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, _ := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/full": {"triggers": []any{"reactions"}},
+		"/thin": {"triggers": []any{"reactions"}, "mode": "thin"},
+	})
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	// A message, and a join, select no reaction.
+	id, _ := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "The deploy button does nothing"}})
+	callsTo(t, bot, 0)
+
+	set := react(t, alice, "bug", id, "👍", "🐛")
+	got := callsTo(t, bot, 2)
+	p := got["/full"].params
+	if !reflect.DeepEqual(keysOf(p), []string{"attempt", "first_log_id", "last_log_id", "messages", "reactions", "rooms", "server", "token", "token_expires", "users", "you"}) {
+		t.Fatalf("full call: %s", got["/full"].body)
+	}
+	if !reflect.DeepEqual(p["reactions"], []any{set}) || p["first_log_id"] != set["log_id"] || p["last_log_id"] != set["log_id"] {
+		t.Fatalf("the reaction set and the call's bounds: %s", got["/full"].body)
+	}
+	messages := p["messages"].([]any)
+	if len(messages) != 1 || messages[0].(map[string]any)["message_id"] != id || messages[0].(map[string]any)["log_id"] != id ||
+		messages[0].(map[string]any)["body"].(map[string]any)["text"] != "The deploy button does nothing" {
+		t.Fatalf("the reacted message: %#v", p["messages"])
+	}
+	if users := p["users"].([]any); len(users) != 1 || users[0].(map[string]any)["user_id"] != alice.userID {
+		t.Fatalf("users: %#v", p["users"])
+	}
+	if rooms := p["rooms"].([]any); len(rooms) != 1 || rooms[0].(map[string]any)["room_id"] != "general" {
+		t.Fatalf("rooms: %#v", p["rooms"])
+	}
+	if call := got["/thin"]; call.params["latest_log_id"] != set["log_id"] ||
+		!reflect.DeepEqual(call.params["rooms"], []any{map[string]any{"room_id": "general", "latest_log_id": set["log_id"]}}) {
+		t.Fatalf("thin call: %s", call.body)
+	}
+
+	// The bot's own reaction set matches only records, which neither
+	// registration chose.
+	robo.drain(t)
+	react(t, robo, "own", id, "👀")
+	alice.notification(t, "reactions")
+	callsTo(t, bot, 0)
+
+	// The snapshot is the message's current one, here an edit; removing
+	// a whole set is a new set too, an empty one.
+	_, edited := save(t, alice, "edit", map[string]any{"message_id": id, "body": map[string]any{"text": "The deploy button does nothing in Safari"}})
+	robo.drain(t)
+	callsTo(t, bot, 0)
+	cleared := react(t, alice, "clear", id)
+	got = callsTo(t, bot, 2)
+	p = got["/full"].params
+	if p["since"] != set["log_id"] || !reflect.DeepEqual(p["reactions"], []any{cleared}) {
+		t.Fatalf("call of a cleared set: %s", got["/full"].body)
+	}
+	if messages := p["messages"].([]any); len(messages) != 1 || messages[0].(map[string]any)["log_id"] != edited["log_id"] {
+		t.Fatalf("the reacted message after an edit, %v: %#v", edited["log_id"], p["messages"])
+	}
+
+	// The answer's frames run with the call's token, as any call's: a
+	// reply to the reacted message.
+	bot.answer("/full", botAnswer{status: http.StatusOK, body: `{"method":"message","id":"filed","params":{"room_id":"general","reply_to":{"message_id":"` + id + `"},"body":{"text":"Filed"}}}`})
+	react(t, alice, "again", id, "🐛")
+	callsTo(t, bot, 2)
+	if posted := alice.notification(t, "message"); posted["from"].(map[string]any)["user_id"] != "robo" || posted["body"].(map[string]any)["text"] != "Filed" {
+		t.Fatalf("the answer: %#v", posted)
+	}
+}
+
+// For each reaction set that called, by reactions or by records, a full
+// call carries the current snapshot of its message (§4.9.4), once, in
+// log_id order with the records that called: not again when the call
+// carries that snapshot already, and the current one when the message
+// changed after the reaction, even past last_log_id. matches has an entry
+// only for a message that called.
+func TestWebhookReactedMessageSnapshots(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/records":   {"triggers": []any{"records"}},
+		"/reactions": {"triggers": []any{"reactions"}},
+	})
+	alice := dialTestClient(t, httpServer)
+	callsTo(t, bot, 1) // alice's join, a record
+	robo.drain(t)
+
+	// The bot's own reaction set calls records, with the message.
+	id, message := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
+	callsTo(t, bot, 1)
+	robo.drain(t)
+	own := react(t, robo, "own", id, "👀")
+	alice.notification(t, "reactions")
+	p := callsTo(t, bot, 1)["/records"].params
+	if !reflect.DeepEqual(p["reactions"], []any{own}) || !reflect.DeepEqual(p["messages"], []any{message}) || p["matches"] != nil ||
+		p["first_log_id"] != own["log_id"] || p["last_log_id"] != own["log_id"] {
+		t.Fatalf("records call of the bot's own reaction: %v", p)
+	}
+
+	// The calls are held while records come, so that they ride in one
+	// call each.
+	hold, arrived := make(chan struct{}), make(chan struct{}, 2)
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		<-hold
+		bot.serve(w, r)
+	}))
+	defer gate.Close()
+	app.mu.Lock()
+	for _, endpointID := range ids {
+		p := app.pushes.Endpoint(endpointID)
+		app.pushes.Remove(p)
+		p.URL = gate.URL + strings.TrimPrefix(p.URL, bot.URL)
+		app.pushes.Add(p)
+	}
+	app.unlock()
+	held := react(t, alice, "held", id, "👍")
+	for range 2 {
+		<-arrived
+	}
+	// records: a new message, a reaction to it, and an edit of it, which
+	// is its current snapshot, all of which called; then another message,
+	// a reaction, and its deletion. reactions: only the reaction sets
+	// called, and their snapshots are the edit, newer than the set, and
+	// the tombstone.
+	second, posted := save(t, alice, "second", map[string]any{"body": map[string]any{"text": "Slow login"}})
+	set := react(t, alice, "slow", second, "🐢")
+	_, edit := save(t, alice, "edit", map[string]any{"message_id": second, "body": map[string]any{"text": "Slow login on Firefox"}})
+	third, _ := save(t, alice, "third", map[string]any{"body": map[string]any{"text": "Typo on the home page"}})
+	thirdSet := react(t, alice, "typo", third, "✏️")
+	_, tombstone := save(t, alice, "delete", map[string]any{"message_id": third, "deleted": true})
+	close(hold)
+	for range 2 {
+		if call := next(t, bot.calls, "call"); !reflect.DeepEqual(call.params["reactions"], []any{held}) || call.params["first_log_id"] != held["log_id"] {
+			t.Fatalf("held call: %s", call.body)
+		}
+	}
+	got := callsTo(t, bot, 2)
+	p = got["/records"].params
+	messages := p["messages"].([]any)
+	if len(messages) != 4 || !reflect.DeepEqual(messages[:2], []any{posted, edit}) || !reflect.DeepEqual(messages[3], tombstone) ||
+		!reflect.DeepEqual(p["reactions"], []any{set, thirdSet}) || p["first_log_id"] != second || p["last_log_id"] != tombstone["log_id"] ||
+		!reflect.DeepEqual(p["matches"], []any{map[string]any{"message_id": second, "triggers": []any{"joined", "records"}}, map[string]any{"message_id": third, "triggers": []any{"joined", "records"}}}) {
+		t.Fatalf("records call: %s", got["/records"].body)
+	}
+	p = got["/reactions"].params
+	if !reflect.DeepEqual(p["messages"], []any{edit, tombstone}) || !reflect.DeepEqual(p["reactions"], []any{set, thirdSet}) ||
+		p["first_log_id"] != set["log_id"] || p["last_log_id"] != thirdSet["log_id"] || p["matches"] != nil {
+		t.Fatalf("reactions call: %s", got["/reactions"].body)
+	}
+	if parseID(t, edit["log_id"]) <= parseID(t, set["log_id"]) || parseID(t, tombstone["log_id"]) <= parseID(t, p["last_log_id"]) {
+		t.Fatalf("the edit %v is not after the set %v, or the tombstone %v not after last_log_id", edit["log_id"], set["log_id"], tombstone["log_id"])
+	}
+}
+
+// With ext:push_filters' emojis, the trigger reactions matches only a
+// change that adds or removes one of them, compared without U+FE0F (§4.7);
+// registering again replaces the filters.
+func TestWebhookReactionEmojisFilter(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/bugs": reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{"🐛", "❤", "🐛"}}),
+	})
+	app.mu.RLock()
+	kept := app.pushes.Endpoint(ids["/bugs"]).Filters
+	app.mu.RUnlock()
+	// Kept fully qualified, each once.
+	if !reflect.DeepEqual(kept, push.Filters{Emojis: []string{"🐛", "❤️"}}) {
+		t.Fatalf("filters: %#v", kept)
+	}
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	id, _ := save(t, alice, "report", map[string]any{"body": map[string]any{"text": "The deploy button does nothing"}})
+	for _, step := range []struct {
+		name   string
+		emojis []string
+		calls  bool
+	}{
+		{"an unrelated emoji", []string{"👍"}, false},
+		{"adds 🐛", []string{"👍", "🐛"}, true},
+		{"removes 👍 only", []string{"🐛"}, false},
+		{"adds 🎉 only", []string{"🐛", "🎉"}, false},
+		{"removes 🐛", []string{"🎉"}, true},
+		// ❤ is ❤️ (U+FE0F) as the filter has it, and so is the set.
+		{"adds ❤️", []string{"🎉", "❤️"}, true},
+		{"removes ❤", []string{"🎉"}, true},
+		{"adds ❤", []string{"❤"}, true},
+		{"clears the set", nil, true},
+	} {
+		set := react(t, alice, step.name, id, step.emojis...)
+		if !step.calls {
+			callsTo(t, bot, 0)
+			continue
+		}
+		if p := callsTo(t, bot, 1)["/bugs"].params; !reflect.DeepEqual(p["reactions"], []any{set}) {
+			t.Fatalf("%s: %v", step.name, p)
+		}
+	}
+	// Registering again without ext replaces the filters: every change
+	// matches.
+	robo.drain(t)
+	registerHook(t, robo, bot, "/bugs", map[string]any{"triggers": []any{"reactions"}})
+	app.mu.RLock()
+	kept = app.pushes.Endpoint(ids["/bugs"]).Filters
+	app.mu.RUnlock()
+	if !kept.IsZero() {
+		t.Fatalf("filters after registering again: %#v", kept)
+	}
+	react(t, alice, "thumbs", id, "👍")
+	callsTo(t, bot, 1)
+}
+
+// With ext:push_filters' all_public_rooms, the trigger reactions also
+// matches in the public rooms the bot has not joined, never in a private
+// one it cannot see; the call lists the room, whose token acts in it, as
+// any room the call lists (§4.9.4). Without it, a room the bot has not
+// joined matches nothing.
+func TestWebhookReactionsInAllPublicRooms(t *testing.T) {
+	app, httpServer, _, host, token := webhookTestServer(t)
+	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/joined": {"triggers": []any{"reactions"}},
+		"/public": reactionFilters([]any{"reactions"}, map[string]any{"all_public_rooms": true, "emojis": []any{"🐛"}}),
+	})
+	// The owner controls show the filters (Host.Webhooks, /webhook).
+	hooks := host.Webhooks("robo")
+	if i := slices.IndexFunc(hooks, func(w Webhook) bool { return w.EndpointID == ids["/public"] }); i < 0 || !hooks[i].AllPublicRooms || !slices.Equal(hooks[i].ReactionEmojis, []string{"🐛"}) {
+		t.Fatalf("webhooks: %#v", hooks)
+	}
+	before, _ := runCommand(t, robo, "/webhook")
+	if text := noticeText(t, before[len(before)-1]); !strings.Contains(text, "Its reactions are those that add or remove 🐛. Its reactions come from every public room, joined or not.") {
+		t.Fatalf("/webhook: %s", text)
+	}
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	_ = robo.ws.CloseNow()
+	lobby, _ := saveRoom(t, alice, "lobby", map[string]any{"title": "Lobby"})
+	secret, _ := saveRoom(t, alice, "secret", map[string]any{"title": "Secret", "private": true})
+	inLobby, _ := save(t, alice, "lobby-report", map[string]any{"room_id": lobby, "body": map[string]any{"text": "Crash on start"}})
+	inSecret, _ := save(t, alice, "secret-report", map[string]any{"room_id": secret, "body": map[string]any{"text": "Crash on start"}})
+	inGeneral, _ := save(t, alice, "general-report", map[string]any{"body": map[string]any{"text": "Crash on start"}})
+	callsTo(t, bot, 0)
+
+	react(t, alice, "secret-bug", inSecret, "🐛")
+	callsTo(t, bot, 0)
+	react(t, alice, "general-bug", inGeneral, "🐛")
+	callsTo(t, bot, 2)
+
+	bot.answer("/public", botAnswer{status: http.StatusOK, body: `{"method":"reactions","id":"ack","params":{"message_id":"` + inLobby + `","emojis":["👀"]}}`})
+	set := react(t, alice, "lobby-bug", inLobby, "🐛")
+	call := callsTo(t, bot, 1)["/public"]
+	p := call.params
+	if !reflect.DeepEqual(p["reactions"], []any{set}) || len(p["messages"].([]any)) != 1 || p["messages"].([]any)[0].(map[string]any)["message_id"] != inLobby {
+		t.Fatalf("call of a public room's reaction: %s", call.body)
+	}
+	if rooms := p["rooms"].([]any); len(rooms) != 1 || rooms[0].(map[string]any)["room_id"] != lobby {
+		t.Fatalf("rooms: %#v", p["rooms"])
+	}
+	ack := alice.notification(t, "reactions")
+	if ack["message_id"] != inLobby || ack["reactions"].([]any)[0].(map[string]any)["from"].(map[string]any)["user_id"] != "robo" {
+		t.Fatalf("the answer's reaction: %#v", ack)
+	}
+	app.mu.RLock()
+	joined := app.users.Get("robo").joined[lobby] != nil
+	app.mu.RUnlock()
+	if joined {
+		t.Fatal("the bot joined the public room")
+	}
+	// The filter emojis still applies there.
+	react(t, alice, "lobby-thumbs", inLobby, "🐛", "👍")
+	callsTo(t, bot, 0)
+}
+
+// A registration depends on each of its filters (ext:push_filters): one
+// the server does not apply, an unknown one included, or a filter of a
+// trigger the registration does not have, fails it with invalid_params,
+// and registers nothing. all_public_rooms is the server's policy's: a
+// bot's alone (denied).
+func TestWebhookPushFiltersRefused(t *testing.T) {
+	app, httpServer, _, _, token := webhookTestServer(t)
+	robo, config := signInBot(t, httpServer, token)
+	bot := newTestBot(t, config["signature_keys"].([]any))
+	for name, params := range map[string]map[string]any{
+		"an unknown trigger's filters": {"triggers": []any{"reactions", "mentions"}, "ext": map[string]any{"push_filters": map[string]any{"mentions": map[string]any{"rooms": []any{"general"}}}}},
+		"an unknown filter":            reactionFilters([]any{"reactions"}, map[string]any{"users": []any{"alice"}}),
+		"an unknown filter beside":     reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{"🐛"}, "rooms": []any{"general"}}),
+		"emojis not an array":          reactionFilters([]any{"reactions"}, map[string]any{"emojis": "🐛"}),
+		"emojis null":                  reactionFilters([]any{"reactions"}, map[string]any{"emojis": nil}),
+		"emojis empty":                 reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{}}),
+		"emojis not strings":           reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{1}}),
+		"an empty emoji":               reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{"\uFE0F"}}),
+		"all_public_rooms not a bool":  reactionFilters([]any{"reactions"}, map[string]any{"all_public_rooms": "yes"}),
+		"reactions not an object":      {"triggers": []any{"reactions"}, "ext": map[string]any{"push_filters": map[string]any{"reactions": []any{"🐛"}}}},
+		"push_filters not an object":   {"triggers": []any{"reactions"}, "ext": map[string]any{"push_filters": true}},
+		"without the trigger":          reactionFilters([]any{"mentions", "records"}, map[string]any{"emojis": []any{"🐛"}}),
+		"with the default triggers":    {"ext": map[string]any{"push_filters": map[string]any{"reactions": map[string]any{"all_public_rooms": true}}}},
+	} {
+		params["kind"], params["url"] = "webhook", bot.URL+"/refused"
+		if failure, _ := robo.call(t, "push_register", "refused-"+strings.ReplaceAll(name, " ", "-"), params)["error"].(map[string]any); failure["code"] != float64(CodeInvalidParams) ||
+			!strings.HasPrefix(failure["message"].(string), "ext.push_filters") {
+			t.Errorf("%s: %#v", name, failure)
+		}
+	}
+	// webpush supports no reactions, so its filters do not apply.
+	alice := dialTestClient(t, httpServer)
+	_, keys := testSubscription(t)
+	webpush := map[string]any{
+		"kind": "webpush", "url": "https://push.example/sub", "subscription_keys": keys,
+		"triggers": []any{"mentions", "reactions"}, "ext": map[string]any{"push_filters": map[string]any{"reactions": map[string]any{"emojis": []any{"🐛"}}}},
+	}
+	alice.expectError(t, "push_register", "webpush", webpush, CodeInvalidParams)
+	// An account that is not a bot may not have all_public_rooms, nor a
+	// webhook, on this server.
+	public := reactionFilters([]any{"reactions"}, map[string]any{"all_public_rooms": true})
+	public["kind"], public["url"] = "webhook", bot.URL+"/alice"
+	alice.expectError(t, "push_register", "public", public, CodeDenied)
+	app.mu.RLock()
+	bots, others, left := mayFilterAllPublicRooms(app.users.Get("robo")), mayFilterAllPublicRooms(app.users.Get(alice.userID)), app.pushes.Count("robo")+app.pushes.Count(alice.userID)
+	app.mu.RUnlock()
+	if !bots || others {
+		t.Fatal("all_public_rooms is a bot's alone")
+	}
+	if left != 0 {
+		t.Fatalf("the refused registrations left %d", left)
+	}
+	// Other members of ext are no filters, and an ext that is no object
+	// holds none: push_register ignores them, as other fields.
+	robo.drain(t)
+	registerHook(t, robo, bot, "/other", map[string]any{"ext": map[string]any{"other": map[string]any{"x": 1}}})
+	registerHook(t, robo, bot, "/scalar", map[string]any{"ext": "x"})
+}
+
+// Filters are kept with their registration in the store (§4.9.1), and
+// apply after a restart.
+func TestWebhookPushFiltersAfterRestart(t *testing.T) {
+	memory := store.NewMemory()
+	app, httpServer, _, _, token := webhookTestServer(t, func(c *Config) { c.Store = memory })
+	_, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/bugs": reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{"🐛"}, "all_public_rooms": true}),
+	})
+	shutdown(t, app)
+
+	app, httpServer, _, _, _ = webhookTestServer(t, func(c *Config) { c.Store = memory })
+	waitHook(t, app, ids["/bugs"], "on")
+	app.mu.RLock()
+	p := app.pushes.Endpoint(ids["/bugs"])
+	kept, triggers := p.Filters, p.Triggers
+	app.mu.RUnlock()
+	if !reflect.DeepEqual(kept, push.Filters{Emojis: []string{"🐛"}, AllPublicRooms: true}) || triggers != triggerReactions {
+		t.Fatalf("after a restart: %v, %#v", triggers.Names(), kept)
+	}
+	alice := dialTestClient(t, httpServer)
+	lobby, _ := saveRoom(t, alice, "lobby", map[string]any{"title": "Lobby"})
+	id, _ := save(t, alice, "report", map[string]any{"room_id": lobby, "body": map[string]any{"text": "Crash on start"}})
+	react(t, alice, "thumbs", id, "👍")
+	callsTo(t, bot, 0)
+	set := react(t, alice, "bug", id, "👍", "🐛")
+	if p := callsTo(t, bot, 1)["/bugs"].params; !reflect.DeepEqual(p["reactions"], []any{set}) {
+		t.Fatalf("call after a restart: %v", p)
+	}
+}

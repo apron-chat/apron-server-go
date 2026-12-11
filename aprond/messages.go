@@ -483,8 +483,12 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 		if err := admitActionLocked(u); err != nil {
 			return err
 		}
+		// The set before the change, which the filter emojis of the
+		// trigger reactions reads (ext:push_filters).
+		before := slices.Clone(m.Emojis(u.id))
 		record, r := s.rooms.React(m.Message, u.from(), emojis)
 		s.deliverLocked(rawNotification("reactions", record.Raw), r)
+		s.webhookReactionLocked(u, m, before, emojis, record)
 	}
 	_ = reply.Send(apron.OK{})
 	return nil

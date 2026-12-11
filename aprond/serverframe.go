@@ -162,6 +162,10 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		}
 		if s.offersKind(push.Webhook) {
 			kinds[push.Webhook] = encodeJSON(s.webhookConfigLocked())
+			// ext:push_filters (apron's extensions/ext_push_filters.md):
+			// the filters of the trigger reactions, which only webhooks
+			// support.
+			info.Capabilities = append(info.Capabilities, "ext:"+push.FiltersExt)
 		}
 		if len(kinds) > 0 {
 			info.Push = kinds
