@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/lobby"
 	"github.com/apron-chat/apron-server-go/internal/settings"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -56,11 +57,16 @@ type Options struct {
 	Title                  string   `long:"title" description:"Plain name clients show for this server (server.title), such as in a list of servers; an admin's /server title overrides it"`
 	Description            string   `long:"description" description:"CommonMark saying in a few words what this server is about (server.description; default: the general room's description, up to 500 bytes); an admin's /server description overrides it"`
 	Avatar                 string   `long:"avatar" description:"Square icon of this server, at least 256 pixels wide (server.avatar): an https: URL or a small data:image URL; an admin's /server avatar overrides it"`
-	DisableGuests          bool     `long:"disable-guests" description:"Do not offer guest sign-in, so only accounts sign in: by passkey, email, or an extension's external sign-in"`
+	DisableGuests          bool     `long:"disable-guests" description:"Do not offer guest sign-in, so only accounts sign in: by passkey, email, or an extension's external sign-in (refused with --access.mode lobby)"`
 	AdminTokenFile         string   `long:"admin-token-file" description:"Development and test harnesses: make the account admin, with the roles admin and bot, and write a service token that signs in as it ({\"scheme\": \"token\"}) to this file at each start"`
 	Roles                  []string `long:"role" description:"Grant a role to an account as role=user_id, role=email, or role=scheme:subject, such as admin=ada; repeat for more. admin and moderator may remove others from rooms, and admin may replace and remove custom emoji and set the server's title, description, and avatar with /server"`
 	Delegation             []string `long:"delegation" description:"Let this extension's links act as the people who grant them (/delegate), such as a bridge posting what someone says on another network as their account here; repeat for more (default: none)"`
 	SecretKeys             []string `long:"secret-key" description:"A key that seals what extensions keep as secrets, such as a bridge's tokens of people on its network, so the store holds them sealed: 32 random bytes in base64 (openssl rand -base64 32); repeat to rotate, the first sealing and each opening (default: none, and extensions keep no secrets)"`
+
+	Access struct {
+		Mode      string `long:"mode" default:"public" choice:"public" choice:"lobby" choice:"private" description:"Who may see what before being admitted: public lets anyone in as a guest; lobby shows newcomers, guests and those who sign themselves up, only the Lobby room until an admin or moderator welcomes them in with /welcome (and /lobby open or close lets newcomers in or not); private offers no guests, and makes accounts only with an invitation, or for an identity an allowlist or --role names"`
+		LobbyRoom string `long:"lobby-room" default:"lobby" description:"The Lobby's room_id in lobby mode; the server creates it, titled Public Lobby, unless a room with that room_id exists, which becomes the Lobby as it is"`
+	} `group:"Access" namespace:"access"`
 
 	WebAuthn struct {
 		RPID             string   `long:"rp-id" default:"localhost" description:"Passkey relying party domain; empty disables passkeys"`
@@ -253,6 +259,21 @@ func ServerConfig(options Options) (aprond.Config, error) {
 	return serverConfig(options)
 }
 
+// accessPolicy is the policy --access.mode names: nil for public, which
+// admits everyone with aprond's default tiers, and package lobby's for
+// lobby and private, which registers /welcome and /lobby itself (SERVER.md
+// Access modes).
+func accessPolicy(options Options) (aprond.Access, error) {
+	mode := lobby.Mode(options.Access.Mode)
+	switch {
+	case mode == "" || mode == "public":
+		return nil, nil
+	case mode == lobby.ModeLobby && options.DisableGuests:
+		return nil, errors.New("--disable-guests offers no guests, which --access.mode lobby is for: use one or the other")
+	}
+	return lobby.New(lobby.Config{Mode: mode, Room: options.Access.LobbyRoom})
+}
+
 // serverConfig turns options into the server's configuration.
 // The caller closes config.Store unless it hands it to a server.
 func serverConfig(options Options) (aprond.Config, error) {
@@ -286,6 +307,11 @@ func serverConfig(options Options) (aprond.Config, error) {
 	config.Avatar = strings.TrimSpace(options.Avatar)
 	config.ClientIPHeader = options.ClientIPHeader
 	config.DisableGuests = options.DisableGuests
+	if policy, err := accessPolicy(options); err != nil {
+		return config, err
+	} else if policy != nil {
+		config.Access = policy
+	}
 	for _, grant := range options.Roles {
 		role, holder, ok := strings.Cut(grant, "=")
 		role, holder = strings.ToLower(strings.TrimSpace(role)), strings.TrimSpace(holder)
