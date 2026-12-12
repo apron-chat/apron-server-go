@@ -724,3 +724,80 @@ func TestExternalRemembersConsent(t *testing.T) {
 		t.Fatal("signing out the other sessions did not forget the app")
 	}
 }
+
+// A guest that signs up, by any scheme, becomes the account in place
+// (§3.3.3): it keeps its user_id, whichever one its connection or the
+// scheme asks for, its name, and its rooms, and what it posted is the
+// account's. Its tier becomes the member tier, so the role guest its tier
+// showed goes, and those who share a room with it are told just that: it
+// leaves and joins nothing, and no `user` carries `old`.
+func TestGuestSignUpBecomesTheAccount(t *testing.T) {
+	identity := &Identity{Subject: "idp:1", Name: "Ext", UserID: "extuser"}
+	config := extensionConfig(ssoExtension(identity))
+	config.WebAuthn = testWebAuthn(t)
+	mailbox := make(testMailbox, 16)
+	config.EmailSender = mailbox
+	_, httpServer := newTestServer(t, config)
+	watcher := dialTestClient(t, httpServer)
+
+	signUp := map[string]func(c *testClient) map[string]any{
+		"passkey": func(c *testClient) map[string]any {
+			options := passkeyResult(t, passkeyCall(t, c, "begin", "register", "begin", map[string]any{"user_id": "pat"}))
+			return passkeyResult(t, passkeyCall(t, c, "finish", "register", "finish", map[string]any{"credential": newTestAuthenticator(t).registration(t, options, testPasskeyOrigin)}))
+		},
+		"email": func(c *testClient) map[string]any {
+			propose(t, c, "eve@example.com")
+			_, result := approve(t, c, mailbox.receive(t).Code, map[string]any{"user_id": "eve"})
+			return result
+		},
+		"external": func(c *testClient) map[string]any {
+			client := oauthtest.New(t, httpServer.URL)
+			params := redemption(client, externalCode(t, client, httpServer.URL+"/oauth/authorize", httpServer.URL))
+			params["user_id"] = "gus"
+			_, result := c.request(t, "auth", "external", params)
+			return result
+		},
+	}
+	for _, scheme := range []string{"passkey", "email", "external"} {
+		c, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
+		guestAuth(t, c)
+		c.request(t, "me", c.nextID("name"), map[string]any{"name": "Gus"})
+		expectMembership(t, watcher, "general", c.userID, true)
+		// The guest posts, and makes a private room with the watcher in it.
+		room, _ := saveRoom(t, c, c.nextID("room"), map[string]any{"title": "Mine", "private": true})
+		c.request(t, "room_join", c.nextID("add"), map[string]any{"room_id": room, "user_id": watcher.userID})
+		message, _ := save(t, c, c.nextID("hello"), map[string]any{"room_id": room, "body": map[string]any{"text": "hello"}})
+		c.drain(t)
+		watcher.drain(t)
+
+		result := signUp[scheme](c)
+		you := result["you"].(map[string]any)
+		if you["user_id"] != c.userID || you["name"] != "Gus" || len(asList(you["roles"])) != 0 {
+			t.Fatalf("%s: the guest %s became %#v", scheme, c.userID, you)
+		}
+		// The watcher is told that the role guest went, and nothing else.
+		var told bool
+		for _, frame := range watcher.drain(t) {
+			params, _ := frame["params"].(map[string]any)
+			if _, has := params["old"]; has || params["memberships"] != nil {
+				t.Fatalf("%s: %#v", scheme, frame)
+			}
+			if user, _ := params["new"].(map[string]any); frame["method"] == "user" && user["user_id"] == c.userID {
+				if roles, has := user["roles"]; has && len(asList(roles)) == 0 {
+					told = true
+				}
+			}
+		}
+		if !told {
+			t.Fatalf("%s: the watcher was not told that the role guest went", scheme)
+		}
+		// The account is in the guest's rooms, and may edit what it posted.
+		c.drain(t)
+		save(t, c, c.nextID("edit"), map[string]any{"message_id": message, "room_id": room, "body": map[string]any{"text": "mine"}})
+		list := listRooms(t, c, map[string]any{"room_id": room, "members": true})
+		if members := memberIDs(list["joined"].([]any)[0].(map[string]any)); !slices.Contains(members, c.userID) {
+			t.Fatalf("%s: the room's members %v", scheme, members)
+		}
+		watcher.drain(t)
+	}
+}

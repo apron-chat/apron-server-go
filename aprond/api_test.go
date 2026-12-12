@@ -15,6 +15,9 @@ import (
 // the package documentation, "Values, not pointers").
 var apiPointers = map[string]string{
 	"aprond.BotOptions.Scope":          "nil keeps the bot's scope; the zero RoomScope is one of no rooms",
+	"aprond.Tier.Rooms":                "nil is no limit; the zero RoomScope is one of no rooms",
+	"aprond.Entrant.From":              "nil when no guest signs up",
+	"aprond.Entrant.Account":           "nil for a newcomer, which has no account",
 	"aprond.Config.WebAuthn":           "a configured library value, nil for none",
 	"aprond.Config.Logger":             "slog's idiom: nil is the default",
 	"aprond.Config.ExternalIssuer":     "optional configuration of a large struct, nil for none",

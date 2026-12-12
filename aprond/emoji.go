@@ -98,13 +98,14 @@ func (s *Server) emojiRoomLocked(key string) int64 {
 }
 
 // mayReplaceEmojiLocked reports whether the user userID may give an
-// existing key a new image: the user who added it, or an admin.
+// existing key a new image: the user who added it, or one the policy lets
+// manage custom emoji (CapManageEmoji), by default an admin.
 func (s *Server) mayReplaceEmojiLocked(existing *customEmoji, userID string) bool {
 	if existing.By == userID {
 		return true
 	}
 	u := s.users.Get(userID)
-	return u != nil && u.hasRole("admin")
+	return u != nil && s.permitsLocked(u, CapManageEmoji)
 }
 
 // refuseEmojiLocked checks a finished /emoji add write of size bytes
@@ -236,6 +237,9 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _
 			// would be one clients refuse.
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: emojiNeedHTTPS}
 		}
+		if !s.permitsLocked(u, CapEmoji) {
+			return apron.CommandResult{}, s.refusedLocked(u, Denied("You may not add custom emoji on this server"))
+		}
 		if existing != nil && !s.mayReplaceEmojiLocked(existing, u.id) {
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is taken; only who added it or an admin can replace it", key)}
 		}
@@ -253,8 +257,8 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _
 		e.Alt = ogImageAlt(upload.Object("og"))
 		return e.writeResult(), nil
 	case "remove":
-		if !u.hasRole("admin") {
-			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can remove custom emoji"}
+		if !s.permitsLocked(u, CapManageEmoji) {
+			return apron.CommandResult{}, s.refusedLocked(u, &Error{Code: CodeDenied, Message: "Only an admin can remove custom emoji"})
 		}
 		if existing == nil {
 			return apron.CommandResult{}, invalidParams("There is no custom emoji %s", key)

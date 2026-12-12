@@ -305,7 +305,7 @@ func TestRolesAndWelcome(t *testing.T) {
 	if guest.userID == "newbie" {
 		t.Fatal("a guest took a granted user_id")
 	}
-	if you := guest.result(t, "me", "me", map[string]any{"roles": []any{"admin"}})["you"].(map[string]any); you["roles"] != nil {
+	if you := guest.result(t, "me", "me", map[string]any{"roles": []any{"admin"}})["you"].(map[string]any); !reflect.DeepEqual(you["roles"], []any{RoleGuest}) {
 		t.Fatalf("me granted roles: %#v", you)
 	}
 	// Roles travel in current objects, such as room_list's users, and not in

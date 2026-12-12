@@ -343,7 +343,7 @@ func TestWebhookCallsABot(t *testing.T) {
 	if rooms := p["rooms"].([]any); len(rooms) != 1 || rooms[0].(map[string]any)["room_id"] != "general" {
 		t.Fatalf("rooms: %#v", p["rooms"])
 	}
-	if users := p["users"]; !reflect.DeepEqual(users, []any{map[string]any{"user_id": alice.userID, "name": "", "avatar": "", "roles": []any{}, "status": "online", "ext": map[string]any{}}}) {
+	if users := p["users"]; !reflect.DeepEqual(users, []any{map[string]any{"user_id": alice.userID, "name": "", "avatar": "", "roles": []any{RoleGuest}, "status": "online", "ext": map[string]any{}}}) {
 		t.Fatalf("users: %#v", users)
 	}
 	if you := p["you"]; !reflect.DeepEqual(you, map[string]any{"user_id": "robo", "name": "Robo", "avatar": "", "roles": []any{"bot"}, "status": "online", "ext": map[string]any{}}) {
@@ -2265,6 +2265,7 @@ func TestWebhookFollowsTheRoleBot(t *testing.T) {
 		u := app.users.Get("robo")
 		before := u.views()
 		u.roles = roles
+		app.refreshCapsLocked(u)
 		app.rolesChangedLocked(u, nil, before)
 	}
 	setRoles(nil)

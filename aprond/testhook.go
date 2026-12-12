@@ -63,6 +63,10 @@ func (s *Server) member(ctx context.Context, options InvitationOptions, address 
 		s.unlock()
 		return "", "", errors.New("apron: " + address + " belongs to an account")
 	}
+	if _, refused := s.invitedLocked(id); refused != nil {
+		s.unlock()
+		return "", "", refused
+	}
 	user := s.enrollAccountLocked(inv, invited.Token, id, nil, authn.Proof{}, now)
 	s.joinDefaultRoomLocked(user)
 	s.joinInvitedLocked(user, inv)

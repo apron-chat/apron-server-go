@@ -281,8 +281,11 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		return nil, ErrServerClosed
 	}
 	for _, room := range options.Rooms {
-		if s.rooms.Get(room.Room) == nil {
+		switch r := s.rooms.Get(room.Room); {
+		case r == nil:
 			return nil, fmt.Errorf("apron: the link's room %q does not exist", room.Room)
+		case s.confinedLocked(r):
+			return nil, fmt.Errorf("apron: the link's room %q is one that newcomers may see, which no link shares (Tier.Rooms)", room.Room)
 		}
 	}
 	l := s.links[normalized]
@@ -1120,6 +1123,8 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 			u.Remote.Via = l.address
 		}
 		u.Avatar = options.Avatar
+		// A link's user does not see the rooms newcomers may (linkUser).
+		u.view = s.viewOfLocked(u)
 		s.indexRemoteUserLocked(u)
 		s.grantRolesLocked(u)
 		s.remoteUsers++

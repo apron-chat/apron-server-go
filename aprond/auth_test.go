@@ -113,16 +113,15 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 	}
 }
 
-// A role only the server shows (reservedRoles) is granted by nothing:
-// Open refuses Config.Roles with one, in any case, and Invite an
-// invitation's; an identity's proof grants the others, and stores none of
-// it; and a grant stored before the role was reserved grants nothing.
-// What a user holds is what its user objects show (shownRoles).
+// A role a tier shows (Tier.Shows) is granted by nothing: Open refuses
+// Config.Roles with one, in any case, and Invite an invitation's; an
+// identity's proof grants the others, and stores none of it; and a grant
+// stored before the role was reserved grants nothing. What a user holds is
+// what its user objects show (shownRoles), with the roles its tier shows,
+// and no other.
 func TestReservedRolesAreNotGranted(t *testing.T) {
-	reserved := reservedRoles
-	reservedRoles = []string{"waiting"}
-	t.Cleanup(func() { reservedRoles = reserved })
 	config := DefaultConfig()
+	config.Tiers = map[string]Tier{"waiting": {Capabilities: []Capability{CapWrite}, Shows: []string{"Waiting"}}}
 	config.Roles = map[string][]string{" Waiting ": {"ada"}}
 	if bad, err := Open(config); err == nil {
 		_ = bad.Shutdown(context.Background())
@@ -150,6 +149,13 @@ func TestReservedRolesAreNotGranted(t *testing.T) {
 		t.Fatalf("held %v, shown %v", u.roles, u.shownRoles())
 	}
 	if roles := u.profile().Roles; !slices.Equal(roles, u.roles) {
+		t.Fatalf("profile roles %v", roles)
+	}
+	u.Tier = "waiting"
+	if !app.refreshShownLocked(u) || !slices.Equal(u.shownRoles(), []string{"admin", "moderator", "staff", "waiting"}) || !slices.Equal(u.roles, []string{"admin", "moderator", "staff"}) {
+		t.Fatalf("held %v, shown %v", u.roles, u.shownRoles())
+	}
+	if roles := u.profile().Roles; !slices.Equal(roles, u.shownRoles()) {
 		t.Fatalf("profile roles %v", roles)
 	}
 }

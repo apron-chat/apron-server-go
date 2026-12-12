@@ -48,11 +48,17 @@ type userState struct {
 	// roles are the server roles (§3.3) the account holds, sorted, which
 	// grant it what they permit (hasRole); guests have none. They are
 	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
-	// not stored themselves. Its user objects show shownRoles.
-	roles []string
-	// view is the scope of the rooms the user may see: its own, Scope, met
-	// with the one the server's policy limits it to (scope.go), nil for no
-	// limit. Only viewChangedLocked changes it.
+	// not stored themselves. Its user objects show shownRoles: displayRoles,
+	// when its tier shows roles besides (Tier.Shows), else roles.
+	roles, displayRoles []string
+	// tierName is the name of the user's tier (User.Tier), and caps what
+	// the user may do, from its tier and roles, once capsSet
+	// (refreshCapsLocked).
+	tierName string
+	caps     capSet
+	capsSet  bool
+	// view is the scope of the rooms the user may see: its own, Scope
+	// (scope.go), nil for no limit. Only viewChangedLocked changes it.
 	view *roomScope
 	// avatarEmbed is the hosted /avatar upload behind Avatar, if any.
 	avatarEmbed *embedState
@@ -167,8 +173,7 @@ func newUserState(id, name string) *userState {
 }
 
 // restoredUser returns the state of a user that is kept as stored. Its
-// view is its own scope, as it was applied before it was stored; the
-// server then applies the policy's (viewChangedLocked).
+// view is its own scope, as it was applied before it was stored.
 func restoredUser(id string, stored users.User) *userState {
 	return &userState{
 		id:      id,
@@ -270,19 +275,16 @@ func (u *userState) hasRole(role string) bool {
 }
 
 // shownRoles are the roles u's user objects carry (§3.3.4), labels for
-// display: those it holds, and those the server shows of it besides, which
-// say where it stands and grant nothing, none yet. Nothing may grant one
-// of those (reservedRoles). The caller does not modify them.
+// display: those it holds, and those its tier shows besides (Tier.Shows),
+// which say where it stands and grant nothing, as refreshShownLocked last
+// took them. Nothing may grant one of those
+// (Server.reservedLocked). The caller does not modify them.
 func (u *userState) shownRoles() []string {
+	if u.displayRoles != nil {
+		return u.displayRoles
+	}
 	return u.roles
 }
-
-// reservedRoles are the roles nothing may grant, nor a store hold: those
-// the server only shows (shownRoles), none yet. Open refuses Config.Roles
-// and Invite InvitationOptions.Roles with one; an identity's proof, such
-// as an external Identity's Roles, and a grant stored before the role was
-// reserved, grant the others (grantableRoles, grantRolesLocked).
-var reservedRoles []string
 
 // normalizeRole is a role as every grant names it: lowercase, without
 // spaces around it.
@@ -290,11 +292,21 @@ func normalizeRole(role string) string {
 	return strings.ToLower(strings.TrimSpace(role))
 }
 
-// checkGrantable refuses a role nothing may grant (reservedRoles), which
+// reservedLocked reports a role nothing may grant, nor a store hold: one
+// a tier shows (Tier.Shows), guest under the default tiers. Open refuses Config.Roles and Invite
+// InvitationOptions.Roles with one; an identity's proof, such as an
+// external Identity's Roles, and a grant stored before the role was
+// reserved, grant the others (grantableRoles, grantRolesLocked). role is
+// normalized (normalizeRole).
+func (s *Server) reservedLocked(role string) bool {
+	return slices.Contains(s.access.reserved, role)
+}
+
+// checkGrantable refuses a role nothing may grant (reservedLocked), which
 // roles name normalized (normalizeRole).
-func checkGrantable(roles ...string) error {
+func (s *Server) checkGrantable(roles ...string) error {
 	for _, role := range roles {
-		if slices.Contains(reservedRoles, normalizeRole(role)) {
+		if s.reservedLocked(normalizeRole(role)) {
 			return fmt.Errorf("%q is a role only the server shows, which nothing grants", normalizeRole(role))
 		}
 	}
@@ -302,11 +314,9 @@ func checkGrantable(roles ...string) error {
 }
 
 // grantableRoles are roles normalized (normalizeRoles), without those
-// nothing may grant (reservedRoles), as a grant keeps them.
-func grantableRoles(roles []string) []string {
-	return slices.DeleteFunc(normalizeRoles(roles), func(role string) bool {
-		return slices.Contains(reservedRoles, role)
-	})
+// nothing may grant (reservedLocked), as a grant keeps them.
+func (s *Server) grantableRoles(roles []string) []string {
+	return slices.DeleteFunc(normalizeRoles(roles), s.reservedLocked)
 }
 
 // profile is the user's current object for user and users (§3.3), with
@@ -590,14 +600,29 @@ func (s *Server) profileChangedLocked(u *userState) {
 }
 
 // rolesChangedLocked follows a change to the roles u holds
-// (grantRolesLocked): the change goes out as notifyProfileLocked sends it,
-// and what u sees is computed again, as a policy may decide it by u's roles
-// (viewChangedLocked); without the role bot, its webhooks' call tokens no
-// longer sign in (webhookRolesChangedLocked).
+// (grantRolesLocked), which took again what it may do (readmitLocked), and
+// then joins u to the home room of a new tier (joinHomeLocked).
 func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
-	s.notifyProfileLocked(u, except, before)
-	s.viewChangedLocked(u)
-	s.webhookRolesChangedLocked(u)
+	home := s.homeIDLocked(u)
+	s.readmitLocked(u, except, before)
+	s.joinHomeLocked(u, home)
+}
+
+// readmitLocked follows a change to the roles of the account u, which
+// took again what it may do (grantRolesLocked): it takes the tier the
+// access policy gives u with them (Entrant.Account), at once rather than
+// at its next sign-in, as lobby mode's waiting account that becomes a
+// moderator is a member; and applies what changed (applyAccessLocked): the
+// change of its user objects since before goes out, but to except, whose
+// result carries it; and without a role that lets it have webhooks, its
+// webhooks' call tokens no longer sign in. The caller joins u to the home
+// room of a new tier (joinHomeLocked).
+func (s *Server) readmitLocked(u *userState, except *client, before userViews) {
+	if tier, err := s.signInTierLocked(u); err == nil && tier != "" && s.storeTierLocked(u, tier) {
+		s.refreshCapsLocked(u)
+		s.refreshShownLocked(u)
+	}
+	s.applyAccessLocked(u, true, except, before)
 }
 
 // publishUserLocked tells of a change to u since before (notifyProfileLocked),
@@ -669,6 +694,9 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 		}
 		return invalidParams("avatar must be an https: URL or a data:image URL of at most %d bytes; upload larger images with /avatar", maxAvatarDataURLBytes)
 	}
+	if hasAvatar && avatar != "" && avatar != u.Avatar && !s.permitsLocked(u, CapAvatar) {
+		return s.refusedLocked(u, avatarRefusal())
+	}
 	if hasStatus && !settableStatus(status) {
 		status = statusNone
 	}
@@ -736,8 +764,10 @@ func jsonEqual(a, b any) bool {
 // changed. Guests hold no roles, so a granted user_id taken by a guest
 // grants nothing until it is an account; assignUserIDLocked never hands out
 // a granted user_id that was never used. A role nothing may grant
-// (reservedRoles) is not held, as one a store granted before it was
-// reserved.
+// (reservedLocked) is not held, as one a store granted before it was
+// reserved. What u may do, and the roles its tier shows of it, are taken
+// again with them (refreshCapsLocked, refreshShownLocked), and a change of
+// those is reported too.
 func (s *Server) grantRolesLocked(u *userState) bool {
 	var roles []string
 	if u.Account() {
@@ -759,13 +789,14 @@ func (s *Server) grantRolesLocked(u *userState) bool {
 			roles = append(roles, "bot")
 		}
 		slices.Sort(roles)
-		roles = slices.DeleteFunc(slices.Compact(roles), func(role string) bool {
-			return slices.Contains(reservedRoles, role)
-		})
+		roles = slices.DeleteFunc(slices.Compact(roles), s.reservedLocked)
 	}
 	if slices.Equal(roles, u.roles) {
-		return false
+		s.refreshCapsLocked(u)
+		return s.refreshShownLocked(u)
 	}
 	u.roles = roles
+	s.refreshCapsLocked(u)
+	s.refreshShownLocked(u)
 	return true
 }

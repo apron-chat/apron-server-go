@@ -763,3 +763,14 @@ func asList(value any) []any {
 	list, _ := value.([]any)
 	return list
 }
+
+// expectSignedUp reads the `user` notification that tells c that the guest
+// userID became an account: the role guest, which the guest tier shows,
+// went (§3.3.3).
+func expectSignedUp(t *testing.T, c *testClient, userID string) {
+	t.Helper()
+	params := notificationParams(t, c.read(t), "user")
+	if want := map[string]any{"new": map[string]any{"user_id": userID, "roles": []any{}}}; !reflect.DeepEqual(params, want) {
+		t.Fatalf("user %#v, want %#v", params, want)
+	}
+}

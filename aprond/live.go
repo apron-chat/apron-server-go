@@ -166,7 +166,7 @@ func (s *Server) postPendingLocked(e *embedState) bool {
 	messageID := formatID(logID)
 	from := u.from()
 	snapshot := &roomlog.Message{MessageID: messageID, LogID: messageID, RoomID: r.ID(), From: from, Body: &roomlog.Body{Body: body}, Ext: p.ext}
-	if target := s.visibleMessageLocked(u, p.replyTo); target != nil && !r.RevealsTo(s.rooms.Get(target.RoomID())) {
+	if target := s.visibleMessageLocked(u, p.replyTo); target != nil && !s.revealsLocked(r, s.rooms.Get(target.RoomID())) {
 		snapshot.ReplyTo = &roomlog.Ref{MessageID: p.replyTo}
 	}
 	m := s.rooms.NewMessage(messageID, from, u.id)
@@ -486,8 +486,11 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 	if len(body.Embeds) > 0 {
 		return apron.CommandResult{}, invalidParams("/embed-%s takes no embeds: it makes its own", kind)
 	}
+	if !s.permitsLocked(c.user, CapWrite) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, writeRefusal(r))
+	}
 	if replyTo != "" {
-		if target := s.visibleMessageLocked(c.user, replyTo); target != nil && r.RevealsTo(s.rooms.Get(target.RoomID())) {
+		if target := s.visibleMessageLocked(c.user, replyTo); target != nil && s.revealsLocked(r, s.rooms.Get(target.RoomID())) {
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "A reply cannot quote a message that fewer people can see"}
 		}
 	}

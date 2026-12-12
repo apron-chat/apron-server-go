@@ -75,3 +75,42 @@ func TestTakeOver(t *testing.T) {
 		t.Fatalf("the reactions taken: %+v", taken[2])
 	}
 }
+
+// A write that the writer's tier does not let it make is not taken over:
+// the server refuses it, as without a takeover, so a user that may not
+// write here writes nowhere else through a mirror either.
+func TestTakeOverLeavesRefusedWrites(t *testing.T) {
+	var taken int
+	var mu sync.Mutex
+	config := extensionConfig(testExtension{"mirror", func(r *Registrar) error {
+		_, err := r.Remote("wss://a.example/ws", LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn, Hosted: true}}})
+		r.TakeOver(func(context.Context, *Write) (WriteResult, error) {
+			mu.Lock()
+			taken++
+			mu.Unlock()
+			return WriteResult{MessageID: 42, RoomID: "there"}, nil
+		})
+		return err
+	}})
+	config.Tiers = map[string]Tier{TierGuest: {Capabilities: []Capability{CapCreateRoom}, Refusal: "Read only"}}
+	_, httpServer := newTestServer(t, config)
+	guest := dialTestClient(t, httpServer)
+	for _, request := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"message", map[string]any{"room_id": "general", "body": map[string]any{"text": "hi"}}},
+		{"room_set", map[string]any{"parent_room_id": "general", "title": "T"}},
+		{"room_set", map[string]any{"room_id": "general", "title": "Mine"}},
+	} {
+		_, refused := replyAfter(t, guest, request.method, guest.nextID(request.method), request.params)
+		if failure, _ := refused["error"].(map[string]any); failure["message"] != "Read only" {
+			t.Fatalf("%s %v: %#v", request.method, request.params, refused)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if taken != 0 {
+		t.Fatalf("%d refused writes were taken over", taken)
+	}
+}
