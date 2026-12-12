@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -140,4 +141,39 @@ func TestAGuestsWriteOutlivesItsConnection(t *testing.T) {
 	if status := <-writerDone; status != http.StatusNoContent {
 		t.Fatalf("writer status %d", status)
 	}
+}
+
+// A tier change that takes away a capability ends the writes that need it,
+// though the author is still admitted and still sees the room.
+func TestLosingACapabilityEndsWrites(t *testing.T) {
+	policy := newTestPolicy()
+	config := DefaultConfig()
+	config.Access = policy
+	config.Tiers = map[string]Tier{"mute": {}}
+	app, httpServer := newTestServer(t, config)
+	a := dialTestClient(t, httpServer)
+	_, unusedURL, _ := liveCommand(t, a, "unused", map[string]any{"room_id": "general", "body": map[string]any{"text": "/embed-terminal later"}})
+	_, liveURL, _ := liveCommand(t, a, "live", map[string]any{"room_id": "general", "body": map[string]any{"text": "/embed-terminal now"}})
+	pipe, writerDone := startLiveWrite(t, app, liveURL, "partial")
+	a.notification(t, "message")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := policy.core.SetTier(ctx, a.userID, TierGuest, "mute"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case status := <-writerDone:
+		if status != http.StatusForbidden {
+			t.Fatalf("live writer status %d", status)
+		}
+	case <-ctx.Done():
+		_ = pipe.Close()
+		t.Fatal("the live write went on")
+	}
+	_ = pipe.Close()
+	if status, _, _ := httpDo(t, http.MethodPut, unusedURL, strings.NewReader("late"), ""); status != http.StatusNotFound {
+		t.Fatalf("unused write URL after losing write: %d", status)
+	}
+	waitNoWrites(t, app, a.userID)
 }

@@ -121,7 +121,7 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 	if len(options.Rooms) > invitations.MaxRooms {
 		return Invitation{}, fmt.Errorf("apron: an invitation joins at most %d rooms", invitations.MaxRooms)
 	}
-	if err := checkGrantable(options.Roles...); err != nil {
+	if err := s.checkGrantable(options.Roles...); err != nil {
 		return Invitation{}, fmt.Errorf("apron: InvitationOptions.Roles: %w", err)
 	}
 	var data jsontext.Value
@@ -277,6 +277,9 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	if s.users.ByIdentity(id) != nil {
 		return &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to an account"}
 	}
+	if _, err := s.invitedLocked(id); err != nil {
+		return err
+	}
 	record, err := s.commit(proof)
 	if err != nil {
 		return err
@@ -294,14 +297,25 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	return nil
 }
 
+// invitedLocked is the tier of the account an invitation makes for an
+// identity, or the access policy's refusal of it (Access.Admit), which the
+// allowlist does not refuse.
+func (s *Server) invitedLocked(id authn.Identity) (string, *Error) {
+	e := s.entrantLocked(id, nil)
+	e.Invited = true
+	return s.admitLockedBy(e, CodeDenied)
+}
+
 // enrollAccountLocked makes the account that the invitation of token makes
 // for an identity, with the record its scheme keeps and the name, user_id,
-// and roles its proof asked for, else the invitation's name and user_id
-// (newAccountLocked), and uses the invitation up.
+// and roles its proof asked for, else the invitation's name and user_id,
+// and the tier the access policy gives it (newAccountLocked), and uses the
+// invitation up. The caller has asked the policy already (invitedLocked).
 func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, now time.Time) *userState {
+	tier, _ := s.invitedLocked(id)
 	user := s.newAccountLocked(newAccount{
 		userID: cmp.Or(proof.UserID, inv.UserID), name: cmp.Or(proof.Name, inv.Name),
-		id: id, record: record, roles: proof.Roles, inv: inv, now: now,
+		id: id, record: record, roles: proof.Roles, inv: inv, now: now, tier: tier,
 	})
 	s.invitations.Use(token)
 	return user

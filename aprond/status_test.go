@@ -1034,7 +1034,7 @@ func TestRoomMutesAreBounded(t *testing.T) {
 // then shows through its own status, so an invisible account, or one
 // without a status, shows nothing new, and others never learn it
 // connected. A guest that becomes a new account keeps its user_id, so
-// others are told of no change at all.
+// others are told only that it no longer shows the role guest.
 func TestSignInToExistingAccountIsADeparture(t *testing.T) {
 	app, httpServer := passkeyTestServer(t)
 	observer := dialTestClient(t, httpServer)
@@ -1044,9 +1044,11 @@ func TestSignInToExistingAccountIsADeparture(t *testing.T) {
 	// A guest that registers a passkey becomes an account in place.
 	newcomer, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
 	registerTestPasskey(t, newcomer, newTestAuthenticator(t))
-	// The guest's join, with its status, and then nothing.
+	// The guest's join, with its status, then that it is a guest no more,
+	// and then nothing.
 	expectMembership(t, observer, "general", newcomer.userID, true)
 	expectStatus(t, observer, newcomer.userID, "online")
+	expectSignedUp(t, observer, newcomer.userID)
 	observer.expectQuiet(t)
 
 	for _, status := range []string{"online", "invisible", ""} {
@@ -1321,6 +1323,7 @@ func TestSeenSurvivesRestart(t *testing.T) {
 	registered := registerTestPasskey(t, b, newTestAuthenticator(t))
 	userID := b.userID
 	expectMembership(t, a, "general", userID, true)
+	expectSignedUp(t, a, userID)
 	addAccount(t, app, "never", a, b)
 	watching(a)
 	a.drain(t)
@@ -1497,9 +1500,11 @@ func TestSeenWhenTheLastConnectionSignsInElsewhere(t *testing.T) {
 	b, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
 	registerTestPasskey(t, b, newTestAuthenticator(t))
 	expectMembership(t, a, "general", b.userID, true)
+	expectSignedUp(t, a, b.userID)
 	c, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
 	other := registerTestPasskey(t, c, newTestAuthenticator(t))
 	expectMembership(t, a, "general", c.userID, true)
+	expectSignedUp(t, a, c.userID)
 	watching(a)
 	a.drain(t)
 	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
@@ -1622,6 +1627,7 @@ func TestSeenAfterCrash(t *testing.T) {
 		c, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
 		token := registerTestPasskey(t, c, newTestAuthenticator(t))["token"]
 		expectMembership(t, a, "general", c.userID, true)
+		expectSignedUp(t, a, c.userID)
 		return c, token
 	}
 	back, token := signUp()

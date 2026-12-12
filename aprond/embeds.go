@@ -339,10 +339,12 @@ func (e *embedState) doneWriting() {
 }
 
 // writeAllowedLocked reports whether e's author may still write it: their
-// account may sign in (an allowlist names it), and they can see the room the
-// message is, or will be, posted in. Avatars, emoji, and the server avatar
-// belong to no room. It is checked when a write starts, when an upload
-// finishes, and when the author's access narrows (endWritesLocked).
+// account may sign in (an allowlist names it); their tier and roles let
+// them (Capability): set an avatar, add a custom emoji, set the server's
+// avatar, or else write; and they can see the room the message is, or
+// will be, posted in. Avatars, emoji, and the server avatar belong to no
+// room. It is checked when a write starts, when an upload finishes, and
+// when the author's access narrows (endWritesLocked).
 func (s *Server) writeAllowedLocked(e *embedState) bool {
 	u := e.author
 	if u == nil {
@@ -354,6 +356,16 @@ func (s *Server) writeAllowedLocked(e *embedState) bool {
 		return true
 	}
 	if !s.admittedLocked(u) {
+		return false
+	}
+	switch {
+	case e.avatarFor != nil:
+		return s.permitsLocked(u, CapAvatar)
+	case e.EmojiKey != "":
+		return s.permitsLocked(u, CapEmoji)
+	case e.ServerAvatarBy != "":
+		return s.permitsLocked(u, CapServerProfile)
+	case !s.permitsLocked(u, CapWrite):
 		return false
 	}
 	roomID := ""
