@@ -91,7 +91,8 @@ func (r *Registrar) TakeOver(fn func(ctx context.Context, w *Write) (WriteResult
 
 // takeOver runs the takeovers on the write w of c's, and reports whether
 // one took it, with its result or error. A link's act, and a write of
-// rooms the writer does not see, which the server refuses, are not taken.
+// rooms the writer does not see, or that its tier and roles do not let it
+// make (writeCapabilityLocked), which the server refuses, are not taken.
 func (s *Server) takeOver(c *client, requestID string, w *Write, messageID apron.LogID) (WriteResult, bool, *Error) {
 	if len(s.takeovers) == 0 || c.delegation.link() != "" || c.user == nil {
 		return WriteResult{}, false, nil
@@ -114,8 +115,11 @@ func (s *Server) takeOver(c *client, requestID string, w *Write, messageID apron
 			}
 		}
 	}
+	// A write that u's tier and roles do not let it make is the server's
+	// to refuse, as it does without a takeover.
+	permitted := s.permitsLocked(u, s.writeCapabilityLocked(w))
 	s.mu.RUnlock()
-	if !visible || len(w.Rooms) == 0 {
+	if !visible || !permitted || len(w.Rooms) == 0 {
 		return WriteResult{}, false, nil
 	}
 	w.UserID, w.RequestID = u.id, requestID
@@ -138,6 +142,24 @@ func (s *Server) takeOver(c *client, requestID string, w *Write, messageID apron
 		return result, true, nil
 	}
 	return WriteResult{}, false, nil
+}
+
+// writeCapabilityLocked is the capability a write needs (Capability):
+// for room_set, the one editing a room that exists takes
+// (editCapabilityLocked), else create_thread or create_room; and write
+// for a message or reactions.
+func (s *Server) writeCapabilityLocked(w *Write) Capability {
+	if w.Method != "room_set" {
+		return CapWrite
+	}
+	r := s.rooms.Get(w.Room.RoomID)
+	switch {
+	case w.Room.RoomID != "" && r != nil:
+		return s.editCapabilityLocked(r)
+	case w.Room.ParentRoomID != "":
+		return CapCreateThread
+	}
+	return CapCreateRoom
 }
 
 // OnProfile calls fn with the user_id of each user whose profile may have

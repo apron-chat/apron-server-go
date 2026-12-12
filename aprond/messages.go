@@ -64,7 +64,7 @@ func (m *messageState) info() *messageInfo {
 func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[apron.MessageResult]) *Error {
 	roomID := p.RoomID
 	if roomID == "" {
-		roomID = defaultRoomID
+		roomID = s.defaultRoomFor(c)
 	}
 	messageID, replacing := "", p.MessageID != 0
 	if replacing {
@@ -146,6 +146,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if destination == nil {
 		return invalidParams("Unknown room %q", roomID)
 	}
+	if !s.permitsLocked(u, CapWrite) {
+		return s.refusedLocked(u, writeRefusal(destination))
+	}
 	from := u.from()
 	var current *messageState
 	// editor is set for a save by a mentioned user of the text that the
@@ -157,8 +160,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 			return invalidParams("Unknown message %q", messageID)
 		}
 		// An admin or moderator deletes any message it sees, as it removes
-		// people from rooms; edits and moves stay the author's.
-		moderating := deleted && (u.hasRole(RoleAdmin) || u.hasRole(RoleModerator))
+		// people from rooms (CapDeleteMessages); edits and moves stay the
+		// author's.
+		moderating := deleted && s.permitsLocked(u, CapDeleteMessages)
 		if current.Owner() != u.id && !moderating {
 			if deleted || !sharesText(current.Current(), u.id) {
 				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
@@ -182,9 +186,17 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// A move snapshot is logged in both rooms and names both, so a
 		// message may not move to a room that some who see its room cannot
 		// see, such as a private room: the move would show them its room_id
-		// and the message.
-		if source := s.rooms.Get(current.RoomID()); source != destination && source.RevealsTo(destination) {
+		// and the message. Nor may it move across the edge of the rooms a
+		// tier's users see, either way (tierRevealsLocked), as into or out
+		// of lobby mode's Lobby.
+		switch source := s.rooms.Get(current.RoomID()); {
+		case source == destination:
+		case s.revealsLocked(source, destination):
 			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that fewer people can see"}
+		case s.tierRevealsLocked(destination, source):
+			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that people who cannot see its room see"}
+		case !s.permitsLocked(u, CapWrite):
+			return s.refusedLocked(u, writeRefusal(source))
 		}
 		from = current.From()
 		// An edit that names a remote ID alone keeps the remote room the
@@ -205,7 +217,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		// A reply names its target's message_id to everyone who sees the
 		// reply, so it may not name a message some of them cannot see.
-		if destination.RevealsTo(s.rooms.Get(target.RoomID())) {
+		if s.revealsLocked(destination, s.rooms.Get(target.RoomID())) {
 			return &Error{Code: CodeDenied, Message: "A reply cannot quote a message that fewer people can see"}
 		}
 	}
@@ -455,6 +467,9 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	m := s.visibleMessageLocked(u, messageID)
 	if m == nil {
 		return invalidParams("Unknown message %q", messageID)
+	}
+	if r := s.rooms.Get(m.RoomID()); !s.permitsLocked(u, CapWrite) {
+		return s.refusedLocked(u, writeRefusal(r))
 	}
 	if on, ok := reactDelta(c.request); ok && len(emojis) == 1 {
 		// Actor.React's change of one emoji, to the set stored now.

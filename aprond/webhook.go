@@ -45,9 +45,6 @@ import (
 // leaves (webhookJoinedLocked, webhookLeftLocked), which always call.
 
 const (
-	// webhookRole is the role an account needs to register a webhook: the
-	// server's policy (§4.9.1).
-	webhookRole = RoleBot
 	// webhookTokenLifetime is how long a call's token signs in (§4.9.4).
 	webhookTokenLifetime = 15 * time.Minute
 	// maxWebhookCallBytes bounds a call's body, as a frame (§1).
@@ -287,35 +284,36 @@ func (s *Server) webhookConfigLocked() webhookConfig {
 }
 
 // webhookDenied is the refusal of a webhook to an account that may not
-// register one (mayRegisterWebhook), for the person who set the account up.
+// register one (mayRegisterWebhookLocked), for the person who set the account up.
 const webhookDenied = "Only a bot can register a webhook on this server; an admin makes an account a bot with the role bot"
 
-// mayRegisterWebhook reports whether c's account may register a webhook:
-// an account with the role bot, as the server's policy (§4.9.1), which a
-// link's account is (Link.Account), whose url has rules of its own
-// (linkWebhookURL).
-func mayRegisterWebhook(c *client) bool {
-	return mayHaveWebhook(c.user)
+// mayRegisterWebhookLocked reports whether c's account may register a
+// webhook (mayHaveWebhookLocked): by default an account with the role bot,
+// as the server's policy (§4.9.1), which a link's account is
+// (Link.Account), whose url has rules of its own (linkWebhookURL).
+func (s *Server) mayRegisterWebhookLocked(c *client) bool {
+	return s.mayHaveWebhookLocked(c.user)
 }
 
-// mayHaveWebhook reports whether u may have webhooks, which the server
-// verifies and calls and whose call tokens sign in: an account with the
-// role bot (mayRegisterWebhook). One that no longer has it keeps its
-// registrations, unused, for when it has it again.
-func mayHaveWebhook(u *userState) bool {
-	return u != nil && u.Account() && u.hasRole(webhookRole)
+// mayHaveWebhookLocked reports whether u may have webhooks, which the
+// server verifies and calls and whose call tokens sign in: an account, as
+// a guest has no durable identity for them to sign in as, that the access
+// policy lets (CapWebhooks), by default one with the role bot. One that no
+// longer may keeps its registrations, unused, for when it may again.
+func (s *Server) mayHaveWebhookLocked(u *userState) bool {
+	return u != nil && u.Account() && s.permitsLocked(u, CapWebhooks)
 }
 
 // webhookAllowedLocked reports whether the server's policy lets p be
 // verified and called now: the server offers webhooks
-// (Config.DisableWebhooks), and its account may have them (mayHaveWebhook)
+// (Config.DisableWebhooks), and its account may have them (mayHaveWebhookLocked)
 // and is admitted to sign in (admitLocked).
 func (s *Server) webhookAllowedLocked(p *pushRegistration) bool {
 	if s.closed || s.config.DisableWebhooks {
 		return false
 	}
 	u := s.users.Get(p.User)
-	return mayHaveWebhook(u) && s.admittedLocked(u)
+	return s.mayHaveWebhookLocked(u) && s.admittedLocked(u)
 }
 
 // mayFilterAllPublicRooms reports whether u may have the filter
@@ -364,7 +362,7 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 		return connectionClosing()
 	}
 	u := c.user
-	if !mayRegisterWebhook(c) {
+	if !s.mayRegisterWebhookLocked(c) {
 		return &Error{Code: CodeDenied, Message: webhookDenied}
 	}
 	if filters.AllPublicRooms && !mayFilterAllPublicRooms(u) {
@@ -1724,7 +1722,7 @@ func (s *Server) authenticateWebhookLocked(c *client, reply server.Reply[apron.A
 	if ok {
 		p := s.pushes.Endpoint(g.Endpoint)
 		u = s.users.Get(g.User)
-		ok = p != nil && p.User == g.User && !p.Paused && !p.Stopped && mayHaveWebhook(u) && !s.closed && !s.config.DisableWebhooks
+		ok = p != nil && p.User == g.User && !p.Paused && !p.Stopped && s.mayHaveWebhookLocked(u) && !s.closed && !s.config.DisableWebhooks
 	}
 	if !ok {
 		return &Error{Code: CodeDenied, Message: "auth: the webhook token is not valid, or expired"}
@@ -1888,10 +1886,10 @@ func (h *Host) RemoveWebhook(userID, endpointID string) bool {
 }
 
 // webhookRolesChangedLocked follows a change to the roles of u: once it
-// may no longer have webhooks (mayHaveWebhook), the connections its call
+// may no longer have webhooks (mayHaveWebhookLocked), the connections its call
 // tokens signed in close, as their tokens no longer sign in.
 func (s *Server) webhookRolesChangedLocked(u *userState) {
-	if mayHaveWebhook(u) {
+	if s.mayHaveWebhookLocked(u) {
 		return
 	}
 	for _, p := range s.webhooksOfLocked(u.id) {
@@ -1928,7 +1926,7 @@ func (s *Server) pauseWebhookLocked(p *pushRegistration, paused bool) {
 // mayWebhookLocked reports whether c may use /webhook: an admin, or an
 // account that may register a webhook, not over a call's token.
 func (s *Server) mayWebhookLocked(c *client, _ *roomState) bool {
-	return c.grant == nil && (c.user.hasRole(RoleAdmin) || mayRegisterWebhook(c))
+	return c.grant == nil && (s.permitsLocked(c.user, CapManageWebhooks) || s.mayRegisterWebhookLocked(c))
 }
 
 // webhookCommand is /webhook (bot.md's owner controls): it lists the
@@ -1953,8 +1951,8 @@ func (s *Server) webhookCommand(c *client, r *roomState, body *apron.Body, args,
 	if !s.mayWebhookLocked(c, r) {
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only a bot or an admin can see or change webhooks"}
 	}
-	if target != c.user && !c.user.hasRole(RoleAdmin) {
-		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"}
+	if target != c.user && !s.permitsLocked(c.user, CapManageWebhooks) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, &Error{Code: CodeDenied, Message: "Only an admin can see or change another account's webhooks"})
 	}
 	hooks := s.webhooksOfLocked(target.id)
 	switch action {

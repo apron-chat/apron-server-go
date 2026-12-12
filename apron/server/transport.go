@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 	"sync"
+
+	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
 
 // Transport carries whole frames both ways (§1): a WebSocket, a line of
@@ -34,6 +36,16 @@ func OwnedFrames(t Transport) Transport { return ownedFrames{t} }
 
 // ownedFrames is a Transport whose frames the Server keeps (OwnedFrames).
 type ownedFrames struct{ Transport }
+
+// CloseStatus closes a transport that can with a status
+// (core.StatusCloser), as a WebSocket can; any other the connection closes
+// as it stops.
+func (t ownedFrames) CloseStatus(code int, reason string) error {
+	if closer, ok := t.Transport.(core.StatusCloser); ok {
+		return closer.CloseStatus(code, reason)
+	}
+	return nil
+}
 
 // LineTransport carries newline-delimited JSON frames on a byte stream, such
 // as a TCP connection, a pipe, or stdin and stdout (§1).

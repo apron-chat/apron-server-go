@@ -145,9 +145,13 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 	// A scheme this document defines but the server does not offer is
 	// unsupported (§3.2), whatever else the request holds.
 	scheme := s.schemeLocked(name)
+	var guestRefusal *Error
+	if name == "guest" {
+		_, guestRefusal = s.guestRefusalLocked()
+	}
 	switch {
-	case name == "guest" && !s.guestsAllowedLocked():
-		err = &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
+	case guestRefusal != nil:
+		err = guestRefusal
 	case name == "token" && len(s.schemes) == 0 && !presentsServiceToken(reply) && !presentsWebhookToken(reply) && !s.presentsSessionLocked(reply):
 		err = &Error{Code: CodeUnsupported, Message: "This server has no sign-in sessions; use guest"}
 	case name == "guest", name == "token", scheme != nil:
@@ -291,9 +295,16 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 		_ = reply.Send(result)
 		return nil
 	}
+	tier, err := s.guestRefusalLocked()
+	if err != nil {
+		return err
+	}
 	user := newUserState(s.assignUserIDLocked(requested), normalizeName(name))
+	user.Tier = tier
+	s.accessLocked(user)
 	s.users.Add(user)
-	// A new guest joins the default room, so their room list is not empty.
+	s.arrivedLocked(user)
+	// A new guest joins its home room, so their room list is not empty.
 	return s.signInAsLocked(c, reply, user, signInWith{}, true)
 }
 
@@ -369,6 +380,13 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	}
 	label := scheme.Label()
 	account := c.user
+	// A guest's sign-up makes an account, which the access policy admits,
+	// with a tier, or refuses.
+	var tier string
+	var refusal *Error
+	if account != nil && !account.Account() {
+		tier, refusal = s.guestSignUpLocked(account, id)
+	}
 	switch owner := s.users.ByIdentity(id); {
 	case account == nil:
 		return &Error{Code: CodeDenied, Message: "Sign in before adding a " + label}
@@ -376,7 +394,9 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 		return &Error{Code: CodeDenied, Message: "This " + label + " belongs to an account"}
 	case account.Identities[id.Scheme] != "" && account.Identities[id.Scheme] != id.Subject:
 		return &Error{Code: CodeDenied, Message: "This account has another " + label + " already"}
-	case !s.admittedWithLocked(account, id):
+	case refusal != nil:
+		return refusal
+	case !s.listAdmitsWithLocked(account, id):
 		return notAdmitted()
 	}
 	if _, manages := scheme.(authn.Credentials); manages && account.Identities[id.Scheme] != "" && !s.config.AddCredentialWithoutReauth {
@@ -394,26 +414,34 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	if err != nil {
 		return err
 	}
-	before := account.views()
-	var changed bool
+	before, home := account.views(), s.homeIDLocked(account)
 	if wasGuest {
 		// A guest's sign-up makes its account (newAccountLocked), as asked
 		// for: the user_id by the connection, never by the scheme, and the
-		// name by the proof.
-		name, roles := account.Name, account.roles
-		account = s.newAccountLocked(newAccount{userID: requested, name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account})
-		changed = account.Name != name || !slices.Equal(account.roles, roles)
+		// name by the proof. The guest becomes the account in place, with
+		// the tier the access policy admits it with: what it may do, sees,
+		// and is shown with follow (applyAccessLocked), as when its tier
+		// changes, so the role its guest tier shows goes; and after the
+		// result it joins the home room of its new tier, if that is
+		// another (joinHomeLocked).
+		name, shown := account.Name, account.shownRoles()
+		account = s.newAccountLocked(newAccount{userID: requested, name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account, tier: tier})
+		// The result carries the account as `you`, so its own connection
+		// is told no more.
+		s.applyAccessLocked(account, account.Name != name || !slices.Equal(account.shownRoles(), shown), c, before)
 	} else {
 		s.users.SetIdentity(account, id, record)
 		s.setGrantLocked(account, id.Scheme, proof.Roles)
-		// An account takes the roles its new identity is granted.
-		changed = s.grantRolesLocked(account)
+		// An account takes the roles its new identity is granted, and the
+		// tier the access policy gives it with them. The result carries
+		// the account as `you`, so its own connection is told no more.
+		if s.grantRolesLocked(account) {
+			s.readmitLocked(account, c, before)
+		}
 	}
-	// The result carries the account as `you`, so its own connection is
-	// told no more.
-	if changed {
-		s.rolesChangedLocked(account, c, before)
-	}
+	// After the result, it joins the home room of a new tier, if that is
+	// another (joinHomeLocked).
+	defer s.joinHomeLocked(account, home)
 	if session {
 		now := time.Now()
 		err := s.signInAsLocked(c, reply, account, signInWith{issue: true, anyOrigin: anyOrigin}, false)
@@ -461,17 +489,18 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 	}
 	owner := s.users.ByIdentity(id)
 	if owner == nil {
-		switch {
-		case !create:
+		if !create {
 			return nil, false, &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to no account"}
-		case !s.admitsNewLocked(id):
-			return nil, false, notAdmitted()
+		}
+		tier, err := s.newAccountRefusalLocked(id)
+		if err != nil {
+			return nil, false, err
 		}
 		record, err := s.commit(proof)
 		if err != nil {
 			return nil, false, err
 		}
-		user := s.newAccountLocked(newAccount{userID: proof.UserID, name: proof.Name, id: id, record: record, roles: proof.Roles})
+		user := s.newAccountLocked(newAccount{userID: proof.UserID, name: proof.Name, id: id, record: record, roles: proof.Roles, tier: tier})
 		return user, true, nil
 	}
 	if err := s.admitLocked(owner); err != nil {
@@ -493,7 +522,7 @@ func (s *Server) provenAccountLocked(scheme authn.Scheme, proof authn.Proof, cre
 // setGrantLocked sets the roles an account's identity of scheme grants it,
 // and reports whether they changed; grantRolesLocked then applies them.
 func (s *Server) setGrantLocked(u *userState, scheme string, roles []string) bool {
-	roles = grantableRoles(roles)
+	roles = s.grantableRoles(roles)
 	if slices.Equal(u.Granted[scheme], roles) {
 		return false
 	}
@@ -531,6 +560,10 @@ type newAccount struct {
 	now   time.Time
 	owner string
 	bot   bool
+	// tier is the tier the access policy gave it when it admitted it
+	// (Access.Admit), "" for the default, as for an account a principal
+	// owns, which no policy admits.
+	tier string
 }
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
@@ -538,9 +571,11 @@ type newAccount struct {
 // an extension's bot or a link's remote user. It decides the account's
 // user_id (§3.3): the one asked for if this server would assign it, else
 // user_<n> (assignAccountIDLocked); a bot's or a remote user's own, which
-// Registrar.Bot or Link.User claimed; and a guest's own: the guest becomes the account in place (attachLocked),
-// keeping its user_id, so the one its sign-up asked for goes unused, and
-// its name unless the proof asks for another. An invitation admits the
+// Registrar.Bot or Link.User claimed; and a guest's own: the guest becomes
+// the account in place, keeping its user_id, so the one its sign-up asked
+// for goes unused, and its name unless the proof asks for another. Its
+// tier is the one the access policy admitted it with (newAccount.tier),
+// which a guest takes in place of its own. An invitation admits the
 // account (invitations.Enrollment), and the account holds the roles that
 // its user_id, its identity, and its invitation grant it
 // (grantRolesLocked).
@@ -568,7 +603,19 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 	if a.inv != nil {
 		s.setGrantLocked(u, invitationGrant, a.inv.Roles)
 	}
+	// The roles take again what it may do and is shown with, of its tier.
+	s.storeTierLocked(u, a.tier)
 	s.grantRolesLocked(u)
+	if a.guest != nil {
+		// The guest that became the account is told of the change, and
+		// was told of as a newcomer when it arrived; its caller applies
+		// what its new tier changes (applyAccessLocked).
+		return u
+	}
+	u.view = s.viewOfLocked(u)
+	if a.owner == "" {
+		s.arrivedLocked(u)
+	}
 	return u
 }
 

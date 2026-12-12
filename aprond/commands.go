@@ -87,8 +87,11 @@ func mayLocked(may func(s *Server, c *client, r *roomState) bool) func(context.C
 	}
 }
 
-// adminForm lets admins use a command form.
-var adminForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return c.user.hasRole(RoleAdmin) })
+// capabilityForm lets those whose tier and roles let them do c use a
+// command form.
+func capabilityForm(c Capability) func(context.Context, *server.Conn, string) bool {
+	return mayLocked(func(s *Server, cl *client, _ *roomState) bool { return s.permitsLocked(cl.user, c) })
+}
 
 // coreCommands lists the server's own commands in the order /help shows
 // them. Open adds the extensions' commands after them.
@@ -113,7 +116,7 @@ func coreCommands() *serverCommands {
 				Name: "avatar",
 				Forms: []commands.Form{{
 					Group: commands.GroupAll, Help: "with one image attached: set your avatar",
-					Uses: embeds, Requires: embeds,
+					Uses: embeds, Requires: embeds, May: capabilityForm(CapAvatar),
 				}},
 			},
 			run: (*Server).avatarCommand,
@@ -180,11 +183,13 @@ func coreCommands() *serverCommands {
 						Name: "emoji add", Group: commands.GroupAll, Hint: ":<name>:", Help: "with one image attached, add a custom emoji or replace one you added",
 						Uses: embeds, Requires: embeds,
 						// A connection not offered ext:emoji may not add one.
-						May: mayLocked(func(_ *Server, c *client, _ *roomState) bool { return clientsLoad(c.baseURL) }),
+						May: mayLocked(func(s *Server, c *client, _ *roomState) bool {
+							return clientsLoad(c.baseURL) && s.permitsLocked(c.user, CapEmoji)
+						}),
 					},
 					{
 						Name: "emoji remove", Group: commands.GroupAdmin, Hint: ":<name>:", Help: "remove a custom emoji",
-						May: adminForm,
+						May: capabilityForm(CapManageEmoji),
 					},
 				},
 			},
@@ -194,13 +199,13 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "server",
 				Forms: []commands.Form{
-					{Name: "server", Group: commands.GroupAdmin, Help: "show the server's title, description, and avatar", May: adminForm},
-					{Name: "server title", Group: commands.GroupAdmin, Hint: "[<text>]", Help: "set the server's title, or without the text clear it back to its flag's", May: adminForm},
-					{Name: "server description", Group: commands.GroupAdmin, Hint: "[<text>]", Help: "set the server's description, or without the text clear it back to its flag's", May: adminForm},
+					{Name: "server", Group: commands.GroupAdmin, Help: "show the server's title, description, and avatar", May: capabilityForm(CapServerProfile)},
+					{Name: "server title", Group: commands.GroupAdmin, Hint: "[<text>]", Help: "set the server's title, or without the text clear it back to its flag's", May: capabilityForm(CapServerProfile)},
+					{Name: "server description", Group: commands.GroupAdmin, Hint: "[<text>]", Help: "set the server's description, or without the text clear it back to its flag's", May: capabilityForm(CapServerProfile)},
 					{
 						// Without an image it clears the avatar: it requires none.
 						Name: "server avatar", Group: commands.GroupAdmin, Help: "with one image attached, set the server's avatar, or without one clear it back to its flag's",
-						Uses: embeds, May: adminForm,
+						Uses: embeds, May: capabilityForm(CapServerProfile),
 					},
 				},
 			},
@@ -256,16 +261,16 @@ func coreCommands() *serverCommands {
 }
 
 // mayKickLocked reports whether c's user may remove others from r, or, for
-// a nil r, from a room it can see: an admin or moderator may in any, and
-// otherwise only a room's creator, in that room.
+// a nil r, from a room it can see (mayRemoveLocked): by default an admin
+// or moderator may in any, and otherwise only a room's creator, in that
+// room.
 func (s *Server) mayKickLocked(c *client, r *roomState) bool {
 	u := c.user
 	if r != nil {
-		return mayRemove(r, u)
+		return s.mayRemoveLocked(r, u)
 	}
-	moderates := u.hasRole(RoleAdmin) || u.hasRole(RoleModerator)
 	for _, r := range s.rooms.All() {
-		if (moderates || r.Creator() == u.id) && r.VisibleTo(u) {
+		if r.VisibleTo(u) && s.mayRemoveLocked(r, u) {
 			return true
 		}
 	}
@@ -284,9 +289,13 @@ func (s *Server) seesARoomLocked(u *userState) bool {
 
 // visibleRoomsLocked lists the rooms u can see, as an extension's
 // Available sees them, in a stable order, so that it sees them the same
-// way on each listing: the default room, where a command without room_id
-// runs, first.
+// way on each listing: u's home room, where a command without room_id
+// runs (homeLocked), first.
 func (s *Server) visibleRoomsLocked(u *userState) []Room {
+	home := defaultRoomID
+	if r := s.homeLocked(u); r != nil {
+		home = r.ID()
+	}
 	var rooms []*roomState
 	for _, room := range s.rooms.All() {
 		if room.VisibleTo(u) {
@@ -294,7 +303,7 @@ func (s *Server) visibleRoomsLocked(u *userState) []Room {
 		}
 	}
 	rank := func(r *roomState) int {
-		if r.ID() == defaultRoomID {
+		if r.ID() == home {
 			return 0
 		}
 		return 1
@@ -363,7 +372,7 @@ func (s *Server) checkCommand(c *client, call *commands.Call) *Error {
 	p := &call.Params
 	roomID := p.RoomID
 	if roomID == "" {
-		roomID = defaultRoomID
+		roomID = s.defaultRoomFor(c)
 	}
 	replyID := replyIDOf(*p)
 	if call.Name == "embed-append" {
@@ -488,6 +497,9 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ s
 	if _, ok := soleUpload(body); !ok {
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")
 	}
+	if !s.permitsLocked(c.user, CapAvatar) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, avatarRefusal())
+	}
 	if err := s.admitPostLocked(c.user); err != nil {
 		return apron.CommandResult{}, err
 	}
@@ -509,7 +521,7 @@ func (s *Server) kickCommand(c *client, r *roomState, body *apron.Body, args, _ 
 	if len(targets) != 1 {
 		return apron.CommandResult{}, invalidParams("Usage: /kick @user [<reason>], mentioning exactly one user")
 	}
-	if !mayRemove(r, u) {
+	if !s.mayRemoveLocked(r, u) {
 		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: fmt.Sprintf("Only the creator of %s or a moderator can remove people from it", r.Title())}
 	}
 	target := r.Member(targets[0])

@@ -28,7 +28,7 @@ type roomState = rooms.Room[*userState]
 func (u *userState) MemberID() string { return u.id }
 
 // MemberScope is the rooms u is limited to, nil for none (rooms.Member):
-// its view, its own scope met with the policy's (viewChangedLocked).
+// its view, its own scope (viewChangedLocked).
 func (u *userState) MemberScope() *rooms.Scope { return u.view }
 
 // MemberFrom is u as records carry it (rooms.Member).
@@ -64,11 +64,33 @@ func (s *Server) visibleMessageLocked(u *userState, id string) *messageState {
 	return s.rooms.VisibleMessage(id, u)
 }
 
-// mayRemove reports whether u may remove others from r, with /kick or
-// room_leave's user_id (§4.2.2, §4.1): the room's creator, or a user with
-// the admin or moderator role.
-func mayRemove(r *roomState, u *userState) bool {
-	return r.Creator() == u.id || u.hasRole("admin") || u.hasRole("moderator")
+// mayRemoveLocked reports whether u may remove others from r, with /kick
+// or room_leave's user_id (§4.2.2, §4.1): the room's creator, or a user
+// whose tier or roles let it (CapRemoveMembers), by default one with the
+// admin or moderator role.
+func (s *Server) mayRemoveLocked(r *roomState, u *userState) bool {
+	return r.Creator() == u.id || s.permitsLocked(u, CapRemoveMembers)
+}
+
+// editCapabilityLocked is the capability that editing r's record takes: edit_room,
+// or manage_rooms for a room newcomers may see (confinedLocked).
+func (s *Server) editCapabilityLocked(r *roomState) Capability {
+	if s.confinedLocked(r) {
+		return CapManageRooms
+	}
+	return CapEditRoom
+}
+
+// mayEditRoomLocked refuses u an edit of r's record that its tier and roles
+// do not let it make (editCapabilityLocked).
+func (s *Server) mayEditRoomLocked(u *userState, r *roomState) *Error {
+	switch need := s.editCapabilityLocked(r); {
+	case s.permitsLocked(u, need):
+		return nil
+	case need == CapManageRooms:
+		return s.refusedLocked(u, Denied(fmt.Sprintf("Only an admin or moderator can edit %s", r.Title())))
+	}
+	return s.refusedLocked(u, Denied(fmt.Sprintf("You may not edit %s", r.Title())))
 }
 
 // cursorFramesLocked renders the read cursors kept for a room that the
@@ -226,12 +248,19 @@ func (s *Server) addMemberLocked(u *userState, r *roomState) (apron.Membership, 
 	return membership, true
 }
 
-// joinDefaultRoomLocked joins a new identity to the default room, so its
-// room list is not empty. Like any join, its connections receive
+// joinDefaultRoomLocked joins a new identity to its home room, the default
+// room unless its tier names another (homeLocked), so its room list is not
+// empty; none for a JoinedOnly tier that names none, whose users the
+// server or others add to rooms. Like any join, its connections receive
 // room_update joined with the membership (§4.2.3), after the auth result
 // (§3.2).
 func (s *Server) joinDefaultRoomLocked(u *userState) {
-	s.joinLocked(u, s.rooms.Get(defaultRoomID))
+	if t := s.tierOfLocked(u); t.JoinedOnly && t.Home == "" {
+		return
+	}
+	if r := s.homeLocked(u); r != nil {
+		s.joinLocked(u, r)
+	}
 }
 
 // joinLocked joins u to r: the room's other members receive the membership,
@@ -390,7 +419,8 @@ func (s *Server) announceRoomLocked(r *roomState, editor *userState) {
 // client fields (§4.2.4). parent_room_id and private are fixed at creation
 // and ignored on updates, so an omitted private is kept; a thread created
 // without private takes its parent's. Any authenticated user may create rooms and threads and
-// update any room they can see.
+// update any room they can see, as the access policy lets them
+// (CapCreateRoom, CapCreateThread, CapEditRoom, CapManageRooms).
 //
 // A new room joins only its creator, logging the creator's membership: the
 // creator's connections receive room_update joined, then the membership,
@@ -424,6 +454,9 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		if existing == nil {
 			return invalidParams("Unknown room %q", roomID)
 		}
+		if err := s.mayEditRoomLocked(u, existing); err != nil {
+			return err
+		}
 		parent = existing.Parent()
 		keptExt = existing.Record().Ext
 		// An edit merges into the room's client fields (§4.2.4): a field it
@@ -438,7 +471,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		return &Error{Code: CodeDenied, Message: fmt.Sprintf("You are in %d private rooms, the most at once; leave one to start another", s.config.MaxPrivateRooms)}
 	}
 	if !updating {
-		if err := mayCreateRoomLocked(u, parent); err != nil {
+		if err := s.mayCreateRoomLocked(u, parent); err != nil {
 			return err
 		}
 	}
@@ -464,14 +497,17 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		// A thread created without private takes its parent's (§4.2.4).
 		private = parent.Private()
 	}
-	// The server description may be the default room's.
+	// The server description may be the default room's, or, for some, the
+	// home room's the access policy gives them (frameView.home).
 	serverDescription, _ := s.profileValueLocked("description")
 	// Room updates precede the result, so the room is known when it arrives.
 	if updating {
 		r := s.rooms.Get(roomID)
+		roomDescription := r.Record().Description
 		s.rooms.Update(r, fields)
 		s.announceRoomLocked(r, u)
-		if description, _ := s.profileValueLocked("description"); description != serverDescription {
+		description, _ := s.profileValueLocked("description")
+		if description != serverDescription || r.Record().Description != roomDescription && s.isHomeLocked(r) {
 			s.announceServerLocked()
 		}
 		_ = reply.Send(apron.RoomSetResult{RoomID: r.ID()})
@@ -678,12 +714,15 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 		if r.Member(u.id) == nil {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Join %s before adding others to it", r.Title())}
 		}
+		if !s.permitsLocked(u, CapAddMembers) {
+			return s.refusedLocked(u, Denied(fmt.Sprintf("You may not add others to %s", r.Title())))
+		}
 		if target = s.users.Get(targetID); target == nil {
 			return invalidParams("Unknown user %q", targetID)
 		}
 		// Adding someone to a thread of a private room takes adding them to
 		// that room first.
-		if r.Parent() != nil && !r.Parent().VisibleTo(target) {
+		if r.Parent() != nil && !r.Parent().AddableFor(target) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Add %s to the private room %s is in first", targetID, r.Title())}
 		}
 		if !r.InScope(target.MemberScope()) {
@@ -733,7 +772,7 @@ func (s *Server) leaveRoom(c *client, p apron.RoomLeaveParams, reply server.Repl
 	}
 	target := u
 	if hasTarget && targetID != u.id {
-		if !mayRemove(r, u) {
+		if !s.mayRemoveLocked(r, u) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Only the creator of %s or a moderator can remove people from it", r.Title())}
 		}
 		if target = s.users.Get(targetID); target == nil {
@@ -876,7 +915,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
 	roomID := p.RoomID
 	if roomID == "" {
-		roomID = defaultRoomID
+		roomID = s.defaultRoomFor(c)
 	}
 	typing := p.Typing
 	readID, hasRead := "", p.ReadMessageID != 0

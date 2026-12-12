@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -21,11 +22,11 @@ import (
 // scoped account makes no top-level room, and a thread only when its scope
 // takes threads in.
 //
-// What a user sees is its view (userState.view): its own scope, met with
-// the scope the server's policy limits it to (policyScopeLocked), which
-// limits nobody yet. The view is kept, and only viewChangedLocked computes
-// it again and applies what changed, so that every check above reads the
-// same one.
+// What a user sees as scopes go is its view (userState.view): its own
+// scope, met with its tier's, and for a link's user with the rooms links'
+// users see (access.go, viewOfLocked). The view is kept, and only
+// viewChangedLocked computes it again and applies what changed, so that
+// every check above reads the same one.
 
 // RoomScope limits an account to some rooms.
 type RoomScope struct {
@@ -109,34 +110,20 @@ func (s *Server) setScopeLocked(u *userState, scope *roomScope) {
 	s.viewChangedLocked(u)
 }
 
-// policyScopeLocked is the scope the server's policy limits u to, beside
-// its own, nil for none, as for every user yet; u is nil for a newcomer,
-// who has not signed in (Host.Public). Whatever it depends on changes only
-// with a call to viewChangedLocked for each user it changes for.
-func (s *Server) policyScopeLocked(u *userState) *roomScope {
-	return nil
-}
-
-// viewOfLocked is what u may see as scopes go: its own scope, met with the
-// policy's.
-func (s *Server) viewOfLocked(u *userState) *roomScope {
-	return rooms.Both(u.Scope, s.policyScopeLocked(u))
-}
-
 // viewChangedLocked computes u's view again (viewOfLocked), after a change
-// to its scope or to what the policy lets it see, and applies a change: u
-// leaves the rooms and threads it no longer sees, threads first, which
-// ends its writes into them; room_list lists in full for a latest_log_id
-// up to the change, which u's ViewChanged keeps (listRooms); u's
-// connections receive the threads of its rooms that it sees now
-// (showThreadsLocked); its mentions in what it no longer sees no longer
-// count, and its unread count is taken again (§4.9); and its connections
-// get a new server frame if their view of it changed (refreshFrameLocked).
-// It does nothing when the view is the same.
-func (s *Server) viewChangedLocked(u *userState) {
+// to its scope or its tier, and applies a change: u leaves the rooms and
+// threads it no longer sees, threads first, which ends its writes into
+// them; room_list lists in full for a latest_log_id up to the change,
+// which u's ViewChanged keeps (listRooms); u's connections receive the
+// threads of its rooms that it sees now (showThreadsLocked); its mentions
+// in what it no longer sees no longer count, and its unread count is taken
+// again (§4.9); and its connections get a new server frame if their view
+// of it changed (refreshFrameLocked). It does nothing when the view is the
+// same, and reports whether it changed.
+func (s *Server) viewChangedLocked(u *userState) bool {
 	before, view := u.view, s.viewOfLocked(u)
 	if view.Equal(before) {
-		return
+		return false
 	}
 	u.view = view
 	s.users.Touch(u.id)
@@ -162,6 +149,7 @@ func (s *Server) viewChangedLocked(u *userState) {
 	for c := range u.clients {
 		s.refreshFrameLocked(c, u)
 	}
+	return true
 }
 
 // showThreadsLocked sends u's connections one room_update with the threads
@@ -177,7 +165,7 @@ func (s *Server) showThreadsLocked(u *userState, before *roomScope) {
 	})
 	for _, r := range joined {
 		for _, thread := range r.Children() {
-			if !thread.InScope(before) && thread.VisibleTo(u) {
+			if !thread.VisibleWith(u, before) && thread.VisibleTo(u) {
 				shown = append(shown, s.roomViewOfLocked(thread))
 			}
 		}
@@ -187,13 +175,18 @@ func (s *Server) showThreadsLocked(u *userState, before *roomScope) {
 	}
 }
 
-// mayCreateRoomLocked refuses a user whose view is limited a top-level
+// mayCreateRoomLocked refuses a top-level room, or a thread of parent,
+// that u's tier and roles do not let it make (CapCreateRoom,
+// CapCreateThread); and a user whose view lists its rooms a top-level
 // room, and a thread its view does not take in.
-func mayCreateRoomLocked(u *userState, parent *roomState) *Error {
-	if u.view == nil {
-		return nil
+func (s *Server) mayCreateRoomLocked(u *userState, parent *roomState) *Error {
+	switch {
+	case parent == nil && !s.permitsLocked(u, CapCreateRoom):
+		return s.refusedLocked(u, Denied("You may not start a room on this server"))
+	case parent != nil && !s.permitsLocked(u, CapCreateThread):
+		return s.refusedLocked(u, Denied(fmt.Sprintf("You may not start a thread in %s", parent.Title())))
 	}
-	if parent == nil || !u.view.Threads() {
+	if u.view.Lists() && (parent == nil || !u.view.Threads()) {
 		return &Error{Code: CodeDenied, Message: "This account is limited to some rooms, and may not start one"}
 	}
 	return nil
