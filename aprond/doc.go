@@ -81,6 +81,16 @@
 // a bot's service tokens ([Bot.IssueToken]) sign in its clients outside
 // the process, expire on time, and are revoked at once.
 //
+// Each user has a tier ([Tier]), a class of users such as guests and
+// members, that says which rooms it sees and what it may do; [Config].Tiers
+// defines them over [DefaultTiers]. [Config].Access is the access policy
+// ([Access]): who comes in, and with which tier, and through its
+// [AccessCore], which tiers there are and who is in which. Package lobby's
+// is the lobby and private access modes: in lobby mode guests and accounts
+// that sign themselves up see only one room, the Lobby, until an admin or
+// moderator lets them in with /welcome; private mode has no guests and no
+// sign-up.
+//
 // Invitations ([Host.Invite], [Server.Invite]) each let one person make an
 // account with a passkey, without a guest to start from: the account is
 // made, admitted, and given what the invitation grants in one stored
