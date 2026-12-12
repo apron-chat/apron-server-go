@@ -12,6 +12,7 @@ import (
 	flags "github.com/jessevdk/go-flags"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/lobby"
 )
 
 func parse(t *testing.T, args ...string) (*Options, *flags.Parser) {
@@ -383,3 +384,62 @@ type badDefault struct {
 func (*badDefault) Name() string                 { return "bad" }
 func (*badDefault) Init(*aprond.Registrar) error { return nil }
 func (b *badDefault) Flags() any                 { return &b.settings }
+
+// --access.mode builds package lobby's policy for lobby and private mode,
+// --access.lobby-room names its room, and the config file's [access]
+// table sets both.
+func TestAccessOptions(t *testing.T) {
+	options, _ := parse(t)
+	config, err := serverConfig(*options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Access != nil {
+		t.Fatalf("default access %#v", config.Access)
+	}
+	access := func(config aprond.Config) *lobby.Access {
+		t.Helper()
+		policy, ok := config.Access.(*lobby.Access)
+		if !ok {
+			t.Fatalf("access %#v", config.Access)
+		}
+		return policy
+	}
+	options, _ = parse(t, "--access.mode", "lobby", "--access.lobby-room", "hello")
+	if config, err = serverConfig(*options); err != nil {
+		t.Fatal(err)
+	}
+	if policy := access(config); policy.Mode() != lobby.ModeLobby || policy.Room() != "hello" {
+		t.Fatalf("lobby access %s in %s", policy.Mode(), policy.Room())
+	}
+	options, _ = parse(t, "--access.mode", "lobby", "--access.lobby-room", "two words")
+	if _, err = serverConfig(*options); err == nil {
+		t.Fatal("a bad --access.lobby-room was taken")
+	}
+	// --disable-guests stays what it was, alone or with private mode, and
+	// is refused with lobby mode.
+	options, _ = parse(t, "--disable-guests")
+	if config, err = serverConfig(*options); err != nil || config.Access != nil || !config.DisableGuests {
+		t.Fatalf("--disable-guests: %#v, %v", config.Access, err)
+	}
+	options, _ = parse(t, "--disable-guests", "--access.mode", "private")
+	if config, err = serverConfig(*options); err != nil || access(config).Mode() != lobby.ModePrivate || !config.DisableGuests {
+		t.Fatalf("--disable-guests with private mode: %#v, %v", config.Access, err)
+	}
+	options, _ = parse(t, "--disable-guests", "--access.mode", "lobby")
+	if _, err = serverConfig(*options); err == nil {
+		t.Fatal("--disable-guests was taken with --access.mode lobby")
+	}
+	var bad Options
+	if _, err := flags.NewParser(&bad, flags.Default&^flags.PrintErrors).ParseArgs([]string{"--access.mode", "secret"}); err == nil {
+		t.Fatal("an unknown access mode was taken")
+	}
+	// The config file's [access] table sets them too.
+	options, parser := parse(t)
+	if err := loadConfig(parser, options, writeConfig(t, "[access]\nmode = \"lobby\"\nlobby-room = \"welcome\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	if options.Access.Mode != "lobby" || options.Access.LobbyRoom != "welcome" {
+		t.Fatalf("[access] = %#v", options.Access)
+	}
+}
