@@ -406,6 +406,70 @@ func TestWebhookReactionEmojisFilter(t *testing.T) {
 	callsTo(t, bot, 1)
 }
 
+// With ext:push_filters' emojis_on_mine, the trigger reactions matches a
+// change of one of them only on the account's own messages; with emojis
+// too, a change that either one selects. all_public_rooms needs only one
+// of them.
+func TestWebhookReactionEmojisOnMineFilter(t *testing.T) {
+	app, httpServer, _, host, token := webhookTestServer(t)
+	robo, bot, ids := reactionsHooks(t, app, httpServer, token, map[string]map[string]any{
+		"/both": reactionFilters([]any{"reactions"}, map[string]any{"emojis": []any{"📣"}, "emojis_on_mine": []any{"👍", "🥷"}, "all_public_rooms": true}),
+		"/mine": reactionFilters([]any{"reactions"}, map[string]any{"emojis_on_mine": []any{"👍"}, "all_public_rooms": true}),
+	})
+	app.mu.RLock()
+	both, mine := app.pushes.Endpoint(ids["/both"]).Filters, app.pushes.Endpoint(ids["/mine"]).Filters
+	app.mu.RUnlock()
+	if !reflect.DeepEqual(both, push.Filters{Emojis: []string{"📣"}, EmojisOnMine: []string{"👍", "🥷"}, AllPublicRooms: true}) ||
+		!reflect.DeepEqual(mine, push.Filters{EmojisOnMine: []string{"👍"}, AllPublicRooms: true}) {
+		t.Fatalf("filters: %#v, %#v", both, mine)
+	}
+	hooks := host.Webhooks("robo")
+	if i := slices.IndexFunc(hooks, func(w Webhook) bool { return w.EndpointID == ids["/mine"] }); i < 0 || hooks[i].ReactionEmojis != nil || !slices.Equal(hooks[i].ReactionEmojisOnMine, []string{"👍"}) {
+		t.Fatalf("webhooks: %#v", hooks)
+	}
+	out, _ := runCommand(t, robo, "/webhook")
+	if text := noticeText(t, out[len(out)-1]); !strings.Contains(text, "Its reactions are those that add or remove 📣, and on its own messages 👍 🥷.") ||
+		!strings.Contains(text, "Its reactions are those on its own messages that add or remove 👍.") {
+		t.Fatalf("/webhook: %s", text)
+	}
+	alice := dialTestClient(t, httpServer)
+	robo.drain(t)
+	theirs, _ := save(t, alice, "post", map[string]any{"body": map[string]any{"text": "Ship it"}})
+	robo.drain(t)
+	own, _ := save(t, robo, "prompt", map[string]any{"body": map[string]any{"text": "May I publish this?"}})
+	alice.drain(t)
+	for _, step := range []struct {
+		name, messageID string
+		emojis          []string
+		paths           []string
+	}{
+		{"👍 on another's message", theirs, []string{"👍"}, nil},
+		{"📣 on another's message", theirs, []string{"👍", "📣"}, []string{"/both"}},
+		{"👍 on the bot's message", own, []string{"👍"}, []string{"/both", "/mine"}},
+		{"🎉 on the bot's message", own, []string{"👍", "🎉"}, nil},
+		{"📣 on the bot's message", own, []string{"👍", "🎉", "📣"}, []string{"/both"}},
+		{"removes 👍 from the bot's message", own, []string{"🎉", "📣"}, []string{"/both", "/mine"}},
+		{"swaps 📣 for 🥷 on the bot's message", own, []string{"🎉", "🥷"}, []string{"/both"}},
+	} {
+		set := react(t, alice, step.name, step.messageID, step.emojis...)
+		calls := callsTo(t, bot, len(step.paths))
+		for _, path := range step.paths {
+			if p := calls[path].params; !reflect.DeepEqual(p["reactions"], []any{set}) {
+				t.Fatalf("%s: %s: %v", step.name, path, p)
+			}
+		}
+	}
+	// The account's own change matches nothing (§4.9.2).
+	robo.drain(t)
+	react(t, robo, "own", own, "👍")
+	callsTo(t, bot, 0)
+	// An empty emojis_on_mine filters nothing, and fails.
+	empty := reactionFilters([]any{"reactions"}, map[string]any{"emojis_on_mine": []any{}})
+	empty["kind"], empty["url"] = "webhook", bot.URL+"/empty"
+	robo.drain(t)
+	robo.expectError(t, "push_register", "empty", empty, CodeInvalidParams)
+}
+
 // With ext:push_filters' all_public_rooms, the trigger reactions also
 // matches in the public rooms the bot has not joined, never in a private
 // one it cannot see; the call lists the room, whose token acts in it, as

@@ -335,9 +335,10 @@ func mayFilterAllPublicRooms(u *userState) bool {
 const allPublicRoomsDenied = "Only a bot may follow the reactions of every public room on this server; an admin makes an account a bot with the role bot"
 
 // allPublicRoomsWithoutEmojis is the refusal of all_public_rooms without
-// the filter emojis: the server's policy lets a bot follow every public
-// room only for the emoji it acts on, not every reaction there.
-const allPublicRoomsWithoutEmojis = "all_public_rooms needs an emojis filter on this server: follow every public room only for the emoji the bot acts on"
+// the filter emojis or emojis_on_mine: the server's policy lets a bot
+// follow every public room only for the emoji it acts on, not every
+// reaction there.
+const allPublicRoomsWithoutEmojis = "all_public_rooms needs an emojis or emojis_on_mine filter on this server: follow every public room only for the emoji the bot acts on"
 
 // registerWebhook registers a webhook for the caller (§4.9.4): its url, its
 // triggers and their filters (ext:push_filters), and its mode. A new one
@@ -370,7 +371,7 @@ func (s *Server) registerWebhook(c *client, r *server.Request, reply server.Repl
 	if filters.AllPublicRooms && !mayFilterAllPublicRooms(u) {
 		return &Error{Code: CodeDenied, Message: allPublicRoomsDenied}
 	}
-	if filters.AllPublicRooms && len(filters.Emojis) == 0 {
+	if filters.AllPublicRooms && !filters.FiltersEmojis() {
 		return &Error{Code: CodeDenied, Message: allPublicRoomsWithoutEmojis}
 	}
 	now := time.Now()
@@ -824,7 +825,8 @@ func (s *Server) webhookRecordLocked(record *roomlog.Record) {
 // in a room the account joined and sees, and, with the filter
 // all_public_rooms, in a public room it sees but has not joined
 // (ext:push_filters). With the filter emojis, only a change that adds or
-// removes one of them matches. A record of sets that no one changed, such
+// removes one of them matches, and with emojis_on_mine, on the account's
+// own messages, also a change of one of those. A record of sets that no one changed, such
 // as those a move logs again in the message's new room, is no new
 // reaction set, and matches none; the trigger records selects it
 // (webhookRecordLocked), whose item this merges into.
@@ -848,7 +850,7 @@ func (s *Server) webhookReactionLocked(from *userState, m *messageState, before,
 		if u.joined[r.ID()] == nil && !(public && p.Filters.AllPublicRooms) {
 			continue
 		}
-		if p.Filters.ReactionChange(before, after) {
+		if p.Filters.ReactionChange(before, after, m.From().UserID == p.User) {
 			s.enqueueWebhookLocked(p, webhookItem{logID: record.ID, record: record, matched: triggerReactions})
 		}
 	}
@@ -1829,19 +1831,21 @@ type Webhook struct {
 	State, Reason string
 	Triggers      []string
 	Mode          string
-	// ReactionEmojis and AllPublicRooms are the filters of the trigger
-	// reactions (ext:push_filters): the emoji whose changes it selects,
+	// ReactionEmojis, ReactionEmojisOnMine, and AllPublicRooms are the
+	// filters of the trigger reactions (ext:push_filters): the emoji whose
+	// changes it selects on any message, and on the account's own, both
 	// nil for every change, and whether it selects in every public room
 	// too, joined or not.
-	ReactionEmojis []string
-	AllPublicRooms bool
+	ReactionEmojis       []string
+	ReactionEmojisOnMine []string
+	AllPublicRooms       bool
 }
 
 func describeWebhook(p *pushRegistration) Webhook {
 	state, reason := p.StateReason()
 	return Webhook{
 		UserID: p.User, URL: p.URL, EndpointID: p.EndpointID, State: state, Reason: reason, Triggers: p.Triggers.Names(), Mode: cmp.Or(p.Mode, push.ModeFull),
-		ReactionEmojis: slices.Clone(p.Filters.Emojis), AllPublicRooms: p.Filters.AllPublicRooms,
+		ReactionEmojis: slices.Clone(p.Filters.Emojis), ReactionEmojisOnMine: slices.Clone(p.Filters.EmojisOnMine), AllPublicRooms: p.Filters.AllPublicRooms,
 	}
 }
 
@@ -1980,8 +1984,13 @@ func (s *Server) webhookCommand(c *client, r *roomState, body *apron.Body, args,
 	for _, p := range hooks {
 		d := describeWebhook(p)
 		line := fmt.Sprintf("- `%s` (%s) is %s. It is called for %s, in %s mode.", d.URL, d.EndpointID, d.State, strings.Join(d.Triggers, ", "), d.Mode)
-		if d.ReactionEmojis != nil {
+		switch {
+		case d.ReactionEmojis != nil && d.ReactionEmojisOnMine != nil:
+			line += fmt.Sprintf(" Its reactions are those that add or remove %s, and on its own messages %s.", strings.Join(d.ReactionEmojis, " "), strings.Join(d.ReactionEmojisOnMine, " "))
+		case d.ReactionEmojis != nil:
 			line += fmt.Sprintf(" Its reactions are those that add or remove %s.", strings.Join(d.ReactionEmojis, " "))
+		case d.ReactionEmojisOnMine != nil:
+			line += fmt.Sprintf(" Its reactions are those on its own messages that add or remove %s.", strings.Join(d.ReactionEmojisOnMine, " "))
 		}
 		if d.AllPublicRooms {
 			line += " Its reactions come from every public room, joined or not."
