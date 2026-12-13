@@ -91,6 +91,9 @@ func mayLocked(may func(s *Server, c *client, r *roomState) bool) func(context.C
 // adminForm lets admins use a command form.
 var adminForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return c.user.hasRole(RoleAdmin) })
 
+// avatarOverrideForm lets admins other than bots use /avatar override.
+var avatarOverrideForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return mayOverrideAvatar(c.user) })
+
 // coreCommands lists the server's own commands in the order /help shows
 // them. Open adds the extensions' commands after them.
 func coreCommands() *serverCommands {
@@ -120,7 +123,7 @@ func coreCommands() *serverCommands {
 					},
 					{
 						Name: "avatar override", Group: commands.GroupAdmin, Hint: "@user", Help: "with one image attached: set the avatar of the user mentioned",
-						Uses: embedsAndMentions, Requires: embedsAndMentions, May: adminForm,
+						Uses: embedsAndMentions, Requires: embedsAndMentions, May: avatarOverrideForm,
 					},
 				},
 			},
@@ -500,7 +503,7 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, args, 
 	target := c.user
 	// The form's word matches exactly, as command names do.
 	if word, _ := cutWord(args); word == "override" {
-		if !c.user.hasRole(RoleAdmin) {
+		if !mayOverrideAvatar(c.user) {
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: avatarOverrideRefusal}
 		}
 		if len(body.Mentions) != 1 {
@@ -523,11 +526,15 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, args, 
 
 const avatarOverrideRefusal = "Only an admin can set another user's avatar"
 
+// mayOverrideAvatar reports whether u may set others' avatars: an admin,
+// never a bot, even one that Config.Roles makes an admin.
+func mayOverrideAvatar(u *userState) bool { return u.hasRole(RoleAdmin) && !u.Bot }
+
 // refuseAvatarLocked checks a finished /avatar override write again: its
 // sender must still be an admin. It returns the HTTP status and message to
 // refuse the write with, or 0. A user's own /avatar needs no check.
 func refuseAvatarLocked(e *embedState) (int, string) {
-	if u := e.author; u != nil && u != e.avatarFor && !u.hasRole(RoleAdmin) {
+	if u := e.author; u != nil && u != e.avatarFor && !mayOverrideAvatar(u) {
 		return http.StatusForbidden, avatarOverrideRefusal
 	}
 	return 0, ""
