@@ -502,7 +502,9 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, args, 
 	}
 	target := c.user
 	// The form's word matches exactly, as command names do.
-	if word, _ := cutWord(args); word == "override" {
+	word, _ := cutWord(args)
+	switch {
+	case word == "override":
 		if !mayOverrideAvatar(c.user) {
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: avatarOverrideRefusal}
 		}
@@ -512,6 +514,10 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, args, 
 		if target = s.users.Get(body.Mentions[0]); target == nil {
 			return apron.CommandResult{}, invalidParams("Unknown user @%s", body.Mentions[0])
 		}
+	case args != "":
+		// A mistyped word, such as /avatar overide @bob, would otherwise
+		// set the sender's own avatar.
+		return apron.CommandResult{}, invalidParams("Usage: /avatar with one image attached, or, for an admin, /avatar override @user")
 	}
 	if _, ok := soleUpload(body); !ok {
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")

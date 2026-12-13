@@ -487,6 +487,8 @@ func TestAvatarOverride(t *testing.T) {
 	} {
 		admin.expectError(t, "command", fmt.Sprint("invalid-", i), params, CodeInvalidParams)
 	}
+	// A mistyped word is refused, rather than set the sender's own avatar.
+	admin.expectError(t, "command", "mistyped", map[string]any{"body": map[string]any{"text": "/avatar overide @someone", "mentions": []any{guest.userID}, "embeds": upload}}, CodeInvalidParams)
 	guest.expectQuiet(t)
 
 	result := admin.result(t, "command", "override", override([]any{guest.userID}, upload))
@@ -504,5 +506,36 @@ func TestAvatarOverride(t *testing.T) {
 	}
 	if status, _, _ := httpDo(t, http.MethodGet, avatar, nil, ""); status != http.StatusOK {
 		t.Fatalf("avatar file: %d", status)
+	}
+}
+
+// Only admins may override others' avatars, never bots, even ones that
+// Config.Roles makes admins; a finished write is refused once its sender
+// may no longer, while a user's own /avatar needs no role.
+func TestMayOverrideAvatar(t *testing.T) {
+	admin := &userState{id: "ada", roles: []string{RoleAdmin}}
+	bot := &userState{id: "bot", roles: []string{RoleAdmin}}
+	bot.Bot = true
+	person := &userState{id: "bob"}
+	if !mayOverrideAvatar(admin) || mayOverrideAvatar(bot) || mayOverrideAvatar(person) {
+		t.Fatal("only an admin who is no bot may override avatars")
+	}
+	for _, tc := range []struct {
+		author, target *userState
+		refused        bool
+	}{
+		{admin, person, false},
+		{person, person, false},
+		{person, admin, true},
+		{bot, person, true},
+	} {
+		if status, _ := refuseAvatarLocked(&embedState{author: tc.author, avatarFor: tc.target}); (status != 0) != tc.refused {
+			t.Errorf("%s setting %s's avatar: status %d", tc.author.id, tc.target.id, status)
+		}
+	}
+	// Demoted while the write was open.
+	admin.roles = nil
+	if status, _ := refuseAvatarLocked(&embedState{author: admin, avatarFor: person}); status != http.StatusForbidden {
+		t.Fatalf("a demoted admin's write: %d", status)
 	}
 }

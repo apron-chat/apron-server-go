@@ -1310,8 +1310,8 @@ effects and `~private` replies arrive before its result. Commands:
   ``- `/emoji add :<name>:`: with one image attached, add a custom emoji or
   replace one you added``, and returns `{}`.
 - `/avatar` with exactly one `upload` embed returns
-  `{"embeds": [{embed_id, kind, write_url}]}`; see Avatars above. Admins
-  may add `override @user`, mentioning exactly one known user, to set that
+  `{"embeds": [{embed_id, kind, write_url}]}`; see Avatars above; it takes
+  no other text. Admins (not bots, even with the role) may add `override @user`, mentioning exactly one known user, to set that
   user's avatar; anyone else is `denied`. People own no bots here (an
   extension's or a link's bots are theirs), so no one else may set a bot's.
 - `/emoji add :<name>:` and `/emoji remove :<name>:` add and remove custom
