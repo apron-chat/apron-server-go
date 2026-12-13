@@ -191,15 +191,16 @@ func TestCommandList(t *testing.T) {
 	// /kick anywhere.
 	admin, _ := dialRaw(t, httpServer)
 	signInAdmin(t, admin, mailbox)
-	adminCommands := []string{"help", "avatar", "embed-terminal", "embed-append", "invite-device", "emoji add", "emoji remove",
+	adminCommands := []string{"help", "avatar", "avatar override", "embed-terminal", "embed-append", "invite-device", "emoji add", "emoji remove",
 		"server", "server title", "server description", "server avatar", "kick", "webhook", "webhook pause", "webhook resume", "webhook remove", "echo", "quiet"}
 	commands = expectCommands(t, admin, "an admin", adminCommands...)
 	expectHelp(t, admin, "general", "an admin", adminCommands...)
 	for name, want := range map[string]map[string]any{
-		"server":        {"name": "server", "group": "admin", "description": "show the server's title, description, and avatar"},
-		"server title":  {"name": "server title", "group": "admin", "hint": "[<text>]", "description": "set the server's title, or without the text clear it back to its flag's"},
-		"server avatar": {"name": "server avatar", "group": "admin", "description": "with one image attached, set the server's avatar, or without one clear it back to its flag's", "uses": []any{"body.embeds"}},
-		"emoji remove":  {"name": "emoji remove", "group": "admin", "hint": ":<name>:", "description": "remove a custom emoji"},
+		"server":          {"name": "server", "group": "admin", "description": "show the server's title, description, and avatar"},
+		"server title":    {"name": "server title", "group": "admin", "hint": "[<text>]", "description": "set the server's title, or without the text clear it back to its flag's"},
+		"server avatar":   {"name": "server avatar", "group": "admin", "description": "with one image attached, set the server's avatar, or without one clear it back to its flag's", "uses": []any{"body.embeds"}},
+		"emoji remove":    {"name": "emoji remove", "group": "admin", "hint": ":<name>:", "description": "remove a custom emoji"},
+		"avatar override": {"name": "avatar override", "group": "admin", "hint": "@user", "description": "with one image attached: set the avatar of the user mentioned", "uses": []any{"body.mentions", "body.embeds"}, "requires": []any{"body.mentions", "body.embeds"}},
 	} {
 		if got := commandNamed(t, commands, name); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s = %#v, want %#v", name, got, want)

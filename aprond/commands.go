@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -94,6 +95,7 @@ var adminForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return
 // them. Open adds the extensions' commands after them.
 func coreCommands() *serverCommands {
 	embeds := []string{commands.FieldEmbeds}
+	embedsAndMentions := []string{commands.FieldMentions, commands.FieldEmbeds}
 	sc := &serverCommands{}
 	sc.router.Before = beforeCommand
 	sc.router.NoticeFrom = privateNoticeFrom
@@ -111,10 +113,16 @@ func coreCommands() *serverCommands {
 		{
 			command: commands.Command{
 				Name: "avatar",
-				Forms: []commands.Form{{
-					Group: commands.GroupAll, Help: "with one image attached: set your avatar",
-					Uses: embeds, Requires: embeds,
-				}},
+				Forms: []commands.Form{
+					{
+						Name: "avatar", Group: commands.GroupAll, Help: "with one image attached: set your avatar",
+						Uses: embeds, Requires: embeds,
+					},
+					{
+						Name: "avatar override", Group: commands.GroupAdmin, Hint: "@user", Help: "with one image attached: set the avatar of the user mentioned",
+						Uses: embedsAndMentions, Requires: embedsAndMentions, May: adminForm,
+					},
+				},
 			},
 			run: (*Server).avatarCommand,
 		},
@@ -478,12 +486,29 @@ func (s *Server) listCommands(c *client, r *server.Request, reply server.Reply[a
 }
 
 // avatarCommand takes exactly one upload embed, whose file becomes the
-// sender's avatar when its write finishes (§4.8.6). The result carries the
-// write URL.
-func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ string) (apron.CommandResult, *Error) {
+// sender's avatar when its write finishes (§4.8.6). /avatar override @user
+// makes it the avatar of the one user mentioned instead, for admins. People
+// own no bots here (an extension's or a link's are theirs), so no owner may.
+// The write checks again when it finishes that its sender is still an
+// admin (refuseAvatarLocked). The result carries the write URL.
+func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	if !c.delegation.changesProfile() {
-		// A link acting as a person leaves their avatar to them.
+		// A link acting as a person leaves their avatar to them, and
+		// others' too.
 		return apron.CommandResult{}, delegateRefusal()
+	}
+	target := c.user
+	// The form's word matches exactly, as command names do.
+	if word, _ := cutWord(args); word == "override" {
+		if !c.user.hasRole(RoleAdmin) {
+			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: avatarOverrideRefusal}
+		}
+		if len(body.Mentions) != 1 {
+			return apron.CommandResult{}, invalidParams("Usage: /avatar override @user with one image attached, mentioning exactly one user")
+		}
+		if target = s.users.Get(body.Mentions[0]); target == nil {
+			return apron.CommandResult{}, invalidParams("Unknown user @%s", body.Mentions[0])
+		}
 	}
 	if _, ok := soleUpload(body); !ok {
 		return apron.CommandResult{}, invalidParams("/avatar takes exactly one upload embed: attach an image")
@@ -492,8 +517,20 @@ func (s *Server) avatarCommand(c *client, _ *roomState, body *apron.Body, _, _ s
 		return apron.CommandResult{}, err
 	}
 	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), "upload", "")
-	e.avatarFor = c.user
+	e.avatarFor = target
 	return e.writeResult(), nil
+}
+
+const avatarOverrideRefusal = "Only an admin can set another user's avatar"
+
+// refuseAvatarLocked checks a finished /avatar override write again: its
+// sender must still be an admin. It returns the HTTP status and message to
+// refuse the write with, or 0. A user's own /avatar needs no check.
+func refuseAvatarLocked(e *embedState) (int, string) {
+	if u := e.author; u != nil && u != e.avatarFor && !u.hasRole(RoleAdmin) {
+		return http.StatusForbidden, avatarOverrideRefusal
+	}
+	return 0, ""
 }
 
 const maxKickReasonRunes = 200
