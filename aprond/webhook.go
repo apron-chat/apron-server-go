@@ -826,8 +826,9 @@ func (s *Server) webhookRecordLocked(record *roomlog.Record) {
 // all_public_rooms, in a public room it sees but has not joined
 // (ext:push_filters). With the filter emojis, only a change that adds or
 // removes one of them matches, and with emojis_on_mine, on the account's
-// own messages, also a change of one of those. A record of sets that no one changed, such
-// as those a move logs again in the message's new room, is no new
+// own messages, also a change of one of those. A record of sets that no
+// one changed, such as those a move logs again in the message's new room,
+// is no new
 // reaction set, and matches none; the trigger records selects it
 // (webhookRecordLocked), whose item this merges into.
 func (s *Server) webhookReactionLocked(from *userState, m *messageState, before, after []string, record *roomlog.Record) {
