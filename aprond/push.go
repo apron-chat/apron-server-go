@@ -212,13 +212,13 @@ func (s *Server) registerPush(c *client, r *server.Request, reply server.Reply[a
 const maxFilterEmojis = messages.MaxDistinctEmoji
 
 // parsePushFilters reads push_register's params.ext.push_filters
-// (ext:push_filters): the filters of the trigger reactions, emojis and
-// all_public_rooms, which apply only while the registration has that
-// trigger. A registration depends on each of its filters: one that the
-// server does not apply, such as one it does not know, or one of a
-// trigger the registration does not have, such as reactions for webpush,
-// which does not support it, fails it with invalid_params. The emojis are
-// kept fully qualified, as reaction sets are (§4.7). Who may have
+// (ext:push_filters): the filters of the trigger reactions, emojis,
+// emojis_on_mine, and all_public_rooms, which apply only while the
+// registration has that trigger. A registration depends on each of its
+// filters: one that the server does not apply, such as one it does not
+// know, or one of a trigger the registration does not have, such as
+// reactions for webpush, which does not support it, fails it with
+// invalid_params. The emojis are kept fully qualified, as reaction sets are (§4.7). Who may have
 // all_public_rooms is the server's policy (registerWebhook).
 func parsePushFilters(r *server.Request, chosen triggers) (push.Filters, *Error) {
 	raw, has := r.Fields().Get("ext")
@@ -245,18 +245,24 @@ func parsePushFilters(r *server.Request, chosen triggers) (push.Filters, *Error)
 	if missing := keyed &^ chosen; missing != 0 {
 		return push.Filters{}, invalidParams("ext.push_filters has filters of %s, which the registration's triggers do not have, so the server would not apply them", strings.Join(missing.Names(), " and "))
 	}
-	if filters.Emojis != nil {
-		if len(filters.Emojis) > maxFilterEmojis {
-			return push.Filters{}, invalidParams("ext.push_filters.reactions.emojis holds at most %d emoji", maxFilterEmojis)
+	for _, filter := range []struct {
+		key    string
+		emojis *[]string
+	}{{"emojis", &filters.Emojis}, {"emojis_on_mine", &filters.EmojisOnMine}} {
+		if *filter.emojis == nil {
+			continue
 		}
-		emojis, err := messages.Emojis(filters.Emojis)
+		if len(*filter.emojis) > maxFilterEmojis {
+			return push.Filters{}, invalidParams("ext.push_filters.reactions.%s holds at most %d emoji", filter.key, maxFilterEmojis)
+		}
+		emojis, err := messages.Emojis(*filter.emojis)
 		if err != nil && err.Code == CodeInvalidParams {
-			return push.Filters{}, invalidParams("ext.push_filters.reactions.emojis must be non-empty strings")
+			return push.Filters{}, invalidParams("ext.push_filters.reactions.%s must be non-empty strings", filter.key)
 		}
 		if err != nil {
 			return push.Filters{}, err
 		}
-		filters.Emojis = emojis
+		*filter.emojis = emojis
 	}
 	return filters, nil
 }

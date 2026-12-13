@@ -22,27 +22,45 @@ const FiltersExt = "push_filters"
 // registration (ParseFilters), and is never ignored.
 type Filters struct {
 	// Emojis, unless nil, are the emoji whose changes the trigger
-	// reactions selects: a change of a user's reaction set that adds one
-	// of them, or removes one. The server keeps them fully qualified
-	// (§4.7), as it keeps reaction sets.
+	// reactions selects on any message: a change of a user's reaction set
+	// that adds one of them, or removes one. The server keeps them fully
+	// qualified (§4.7), as it keeps reaction sets.
 	Emojis []string
+	// EmojisOnMine, unless nil, are the emoji whose changes the trigger
+	// reactions selects on the user's own messages, as Emojis does on
+	// any. With both, a change that either one selects matches.
+	EmojisOnMine []string
 	// AllPublicRooms has the trigger reactions match in the public rooms
 	// the user has not joined too.
 	AllPublicRooms bool
 }
 
 // IsZero reports whether f filters nothing.
-func (f Filters) IsZero() bool { return f.Emojis == nil && !f.AllPublicRooms }
+func (f Filters) IsZero() bool {
+	return f.Emojis == nil && f.EmojisOnMine == nil && !f.AllPublicRooms
+}
+
+// FiltersEmojis reports whether f selects reactions by emoji, with
+// Emojis, EmojisOnMine, or both.
+func (f Filters) FiltersEmojis() bool { return f.Emojis != nil || f.EmojisOnMine != nil }
 
 // ReactionChange reports whether a change of a user's reaction set, from
-// before to after, passes the filter emojis: it adds or removes one of
-// Emojis, compared without U+FE0F (§4.7). Every change passes without
-// the filter.
-func (f Filters) ReactionChange(before, after []string) bool {
-	if f.Emojis == nil {
+// before to after, on a message that is the registration's user's own
+// when mine, passes the filters emojis and emojis_on_mine: it adds or
+// removes one of Emojis, or, on the user's own message, one of
+// EmojisOnMine, compared without U+FE0F (§4.7). Every change passes
+// without either filter.
+func (f Filters) ReactionChange(before, after []string, mine bool) bool {
+	if !f.FiltersEmojis() {
 		return true
 	}
-	for _, emoji := range f.Emojis {
+	return changesAny(f.Emojis, before, after) || mine && changesAny(f.EmojisOnMine, before, after)
+}
+
+// changesAny reports whether a change of a reaction set, from before to
+// after, adds or removes one of emojis.
+func changesAny(emojis, before, after []string) bool {
+	for _, emoji := range emojis {
 		bare := withoutVS16(emoji)
 		holds := func(set []string) bool {
 			return slices.ContainsFunc(set, func(entry string) bool { return withoutVS16(entry) == bare })
@@ -66,6 +84,7 @@ type wireFilters struct {
 type wireReactionFilters struct {
 	AllPublicRooms bool     `json:"all_public_rooms,omitzero"`
 	Emojis         []string `json:"emojis,omitzero"`
+	EmojisOnMine   []string `json:"emojis_on_mine,omitzero"`
 }
 
 // Encode is f as params.ext.push_filters has it, nil for no filter.
@@ -73,13 +92,13 @@ func (f Filters) Encode() jsontext.Value {
 	if f.IsZero() {
 		return nil
 	}
-	value, _ := apron.Marshal(wireFilters{Reactions: &wireReactionFilters{AllPublicRooms: f.AllPublicRooms, Emojis: f.Emojis}})
+	value, _ := apron.Marshal(wireFilters{Reactions: &wireReactionFilters{AllPublicRooms: f.AllPublicRooms, Emojis: f.Emojis, EmojisOnMine: f.EmojisOnMine}})
 	return value
 }
 
 // ParseFilters reads push_register's params.ext.push_filters: an object
 // keyed by trigger, of which this server has filters only of reactions,
-// emojis and all_public_rooms. Anything else is a filter that this server
+// emojis, emojis_on_mine, and all_public_rooms. Anything else is a filter that this server
 // does not apply, and a type that is not the filter's makes it malformed:
 // either is the problem returned, which fails the registration with
 // invalid_params (ext:push_filters). The emojis are as given, at least
@@ -113,19 +132,23 @@ func ParseFilters(raw jsontext.Value) (f Filters, keyed Triggers, problem string
 	}
 	for key, value := range filters {
 		switch key {
-		case "emojis":
-			if value.Kind() != '[' || json.Unmarshal(value, &f.Emojis) != nil {
-				return Filters{}, 0, name + ".reactions.emojis must be an array of emoji"
+		case "emojis", "emojis_on_mine":
+			target := &f.Emojis
+			if key == "emojis_on_mine" {
+				target = &f.EmojisOnMine
 			}
-			if len(f.Emojis) == 0 {
-				return Filters{}, 0, name + ".reactions.emojis needs at least one emoji"
+			if value.Kind() != '[' || json.Unmarshal(value, target) != nil {
+				return Filters{}, 0, name + ".reactions." + key + " must be an array of emoji"
+			}
+			if len(*target) == 0 {
+				return Filters{}, 0, name + ".reactions." + key + " needs at least one emoji"
 			}
 		case "all_public_rooms":
 			if json.Unmarshal(value, &f.AllPublicRooms) != nil || value.Kind() != 't' && value.Kind() != 'f' {
 				return Filters{}, 0, name + ".reactions.all_public_rooms must be true or false"
 			}
 		default:
-			return Filters{}, 0, fmt.Sprintf("%s.reactions has the filter %q, which this server does not apply; it applies emojis and all_public_rooms", name, key)
+			return Filters{}, 0, fmt.Sprintf("%s.reactions has the filter %q, which this server does not apply; it applies emojis, emojis_on_mine, and all_public_rooms", name, key)
 		}
 	}
 	return f, Reactions, ""

@@ -179,6 +179,8 @@ func TestParseFilters(t *testing.T) {
 		`{"reactions":{"all_public_rooms":false}}`:                     {},
 		`{"reactions":{"emojis":["🐛","❤"]}}`:                           {Emojis: []string{"🐛", "❤"}},
 		` {"reactions": {"all_public_rooms": true, "emojis": ["🐛"]}} `: {Emojis: []string{"🐛"}, AllPublicRooms: true},
+		`{"reactions":{"emojis_on_mine":["👍"]}}`:                       {EmojisOnMine: []string{"👍"}},
+		`{"reactions":{"emojis":["📣"],"emojis_on_mine":["👍","👎"]}}`:    {Emojis: []string{"📣"}, EmojisOnMine: []string{"👍", "👎"}},
 	} {
 		got, keyed, problem := ParseFilters(jsontext.Value(raw))
 		// Each key of a trigger is keyed, even one that filters nothing.
@@ -194,7 +196,7 @@ func TestParseFilters(t *testing.T) {
 		`[]`, `null`, `"reactions"`, `{"mentions":{}}`, `{"reactions":{},"ext:later":{}}`, `{"reactions":null}`, `{"reactions":[]}`,
 		`{"reactions":{"users":["ada"]}}`, `{"reactions":{"emojis":"🐛"}}`, `{"reactions":{"emojis":null}}`, `{"reactions":{"emojis":[]}}`,
 		`{"reactions":{"emojis":[1]}}`, `{"reactions":{"all_public_rooms":1}}`, `{"reactions":{"all_public_rooms":null}}`,
-		`{"reactions":{"emojis":["🐛"],"emojis":["👍"]}}`,
+		`{"reactions":{"emojis":["🐛"],"emojis":["👍"]}}`, `{"reactions":{"emojis_on_mine":[]}}`, `{"reactions":{"emojis_on_mine":"👍"}}`,
 	} {
 		if got, _, problem := ParseFilters(jsontext.Value(raw)); problem == "" || !got.IsZero() {
 			t.Errorf("%s: %#v, no problem", raw, got)
@@ -219,10 +221,16 @@ func TestReactionChange(t *testing.T) {
 		{[]string{"❤\uFE0F", "👍"}, []string{"👍"}, true},
 		{[]string{"🐛"}, []string{"🐛"}, false},
 	} {
-		if got := bugs.ReactionChange(step.before, step.after); got != step.passes {
-			t.Errorf("%q to %q: %v", step.before, step.after, got)
+		for _, mine := range []bool{false, true} {
+			if got := bugs.ReactionChange(step.before, step.after, mine); got != step.passes {
+				t.Errorf("%q to %q: %v", step.before, step.after, got)
+			}
+			// emojis_on_mine passes the same changes, only on the user's own message.
+			if got := (Filters{EmojisOnMine: bugs.Emojis}).ReactionChange(step.before, step.after, mine); got != (step.passes && mine) {
+				t.Errorf("%q to %q, mine %v: emojis_on_mine %v", step.before, step.after, mine, got)
+			}
 		}
-		if !(Filters{AllPublicRooms: true}).ReactionChange(step.before, step.after) {
+		if !(Filters{AllPublicRooms: true}).ReactionChange(step.before, step.after, false) {
 			t.Errorf("%q to %q: without emojis, no change passes", step.before, step.after)
 		}
 	}
@@ -233,14 +241,14 @@ func TestReactionChange(t *testing.T) {
 // not have, is deleted, as the registration depends on it.
 func TestRestoreFilters(t *testing.T) {
 	table := NewTable(nil)
-	filters := Filters{Emojis: []string{"🐛"}, AllPublicRooms: true}
+	filters := Filters{Emojis: []string{"🐛"}, EmojisOnMine: []string{"👍"}, AllPublicRooms: true}
 	table.Add(New(Registration{User: "bot", Kind: Webhook, URL: "https://bot.example", EndpointID: "wh_1", Triggers: Reactions | Mentions, Filters: filters}))
 	table.Add(New(Registration{User: "bot", Kind: Webhook, URL: "https://plain.example", EndpointID: "wh_2", Triggers: Mentions}))
 	stored := make(map[string]jsontext.Value)
 	for _, e := range table.Snapshot() {
 		stored[e.ID] = e.Value
 	}
-	if value := string(stored["bot https://bot.example"]); !strings.Contains(value, `"filters":{"reactions":{"all_public_rooms":true,"emojis":["🐛"]}}`) || strings.Contains(string(stored["bot https://plain.example"]), "filters") {
+	if value := string(stored["bot https://bot.example"]); !strings.Contains(value, `"filters":{"reactions":{"all_public_rooms":true,"emojis":["🐛"],"emojis_on_mine":["👍"]}}`) || strings.Contains(string(stored["bot https://plain.example"]), "filters") {
 		t.Fatalf("stored %s", value)
 	}
 	stored["bot https://later.example"] = jsontext.Value(`{"user":"bot","kind":"webhook","url":"https://later.example","wake":["reactions"],"endpoint_id":"wh_3","filters":{"reactions":{"rooms":["general"]}}}`)

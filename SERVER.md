@@ -2027,8 +2027,10 @@ with the records that match its triggers. The server's policies:
   `ext.push_filters.reactions` may hold `emojis`, one or more reaction
   entries (§4.7), at most as many as a reaction set holds, with which
   `reactions` matches only a change that adds one of them to a user's set
-  or removes one from it, compared without U+FE0F, so `❤` and `❤️` are the
-  same; and `all_public_rooms`, with which `reactions` also matches in
+  or removes one from it, on any message, compared without U+FE0F, so `❤`
+  and `❤️` are the same; `emojis_on_mine`, the same on the account's own
+  messages only (with both, a change that either one selects matches);
+  and `all_public_rooms`, with which `reactions` also matches in
   every public room the account sees but has not joined: one that is
   neither private nor a thread of a private room, within the account's
   scope ([Room scopes](#room-scopes)). A call's token acts in such a room
@@ -2037,13 +2039,13 @@ with the records that match its triggers. The server's policies:
   otherwise, "Only a bot may follow the reactions of every public room on
   this server; …"), checked when the webhook registers: an account that
   loses the role keeps the filter, but its webhooks are no longer called
-  at all. `all_public_rooms` also needs `emojis` in the
-  same registration (`denied` otherwise, "all_public_rooms needs an emojis
-  filter on this server; …"), so that a bot follows every public room only
+  at all. `all_public_rooms` also needs `emojis` or `emojis_on_mine` in
+  the same registration (`denied` otherwise, "all_public_rooms needs an
+  emojis or emojis_on_mine filter on this server; …"), so that a bot follows every public room only
   for the emoji it acts on. Each filter is `invalid_params`, and the
   registration is not made, when the server does not apply it: a trigger
-  other than `reactions` in `push_filters`, a filter other than these two,
-  either of another type, `emojis` empty or with an entry that is not an
+  other than `reactions` in `push_filters`, a filter other than these three,
+  any of another type, `emojis` or `emojis_on_mine` empty or with an entry that is not an
   emoji's (`too_large` over 64 bytes), and the key `reactions` without
   that trigger among the registration's, such as with the default triggers
   or for `webpush`, even when it filters nothing, as `{"reactions":
