@@ -828,9 +828,8 @@ func (s *Server) webhookRecordLocked(record *roomlog.Record) {
 // removes one of them matches, and with emojis_on_mine, on the account's
 // own messages, also a change of one of those. A record of sets that no
 // one changed, such as those a move logs again in the message's new room,
-// is no new
-// reaction set, and matches none; the trigger records selects it
-// (webhookRecordLocked), whose item this merges into.
+// is no new reaction set, and matches none; the trigger records selects
+// it (webhookRecordLocked), whose item this merges into.
 func (s *Server) webhookReactionLocked(from *userState, m *messageState, before, after []string, record *roomlog.Record) {
 	if s.pushes == nil || s.pushes.Len() == 0 {
 		return
