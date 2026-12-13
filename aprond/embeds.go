@@ -619,6 +619,12 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 			return
 		}
 	}
+	if e.avatarFor != nil {
+		if status, message := refuseAvatarLocked(e); status != 0 {
+			fail(status, message)
+			return
+		}
+	}
 	if e.ServerAvatarBy != "" {
 		if status, message := s.refuseServerAvatarLocked(e); status != 0 {
 			fail(status, message)

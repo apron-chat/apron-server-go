@@ -1163,8 +1163,11 @@ the URLs it was sent as disclosed.
 - **Avatars** ([PROTOCOL.md §4.8.6](https://github.com/shazow/apron/blob/main/PROTOCOL.md#486-avatars)): the `/avatar` command with one `upload`
   embed returns a write URL. A PNG, JPEG, GIF, or WebP of at most 2 MiB
   becomes the sender's `avatar`, followed by a `user` notification; replacing
-  or removing the avatar deletes the upload. `/server avatar` sets the
-  server's avatar the same way, with the same rules; see [Commands](#commands).
+  or removing the avatar deletes the upload. `/avatar override @user`, for
+  admins, makes it the avatar of the one user mentioned instead; the write
+  is refused (`403`) if its sender is no longer an admin when it finishes.
+  `/server avatar` sets the server's avatar the same way, with the same
+  rules; see [Commands](#commands).
 - **Custom emoji**: `/emoji add :<name>:` with one `upload` embed takes the same
   types of image as avatars, of at most 256 KiB; see
   [Custom emoji](#custom-emoji).
@@ -1307,7 +1310,10 @@ effects and `~private` replies arrive before its result. Commands:
   ``- `/emoji add :<name>:`: with one image attached, add a custom emoji or
   replace one you added``, and returns `{}`.
 - `/avatar` with exactly one `upload` embed returns
-  `{"embeds": [{embed_id, kind, write_url}]}`; see Avatars above.
+  `{"embeds": [{embed_id, kind, write_url}]}`; see Avatars above; it takes
+  no other text. Admins (not bots, even with the role) may add `override @user`, mentioning exactly one known user, to set that
+  user's avatar; anyone else is `denied`. People own no bots here (an
+  extension's or a link's bots are theirs), so no one else may set a bot's.
 - `/emoji add :<name>:` and `/emoji remove :<name>:` add and remove custom
   emoji; see [Custom emoji](#custom-emoji).
 - `/embed-terminal [<title>]` and `/embed-append [<markdown>]` prepare live
@@ -1428,22 +1434,22 @@ under capability `ext:command_list`, returns the commands the sender may
 use on the connection in at least one room it can see, as data, in
 `/help`'s order: `{"commands": [{name, group?, description?, hint?,
 uses?, requires?}]}`. It takes no params, and ignores any. Each form of a command
-is an entry of its own: `emoji add` and `emoji remove`, and `server`,
+is an entry of its own: `avatar` and `avatar override`, `emoji add` and `emoji remove`, and `server`,
 `server title`, `server description`, and `server avatar`. `hint` is the
 text after the name, absent for none, following the extension's suggested
 convention (`<value>`, `[optional]`, `a|b`, `...`, `@user`). `uses` lists
 the fields besides `body.text` that the form reads: `room_id` for
 `/embed-terminal`, `/embed-append`, and `/kick`, which act on the room they
 are sent in (the room a reply goes to does not count), `reply_to` for the
-first two, `body.embeds` for `/avatar`, `/emoji add`, and `/server avatar`,
-and `body.mentions` for `/kick`. `requires` lists those of them the form
-fails without: `body.embeds` for `/avatar` and `/emoji add` (`/server
+first two, `body.embeds` for `/avatar`, `/avatar override`, `/emoji add`, and `/server avatar`,
+and `body.mentions` for `/kick` and `/avatar override`. `requires` lists those of them the form
+fails without: `body.embeds` for `/avatar`, `/avatar override`, and `/emoji add` (`/server
 avatar` without an image clears the avatar), `room_id` for
 `/embed-terminal`, `/embed-append`, and `/kick`, which the server refuses
 without one rather than run in `general`, and `body.mentions` for
-`/kick`. It and `/help` share one check of what the connection may run:
+`/kick` and `/avatar override`. It and `/help` share one check of what the connection may run:
 `/invite-device` for an account (not over a restricted service token),
-`/emoji add` on a connection offered `ext:emoji`, `/emoji remove` and
+`/emoji add` on a connection offered `ext:emoji`, `/avatar override`, `/emoji remove`, and
 `/server` for admins, and `/kick` for admins, moderators, and a room's
 creator, in that room for `/help` and in any room they can see for the
 list. `group`, for display only, is the narrowest group that holds
@@ -1451,7 +1457,7 @@ everyone that check lets use the form: `all` for `/help`, `/avatar`,
 `/embed-terminal`, `/embed-append`, and `/emoji add` (guests too; the
 connection check is not a group), `member` for `/invite-device`, `room`
 for `/kick` (a room's creator, a guest too, as well as admins and
-moderators), and `admin` for `/emoji remove` and each form of `/server`.
+moderators), and `admin` for `/avatar override`, `/emoji remove`, and each form of `/server`.
 The list changes as roles, rooms, and extensions' answers do;
 nothing announces a change, so clients ask again. A user who can see no
 room, such as a bot whose scope names none, can run no command, so the

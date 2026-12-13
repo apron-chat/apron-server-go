@@ -443,3 +443,99 @@ func TestUserObjectDetail(t *testing.T) {
 		t.Errorf("from: %#v", from)
 	}
 }
+
+// /avatar override @user sets another user's avatar, for admins only: the
+// upload becomes the mentioned user's avatar, as their own /avatar would.
+func TestAvatarOverride(t *testing.T) {
+	_, mailbox, httpServer := emailTestServer(t, func(config *Config) {
+		config.UploadDir = t.TempDir()
+		config.Roles = map[string][]string{"admin": {"ada@example.com"}}
+	})
+	guest := dialTestClient(t, httpServer)
+	admin, _ := dialRaw(t, httpServer)
+	signInAdmin(t, admin, mailbox)
+	guest.drain(t)
+	override := func(mentions []any, embeds []any) map[string]any {
+		body := map[string]any{"text": "/avatar override @someone"}
+		if mentions != nil {
+			body["mentions"] = mentions
+		}
+		if embeds != nil {
+			body["embeds"] = embeds
+		}
+		return map[string]any{"body": body}
+	}
+	upload := []any{map[string]any{"kind": "upload"}}
+
+	// Only admins may use it, or see it in /help.
+	guest.expectError(t, "command", "guest", override([]any{guest.userID}, upload), CodeDenied)
+	helpOf := func(c *testClient) string {
+		before, _ := c.request(t, "command", c.nextID("help"), map[string]any{"body": map[string]any{"text": "/help"}})
+		return privateNoticeText(t, before[0])
+	}
+	if strings.Contains(helpOf(guest), "/avatar override") || !strings.Contains(helpOf(admin), "`/avatar override @user`") {
+		t.Fatal("/help lists /avatar override for guests, or not for admins")
+	}
+
+	// It mentions exactly one known user, and takes one upload embed.
+	for i, params := range []map[string]any{
+		override(nil, upload),
+		override([]any{guest.userID, "ada"}, upload),
+		override([]any{"nobody"}, upload),
+		override([]any{guest.userID}, nil),
+		override([]any{guest.userID}, []any{map[string]any{"kind": "upload"}, map[string]any{"kind": "upload"}}),
+	} {
+		admin.expectError(t, "command", fmt.Sprint("invalid-", i), params, CodeInvalidParams)
+	}
+	// A mistyped word is refused, rather than set the sender's own avatar.
+	admin.expectError(t, "command", "mistyped", map[string]any{"body": map[string]any{"text": "/avatar overide @someone", "mentions": []any{guest.userID}, "embeds": upload}}, CodeInvalidParams)
+	guest.expectQuiet(t)
+
+	result := admin.result(t, "command", "override", override([]any{guest.userID}, upload))
+	writeURL := result["embeds"].([]any)[0].(map[string]any)["write_url"].(string)
+	if status, _, _ := httpDo(t, http.MethodPut, writeURL, bytes.NewReader(testPNG(t)), "image/png"); status != http.StatusCreated {
+		t.Fatalf("avatar upload: %d", status)
+	}
+	you := guest.notification(t, "user")["you"].(map[string]any)
+	avatar, _ := you["avatar"].(string)
+	if you["user_id"] != guest.userID || !strings.HasPrefix(avatar, httpServer.URL+filePath) {
+		t.Fatalf("the overridden avatar: %#v", you)
+	}
+	if changed := admin.notification(t, "user")["new"].(map[string]any); changed["user_id"] != guest.userID || changed["avatar"] != avatar {
+		t.Fatalf("the admin's notification: %#v", changed)
+	}
+	if status, _, _ := httpDo(t, http.MethodGet, avatar, nil, ""); status != http.StatusOK {
+		t.Fatalf("avatar file: %d", status)
+	}
+}
+
+// Only admins may override others' avatars, never bots, even ones that
+// Config.Roles makes admins; a finished write is refused once its sender
+// may no longer, while a user's own /avatar needs no role.
+func TestMayOverrideAvatar(t *testing.T) {
+	admin := &userState{id: "ada", roles: []string{RoleAdmin}}
+	bot := &userState{id: "bot", roles: []string{RoleAdmin}}
+	bot.Bot = true
+	person := &userState{id: "bob"}
+	if !mayOverrideAvatar(admin) || mayOverrideAvatar(bot) || mayOverrideAvatar(person) {
+		t.Fatal("only an admin who is no bot may override avatars")
+	}
+	for _, tc := range []struct {
+		author, target *userState
+		refused        bool
+	}{
+		{admin, person, false},
+		{person, person, false},
+		{person, admin, true},
+		{bot, person, true},
+	} {
+		if status, _ := refuseAvatarLocked(&embedState{author: tc.author, avatarFor: tc.target}); (status != 0) != tc.refused {
+			t.Errorf("%s setting %s's avatar: status %d", tc.author.id, tc.target.id, status)
+		}
+	}
+	// Demoted while the write was open.
+	admin.roles = nil
+	if status, _ := refuseAvatarLocked(&embedState{author: admin, avatarFor: person}); status != http.StatusForbidden {
+		t.Fatalf("a demoted admin's write: %d", status)
+	}
+}
