@@ -1327,3 +1327,51 @@ func TestMovesAndRepliesOutOfPrivateRooms(t *testing.T) {
 	inner, _ := save(t, a, "inner-2", map[string]any{"room_id": room, "body": map[string]any{"text": "inner"}})
 	save(t, a, "quote", map[string]any{"room_id": room, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inner}})
 }
+
+// An avatar declared past MaxAvatarBytes is refused before its body is
+// read: the writer hears 413 while it still holds the body open, as a
+// browser does mid-upload, and the write URL is spent.
+func TestAvatarPastLimitIsRefusedBeforeItsBody(t *testing.T) {
+	config := DefaultConfig()
+	config.MaxAvatarBytes = 64
+	_, httpServer := newTestServer(t, config)
+	a := dialTestClient(t, httpServer)
+	result := a.result(t, "command", "avatar", map[string]any{"body": map[string]any{"text": "/avatar", "embeds": []any{map[string]any{"kind": "upload"}}}})
+	writeURL := result["embeds"].([]any)[0].(map[string]any)["write_url"].(string)
+
+	body, held := io.Pipe()
+	defer held.Close()
+	request, err := http.NewRequest(http.MethodPut, writeURL, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = 1 << 20
+	request.Header.Set("Content-Type", "image/png")
+	answered := make(chan *http.Response, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Error(err)
+			answered <- nil
+			return
+		}
+		answered <- response
+	}()
+	select {
+	case response := <-answered:
+		if response == nil {
+			return
+		}
+		defer response.Body.Close()
+		message, _ := io.ReadAll(response.Body)
+		if response.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(message), "64 bytes") || response.Header.Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("oversized avatar: %d %q %v", response.StatusCode, message, response.Header)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer while the oversized body was held open")
+	}
+	if status, _, _ := httpDo(t, http.MethodPut, writeURL, bytes.NewReader(testPNG(t)), "image/png"); status == http.StatusCreated {
+		t.Fatal("a refused write URL was used again")
+	}
+	a.expectQuiet(t)
+}

@@ -533,8 +533,21 @@ func (s *Server) writeUpload(w http.ResponseWriter, r *http.Request, e *embedSta
 	if tooLargeMessage == "" {
 		tooLargeMessage = fmt.Sprintf("This upload is limited to %d bytes", limit)
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadReadTimeout))
-	file, size, err := s.files.Receive(w, r, limit)
+	var file *os.File
+	var size int64
+	var err error
+	if r.ContentLength > limit {
+		// A body declared past the limit is refused before any of it is
+		// read (refuseWrite), so the writer hears the 413 at once, not
+		// after sending up to the limit, which a browser can see only as a
+		// connection reset mid-upload.
+		w.Header().Set("Connection", "close")
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		err = &http.MaxBytesError{Limit: limit}
+	} else {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadReadTimeout))
+		file, size, err = s.files.Receive(w, r, limit)
+	}
 	// What arrived counts as arriving until the upload is recorded, and so
 	// counted among the held uploads (embeds.Table.Hold), or its file
 	// removed.
