@@ -223,6 +223,39 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 	return l, nil
 }
 
+// *Local is the in-process apron.Conn (Dialer).
+var _ apron.Conn = (*Local)(nil)
+
+// Dialer returns an apron.Dialer that opens a Local connection to s with
+// options, and the frame handler of its caller, such as a bot (package
+// apron/bot) or a feed (package apron/feed), as its OnFrame, in place of
+// options.OnFrame: a bot in the same program as its server starts with
+//
+//	echo, err := bot.Start(srv.Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{...})
+//
+// rather than with a func of its own that calls Local, which would return
+// a nil *Local as a non-nil apron.Conn when Local fails. Each dial opens a
+// new connection with the same options: the first, and each the caller
+// opens again after the server ended the one before. Once the Server is
+// shut down, a dial returns apron.ErrClosed, and a bot stops dialing; a
+// dial whose ctx is done opens nothing.
+func (s *Server) Dialer(options LocalOptions) apron.Dialer {
+	s.made()
+	return func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		dialed := options
+		dialed.OnFrame = onFrame
+		l, err := s.Local(dialed)
+		if err != nil {
+			// A nil *Local is no nil apron.Conn.
+			return nil, err
+		}
+		return l, nil
+	}
+}
+
 // openLocal opens a Local connection as a network one opens (ServeTransport):
 // OnConnect, then the server frame, and the user notification of the user
 // OnConnect made it, if another than asked, which go before anything the
