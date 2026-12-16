@@ -43,9 +43,7 @@ func serve(t *testing.T) *benchchat.Chat {
 // dialer connects to chat in process as the user agent, in the room
 // general.
 func dialer(chat *benchchat.Chat) apron.Dialer {
-	return func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
-		return chat.Server.Local(server.LocalOptions{User: apron.User{UserID: "agent", Name: "Agent"}, OnFrame: onFrame})
-	}
+	return chat.Server.Dialer(server.LocalOptions{User: apron.User{UserID: "agent", Name: "Agent"}})
 }
 
 // poster is someone else in the room general, who posts.

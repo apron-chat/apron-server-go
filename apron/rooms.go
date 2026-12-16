@@ -117,7 +117,9 @@ func (p *RoomListParams) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 // RoomListResult is the result of room_list. A server.Server sends the
 // arrays the filter asks for, empty or not, and omits the others; Left
-// only with a latest_log_id the backend applied.
+// only with a latest_log_id the backend applied; and, with members, the
+// Users of the rooms the filter drops dropped too, but those a room it
+// sends has among its members.
 type RoomListResult struct {
 	Joined    []RoomView `json:"joined,omitzero"`
 	NotJoined []RoomView `json:"not_joined,omitzero"`

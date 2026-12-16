@@ -1100,9 +1100,9 @@ func TestHTTPEndpoints(t *testing.T) {
 	}
 }
 
-// Without a frontend, a browser that opens the root goes to the client
-// page with this server's WebSocket URL; other paths, and the root without
-// ClientURL, are not found.
+// Without a frontend, a browser that opens the root, or the WebSocket
+// address, goes to the client page with this server's WebSocket URL; other
+// paths, and the root without ClientURL, are not found.
 func TestRootRedirectsToClient(t *testing.T) {
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	_, httpServer := newTestServer(t, DefaultConfig())
@@ -1118,6 +1118,11 @@ func TestRootRedirectsToClient(t *testing.T) {
 			t.Errorf("%s %s: %d, want 404", method, path, status)
 		}
 	}
+	// So does one that opens the WebSocket address itself.
+	status, header, _ = httpDoWith(t, noRedirect, http.MethodGet, httpServer.URL+"/ws", nil, "")
+	if want := "https://link.apron.chat/#server=" + wsURL(httpServer); status != http.StatusFound || header.Get("Location") != want {
+		t.Errorf("GET /ws: %d to %q, want 302 to %q", status, header.Get("Location"), want)
+	}
 
 	config := DefaultConfig()
 	config.PublicURL = "https://chat.example/app"
@@ -1132,6 +1137,9 @@ func TestRootRedirectsToClient(t *testing.T) {
 	_, httpServer = newTestServer(t, config)
 	if status, _, _ := httpDoWith(t, noRedirect, http.MethodGet, httpServer.URL+"/", nil, ""); status != http.StatusNotFound {
 		t.Errorf("GET / without ClientURL: %d, want 404", status)
+	}
+	if status, _, _ := httpDoWith(t, noRedirect, http.MethodGet, httpServer.URL+"/ws", nil, ""); status != http.StatusUpgradeRequired {
+		t.Errorf("GET /ws without ClientURL: %d, want 426", status)
 	}
 }
 

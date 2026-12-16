@@ -74,7 +74,8 @@ and hands its page to the extension; see the [sso example](examples/sso)
 and [External sign-in](SERVER.md#external-sign-in).
 
 You don't need to deploy a frontend for people to use your server. Without
-`--static-dir`, aprond sends a browser that opens its root to
+`--static-dir`, aprond sends a browser that opens its root, or its
+WebSocket address, to
 `https://link.apron.chat/#server=wss://chat.example/ws`, where each visitor
 opens the server in the Apron app they prefer, such as the hosted web
 client at `https://web.apron.chat`, which may connect by default
