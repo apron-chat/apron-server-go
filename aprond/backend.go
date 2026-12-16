@@ -65,6 +65,7 @@ func (s *Server) newSrv() {
 		Logger:         s.logger,
 		HoldFailed:     internalError(),
 		ShutdownError:  &Error{Code: CodeRetryAfter, Message: "Server is shutting down; reconnect shortly", Data: map[string]any{"retry_after": 5}},
+		Browser:        s.browser,
 	})
 	for name, op := range s.ops {
 		s.registerOp(name, op)

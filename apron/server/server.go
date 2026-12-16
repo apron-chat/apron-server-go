@@ -190,6 +190,13 @@ type Config struct {
 	// failed (Conn.HoldUntil), before the connection closes;
 	// error/internal_error by default.
 	HoldFailed *apron.Error
+	// Browser, if set, answers a GET or HEAD that is no WebSocket
+	// handshake, such as a browser that opens the server's address: it
+	// returns where to send it (302 Found), or "" to refuse it with 426
+	// Upgrade Required, as without Browser. BrowserLink returns one that
+	// sends it to Apron's link page, which offers apps to open the server
+	// in.
+	Browser func(r *http.Request) string
 }
 
 // New returns a Server for backend, which serves with config. It
@@ -347,6 +354,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if closed {
 		http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
 		return
+	}
+	if browser := s.config.Browser; browser != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !isHandshake(r) {
+		if to := browser(r); to != "" {
+			// Where it goes can depend on the Host the request came with.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
 	}
 	options := &websocket.AcceptOptions{}
 	if check := s.config.CheckOrigin; check != nil {

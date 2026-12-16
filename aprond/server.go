@@ -673,12 +673,22 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	client, _, _ = strings.Cut(client, "#")
 	header := w.Header()
-	header.Set("Location", client+"#server="+linkEscape(server))
+	header.Set("Location", apron.Link{Server: server}.URL(client))
 	// The address depends on the Host the request came with.
 	header.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusFound)
+}
+
+// browser sends a browser that opens the WebSocket address itself, as
+// someone who pastes it into one does, where the root sends it
+// (handleRoot): to Config.ClientURL with the address, without StaticDir.
+// Otherwise it is refused, as a request that is no WebSocket handshake is.
+func (s *Server) browser(r *http.Request) string {
+	if s.config.ClientURL == "" || s.config.StaticDir != "" {
+		return ""
+	}
+	return apron.Link{Server: s.connectionAddress(r)}.URL(s.config.ClientURL)
 }
 
 // staticFS serves a built frontend without directory listings or dotfiles.
