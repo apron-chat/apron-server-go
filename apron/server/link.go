@@ -1,0 +1,287 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"sync"
+
+	"github.com/apron-chat/apron-server-go/apron"
+)
+
+// A link is a mirror's account on the Server, which the mirror signs in as
+// with a token that Config.Links accepts: the owner side of trusted
+// federation (shazow/apron recipes/trusted_federation.md). The Server, not
+// the backend, serves it, on Local connections that the backend admits as
+// any other (OnConnect):
+//
+//   - the link's member, which is in the room as the link is, and whose
+//     frames, but its server frame, the link's connections are sent;
+//   - a remote user's, opened for the first request that acts as the user
+//     (ext.remote.user_id), on which the user's requests are then made.
+//
+// So a backend that admits Local connections, and keeps the Ext a Local
+// connection asks for in the user objects it makes of it, so that its
+// records carry ext.remote, is an owner as it is. Like an account, the
+// link and its remote users stay in the room while no connection of the
+// link is open: the mirror reads what it missed with history.
+type link struct {
+	s      *Server
+	mirror string
+
+	// opening is held while the member or a remote user's connection
+	// opens, which the backend's OnConnect may take a while to do, so that
+	// one opens at a time, also for the link's connections at once.
+	opening sync.Mutex
+
+	mu     sync.Mutex
+	member *Local
+	// conns are the link's open connections, sent the member's frames.
+	conns map[*Conn]bool
+	// users are the remote users' connections, by the mirror's user_id.
+	users map[string]*Local
+}
+
+// actsAs are the methods a link's request acts as a remote user in, with
+// ext.remote.user_id.
+var actsAs = map[string]bool{"message": true, "reactions": true, "me": true, "room_join": true, "room_leave": true, "room_set": true}
+
+// signInLink signs c in as the link of the mirror at address mirror,
+// whose member it opens unless it is open: its auth result is the
+// member's user, with the mirror's address in ext.remote.server, which the
+// mirror checks.
+func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror string) {
+	if c.UserID() != "" {
+		r.fail(apron.Denied("Already signed in"))
+		return
+	}
+	mirror, err := apron.NormalizeAddress(mirror)
+	if err != nil {
+		s.logger().Error("apron: Config.Links named no address", "error", err)
+		r.fail(internalError())
+		return
+	}
+	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, conns: map[*Conn]bool{}, users: map[string]*Local{}})
+	l := v.(*link)
+	// What the member is sent from now on goes after the auth result
+	// (§3.2.2), as for any sign-in.
+	c.hold()
+	defer func() { c.release(r.failed()) }()
+	member, err := l.open()
+	if err != nil {
+		r.fail(s.protocolError(ctx, "auth", err))
+		return
+	}
+	you := member.Identity()
+	// The link's user names its mirror, whatever the backend made of the
+	// member's ext.
+	you.Ext = you.Ext.With(apron.RemoteExt, apron.Remote{Server: mirror})
+	c.SetIdentity(you)
+	c.link.Store(l)
+	l.mu.Lock()
+	l.conns[c] = true
+	l.mu.Unlock()
+	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
+}
+
+// open returns the link's member, which it opens unless it is open.
+func (l *link) open() (*Local, error) {
+	l.opening.Lock()
+	defer l.opening.Unlock()
+	l.mu.Lock()
+	member := l.member
+	l.mu.Unlock()
+	if member != nil && !closed(member) {
+		return member, nil
+	}
+	host := apron.IDHost(l.mirror)
+	greeted := false
+	member, err := l.s.Local(LocalOptions{
+		User: apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror})},
+		// The link's connections are sent the member's frames, but its
+		// server frame.
+		OnFrame: func(f apron.Frame) {
+			if !greeted {
+				greeted = true
+				return
+			}
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			for c := range l.conns {
+				c.Send(f)
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.member = member
+	l.mu.Unlock()
+	go func() {
+		// A member that ends, such as one removed from the room, ends the
+		// link's connections; the next sign-in opens another.
+		<-member.Done()
+		l.mu.Lock()
+		if l.member != member {
+			l.mu.Unlock()
+			return
+		}
+		conns := l.conns
+		l.member, l.conns = nil, map[*Conn]bool{}
+		l.mu.Unlock()
+		for c := range conns {
+			c.Close()
+		}
+	}()
+	return member, nil
+}
+
+// closed reports whether a Local connection ended.
+func closed(c *Local) bool {
+	select {
+	case <-c.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// detach forgets a connection of the link that ended.
+func (l *link) detach(c *Conn) {
+	l.mu.Lock()
+	delete(l.conns, c)
+	l.mu.Unlock()
+}
+
+// serve answers a request of the link: as the remote user that its
+// ext.remote.user_id names, on that user's connection, or as the link, on
+// its member.
+func (l *link) serve(ctx context.Context, r *Request) {
+	defer l.s.recoverFrame(r)
+	params, remote, err := takeRemote(r.params)
+	if err != nil {
+		r.fail(apron.InvalidParams(err.Error()))
+		return
+	}
+	l.mu.Lock()
+	on := l.member
+	l.mu.Unlock()
+	if on == nil {
+		// The member ended, which ends this connection too.
+		r.fail(apron.Denied("This link is no longer in the room"))
+		return
+	}
+	switch {
+	case remote.UserID == "":
+	case !actsAs[r.Method]:
+		r.fail(apron.InvalidParams("ext.remote.user_id acts as a remote user only in message, reactions, me, room_join, room_leave, and room_set"))
+		return
+	case remote.Server != "" && remote.Server != l.mirror:
+		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
+		return
+	case r.Method == "room_leave" && l.s.config.OnlyRoom != "":
+		// Leaving the one room is leaving: the user's connection ends,
+		// and opens again with the user's next request.
+		var leave apron.RoomLeaveParams
+		if err := json.Unmarshal(params, &leave); err != nil || checkOnlyRoom(l.s.config.OnlyRoom, leave.RoomID) != nil {
+			r.fail(apron.InvalidParams("No such room"))
+			return
+		}
+		l.leave(remote.UserID)
+		r.reply(nil)
+		return
+	default:
+		var name string
+		if r.Method == "me" {
+			var me apron.MeParams
+			_ = json.Unmarshal(params, &me)
+			name = me.Name.Value
+		}
+		if on, err = l.user(remote.UserID, name); err != nil {
+			r.fail(l.s.protocolError(ctx, r.Method, err))
+			return
+		}
+	}
+	result, err := on.Call(ctx, r.Method, params)
+	if err != nil {
+		r.fail(l.s.protocolError(ctx, r.Method, err))
+		return
+	}
+	r.reply(result)
+}
+
+// user returns the connection of the mirror's user id, which it opens as
+// the remote user id@host, named name, or id, unless it is open.
+func (l *link) user(id, name string) (*Local, error) {
+	l.opening.Lock()
+	defer l.opening.Unlock()
+	l.mu.Lock()
+	u := l.users[id]
+	l.mu.Unlock()
+	if u != nil && !closed(u) {
+		return u, nil
+	}
+	userID, err := apron.RemoteUserID(id, l.mirror)
+	if err != nil {
+		return nil, apron.InvalidParams(err.Error())
+	}
+	u, err = l.s.Local(LocalOptions{User: apron.User{
+		UserID: userID,
+		Name:   cmp.Or(name, id),
+		Ext:    apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror, UserID: id}),
+	}})
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.users[id] = u
+	l.mu.Unlock()
+	return u, nil
+}
+
+// leave ends the connection of the mirror's user id, if open.
+func (l *link) leave(id string) {
+	l.mu.Lock()
+	u := l.users[id]
+	delete(l.users, id)
+	l.mu.Unlock()
+	if u != nil {
+		u.Close()
+	}
+}
+
+// takeRemote returns params without ext.remote, which acts as a user on
+// this server alone, and the ext.remote it had.
+func takeRemote(params jsontext.Value) (jsontext.Value, apron.Remote, error) {
+	if len(params) == 0 {
+		return params, apron.Remote{}, nil
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(params, &fields); err != nil {
+		return nil, apron.Remote{}, err
+	}
+	var ext apron.Ext
+	if raw, ok := fields["ext"]; ok {
+		if err := json.Unmarshal(raw, &ext); err != nil {
+			return nil, apron.Remote{}, err
+		}
+	}
+	raw, ok := ext[apron.RemoteExt]
+	if !ok {
+		return params, apron.Remote{}, nil
+	}
+	var remote apron.Remote
+	if err := json.Unmarshal(raw, &remote); err != nil {
+		return nil, apron.Remote{}, err
+	}
+	delete(ext, apron.RemoteExt)
+	if len(ext) == 0 {
+		delete(fields, "ext")
+	} else {
+		fields["ext"], _ = json.Marshal(ext)
+	}
+	out, err := json.Marshal(fields)
+	return out, remote, err
+}

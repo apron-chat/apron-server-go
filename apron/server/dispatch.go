@@ -362,6 +362,14 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 		}
 		return
 	}
+	if l := c.link.Load(); l != nil {
+		// The Server serves a link's requests (Config.Links); its
+		// notifications, such as typing, are ignored.
+		if !r.notification && !c.Closing() {
+			l.serve(ctx, r)
+		}
+		return
+	}
 	m, found := s.method(r.Method)
 	if found && m.notify != nil {
 		// The id of a notification method may be ignored, and the frame
@@ -697,6 +705,12 @@ func (s *Server) authenticate(ctx context.Context, c *Conn, r *Request) {
 	if err != nil {
 		r.fail(s.protocolError(ctx, "auth", err))
 		return
+	}
+	if links := s.config.Links; links != nil && p.Scheme == "token" && !c.Local() {
+		if mirror, ok := links(ctx, p.Token); ok {
+			s.signInLink(ctx, c, r, mirror)
+			return
+		}
 	}
 	check := checkScheme
 	if s.config.CheckScheme != nil {

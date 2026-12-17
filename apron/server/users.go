@@ -108,7 +108,7 @@ func (s *Server) PublishUser(change UserChange, shares func(*Conn) bool) bool {
 	defer w.wake()
 	for _, c := range s.openConns() {
 		switch {
-		case c.UserID() == "", c == change.Except:
+		case c.UserID() == "", c == change.Except, c.link.Load() != nil:
 		case p.own(c):
 			p.sendOwn(c, &w)
 		case p.others != nil && (shares == nil || shares(c)):
