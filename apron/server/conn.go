@@ -31,6 +31,9 @@ type Conn struct {
 	// a lock, as Broadcast and PublishUser read every connection's.
 	user atomic.Pointer[apron.User]
 	data atomic.Pointer[any]
+	// link is the mirror's link that the connection signed in as
+	// (Config.Links), nil for any other.
+	link atomic.Pointer[link]
 
 	mu sync.Mutex
 	// info is the last server frame the connection was sent, or is about

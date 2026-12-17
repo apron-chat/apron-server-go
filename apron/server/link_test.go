@@ -1,0 +1,221 @@
+package server_test
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/server"
+)
+
+// linkRoom is a backend of one room, whose every connection is a member,
+// a Local one as it asked to be: a message is sent to every member, from
+// its connection's user.
+type linkRoom struct {
+	backend
+	s *server.Server
+
+	mu      sync.Mutex
+	members map[*server.Conn]string
+	exts    []apron.Ext
+}
+
+func (b *linkRoom) connected(_ context.Context, c *server.Conn) error {
+	if c.Local() {
+		b.mu.Lock()
+		b.members[c] = c.UserID()
+		b.mu.Unlock()
+	}
+	return nil
+}
+
+func (b *linkRoom) Disconnected(c *server.Conn) {
+	b.mu.Lock()
+	delete(b.members, c)
+	b.mu.Unlock()
+}
+
+func (b *linkRoom) memberIDs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Sorted(maps.Values(b.members))
+}
+
+func (b *linkRoom) Message(_ context.Context, c *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
+	b.mu.Lock()
+	b.exts = append(b.exts, p.Ext)
+	b.mu.Unlock()
+	id := b.clock.Next()
+	frame, err := apron.Encode(apron.Message{MessageID: id, LogID: id, RoomID: "general", From: c.Identity(), Body: p.Body})
+	if err != nil {
+		return err
+	}
+	b.s.Broadcast(frame, func(c *server.Conn) bool { return c.UserID() != "" })
+	return reply.Send(apron.MessageResult{MessageID: id})
+}
+
+func (b *linkRoom) Me(_ context.Context, c *server.Conn, _ apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
+	return reply.Send(apron.CurrentUser{User: c.Identity()})
+}
+
+const mirror = "wss://mirror.example"
+
+func newLinkRoom(t *testing.T) (*linkRoom, *server.Server) {
+	b := &linkRoom{members: map[*server.Conn]string{}}
+	b.s = wired(b, server.Config{
+		OnlyRoom:  "general",
+		OnConnect: b.connected,
+		Links: func(_ context.Context, token string) (string, bool) {
+			return mirror, token == "secret"
+		},
+	})
+	return b, b.s
+}
+
+// messageFrom takes frames until a message, and returns its from.
+func messageFrom(t *testing.T, c *aprontest.Client) apron.User {
+	t.Helper()
+	for {
+		f := next(t, c)
+		if f.Method != "message" {
+			continue
+		}
+		var m apron.Message
+		if err := f.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.From
+	}
+}
+
+// A mirror signs in with its token as its link, which is sent the room's
+// records, and whose requests with ext.remote.user_id act as remote users,
+// each on a connection of its own that the backend admits as any other.
+func TestLinks(t *testing.T) {
+	b, s := newLinkRoom(t)
+	ada, err := s.Local(server.LocalOptions{User: apron.User{UserID: "ada", Name: "Ada"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ada.Close()
+
+	// Another token is no link's: auth is the backend's, which offers
+	// no token scheme.
+	other := aprontest.Connect(t, s)
+	if _, err := other.Auth(wait(t), map[string]string{"scheme": "token", "token": "wrong"}); err == nil {
+		t.Error("a wrong token signed in")
+	}
+
+	link := aprontest.Connect(t, s)
+	if info := link.ServerInfo(); !slices.Contains(info.Capabilities, "ext:remote") {
+		t.Errorf("capabilities %v lack ext:remote", info.Capabilities)
+	}
+	result, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := result.You.Ext.Remote(); r.Server != mirror || r.UserID != "" {
+		t.Errorf("link's you: %+v, want ext.remote.server %s", result.You, mirror)
+	}
+	if got, want := b.memberIDs(), []string{"ada", "mirror.example"}; !slices.Equal(got, want) {
+		t.Errorf("members %v, want %v", got, want)
+	}
+
+	// The link is sent the room's records, as its member is.
+	if _, err := ada.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if from := messageFrom(t, link); from.UserID != "ada" {
+		t.Errorf("message from %+v, want ada", from)
+	}
+
+	// A request with ext.remote.user_id acts as the remote user, without
+	// ext.remote, which acts as a user on this server alone.
+	if _, err := link.Call(wait(t), "me", map[string]any{"name": "Bob", "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = link.Call(wait(t), "message", map[string]any{
+		"room_id": "general", "body": map[string]string{"text": "hello"},
+		"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}, "x": 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := messageFrom(t, link)
+	if r, _ := from.Ext.Remote(); from.UserID != "bob@mirror.example" || from.Name != "Bob" || r.Server != mirror || r.UserID != "bob" {
+		t.Errorf("message from %+v, want bob@mirror.example, Bob, ext.remote bob of %s", from, mirror)
+	}
+	b.mu.Lock()
+	ext := b.exts[len(b.exts)-1]
+	b.mu.Unlock()
+	if _, ok := ext[apron.RemoteExt]; ok || ext["x"] == nil {
+		t.Errorf("the backend got ext %v, want x without remote", ext)
+	}
+	if got, want := b.memberIDs(), []string{"ada", "bob@mirror.example", "mirror.example"}; !slices.Equal(got, want) {
+		t.Errorf("members %v, want %v", got, want)
+	}
+
+	// ext.remote acts only in the methods that take it, and not as
+	// another server's user.
+	for method, params := range map[string]map[string]any{
+		"history": {"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}},
+		"message": {"body": map[string]string{"text": "x"}, "ext": map[string]any{"remote": map[string]string{"user_id": "bob", "server": "wss://else.example"}}},
+	} {
+		if _, err := link.Call(wait(t), method, params); err == nil {
+			t.Errorf("%s %v: no error", method, params)
+		}
+	}
+
+	// Leaving the one room ends the remote user's connection.
+	if _, err := link.Call(wait(t), "room_leave", map[string]any{"room_id": "general", "ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return !slices.Contains(b.memberIDs(), "bob@mirror.example") })
+
+	// The link and its remote users stay, as accounts do, while no
+	// connection of the link is open; the next one is the same link.
+	if _, err := link.Call(wait(t), "me", map[string]any{"ext": map[string]any{"remote": map[string]string{"user_id": "carol"}}}); err != nil {
+		t.Fatal(err)
+	}
+	link.Close()
+	again := aprontest.Connect(t, s)
+	if _, err := again.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := b.memberIDs(), []string{"ada", "carol@mirror.example", "mirror.example"}; !slices.Equal(got, want) {
+		t.Errorf("members %v, want %v", got, want)
+	}
+	if _, err := ada.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "again"}}); err != nil {
+		t.Fatal(err)
+	}
+	if from := messageFrom(t, again); from.UserID != "ada" {
+		t.Errorf("message from %+v, want ada", from)
+	}
+}
+
+// A link's member that ends, such as one the backend removed, ends the
+// link.
+func TestLinkMemberEnds(t *testing.T) {
+	_, s := newLinkRoom(t)
+	link := aprontest.Connect(t, s)
+	if _, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range s.Conns() {
+		if c.Local() {
+			c.Close()
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		if _, err := link.Next(ctx); err != nil {
+			return
+		}
+	}
+}

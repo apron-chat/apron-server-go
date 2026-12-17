@@ -30,6 +30,8 @@ import (
 type Server struct {
 	backend Backend
 	config  Config
+	// links are the mirrors' links (Config.Links), by the mirror's address.
+	links sync.Map
 
 	checkOnce sync.Once
 	mu        sync.Mutex
@@ -197,6 +199,24 @@ type Config struct {
 	// sends it to Apron's link page, which offers apps to open the server
 	// in.
 	Browser func(r *http.Request) string
+	// Links, if set, makes the Server the owner of trusted federation
+	// (shazow/apron recipes/trusted_federation.md) for the mirrors it
+	// names: a network connection whose auth has the token scheme, and a
+	// token that Links returns a mirror's address for, signs in as that
+	// mirror's link, before CheckScheme and Auth see it. The Server serves
+	// the link on Local connections that the backend admits as any other
+	// (OnConnect): the link's member, named after the mirror's host, whose
+	// frames the link is sent, and the requests that act as a remote user
+	// (ext.remote.user_id) on that user's own, opened as the user
+	// <user_id>@<mirror host> on its first, with the Ext
+	// {"remote": {"server", "user_id"}}. A backend keeps a Local
+	// connection's Ext in the user objects it makes of it, so that the
+	// mirror knows its own users in the records. With OnlyRoom, a remote
+	// user's room_leave ends its connection. As accounts do, the link's
+	// member and its remote users stay while no connection of the link is
+	// open, and the mirror reads what it missed with history; the member's
+	// end, as when the backend removes it, ends the link's connections.
+	Links func(ctx context.Context, token string) (mirror string, ok bool)
 }
 
 // New returns a Server for backend, which serves with config. It
@@ -544,6 +564,9 @@ func (s *Server) waitClosed(c *Conn) {
 }
 
 func (s *Server) disconnected(c *Conn) {
+	if l := c.link.Load(); l != nil {
+		l.detach(c)
+	}
 	if disconnect := s.config.OnDisconnect; disconnect != nil {
 		disconnect(c)
 	}
@@ -561,6 +584,10 @@ func (s *Server) complete(info apron.ServerInfo) apron.ServerInfo {
 		if !slices.Contains(info.Capabilities, capability) {
 			info.Capabilities = append(info.Capabilities, capability)
 		}
+	}
+	// A server with links has remote users, which ext:remote shows.
+	if s.config.Links != nil && !slices.Contains(info.Capabilities, "ext:"+apron.RemoteExt) {
+		info.Capabilities = append(info.Capabilities, "ext:"+apron.RemoteExt)
 	}
 	if !slices.Contains(info.Capabilities, "status") {
 		info.Status = nil // Only servers with capability status send it (§4.5.1).
@@ -606,7 +633,8 @@ func (s *Server) forgetConn(c *Conn) {
 }
 
 // Broadcast sends a frame to every signed-in connection for which to
-// returns true, or every one when to is nil. Like Conn.Send, it never
+// returns true, or every one when to is nil, but a mirror's link, which is
+// sent its member's frames (Config.Links). Like Conn.Send, it never
 // blocks, and is meant to be called while the backend holds the lock of
 // the change the frame describes, so that every connection gets such
 // frames in the order of the changes. to is called in the caller's
@@ -620,7 +648,7 @@ func (s *Server) Broadcast(frame apron.Frame, to func(*Conn) bool) {
 	var w waker
 	defer w.wake()
 	for _, c := range s.openConns() {
-		if c.UserID() != "" && (to == nil || to(c)) {
+		if c.UserID() != "" && c.link.Load() == nil && (to == nil || to(c)) {
 			w.add(c.sendDeferred(frame))
 		}
 	}
