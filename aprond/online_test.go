@@ -58,7 +58,7 @@ func TestUsersOnline(t *testing.T) {
 		t.Fatalf("/users online header: %q", notice)
 	}
 	guestLine := "- Bob\\_the\\_guest (`@" + guest.userID + "`), guest"
-	connection := "  - agent: bottomless-web/0.3 \\*b\\* \\[x\\](y) - fake, from https://web.apron.chat, via guest, connected "
+	connection := "  - agent: `bottomless-web/0.3 *b* [x](y) - fake`, from `https://web.apron.chat`, via guest, connected "
 	if !strings.Contains(notice, guestLine+"\n"+connection) || !strings.Contains(notice, "(`@"+admin.userID+"`), admin\n  - no agent, via email, connected ") {
 		t.Fatalf("/users online notice:\n%s", notice)
 	}
@@ -79,7 +79,7 @@ func TestUsersOnline(t *testing.T) {
 	before, _ = admin.request(t, "command", "devices", run(admin, "/users online", "general"))
 	notice = privateNoticeText(t, before[len(before)-1])
 	if !strings.Contains(notice, "(`@"+admin.userID+"`), admin, devices: laptop, phone, push: 1\n  - no agent, via email, connected ") ||
-		!strings.Contains(notice, "\n  - agent: apron-ios/1.2, via device token (laptop), connected ") || !strings.Contains(notice, " ago, last request ") {
+		!strings.Contains(notice, "\n  - agent: `apron-ios/1.2`, via device token (laptop), connected ") || !strings.Contains(notice, " ago, last request ") {
 		t.Fatalf("/users online with devices and push:\n%s", notice)
 	}
 

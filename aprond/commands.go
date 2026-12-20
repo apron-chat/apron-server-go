@@ -230,7 +230,6 @@ func coreCommands() *serverCommands {
 			},
 			run: (*Server).kickCommand,
 		},
-
 		{
 			command: commands.Command{
 				Name: "webhook",

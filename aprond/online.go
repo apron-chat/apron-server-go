@@ -24,6 +24,12 @@ const (
 	// maxAgentRunes bounds what a connection keeps of its auth agent,
 	// which the client chooses.
 	maxAgentRunes = 128
+	// maxOriginRunes bounds the Origin /users online shows of a
+	// connection, which the server's origin check reads only the scheme
+	// and host of.
+	maxOriginRunes = 256
+	// usersListMax bounds the users /users online lists.
+	usersListMax = 500
 	// usersNoticeBytes bounds the text of each of /users online's
 	// notices, which hold whole lines.
 	usersNoticeBytes = 16 << 10
@@ -100,19 +106,21 @@ func (c *client) onlineLineLocked(now time.Time, devices map[[32]byte]string) st
 	case c.session != nil:
 		parts = append(parts, "in process")
 	case c.agent != "":
-		parts = append(parts, "agent: "+plainMarkdown(c.agent))
+		parts = append(parts, "agent: "+codeSpan(clientString(c.agent, maxAgentRunes)))
 	default:
 		parts = append(parts, "no agent")
 	}
 	if c.origin != "" {
-		parts = append(parts, "from "+plainMarkdown(c.origin))
+		parts = append(parts, "from "+codeSpan(clientString(c.origin, maxOriginRunes)))
 	}
 	switch {
 	case c.grant != nil:
 		parts = append(parts, "via webhook token")
 	case c.method != "":
 		via := "via " + plainMarkdown(c.method)
-		if name, ok := devices[c.device]; ok && c.device != [32]byte{} {
+		// A device token stays the connection's through a later sign-in
+		// (sessions.go), which named its own method.
+		if name, ok := devices[c.device]; ok && c.method == "device token" {
 			via += " (" + plainMarkdown(name) + ")"
 		}
 		parts = append(parts, via)
@@ -161,7 +169,7 @@ func (s *Server) usersCommand(c *client, r *roomState, _ *apron.Body, args, _ st
 	slices.SortFunc(users, func(a, b *userState) int { return cmp.Compare(a.id, b.id) })
 
 	lines := []string{fmt.Sprintf("**%s of this room online**, %s:", plural(len(users), "member"), plural(connections, "connection"))}
-	for _, u := range users {
+	for _, u := range users[:min(len(users), usersListMax)] {
 		var kind []string
 		switch {
 		case u.Bot:
@@ -207,11 +215,18 @@ func (s *Server) usersCommand(c *client, r *roomState, _ *apron.Body, args, _ st
 			lines = append(lines, peer.onlineLineLocked(now, devices))
 		}
 	}
+	if len(users) > usersListMax {
+		// A paragraph of its own, not a continuation of the last line.
+		lines = append(lines, "", fmt.Sprintf("…and %d more not listed.", len(users)-usersListMax))
+	}
+	// One batch takes one slot of the connection's queue, however many
+	// notices it holds.
+	var notices []any
 	var notice []string
 	size := 0
 	for _, line := range lines {
 		if len(notice) > 0 && size+1+len(line) > usersNoticeBytes {
-			c.enqueue(privateNotice(r.ID(), strings.Join(notice, "\n")))
+			notices = append(notices, privateNotice(r.ID(), strings.Join(notice, "\n")))
 			notice, size = nil, 0
 		}
 		if len(notice) > 0 {
@@ -220,7 +235,7 @@ func (s *Server) usersCommand(c *client, r *roomState, _ *apron.Body, args, _ st
 		size += len(line)
 		notice = append(notice, line)
 	}
-	c.enqueue(privateNotice(r.ID(), strings.Join(notice, "\n")))
+	c.enqueueBatch(append(notices, privateNotice(r.ID(), strings.Join(notice, "\n")))...)
 	return apron.CommandResult{}, nil
 }
 
