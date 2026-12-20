@@ -12,8 +12,8 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 )
 
-// /list-online shows admins who is connected now, and with what: each
-// signed-in user's connections, with the client each named in its auth
+// /users online shows admins who of a room's members is connected now, and
+// with what: each such user's connections, with the client each named in its auth
 // request's agent (§3.2), the User-Agent header of its WebSocket request,
 // the site it was opened from (Origin), how it signed in, when it
 // connected, and whether anyone is attending it (§4.5). It reads only what
@@ -24,12 +24,12 @@ const (
 	// chooses.
 	maxAgentRunes     = 128
 	maxUserAgentRunes = 256
-	// listOnlineNoticeBytes bounds the text of each of /list-online's
+	// usersNoticeBytes bounds the text of each of /users online's
 	// notices, which hold whole lines.
-	listOnlineNoticeBytes = 16 << 10
+	usersNoticeBytes = 16 << 10
 )
 
-// clientString is a client's string as /list-online shows it: on one line,
+// clientString is a client's string as /users online shows it: on one line,
 // with control, line separator, and bidirectional formatting characters
 // as spaces, at most max runes, and trimmed.
 func clientString(value string, max int) string {
@@ -62,7 +62,7 @@ func plainMarkdown(text string) string {
 	return b.String()
 }
 
-// shortDuration is how long ago, as /list-online says it: its largest two
+// shortDuration is how long ago, as /users online says it: its largest two
 // units, such as "2d 3h", "5m", or "12s".
 func shortDuration(d time.Duration) string {
 	d = max(d, 0).Truncate(time.Second)
@@ -78,7 +78,7 @@ func shortDuration(d time.Duration) string {
 	return fmt.Sprintf("%ds", seconds)
 }
 
-// signInMethod names how a connection signed in, for /list-online: the
+// signInMethod names how a connection signed in, for /users online: the
 // token it presented, or else the scheme that proved it.
 func signInMethod(scheme string, with signInWith) string {
 	switch {
@@ -92,7 +92,7 @@ func signInMethod(scheme string, with signInWith) string {
 	return scheme
 }
 
-// onlineLineLocked describes the connection for /list-online.
+// onlineLineLocked describes the connection for /users online.
 func (c *client) onlineLineLocked(now time.Time) string {
 	var parts []string
 	switch {
@@ -124,28 +124,27 @@ func (c *client) onlineLineLocked(now time.Time) string {
 	return "  - " + strings.Join(parts, ", ")
 }
 
-// listOnlineCommand answers /list-online with ~private notices that list
-// the users connected now, each with their connections (onlineLineLocked),
-// by user_id, and how many connections have not signed in.
-func (s *Server) listOnlineCommand(c *client, r *roomState, _ *apron.Body, args, _ string) (apron.CommandResult, *Error) {
+// usersCommand answers /users online with ~private notices that list the
+// members of r connected now, each with their connections
+// (onlineLineLocked), by user_id.
+func (s *Server) usersCommand(c *client, r *roomState, _ *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	if !c.user.hasRole(RoleAdmin) {
-		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can list who is online"}
+		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can list a room's users"}
 	}
-	if args != "" {
-		return apron.CommandResult{}, invalidParams("Usage: /list-online")
+	if args != "online" {
+		return apron.CommandResult{}, invalidParams("Usage: /users online")
 	}
 	now := time.Now()
 	byUser := map[*userState][]*client{}
-	pending := 0
 	for peer := range s.clients {
-		switch {
-		case peer.answer:
-			// A webhook call's answer is no connection of its user's.
-		case peer.user == nil:
-			pending++
-		default:
+		// A webhook call's answer is no connection of its user's.
+		if !peer.answer && peer.user != nil && peer.user.joined[r.ID()] != nil {
 			byUser[peer.user] = append(byUser[peer.user], peer)
 		}
+	}
+	if len(byUser) == 0 {
+		c.enqueue(privateNotice(r.ID(), "No one in this room is online."))
+		return apron.CommandResult{}, nil
 	}
 	users := make([]*userState, 0, len(byUser))
 	connections := 0
@@ -156,7 +155,7 @@ func (s *Server) listOnlineCommand(c *client, r *roomState, _ *apron.Body, args,
 	}
 	slices.SortFunc(users, func(a, b *userState) int { return cmp.Compare(a.id, b.id) })
 
-	lines := []string{fmt.Sprintf("**%s online**, %s:", plural(len(users), "user"), plural(connections, "connection"))}
+	lines := []string{fmt.Sprintf("**%s of this room online**, %s:", plural(len(users), "member"), plural(connections, "connection"))}
 	for _, u := range users {
 		var kind []string
 		switch {
@@ -175,13 +174,10 @@ func (s *Server) listOnlineCommand(c *client, r *roomState, _ *apron.Body, args,
 			lines = append(lines, peer.onlineLineLocked(now))
 		}
 	}
-	if pending > 0 {
-		lines = append(lines, "", plural(pending, "connection")+" not signed in.")
-	}
 	var notice []string
 	size := 0
 	for _, line := range lines {
-		if len(notice) > 0 && size+1+len(line) > listOnlineNoticeBytes {
+		if len(notice) > 0 && size+1+len(line) > usersNoticeBytes {
 			c.enqueue(privateNotice(r.ID(), strings.Join(notice, "\n")))
 			notice, size = nil, 0
 		}

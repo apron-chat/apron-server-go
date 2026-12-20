@@ -10,10 +10,10 @@ import (
 	"github.com/coder/websocket"
 )
 
-// /list-online lists, for admins only, the users connected now, each with
-// their connections' agent, User-Agent, origin, sign-in, and age, and how
-// many connections have not signed in.
-func TestListOnline(t *testing.T) {
+// /users online lists, for admins only, the members of the room connected
+// now, each with their connections' agent, User-Agent, origin, sign-in, and
+// age.
+func TestUsersOnline(t *testing.T) {
 	_, mailbox, httpServer := emailTestServer(t, func(config *Config) {
 		config.Roles = map[string][]string{"admin": {"ada@example.com"}}
 	})
@@ -37,37 +37,48 @@ func TestListOnline(t *testing.T) {
 	_, result := guest.request(t, "auth", "auth", map[string]any{"scheme": "guest", "name": "Bob_the_guest", "agent": "bottomless-web/0.3\n- fake"})
 	guest.userID = result["you"].(map[string]any)["user_id"].(string)
 	guest.drain(t)
-	// And a connection that has not signed in.
+	// A connection that has not signed in is in no room.
 	dialRaw(t, httpServer)
 	admin.drain(t)
 
-	guest.expectError(t, "command", "denied", map[string]any{"body": map[string]any{"text": "/list-online"}}, CodeDenied)
-	admin.expectError(t, "command", "args", map[string]any{"body": map[string]any{"text": "/list-online everyone"}}, CodeInvalidParams)
+	run := func(c *testClient, text, roomID string) map[string]any {
+		return map[string]any{"room_id": roomID, "body": map[string]any{"text": text}}
+	}
+	guest.expectError(t, "command", "denied", run(guest, "/users online", "general"), CodeDenied)
+	admin.expectError(t, "command", "args", run(admin, "/users everyone", "general"), CodeInvalidParams)
+	admin.expectError(t, "command", "more", run(admin, "/users online now", "general"), CodeInvalidParams)
+	admin.expectError(t, "command", "no-room", map[string]any{"body": map[string]any{"text": "/users online"}}, CodeInvalidParams)
 
-	before, _ := admin.request(t, "command", "list", map[string]any{"body": map[string]any{"text": "/list-online"}})
+	before, _ := admin.request(t, "command", "list", run(admin, "/users online", "general"))
 	if len(before) != 1 {
-		t.Fatalf("/list-online sent %#v", before)
+		t.Fatalf("/users online sent %#v", before)
 	}
 	notice := privateNoticeText(t, before[0])
-	lines := strings.Split(notice, "\n")
-	if lines[0] != "**2 users online**, 2 connections:" {
-		t.Fatalf("/list-online header: %q", notice)
+	if lines := strings.Split(notice, "\n"); lines[0] != "**2 members of this room online**, 2 connections:" {
+		t.Fatalf("/users online header: %q", notice)
 	}
 	guestLine := "- Bob\\_the\\_guest (`@" + guest.userID + "`), guest"
 	connection := "  - agent: bottomless-web/0.3 - fake, user agent: Mozilla/5.0 \\*bold\\* \\[link\\](x), from https://web.apron.chat, via guest, connected "
-	i := strings.Index(notice, guestLine+"\n"+connection)
-	if i < 0 || !strings.Contains(notice, "(`@"+admin.userID+"`), admin\n  - no agent, user agent: Go-http-client/1.1, via email, connected ") {
-		t.Fatalf("/list-online notice:\n%s", notice)
+	if !strings.Contains(notice, guestLine+"\n"+connection) || !strings.Contains(notice, "(`@"+admin.userID+"`), admin\n  - no agent, user agent: Go-http-client/1.1, via email, connected ") {
+		t.Fatalf("/users online notice:\n%s", notice)
 	}
-	if !strings.HasSuffix(notice, "\n\n1 connection not signed in.") {
-		t.Fatalf("/list-online without the connection not signed in:\n%s", notice)
+	if strings.Contains(notice, "not signed in") {
+		t.Fatalf("/users online lists a connection not signed in:\n%s", notice)
+	}
+
+	// Another room lists only its own members.
+	roomID, _ := saveRoom(t, admin, "own", map[string]any{"title": "Own"})
+	admin.drain(t)
+	before, _ = admin.request(t, "command", "own-list", run(admin, "/users online", roomID))
+	if notice := privateNoticeText(t, before[len(before)-1]); !strings.HasPrefix(notice, "**1 member of this room online**, 1 connection:\n- ") || strings.Contains(notice, guest.userID) {
+		t.Fatalf("/users online in a room of one:\n%s", notice)
 	}
 
 	// An idle connection says so.
 	guest.status(t, map[string]any{"idle": 300})
-	before, _ = admin.request(t, "command", "again", map[string]any{"body": map[string]any{"text": "/list-online"}})
+	before, _ = admin.request(t, "command", "again", run(admin, "/users online", "general"))
 	if notice := privateNoticeText(t, before[len(before)-1]); !strings.Contains(notice, " ago, idle") {
-		t.Fatalf("/list-online with an idle connection:\n%s", notice)
+		t.Fatalf("/users online with an idle connection:\n%s", notice)
 	}
 }
 

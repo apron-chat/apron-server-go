@@ -706,7 +706,7 @@ replaces loading old history from the store on demand.
 
 An `auth` request's `agent`, the client's implementation string, is
 accepted with any scheme, and kept on the connection only for
-`/list-online`. A scheme the server does not offer is
+`/users online`. A scheme the server does not offer is
 `unsupported` (§3.2): one it does not know, and `webauthn`, `email`, and
 `token` while their sign-in is not configured.
 
@@ -1291,8 +1291,8 @@ again.
 `general` without `room_id`, and is never logged, broadcast, or saved;
 `message_id` and `deleted` are `invalid_params`, as are text that does not
 start with `/`, unknown commands (`Unknown command /foo; try /help`), and
-`/kick`, `/embed-terminal`, `/embed-append`, or an extension's command
-that requires `room_id` (see below) sent without `room_id` (`Send /kick
+`/kick`, `/users online`, `/embed-terminal`, `/embed-append`, or an
+extension's command that requires `room_id` (see below) sent without `room_id` (`Send /kick
 from a room: it needs room_id`), which act only on a room the client
 names.
 A command's name, and the word that picks a form such as `add` in `/emoji
@@ -1408,20 +1408,21 @@ effects and `~private` replies arrive before its result. Commands:
   and then a logged `~room` message (`from: {user_id: "~room", name: <room title>}`),
   such as `@guest_3 was removed by @guest_1: spamming`. The reason is the first line
   of the rest of the text, at most 200 characters.
-- `/list-online` is for users with the `admin` role (`denied` otherwise,
-  and not listed in their `/help`), and takes no arguments
-  (`invalid_params`). It sends `~private` notices, of at most 16 KiB each,
-  that list the users connected now by `user_id`, each with their name,
-  `bot` or `guest`, and roles, and under it one line for each of their
-  connections, oldest first: the `agent` of its latest `auth` request
-  (at most 128 characters), the `User-Agent` header of its WebSocket
-  request (at most 256), its `Origin`, how it signed in (the scheme, or a
-  session, device, service, or webhook token), how long ago it connected,
-  and `idle` while nobody attends it (§4.5). A bot's in-process session
-  shows `in process`. Client strings are flattened to one line and their
-  Markdown escaped. Connections that have not signed in are counted, not
-  listed. It shows no addresses, and keeps nothing beyond the open
-  connections.
+- `/users online` is for users with the `admin` role (`denied` otherwise,
+  and not listed in their `/help`), requires `room_id` (`invalid_params`
+  without it), and takes no more words (`invalid_params`). It sends
+  `~private` notices, of at most 16 KiB each, that list the members of the
+  room connected now by `user_id`, each with their name, `bot` or `guest`,
+  and roles, and under it one line for each of their connections, oldest
+  first: the `agent` of its latest `auth` request (at most 128
+  characters), the `User-Agent` header of its WebSocket request (at most
+  256), its `Origin`, how it signed in (the scheme, or a session, device,
+  service, or webhook token), how long ago it connected, and `idle` while
+  nobody attends it (§4.5). A bot's in-process session shows `in process`.
+  Client strings are flattened to one line and their Markdown escaped. It
+  shows no addresses, and keeps nothing beyond the open connections.
+  (apron-server-cloudflare also has `/users dormant`; this server has no
+  dormant accounts.)
 - `/invite-device <name>`, as on apron-server-cloudflare, gives an account
   (a passkey or email user; a guest is `denied`) a bearer token that signs
   it in on another device. The name is 1 to 32 letters, digits, `_`, `.`

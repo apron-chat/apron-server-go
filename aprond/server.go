@@ -141,12 +141,12 @@ type client struct {
 	address string
 	origin  string
 	// connectedAt is when the connection opened, and userAgent the
-	// User-Agent header of its WebSocket request, if any (/list-online).
+	// User-Agent header of its WebSocket request, if any (/users online).
 	connectedAt time.Time
 	userAgent   string
 	// agent is what the connection's latest auth request named as its
 	// client (§3.2), and method how it last signed in (signInMethod), for
-	// /list-online. Guarded by server.mu.
+	// /users online. Guarded by server.mu.
 	agent, method string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account

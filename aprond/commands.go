@@ -230,16 +230,7 @@ func coreCommands() *serverCommands {
 			},
 			run: (*Server).kickCommand,
 		},
-		{
-			command: commands.Command{
-				Name: "list-online",
-				Forms: []commands.Form{{
-					Group: commands.GroupAdmin, Help: "list who is connected now, and each connection's client, user agent, origin, sign-in, and age",
-					May: adminForm,
-				}},
-			},
-			run: (*Server).listOnlineCommand,
-		},
+
 		{
 			command: commands.Command{
 				Name: "webhook",
@@ -253,6 +244,16 @@ func coreCommands() *serverCommands {
 				},
 			},
 			run: (*Server).webhookCommand,
+		},
+		{
+			command: commands.Command{
+				Name: "users",
+				Forms: []commands.Form{{
+					Name: "users online", Group: commands.GroupAdmin, Help: "list this room's members connected now, and each connection's client, user agent, origin, sign-in, and age",
+					Uses: []string{commands.FieldRoom}, Requires: []string{commands.FieldRoom}, May: adminForm,
+				}},
+			},
+			run: (*Server).usersCommand,
 		},
 	} {
 		command := core.command
