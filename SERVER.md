@@ -1413,14 +1413,17 @@ effects and `~private` replies arrive before its result. Commands:
   without it), and takes no more words (`invalid_params`). It sends
   `~private` notices, of at most 16 KiB each, that list the members of the
   room connected now by `user_id`, each with their name, `bot` or `guest`,
-  and roles, and under it one line for each of their connections, oldest
+  roles, the names of their `/invite-device` tokens (`devices:`), and how
+  many live webpush registrations (`push:`) and webhooks (`webhooks:`) they
+  hold, and under it one line for each of their connections, oldest
   first: the `agent` of its latest `auth` request (at most 128
-  characters), the `User-Agent` header of its WebSocket request (at most
-  256), its `Origin`, how it signed in (the scheme, or a session, device,
-  service, or webhook token), how long ago it connected, and `idle` while
+  characters), its `Origin`, how it signed in (the scheme, or a session, device,
+  service, or webhook token, naming a device token), how long ago it
+  connected and last sent a request, and `idle` while
   nobody attends it (§4.5). A bot's in-process session shows `in process`.
-  Client strings are flattened to one line and their Markdown escaped. It
-  shows no addresses, and keeps nothing beyond the open connections.
+  Names and agents are flattened to one line and their Markdown escaped.
+  It reads only what the server holds in memory, shows no addresses or
+  `User-Agent`, and keeps nothing beyond the open connections.
   (apron-server-cloudflare also has `/users dormant`; this server has no
   dormant accounts.)
 - `/invite-device <name>`, as on apron-server-cloudflare, gives an account

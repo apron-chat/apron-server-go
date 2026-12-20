@@ -10,20 +10,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 )
 
 // /users online shows admins who of a room's members is connected now, and
 // with what: each such user's connections, with the client each named in its auth
-// request's agent (§3.2), the User-Agent header of its WebSocket request,
-// the site it was opened from (Origin), how it signed in, when it
-// connected, and whether anyone is attending it (§4.5). It reads only what
-// the server keeps of its open connections, and stores nothing.
+// request's agent (§3.2), the site it was opened from (Origin), how it signed in
+// (naming its device token), when it connected and last sent a request,
+// and whether anyone is attending it (§4.5); and each user's device tokens
+// by name, and push registrations and webhooks by count. It reads only what
+// the server holds in memory, and stores nothing.
 const (
-	// maxAgentRunes and maxUserAgentRunes bound what a connection keeps
-	// of its auth agent and its User-Agent header, which the client
-	// chooses.
-	maxAgentRunes     = 128
-	maxUserAgentRunes = 256
+	// maxAgentRunes bounds what a connection keeps of its auth agent,
+	// which the client chooses.
+	maxAgentRunes = 128
 	// usersNoticeBytes bounds the text of each of /users online's
 	// notices, which hold whole lines.
 	usersNoticeBytes = 16 << 10
@@ -92,8 +92,9 @@ func signInMethod(scheme string, with signInWith) string {
 	return scheme
 }
 
-// onlineLineLocked describes the connection for /users online.
-func (c *client) onlineLineLocked(now time.Time) string {
+// onlineLineLocked describes the connection for /users online; devices are
+// its user's device tokens, by key.
+func (c *client) onlineLineLocked(now time.Time, devices map[[32]byte]string) string {
 	var parts []string
 	switch {
 	case c.session != nil:
@@ -103,9 +104,6 @@ func (c *client) onlineLineLocked(now time.Time) string {
 	default:
 		parts = append(parts, "no agent")
 	}
-	if c.userAgent != "" {
-		parts = append(parts, "user agent: "+plainMarkdown(c.userAgent))
-	}
 	if c.origin != "" {
 		parts = append(parts, "from "+plainMarkdown(c.origin))
 	}
@@ -113,10 +111,17 @@ func (c *client) onlineLineLocked(now time.Time) string {
 	case c.grant != nil:
 		parts = append(parts, "via webhook token")
 	case c.method != "":
-		parts = append(parts, "via "+plainMarkdown(c.method))
+		via := "via " + plainMarkdown(c.method)
+		if name, ok := devices[c.device]; ok && c.device != [32]byte{} {
+			via += " (" + plainMarkdown(name) + ")"
+		}
+		parts = append(parts, via)
 	}
 	if !c.connectedAt.IsZero() {
 		parts = append(parts, "connected "+shortDuration(now.Sub(c.connectedAt))+" ago")
+	}
+	if last := c.lastRequest.Load(); last != 0 {
+		parts = append(parts, "last request "+shortDuration(now.Sub(time.Unix(0, last)))+" ago")
 	}
 	if c.idle {
 		parts = append(parts, "idle")
@@ -165,13 +170,41 @@ func (s *Server) usersCommand(c *client, r *roomState, _ *apron.Body, args, _ st
 			kind = append(kind, "guest")
 		}
 		kind = append(kind, u.roles...)
+		for i := range kind {
+			kind[i] = plainMarkdown(kind[i])
+		}
+		keys, held := s.devices.Of(u)
+		devices := make(map[[32]byte]string, len(keys))
+		if len(held) > 0 {
+			names := make([]string, len(held))
+			for i, d := range held {
+				names[i] = plainMarkdown(d.Name)
+				devices[keys[i]] = d.Name
+			}
+			kind = append(kind, "devices: "+strings.Join(names, ", "))
+		}
+		pushes, hooks := 0, 0
+		for _, registration := range s.pushes.Of(u.id) {
+			switch {
+			case registration.Kind == push.Webhook:
+				hooks++
+			case registration.Live(now):
+				pushes++
+			}
+		}
+		if pushes > 0 {
+			kind = append(kind, fmt.Sprintf("push: %d", pushes))
+		}
+		if hooks > 0 {
+			kind = append(kind, fmt.Sprintf("webhooks: %d", hooks))
+		}
 		line := "- " + plainMarkdown(cmp.Or(u.Name, u.id)) + " (`@" + strings.ReplaceAll(u.id, "`", "'") + "`)"
 		if len(kind) > 0 {
-			line += ", " + plainMarkdown(strings.Join(kind, ", "))
+			line += ", " + strings.Join(kind, ", ")
 		}
 		lines = append(lines, line)
 		for _, peer := range byUser[u] {
-			lines = append(lines, peer.onlineLineLocked(now))
+			lines = append(lines, peer.onlineLineLocked(now, devices))
 		}
 	}
 	var notice []string

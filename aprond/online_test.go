@@ -11,7 +11,7 @@ import (
 )
 
 // /users online lists, for admins only, the members of the room connected
-// now, each with their connections' agent, User-Agent, origin, sign-in, and
+// now, each with their connections' agent, origin, sign-in, and
 // age.
 func TestUsersOnline(t *testing.T) {
 	_, mailbox, httpServer := emailTestServer(t, func(config *Config) {
@@ -20,12 +20,12 @@ func TestUsersOnline(t *testing.T) {
 	admin, _ := dialRaw(t, httpServer)
 	signInAdmin(t, admin, mailbox)
 
-	// A guest whose client names itself, in its auth request and its
-	// User-Agent header, with markdown and a line break in each.
+	// A guest whose client names itself in its auth request, with markdown
+	// and a line break; its User-Agent header is not shown.
 	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
 	ws, _, err := websocket.Dial(ctx, wsURL(httpServer), &websocket.DialOptions{
 		HTTPClient: httpServer.Client(),
-		HTTPHeader: http.Header{"User-Agent": {"Mozilla/5.0 *bold* [link](x)"}, "Origin": {"https://web.apron.chat"}},
+		HTTPHeader: http.Header{"User-Agent": {"Mozilla/5.0 hidden"}, "Origin": {"https://web.apron.chat"}},
 	})
 	cancel()
 	if err != nil {
@@ -34,7 +34,7 @@ func TestUsersOnline(t *testing.T) {
 	t.Cleanup(func() { _ = ws.Close(websocket.StatusNormalClosure, "test finished") })
 	guest := &testClient{ws: ws}
 	guest.read(t)
-	_, result := guest.request(t, "auth", "auth", map[string]any{"scheme": "guest", "name": "Bob_the_guest", "agent": "bottomless-web/0.3\n- fake"})
+	_, result := guest.request(t, "auth", "auth", map[string]any{"scheme": "guest", "name": "Bob_the_guest", "agent": "bottomless-web/0.3 *b* [x](y)\n- fake"})
 	guest.userID = result["you"].(map[string]any)["user_id"].(string)
 	guest.drain(t)
 	// A connection that has not signed in is in no room.
@@ -58,19 +58,36 @@ func TestUsersOnline(t *testing.T) {
 		t.Fatalf("/users online header: %q", notice)
 	}
 	guestLine := "- Bob\\_the\\_guest (`@" + guest.userID + "`), guest"
-	connection := "  - agent: bottomless-web/0.3 - fake, user agent: Mozilla/5.0 \\*bold\\* \\[link\\](x), from https://web.apron.chat, via guest, connected "
-	if !strings.Contains(notice, guestLine+"\n"+connection) || !strings.Contains(notice, "(`@"+admin.userID+"`), admin\n  - no agent, user agent: Go-http-client/1.1, via email, connected ") {
+	connection := "  - agent: bottomless-web/0.3 \\*b\\* \\[x\\](y) - fake, from https://web.apron.chat, via guest, connected "
+	if !strings.Contains(notice, guestLine+"\n"+connection) || !strings.Contains(notice, "(`@"+admin.userID+"`), admin\n  - no agent, via email, connected ") {
 		t.Fatalf("/users online notice:\n%s", notice)
 	}
-	if strings.Contains(notice, "not signed in") {
+	if strings.Contains(notice, "not signed in") || strings.Contains(notice, "Mozilla") || strings.Contains(notice, "Go-http-client") {
 		t.Fatalf("/users online lists a connection not signed in:\n%s", notice)
+	}
+
+	// The admin's device tokens and push registrations, and the device a
+	// connection signed in with.
+	laptopToken := inviteDevice(t, admin, admin.userID, "laptop", false, wsURL(httpServer))
+	inviteDevice(t, admin, admin.userID, "phone", false, wsURL(httpServer))
+	laptop, _ := dialRaw(t, httpServer)
+	laptop.result(t, "auth", "laptop", map[string]any{"scheme": "token", "token": laptopToken, "agent": "apron-ios/1.2"})
+	laptop.drain(t)
+	admin.result(t, "push_register", "push", webpushParams(t, "https://push.example.net/ada"))
+	admin.drain(t)
+	guest.drain(t)
+	before, _ = admin.request(t, "command", "devices", run(admin, "/users online", "general"))
+	notice = privateNoticeText(t, before[len(before)-1])
+	if !strings.Contains(notice, "(`@"+admin.userID+"`), admin, devices: laptop, phone, push: 1\n  - no agent, via email, connected ") ||
+		!strings.Contains(notice, "\n  - agent: apron-ios/1.2, via device token (laptop), connected ") || !strings.Contains(notice, " ago, last request ") {
+		t.Fatalf("/users online with devices and push:\n%s", notice)
 	}
 
 	// Another room lists only its own members.
 	roomID, _ := saveRoom(t, admin, "own", map[string]any{"title": "Own"})
 	admin.drain(t)
 	before, _ = admin.request(t, "command", "own-list", run(admin, "/users online", roomID))
-	if notice := privateNoticeText(t, before[len(before)-1]); !strings.HasPrefix(notice, "**1 member of this room online**, 1 connection:\n- ") || strings.Contains(notice, guest.userID) {
+	if notice := privateNoticeText(t, before[len(before)-1]); !strings.HasPrefix(notice, "**1 member of this room online**, 2 connections:\n- ") || strings.Contains(notice, guest.userID) {
 		t.Fatalf("/users online in a room of one:\n%s", notice)
 	}
 

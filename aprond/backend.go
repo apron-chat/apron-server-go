@@ -104,6 +104,7 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 	if !ok {
 		return internalError()
 	}
+	c.lastRequest.Store(time.Now().UnixNano())
 	if b.s.grantRefuses(c, method) {
 		return grantRefusal(method)
 	}
@@ -208,7 +209,6 @@ func (b backend) connected(_ context.Context, wc *server.Conn) error {
 	}
 	if r != nil {
 		c.origin = r.Header.Get("Origin")
-		c.userAgent = clientString(r.Header.Get("User-Agent"), maxUserAgentRunes)
 		c.clientKey = clientKey(s.clientIP(r))
 		c.baseURL = s.baseURL(r)
 		c.address = s.connectionAddress(r)

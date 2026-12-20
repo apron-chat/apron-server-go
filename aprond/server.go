@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -140,10 +141,10 @@ type client struct {
 	// Session's.
 	address string
 	origin  string
-	// connectedAt is when the connection opened, and userAgent the
-	// User-Agent header of its WebSocket request, if any (/users online).
+	// connectedAt is when the connection opened, and lastRequest when it
+	// last sent a request, in Unix nanoseconds, 0 for none (/users online).
 	connectedAt time.Time
-	userAgent   string
+	lastRequest atomic.Int64
 	// agent is what the connection's latest auth request named as its
 	// client (§3.2), and method how it last signed in (signInMethod), for
 	// /users online. Guarded by server.mu.
