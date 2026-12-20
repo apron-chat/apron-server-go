@@ -49,6 +49,9 @@ func (s *Server) signInAsLocked(c *client, reply server.Reply[apron.AuthResult],
 	// device token the connection signed in with stays its own through a
 	// session's, so that replacing that token still closes it.
 	c.credential = ""
+	if scheme, err := parseString(authParams(reply), "scheme", optional); err == nil {
+		c.method = signInMethod(clientString(scheme, maxAgentRunes), with)
+	}
 	switch {
 	case with.issue:
 		s.sessions.Delete(c.token)

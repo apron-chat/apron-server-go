@@ -137,6 +137,9 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 		return grantRefusal("auth")
 	}
 	c.answerAuth = c.answer
+	if agent, err := parseString(authParams(reply), "agent", optional); err == nil {
+		c.agent = clientString(agent, maxAgentRunes)
+	}
 	name, err := parseString(authParams(reply), "scheme", required)
 	if err != nil {
 		s.unlock()

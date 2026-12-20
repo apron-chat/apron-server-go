@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -199,7 +200,7 @@ func (b backend) connected(_ context.Context, wc *server.Conn) error {
 		return s.connectPrincipal(c, wc)
 	}
 	r := wc.HTTPRequest()
-	c := &client{server: s, conn: wc}
+	c := &client{server: s, conn: wc, connectedAt: time.Now()}
 	if _, ok := wc.RemoteAddr().(answerAddr); ok {
 		// A webhook call's answer runs its frames on a connection of its
 		// own (webhook.go).
@@ -207,6 +208,7 @@ func (b backend) connected(_ context.Context, wc *server.Conn) error {
 	}
 	if r != nil {
 		c.origin = r.Header.Get("Origin")
+		c.userAgent = clientString(r.Header.Get("User-Agent"), maxUserAgentRunes)
 		c.clientKey = clientKey(s.clientIP(r))
 		c.baseURL = s.baseURL(r)
 		c.address = s.connectionAddress(r)

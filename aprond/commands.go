@@ -232,6 +232,16 @@ func coreCommands() *serverCommands {
 		},
 		{
 			command: commands.Command{
+				Name: "list-online",
+				Forms: []commands.Form{{
+					Group: commands.GroupAdmin, Help: "list who is connected now, and each connection's client, user agent, origin, sign-in, and age",
+					May: adminForm,
+				}},
+			},
+			run: (*Server).listOnlineCommand,
+		},
+		{
+			command: commands.Command{
 				Name: "webhook",
 				Forms: []commands.Form{
 					// A bot's own webhooks, or, for an admin, any account's
