@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -103,6 +104,7 @@ func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request
 	if !ok {
 		return internalError()
 	}
+	c.lastRequest.Store(time.Now().UnixNano())
 	if b.s.grantRefuses(c, method) {
 		return grantRefusal(method)
 	}
@@ -199,7 +201,7 @@ func (b backend) connected(_ context.Context, wc *server.Conn) error {
 		return s.connectPrincipal(c, wc)
 	}
 	r := wc.HTTPRequest()
-	c := &client{server: s, conn: wc}
+	c := &client{server: s, conn: wc, connectedAt: time.Now()}
 	if _, ok := wc.RemoteAddr().(answerAddr); ok {
 		// A webhook call's answer runs its frames on a connection of its
 		// own (webhook.go).

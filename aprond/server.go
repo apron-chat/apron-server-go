@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -140,6 +141,14 @@ type client struct {
 	// Session's.
 	address string
 	origin  string
+	// connectedAt is when the connection opened, and lastRequest when it
+	// last sent a request, in Unix nanoseconds, 0 for none (/users online).
+	connectedAt time.Time
+	lastRequest atomic.Int64
+	// agent is what the connection's latest auth request named as its
+	// client (§3.2), and method how it last signed in (signInMethod), for
+	// /users online. Guarded by server.mu.
+	agent, method string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account
 	// clears. Only the connection's own auth requests use them, one at a

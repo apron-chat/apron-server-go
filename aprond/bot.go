@@ -491,7 +491,7 @@ func (s *Server) connectSession(c *client, wc *server.Conn) error {
 		// every room, beyond the link's rooms (LinkOptions.Rooms).
 		return errors.New("apron: a link acts as a person only through its Actor's requests, in its rooms, and opens no connection as them")
 	}
-	c.conn, c.delegation = wc, d
+	c.conn, c.delegation, c.connectedAt = wc, d, time.Now()
 	if scope := d.dedupScope(); scope != "" {
 		wc.SetDedupScope(scope)
 	}
