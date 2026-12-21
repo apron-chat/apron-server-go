@@ -632,6 +632,21 @@ func (s *Server) roomLinksLocked(roomID string) []string {
 	return links
 }
 
+// sharedLocked reports whether r, or a room it is a thread of, is shared
+// with another server or a bridge: links share it (roomLinksLocked), or it
+// mirrors a room that a link's server hosts (LinkRoom.Hosted).
+func (s *Server) sharedLocked(r *roomState) bool {
+	if len(s.roomLinksLocked(r.ID())) > 0 {
+		return true
+	}
+	for ; r != nil; r = r.Parent() {
+		if _, ok := s.hostedRooms[r.ID()]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // shareLocked keeps sharedRooms as the link l's rooms are now, for the
 // rooms of changed: those l lists now and did not, or did and does not.
 func (s *Server) shareLocked(l *Link, changed map[string]bool) {
@@ -2210,14 +2225,24 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 		}
 		return nil
 	case "room_set":
+		// The room saved, or a new thread's parent: a new top-level room
+		// is no room of the link's. A save that moves a thread names the
+		// room it moves into, which is to be the link's too.
 		roomID, err := room("room_id")
-		if err == nil && roomID == "" {
-			roomID, err = room("parent_room_id")
-		}
 		if err != nil {
 			return err
 		}
-		return s.inScopeLocked(d, u, roomID, LinkIn)
+		parentID, err := room("parent_room_id")
+		if err != nil {
+			return err
+		}
+		if roomID == "" {
+			return s.inScopeLocked(d, u, parentID, LinkIn)
+		}
+		if err := s.inScopeLocked(d, u, roomID, LinkIn); err != nil || parentID == "" {
+			return err
+		}
+		return s.inScopeLocked(d, u, parentID, LinkIn)
 	case "history":
 		roomID, err := room("room_id")
 		if err != nil {

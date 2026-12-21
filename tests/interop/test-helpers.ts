@@ -60,12 +60,21 @@ export async function moreAction(message: Locator, name: string): Promise<Locato
 	return message.getByRole('button', { name, exact: true });
 }
 
+/** The editor of a message being edited: the pane's composer, which the web client edits in. */
+export function messageEditor(page: Page): { field: Locator; save: Locator } {
+	return {
+		field: page.getByRole('textbox', { name: 'Edit message', exact: true }),
+		save: page.getByRole('button', { name: 'Save changes', exact: true })
+	};
+}
+
 export async function editMessage(message: Locator, text: string): Promise<void> {
 	await (await messageAction(message, 'Edit message')).click();
-	const editor = message.getByRole('textbox', { name: 'Edit message', exact: true });
-	await expect(editor).toBeVisible();
-	await editor.fill(text);
-	await message.getByRole('button', { name: 'Save changes', exact: true }).click();
+	const { field, save } = messageEditor(message.page());
+	await expect(field).toBeVisible();
+	await field.fill(text);
+	await save.click();
+	await expect(field).toHaveCount(0);
 }
 
 export async function deleteMessage(page: Page, message: Locator): Promise<void> {
@@ -193,13 +202,19 @@ export async function signUpWithPasskey(page: Page, context: BrowserContext): Pr
 	return authenticator;
 }
 
-/** Picks one message with a shift-click and moves it through the selection bar: to a thread by title, or back to the room. */
+/**
+ * Picks one message with a shift-click and moves it through the selection bar: to a thread by title, or back
+ * to the room. apron-web's Move to… opens a room picker at the room's threads, where the room is "Back to
+ * <room>"; earlier builds list the threads under Move to thread ▾, with the room as "Move to room".
+ */
 export async function moveMessage(page: Page, message: Locator, destination: string | 'room'): Promise<void> {
 	await message.click({ modifiers: ['Shift'] });
 	const bar = page.getByTestId('selection-bar');
 	await expect(bar).toContainText('1 message selected');
-	await bar.getByRole('button', { name: 'Move to thread ▾', exact: true }).click();
-	await bar.getByRole('option', { name: destination === 'room' ? 'Move to room' : destination, exact: true }).click();
+	const move = bar.getByRole('button', { name: /^Move to(?:…| thread ▾)$/ });
+	const listed = (await move.textContent())?.includes('▾') ? bar : page.getByRole('dialog', { name: 'Move messages to', exact: true });
+	await move.click();
+	await listed.getByRole('option', { name: destination === 'room' ? /^(?:Move to room|Back to .+)$/ : destination, exact: true }).click();
 	await expect(bar).toHaveCount(0);
 }
 

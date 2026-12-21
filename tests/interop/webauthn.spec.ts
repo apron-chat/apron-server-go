@@ -4,6 +4,8 @@ import { closePreferences, editMessage, openChat, openProfile, preferencesButton
 test.use({ baseURL: 'http://localhost:5173' });
 
 const connectCard = (page: Page) => page.getByRole('form', { name: 'Sign in' });
+/** The connect screen's ×, back to the session it was opened from. */
+const closeConnect = (page: Page) => page.getByRole('button', { name: 'Close', exact: true });
 
 /** The user_id Preferences' Profile shows, leaving Preferences as it found it. */
 async function identityOf(page: Page): Promise<string> {
@@ -89,7 +91,8 @@ test('passkeys preserve identity and edit ownership through sign-out, login, and
 	const beforeReconnect = connections;
 	await connection.close({ code: 1012, reason: 'Test transport reconnection' });
 	await expect.poll(() => connections).toBeGreaterThan(beforeReconnect);
-	await expect(page.getByTestId('connection-status')).toHaveText('Connected', { timeout: 20_000 });
+	// A quick way back isn't announced: nothing is said, or "Connected" once something was.
+	await expect(page.getByTestId('connection-status')).toHaveText(/^(Connected)?$/, { timeout: 20_000 });
 	expect(await identityOf(page)).toBe(identity);
 	await expect(page.getByLabel('Loading history', { exact: true })).toHaveCount(0);
 	await editMessage(savedMessage, `${message}-resumed`);
@@ -99,6 +102,8 @@ test('passkeys preserve identity and edit ownership through sign-out, login, and
 	await expect(page.getByTestId('connection-status')).toHaveText('Connected');
 	expect(await identityOf(page)).toBe(identity);
 	await expect(page.getByLabel('Loading history', { exact: true })).toHaveCount(0);
+	// The server has the edit made after the reconnect.
+	await waitForMessage(page, `${message}-resumed`);
 	// Signing out forgets the stored token, so the next reload starts as a guest.
 	await signOut(page);
 	await page.reload();
@@ -127,10 +132,10 @@ test('a rejected passkey verification leaves the guest usable and allows retry',
 	await signInWithPasskey(page).click();
 	// aprond offers its passkey page, so apron-web says the refusal as a hint that offers it, not as an error.
 	await expect(card.getByRole('status')).toContainText('Passkey verification failed');
-	// Cancel declines the page it offered, and the card offers signing in here again; Cancel again closes it.
+	// Cancel declines the page it offered, and the card offers signing in here again; × closes it.
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(signInWithPasskey(page)).toBeVisible();
-	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await closeConnect(page).click();
 	await expect(card).toHaveCount(0);
 	expect(await identityOf(page)).toBe(guest);
 	await cdp.send('WebAuthn.setResponseOverrideBits', { authenticatorId, isBogusSignature: false });
@@ -175,13 +180,13 @@ test('cancelling an active passkey prompt leaves sign-in and server changes usab
 	await chooseCreateAccount(page);
 	await createAccount(page).click();
 	await expect(card.getByRole('button', { name: 'Signing in…', exact: true })).toBeVisible();
-	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await closeConnect(page).click();
 	await expect(card).toHaveCount(0);
 	// Nothing is left signing in on this connection: the passkey sign-in is offered again, ready.
 	await openPasskeySignIn(page);
 	await expect(card.getByRole('button', { name: 'Signing in…', exact: true })).toHaveCount(0);
 	await expect(signInWithPasskey(page)).toBeEnabled();
-	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await closeConnect(page).click();
 	await expect(card).toHaveCount(0);
 	// Another server, from the connect screen the server pane's Disconnect leaves, so it joins in this tab (Connect to
 	// another server… opens another server in a new tab): Continue reads its greeting, then its Guest joins it. The

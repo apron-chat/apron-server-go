@@ -2,6 +2,7 @@ package federation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -509,6 +510,55 @@ func TestThreads(t *testing.T) {
 	if title := roomOf(t, w.bob, bobs.RoomID).Title; title != "Questions (renamed)" {
 		t.Fatalf("the title on B: %q", title)
 	}
+}
+
+// No thread moves into or out of a shared room, on either side: a mirror
+// keeps each thread under the mirror room where it started (§4.2.4). The
+// mirror refuses a move itself, and sends the owner nothing.
+func TestThreadsDoNotMove(t *testing.T) {
+	w := setUp(t, false)
+	var owners, local, bobs apron.RoomSetResult
+	if err := w.carol.Call("room_set", map[string]any{"parent_room_id": w.ownerRoom, "title": "Deploys"}, &owners); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.dave.Call("room_set", map[string]any{"parent_room_id": "general", "title": "Local"}, &local); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.bob.Call("room_set", map[string]any{"parent_room_id": w.mirrorRoom, "title": "Questions"}, &bobs); err != nil {
+		t.Fatal(err)
+	}
+	mirrored := w.mirrorThread(owners.RoomID)
+	record := roomOf(t, w.carol, owners.RoomID)
+	for name, move := range map[string]struct {
+		by           *aprondtest.Client
+		thread, into string
+	}{
+		"into the mirror room":           {w.dave, local.RoomID, w.mirrorRoom},
+		"into a mirror thread":           {w.dave, local.RoomID, mirrored},
+		"out of the mirror room":         {w.dave, mirrored, "general"},
+		"out, by a user with no role":    {w.bob, mirrored, "general"},
+		"out, of a thread made here":     {w.dave, bobs.RoomID, "general"},
+		"out of the owner's room":        {w.carol, owners.RoomID, "general"},
+		"between the room's own threads": {w.dave, mirrored, bobs.RoomID},
+	} {
+		before := roomOf(t, move.by, move.thread)
+		err := move.by.Call("room_set", map[string]any{"room_id": move.thread, "parent_room_id": move.into, "title": "Moved"}, nil)
+		var refusal *apron.Error
+		if !errors.As(err, &refusal) || refusal.Code != aprond.CodeDenied {
+			t.Errorf("%s: %v", name, err)
+		}
+		if after := roomOf(t, move.by, move.thread); after.ParentRoomID != before.ParentRoomID || after.Title != before.Title {
+			t.Errorf("%s: the thread is now %+v", name, after)
+		}
+	}
+	if after := roomOf(t, w.carol, owners.RoomID); after.LogID != record.LogID {
+		t.Errorf("the owner logged a record of the thread for a refused move: %+v", after)
+	}
+	// A save that names the parent it has is an ordinary one.
+	if err := w.bob.Call("room_set", map[string]any{"room_id": mirrored, "parent_room_id": w.mirrorRoom, "title": "Deploys v2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the title on A", func() bool { return roomOf(t, w.carol, owners.RoomID).Title == "Deploys v2" })
 }
 
 // A thread that exists when the room is shared is mirrored at connect.

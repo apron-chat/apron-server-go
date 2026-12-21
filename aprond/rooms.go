@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -367,12 +368,16 @@ func (s *Server) hideThreadsLocked(u *userState, r *roomState) {
 }
 
 // announceRoomLocked sends a room's current record as room_update updated to
-// its members, the parent's members for a thread that is not private, and
-// editor, if any.
-func (s *Server) announceRoomLocked(r *roomState, editor *userState) {
+// its members, the parent's members for a thread that is not private, the
+// members of also, the room a thread moved out of (§4.2.3), and editor, if
+// any.
+func (s *Server) announceRoomLocked(r *roomState, editor *userState, also ...*roomState) {
 	audience := maps.Collect(r.Members())
 	if r.Parent() != nil && !r.Private() {
 		maps.Insert(audience, r.Parent().Members())
+	}
+	for _, room := range also {
+		maps.Insert(audience, room.Members())
 	}
 	if editor != nil {
 		audience[editor.id] = editor
@@ -387,23 +392,23 @@ func (s *Server) announceRoomLocked(r *roomState, editor *userState) {
 }
 
 // setRoom creates a room (no room_id) or merges into an existing room's
-// client fields (§4.2.4). parent_room_id and private are fixed at creation
-// and ignored on updates, so an omitted private is kept; a thread created
-// without private takes its parent's. Any authenticated user may create rooms and threads and
-// update any room they can see.
+// client fields (§4.2.4). private is fixed at creation and ignored on
+// updates, so an omitted private is kept; a thread created without private
+// takes its parent's. Any authenticated user may create rooms and threads and
+// update any room they can see. An update with another parent_room_id
+// moves a thread (moveTargetLocked says who may, and where to), and one
+// with the same, or none, keeps it where it is.
 //
 // A new room joins only its creator, logging the creator's membership: the
 // creator's connections receive room_update joined, then the membership,
 // then the result. A new thread that is not private goes to the parent's
 // other members as room_update updated, without joining them. An edit goes
 // as updated to the room's members, to the parent's members for a thread
-// that is not private, and to the editor.
+// that is not private, and to the editor; a move to the previous parent's
+// members too (moveRoomLocked).
 func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[apron.RoomSetResult]) *Error {
 	updating := p.RoomID != ""
-	roomID, parentID := p.RoomID, ""
-	if !updating {
-		parentID = p.ParentRoomID
-	}
+	roomID, parentID := p.RoomID, p.ParentRoomID
 	title, description := p.Title.Value, p.Description.Value
 	if len(title) > maxTitleBytes {
 		return &Error{Code: CodeTooLarge, Message: fmt.Sprintf("title is at most %d bytes", maxTitleBytes)}
@@ -419,12 +424,20 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	u := c.user
 	var parent *roomState
 	var keptExt extObject
+	moving := false
 	if updating {
 		existing := s.visibleRoomLocked(u, roomID)
 		if existing == nil {
 			return invalidParams("Unknown room %q", roomID)
 		}
 		parent = existing.Parent()
+		if parentID != "" && (parent == nil || parentID != parent.ID()) {
+			to, err := s.moveTargetLocked(u, existing, parentID)
+			if err != nil {
+				return err
+			}
+			parent, moving = to, true
+		}
 		keptExt = existing.Record().Ext
 		// An edit merges into the room's client fields (§4.2.4): a field it
 		// leaves out keeps its value, and "" clears it.
@@ -469,8 +482,12 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	// Room updates precede the result, so the room is known when it arrives.
 	if updating {
 		r := s.rooms.Get(roomID)
-		s.rooms.Update(r, fields)
-		s.announceRoomLocked(r, u)
+		if moving {
+			s.moveRoomLocked(u, r, parent, fields)
+		} else {
+			s.rooms.Update(r, fields)
+			s.announceRoomLocked(r, u)
+		}
 		if description, _ := s.profileValueLocked("description"); description != serverDescription {
 			s.announceServerLocked()
 		}
@@ -494,6 +511,158 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 	}
 	_ = reply.Send(apron.RoomSetResult{RoomID: r.ID()})
 	return nil
+}
+
+// mayMoveRooms reports whether u may move threads into other rooms
+// (§4.2.4): a user with the admin or moderator role, the users who may
+// remove others from any room (mayRemove).
+func mayMoveRooms(u *userState) bool {
+	return u.hasRole(RoleAdmin) || u.hasRole(RoleModerator)
+}
+
+// moveTargetLocked returns the room parentID, into which u moves the thread
+// r (§4.2.4), or refuses the move. A save may not make a top-level room a
+// thread, and a thread may not move into a room u cannot see, nor into
+// itself or one of its threads, which would make a cycle (invalid_params).
+// Only users who may move threads move them (mayMoveRooms), and only a
+// thread that everyone sees, into a room that everyone sees, so that the
+// move changes who sees the thread for nobody: a private thread or a
+// thread of a private room does not move, and nothing moves into one.
+// Nor does a thread move into or out of a room that is shared with another
+// server or a bridge, on either side (sharedLocked), as a federation's
+// mirror keeps each thread under the room where it started
+// (recipes/trusted_federation.md) and a bridge's remote room would keep it
+// too (denied).
+func (s *Server) moveTargetLocked(u *userState, r *roomState, parentID string) (*roomState, *Error) {
+	if r.Parent() == nil {
+		return nil, invalidParams("Room %q is a top-level room, and a save cannot make it a thread", r.ID())
+	}
+	parent := s.visibleRoomLocked(u, parentID)
+	if parent == nil {
+		return nil, invalidParams("Unknown parent room %q", parentID)
+	}
+	if parent.Within(r) {
+		return nil, invalidParams("A thread cannot move into itself or one of its threads")
+	}
+	if !mayMoveRooms(u) {
+		return nil, Denied("Only an admin or a moderator can move threads")
+	}
+	if everyone, _ := r.Audience(); !everyone {
+		return nil, Denied("A private thread, or a thread of a private room, cannot move")
+	}
+	if everyone, _ := parent.Audience(); !everyone {
+		return nil, Denied("A thread cannot move into a private room or one of its threads")
+	}
+	if s.sharedLocked(r) || s.sharedLocked(parent) {
+		return nil, Denied("A thread cannot move into or out of a shared room")
+	}
+	return parent, nil
+}
+
+// moveRoomLocked moves the thread r into parent for u, with the client
+// fields of fields (§4.2.4), as moveTargetLocked allowed: its room record
+// is logged in its own log and in the logs of the room it was a thread of
+// and of parent (§4.3.1), and goes as room_update updated to the members of
+// all three and to u (§4.2.3). Nobody's audience changes, as both rooms are
+// public, but what a scoped user sees may (scope.go, movedViewLocked).
+// Counts of unread may change with the mutes of the rooms above r
+// (userState.roomMuted), so each is taken again.
+func (s *Server) moveRoomLocked(u *userState, r, parent *roomState, fields roomlog.RoomRecord) {
+	moved := subtree(r)
+	views := s.scopedViewsLocked(moved)
+	from := s.rooms.Move(r, parent, fields)
+	s.announceRoomLocked(r, u, from)
+	for _, view := range views {
+		s.movedViewLocked(view, moved)
+	}
+	if s.pushes == nil {
+		return
+	}
+	for id := range s.pushes.UserIDs() {
+		if u := s.users.Get(id); u != nil {
+			s.unreadChangedLocked(u, "")
+		}
+	}
+}
+
+// subtree lists r and its threads at any depth, deepest first, as a user
+// leaves threads before the rooms above.
+func subtree(r *roomState) []*roomState {
+	var list []*roomState
+	for _, thread := range r.Children() {
+		list = append(list, subtree(thread)...)
+	}
+	return append(list, r)
+}
+
+// scopedView is what a scoped user saw of a thread and its threads before
+// a move (scopedViewsLocked): those it saw, and of them the ones whose
+// record it knew of without being in them, as a member of the room above.
+type scopedView struct {
+	u         *userState
+	saw, knew map[*roomState]bool
+}
+
+// scopedViewsLocked returns what each user whose view is limited (scope.go)
+// sees of the rooms of a thread that is to move, in the rooms or not: one
+// may write in a room it did not join. They are in user_id order.
+func (s *Server) scopedViewsLocked(moving []*roomState) []scopedView {
+	var views []scopedView
+	for id, u := range s.users.All() {
+		if u.view == nil {
+			continue
+		}
+		view := scopedView{u: u, saw: make(map[*roomState]bool), knew: make(map[*roomState]bool)}
+		for _, room := range moving {
+			if room.VisibleTo(u) {
+				view.saw[room] = true
+				view.knew[room] = room.Member(id) == nil && room.Parent().Member(id) != nil
+			}
+		}
+		views = append(views, view)
+	}
+	slices.SortFunc(views, func(a, b scopedView) int { return cmp.Compare(a.u.id, b.u.id) })
+	return views
+}
+
+// movedViewLocked follows a move after which a scoped user sees other rooms
+// of the moved thread than it did, as viewChangedLocked follows a change of
+// its view: it leaves those it no longer sees, threads first, which ends
+// its writes into them, and its connections receive room_update left for
+// the others whose record they had; its mentions there no longer count, and
+// its unread count is taken again. Whether it lost rooms or sees more,
+// room_list lists in full for a latest_log_id up to the move.
+func (s *Server) movedViewLocked(view scopedView, moved []*roomState) {
+	u := view.u
+	var hidden []apron.RoomRef
+	changed := false
+	for _, room := range moved {
+		sees := room.VisibleTo(u)
+		if sees == view.saw[room] {
+			continue
+		}
+		changed = true
+		if sees {
+			continue
+		}
+		delete(u.Pings, room.ID())
+		if !s.leaveLocked(u, room) && view.knew[room] {
+			hidden = append(hidden, apron.RoomRef{RoomID: room.ID()})
+		}
+	}
+	if !changed {
+		return
+	}
+	if len(hidden) > 0 {
+		u.send(encodeNotification(apron.RoomUpdate{Left: hidden}))
+		for _, ref := range hidden {
+			s.webhookLeftLocked(u, ref.RoomID, nil)
+		}
+	}
+	u.ViewChanged = s.log.LastIssued()
+	s.users.Touch(u.id)
+	s.unreadChangedLocked(u, "")
+	s.endRefusedWritesLocked(u)
 }
 
 const (
