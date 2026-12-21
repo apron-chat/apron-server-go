@@ -1054,8 +1054,11 @@ the Lobby is open.
 In lobby mode the server creates the Lobby at start, `--access.lobby-room`
 (`lobby` by default), titled `Public Lobby`, with a logged room record
 like `general`'s, and never removes it. If a room with that `room_id`
-exists, it becomes the Lobby as it is; a private room or a thread cannot
-be one, and stops the server from starting. Only admins and moderators
+exists, it becomes the Lobby as it is; `general`, where members start, a
+private room, a thread, or a `room_id` that is a user's `user_id` cannot be
+one, and stops the server from starting. A link's account and remote users
+in a room that becomes the Lobby leave it as the server starts, and do not
+join it again by themselves in another mode. Only admins and moderators
 edit its record, and its threads' (`room_set`): a room a restricted tier
 sees takes the capability `manage_rooms`, which the roles `admin` and
 `moderator` hold, in place of `edit_room`, so that no member rewrites what
@@ -1343,7 +1346,9 @@ tiers and whether the Lobby is closed:
   created.
 - **lobby to public**: waiting accounts sign in as members (the tier is
   kept, and ignored, since no tier `waiting` is defined then, and the
-  server reads one it does not define as `member`), and the Lobby stays an ordinary public room. Back in lobby
+  server reads one it does not define as `member`), and see every public
+  room, but stay in the Lobby alone until they join others, `general`
+  included. The Lobby stays an ordinary public room. Back in lobby
   mode the tiers apply again, and those accounts leave any other rooms
   they joined.
 - **lobby to private**: waiting accounts may not sign in (`denied`, "This

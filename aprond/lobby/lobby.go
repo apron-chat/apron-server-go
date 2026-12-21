@@ -58,6 +58,10 @@ const (
 // DefaultRoom is the Lobby's room_id unless Config.Room names another.
 const DefaultRoom = "lobby"
 
+// membersRoom is the room_id of the room members start in, which newcomers
+// join once they are welcomed in, so it cannot be the Lobby.
+const membersRoom = "general"
+
 // Title is the title of a Lobby the policy creates.
 const Title = "Public Lobby"
 
@@ -79,7 +83,8 @@ type Config struct {
 	Mode Mode
 	// Room is the Lobby's room_id, DefaultRoom when empty. In lobby mode
 	// the policy creates it, titled Title, unless a room with that room_id
-	// exists, which then becomes the Lobby as it is. In private mode it
+	// exists, which then becomes the Lobby as it is, though not general,
+	// where members start. In private mode it
 	// names the room the waiting accounts of lobby mode were in.
 	Room string
 }
@@ -116,6 +121,9 @@ func New(config Config) (*Access, error) {
 	}
 	if strings.IndexFunc(config.Room, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return nil, fmt.Errorf("the lobby room %q is no room_id: it may not be empty, or contain whitespace or control characters", config.Room)
+	}
+	if strings.EqualFold(config.Room, membersRoom) {
+		return nil, fmt.Errorf("the lobby room may not be %q, the room members start in", membersRoom)
 	}
 	return &Access{mode: config.Mode, room: config.Room}, nil
 }

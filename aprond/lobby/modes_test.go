@@ -230,6 +230,7 @@ func TestAccessConfiguration(t *testing.T) {
 		"public":       {Mode: "public"},
 		"no mode":      {},
 		"lobby room":   {Mode: lobby.ModeLobby, Room: "two words"},
+		"general":      {Mode: lobby.ModeLobby, Room: "General"},
 	} {
 		if _, err := lobby.New(config); err == nil {
 			t.Errorf("%s: New succeeded", name)
@@ -253,12 +254,13 @@ func TestAccessConfiguration(t *testing.T) {
 	c.result(t, "auth", map[string]any{"scheme": "guest"})
 	c.drain(t)
 	private := makeRoom(t, c, map[string]any{"private": true, "title": "Secret"})
+	hello := makeRoom(t, c, map[string]any{"title": "Hello"})
 	s.stop()
-	s = start(t, setup{mode: lobby.ModeLobby, room: "general", store: memory})
+	s = start(t, setup{mode: lobby.ModeLobby, room: hello, store: memory})
 	c, _ = s.dial(t, "")
 	c.result(t, "auth", map[string]any{"scheme": "guest"})
 	c.drain(t)
-	if list := listRooms(t, c, map[string]any{"room_id": "general"}); asList(list["joined"])[0].(map[string]any)["title"] != "General" {
+	if list := listRooms(t, c, map[string]any{"room_id": hello}); asList(list["joined"])[0].(map[string]any)["title"] != "Hello" {
 		t.Fatalf("the adopted Lobby: %#v", list)
 	}
 	s.stop()
@@ -270,6 +272,43 @@ func TestAccessConfiguration(t *testing.T) {
 			_ = app.Shutdown(context.Background())
 		}
 		t.Errorf("a private room became the Lobby: %v", err)
+	}
+
+	// Nor may it be created with a room_id that is a user's user_id, as
+	// one taken while the server was public.
+	memory = store.NewMemory()
+	mail := &aprondtest.Mailbox{}
+	s = start(t, setup{mode: "public", store: memory, mail: mail})
+	s.emailSignUp(t, "lou@example.com", "lobby", "general")
+	s.stop()
+	config = aprond.DefaultConfig()
+	config.Store = memory
+	config.Access = policy(t, lobby.ModeLobby, "")
+	if app, err := aprond.Open(config); err == nil || !strings.Contains(err.Error(), "is the user_id of a user") {
+		if app != nil {
+			_ = app.Shutdown(context.Background())
+		}
+		t.Errorf("the Lobby has a user's user_id: %v", err)
+	}
+}
+
+// A write without a room_id is in the writer's home room for an extension
+// that takes writes over too: the Lobby for a guest.
+func TestLobbyTakeOverWithoutARoom(t *testing.T) {
+	taken := make(chan []string, 1)
+	s := start(t, setup{mode: lobby.ModeLobby, configure: func(config *aprond.Config) {
+		config.Extensions = []aprond.Extension{extensionFunc{"mirror", func(r *aprond.Registrar) error {
+			r.TakeOver(func(_ context.Context, w *aprond.Write) (aprond.WriteResult, error) {
+				taken <- w.Rooms
+				return aprond.WriteResult{}, aprond.ErrNotTaken
+			})
+			return nil
+		}}}
+	}})
+	c, _ := s.lobbyGuest(t)
+	c.request(t, "message", map[string]any{"body": map[string]any{"text": "hi"}})
+	if rooms := <-taken; !reflect.DeepEqual(rooms, []string{"lobby"}) {
+		t.Fatalf("the write is in %v", rooms)
 	}
 }
 

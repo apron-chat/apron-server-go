@@ -135,7 +135,7 @@ func (l *Link) Share(ctx context.Context, roomID string) error {
 	case r == nil:
 		s.unlock()
 		return fmt.Errorf("apron: no room %q", roomID)
-	case !r.InScope(u.MemberScope()):
+	case s.confinedLocked(r):
 		s.unlock()
 		return fmt.Errorf("apron: room %q is one that newcomers may see, which no link shares (Tier.Rooms)", roomID)
 	}

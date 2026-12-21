@@ -913,10 +913,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 // nothing relays nothing, and typing past the user's limit on actions
 // (admitActionLocked) is dropped.
 func (s *Server) activity(c *client, p apron.ActivityParams) *Error {
-	roomID := p.RoomID
-	if roomID == "" {
-		roomID = s.defaultRoomFor(c)
-	}
+	roomID := s.roomFor(c, p.RoomID)
 	typing := p.Typing
 	readID, hasRead := "", p.ReadMessageID != 0
 	if hasRead {

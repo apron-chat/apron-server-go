@@ -62,10 +62,7 @@ func (m *messageState) info() *messageInfo {
 // with no text and no embeds is invalid_params (§3.5.1). A new message is a
 // save with no message_id, as backend.Message makes it.
 func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[apron.MessageResult]) *Error {
-	roomID := p.RoomID
-	if roomID == "" {
-		roomID = s.defaultRoomFor(c)
-	}
+	roomID := s.roomFor(c, p.RoomID)
 	messageID, replacing := "", p.MessageID != 0
 	if replacing {
 		messageID = p.MessageID.String()

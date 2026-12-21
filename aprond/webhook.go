@@ -1765,8 +1765,8 @@ var webhookRoomMethods = map[string]bool{"message": true, "reactions": true, "ac
 
 // grantRoomRefusal refuses, on a connection a call's token signed in, a
 // room-scoped method in a room that is neither one the account joined nor
-// one the call listed: each of rooms, and the room of the message
-// messageID names, if any. It takes s.mu to read the grant and the rooms.
+// one the call listed: each of rooms, "" for the user's home room
+// (homeLocked), and the room of the message messageID names, if any. It takes s.mu to read the grant and the rooms.
 func (s *Server) grantRoomRefusal(c *client, method string, rooms []string, messageID apron.LogID) *Error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1781,6 +1781,9 @@ func (s *Server) grantRoomRefusal(c *client, method string, rooms []string, mess
 		}
 	}
 	for _, id := range rooms {
+		if id == "" {
+			id = s.homeLocked(c.user).ID()
+		}
 		if c.user.joined[id] == nil && !s.hookTokens.NamesRoom(grant.Grant, id) {
 			return &Error{Code: CodeDenied, Message: method + ": a webhook token acts only in the bot's rooms and the rooms its call listed"}
 		}

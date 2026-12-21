@@ -394,10 +394,7 @@ func beforeCommand(ctx context.Context, call *commands.Call) error {
 
 func (s *Server) checkCommand(c *client, call *commands.Call) *Error {
 	p := &call.Params
-	roomID := p.RoomID
-	if roomID == "" {
-		roomID = s.defaultRoomFor(c)
-	}
+	roomID := s.roomFor(c, p.RoomID)
 	replyID := replyIDOf(*p)
 	if call.Name == "embed-append" {
 		draft := &Draft{RoomID: roomID, Body: apron.Body{Text: call.Args, Format: apron.Markdown}, ReplyTo: p.ReplyTo.MessageID}

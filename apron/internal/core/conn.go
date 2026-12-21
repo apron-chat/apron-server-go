@@ -133,7 +133,7 @@ type Conn struct {
 	// closing is set once the last batch is queued; nothing more is queued,
 	// and Serve's worker drops the frames still waiting. closeCode and
 	// closeReason are the status the transport closes with, if it can
-	// (StatusCloser), set before closing.
+	// (StatusCloser), set before that batch is queued.
 	closing     atomic.Bool
 	closeCode   int
 	closeReason string
@@ -362,30 +362,29 @@ func (c *Conn) waitRoom() bool {
 // queue stops the connection at once. It reports whether the frame was
 // queued; only the first call queues one.
 func (c *Conn) SendLast(frame []byte) bool {
+	return c.SendLastClosing(frame, 0, "")
+}
+
+// SendLastClosing queues the connection's last frame, as SendLast does, and
+// has a transport that can (StatusCloser) close with the status code and
+// reason once it is written, unless code is 0.
+func (c *Conn) SendLastClosing(frame []byte, code int, reason string) bool {
 	if !c.closing.CompareAndSwap(false, true) {
 		return false
 	}
 	if c.stopped.Load() {
 		return false
 	}
+	// Only the call that queues the last frame sets the status, and before
+	// the writer can read it.
+	c.qmu.Lock()
+	c.closeCode, c.closeReason = code, reason
+	c.qmu.Unlock()
 	queued, wake := c.push(batch{one: frame, last: true}, nil)
 	if wake {
 		c.Wake()
 	}
 	return queued
-}
-
-// SendLastClosing queues the connection's last frame, as SendLast does, and
-// has a transport that can (StatusCloser) close with the status code and
-// reason once it is written.
-func (c *Conn) SendLastClosing(frame []byte, code int, reason string) bool {
-	if c.closing.Load() {
-		return false
-	}
-	c.qmu.Lock()
-	c.closeCode, c.closeReason = code, reason
-	c.qmu.Unlock()
-	return c.SendLast(frame)
 }
 
 // Stop ends the connection at once.

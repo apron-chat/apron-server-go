@@ -714,10 +714,13 @@ func (s *Server) isHomeLocked(r *roomState) bool {
 	return found
 }
 
-// defaultRoomFor is the room_id a request of c's addresses without one
-// (§3.5.1): its user's home room (homeLocked). The caller does not hold
+// roomFor is the room_id a request of c's addresses: roomID, or without
+// one (§3.5.1) its user's home room (homeLocked). The caller does not hold
 // s.mu.
-func (s *Server) defaultRoomFor(c *client) string {
+func (s *Server) roomFor(c *client, roomID string) string {
+	if roomID != "" {
+		return roomID
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if len(s.access.homes) == 0 {
@@ -977,7 +980,7 @@ func (h *Host) Join(ctx context.Context, userID, roomID string) error {
 // a policy whose tiers start users in a room of its own needs (Tier.Home):
 // it creates one, public and titled title, with a logged room record, as
 // the server creates general, unless one exists, which it leaves as it is.
-// It returns the room, and once a room it created is stored.
+// It is an error for a room_id that is a user's user_id. It returns the room, and once a room it created is stored.
 func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error) {
 	if !validID(roomID) {
 		return Room{}, fmt.Errorf("apron: %q is no room_id", roomID)
@@ -989,6 +992,11 @@ func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error)
 		room := s.roomViewLocked(r)
 		s.unlock()
 		return room, nil
+	}
+	// No user_id is a room_id (roomNamedLocked), in any case.
+	if u := s.users.Get(strings.ToLower(roomID)); u != nil {
+		s.unlock()
+		return Room{}, fmt.Errorf("apron: the room_id %q is the user_id of a user", roomID)
 	}
 	r = s.rooms.Create(roomID, nil, false, "", roomlog.RoomRecord{Title: title})
 	room := s.roomViewLocked(r)
