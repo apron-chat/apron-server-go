@@ -334,12 +334,12 @@ func reactDelta(ctx context.Context) (on, ok bool) {
 // of the user's: it gets no reply, so a room the user may not type in
 // shows nothing, but a link's act outside its rooms is refused.
 func (a *Actor) Typing(ctx context.Context, roomID string, d time.Duration) error {
-	if roomID == "" {
-		roomID = defaultRoomID
-	}
 	s := a.s
 	s.mu.RLock()
 	u := s.users.Get(a.userID)
+	if roomID == "" {
+		roomID = s.homeLocked(u).ID()
+	}
 	act, err := s.mayActAsLocked(a.pool.principal, u)
 	if err == nil && act.link() != "" {
 		if refused := s.inScopeLocked(act, u, roomID, LinkIn); refused != nil {

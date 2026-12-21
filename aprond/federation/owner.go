@@ -43,6 +43,10 @@ func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall, addre
 		return aprond.InvalidParams(err.Error())
 	}
 	p := f.peer(server)
+	// Before the link is bound and gets an account, which would stay.
+	if err := f.host.MayShare(call.Room.ID); err != nil {
+		return err
+	}
 	if err := f.bind(p); err != nil {
 		return aprond.InvalidParams(err.Error())
 	}

@@ -116,12 +116,31 @@ func (l *Link) AccountConnected() bool {
 	return u != nil && len(u.clients) > 0
 }
 
+// MayShare says why no link shares the room roomID (Link.Share), as
+// invalid_params, or nil when one may: no such room exists, or newcomers
+// may see it (Tier.Rooms).
+func (h *Host) MayShare(roomID string) error {
+	s := h.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch r := s.rooms.Get(roomID); {
+	case r == nil:
+		return InvalidParams(fmt.Sprintf("Unknown room %q", roomID))
+	case s.confinedLocked(r):
+		return InvalidParams("Newcomers may see this room, so it can't be shared with other servers")
+	}
+	return nil
+}
+
 // Share joins the link's account to the room roomID, public or private,
 // and to its threads that every member of it sees, so that the link
 // shares it, as an admin who adds the account does. It is refused for a
 // link without an account, for a room that does not exist, and for one
 // that newcomers may see, which links' users do not (Tier.Rooms).
 func (l *Link) Share(ctx context.Context, roomID string) error {
+	if err := l.host.MayShare(roomID); err != nil {
+		return err
+	}
 	s := l.host.s
 	s.mu.Lock()
 	u, r := s.linkAccounts[l.address], s.rooms.Get(roomID)
@@ -136,8 +155,9 @@ func (l *Link) Share(ctx context.Context, roomID string) error {
 		s.unlock()
 		return fmt.Errorf("apron: no room %q", roomID)
 	case s.confinedLocked(r):
+		// Since MayShare.
 		s.unlock()
-		return fmt.Errorf("apron: room %q is one that newcomers may see, which no link shares (Tier.Rooms)", roomID)
+		return InvalidParams("Newcomers may see this room, so it can't be shared with other servers")
 	}
 	if !s.joinLocked(u, r) {
 		// A member already: the threads it left are joined again.

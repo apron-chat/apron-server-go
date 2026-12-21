@@ -980,7 +980,8 @@ func (h *Host) Join(ctx context.Context, userID, roomID string) error {
 // a policy whose tiers start users in a room of its own needs (Tier.Home):
 // it creates one, public and titled title, with a logged room record, as
 // the server creates general, unless one exists, which it leaves as it is.
-// It is an error for a room_id that is a user's user_id. It returns the room, and once a room it created is stored.
+// It is an error for a room_id that is a user's user_id. It returns the
+// room, and once a room it created is stored.
 func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error) {
 	if !validID(roomID) {
 		return Room{}, fmt.Errorf("apron: %q is no room_id", roomID)
@@ -993,10 +994,12 @@ func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error)
 		s.unlock()
 		return room, nil
 	}
-	// No user_id is a room_id (roomNamedLocked), in any case.
-	if u := s.users.Get(strings.ToLower(roomID)); u != nil {
-		s.unlock()
-		return Room{}, fmt.Errorf("apron: the room_id %q is the user_id of a user", roomID)
+	// No user_id is a room_id, ignoring case (roomNamedLocked).
+	for _, u := range s.users.All() {
+		if strings.EqualFold(u.id, roomID) {
+			s.unlock()
+			return Room{}, fmt.Errorf("apron: the room_id %q is the user_id of a user, %q", roomID, u.id)
+		}
 	}
 	r = s.rooms.Create(roomID, nil, false, "", roomlog.RoomRecord{Title: title})
 	room := s.roomViewLocked(r)
@@ -1010,7 +1013,8 @@ func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error)
 // it is an *Error, which a client does not reconnect after; a WebSocket
 // then closes with status 1008, policy violation, and err's text. A notice
 // sent before (Notice) arrives first. A guest whose last connection closes
-// is gone, as any (§3.2). It reports whether any connection was closed.
+// is gone, as any (§3.2), and what it was still writing, an upload or live
+// text, ends now, unlike that of a guest that leaves by itself. It reports whether any connection was closed.
 func (h *Host) Disconnect(userID string, err error) bool {
 	e := asError(err, CodeDenied)
 	s := h.s
@@ -1026,6 +1030,9 @@ func (h *Host) Disconnect(userID string, err error) bool {
 			c.conn.ClosePolicy(e)
 			closed = true
 		}
+	}
+	if !u.Account() {
+		s.endWritesLocked(u, nil)
 	}
 	return closed
 }

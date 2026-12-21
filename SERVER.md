@@ -1054,7 +1054,9 @@ the Lobby is open.
 In lobby mode the server creates the Lobby at start, `--access.lobby-room`
 (`lobby` by default), titled `Public Lobby`, with a logged room record
 like `general`'s, and never removes it. If a room with that `room_id`
-exists, it becomes the Lobby as it is; `general`, where members start, a
+exists, it becomes the Lobby as it is, its whole log readable by anyone who
+comes in: what members said there, and records of messages moved out of it,
+with their text and the `room_id` they went to; `general`, where members start, a
 private room, a thread, or a `room_id` that is a user's `user_id` cannot be
 one, and stops the server from starting. A link's account and remote users
 in a room that becomes the Lobby leave it as the server starts, and do not
@@ -1107,8 +1109,8 @@ theirs:
 - Their user objects reach only those who share a room with them, as
   anyone's do.
 - The Lobby's edge is decided by the tiers, not by who is in the Lobby
-  now: nothing logged in the Lobby or its threads names a room outside
-  them, which restricted users cannot see, those who come later included.
+  now: nothing logged in the Lobby or its threads since it became one names
+  a room outside them, which restricted users cannot see, those who come later included.
   A message moves neither out of the Lobby nor into it (`denied`, "A
   message cannot move to a room that fewer people can see", or "… that
   people who cannot see its room see"): a move snapshot is logged in both
@@ -3744,7 +3746,8 @@ admits, is refused from then on. A grant takes two consents:
   one of capability `ext:account`'s methods, which the `server` frame
   lists whenever `--delegation` is set.
   It is refused to a guest, a bot, a remote user, a restricted service
-  token, and any link's act as the person, and when the operator does not
+  token, an account whose tier hides rooms from it (one that waits in lobby
+  mode's Lobby), and any link's act as the person, and when the operator does not
   list the link's extension. The reply waits until the grant is stored,
   and `/delegate` says what it lets the link do, in the server's words:
 
@@ -4429,7 +4432,7 @@ with:
   which such a room takes in place of `edit_room`, as lobby mode's Lobby
   does), `admin` sets the server's
   profile, manages custom emoji and others' webhooks, and `bot` has
-  webhooks). A policy may name capabilities of its own.
+  webhooks).
 - `Rooms`: the rooms its users see, with their threads when `Threads` is
   set, as a [scope](#room-scopes) limits an account; nil is no limit.
   `Hidden`: rooms its users never see, with their threads. `JoinedOnly`:

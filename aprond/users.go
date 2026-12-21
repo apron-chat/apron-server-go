@@ -378,9 +378,11 @@ func (s *Server) assignUserIDLocked(requested string) string {
 
 // roomNamedLocked reports whether id names a room, ignoring case, so a
 // user_id never passes for a room_id to a reader that folds case. Rooms
-// created by clients have numeric IDs; only the seeded room has letters.
+// created by clients have numeric IDs; only general, and the home rooms of
+// tiers (Tier.Home), have letters.
 func (s *Server) roomNamedLocked(id string) bool {
-	return s.rooms.Get(id) != nil || strings.EqualFold(id, defaultRoomID)
+	return s.rooms.Get(id) != nil || strings.EqualFold(id, defaultRoomID) ||
+		slices.ContainsFunc(s.access.homes, func(home string) bool { return strings.EqualFold(id, home) })
 }
 
 // switchUserLocked replies with user as `you`, and the token that resumes

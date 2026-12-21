@@ -3,6 +3,7 @@ package lobby_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -329,6 +330,10 @@ func TestLobbyRemoteUsers(t *testing.T) {
 			}
 			if err := link.Share(context.Background(), "lobby"); err == nil {
 				t.Fatal("the link shares the Lobby")
+			}
+			var refused *aprond.Error
+			if err := host.MayShare("lobby"); !errors.As(err, &refused) || refused.Code != aprond.CodeInvalidParams || host.MayShare("general") != nil {
+				t.Fatalf("MayShare of the Lobby: %v", err)
 			}
 			if _, err := host.Remote("wss://c.example/ws", aprond.LinkOptions{Rooms: []aprond.LinkRoom{{Room: "lobby", Remote: "lobby", Direction: aprond.LinkBoth}}}); err == nil {
 				t.Fatal("a link lists the Lobby")

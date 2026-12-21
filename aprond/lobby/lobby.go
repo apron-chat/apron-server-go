@@ -101,8 +101,10 @@ type Access struct {
 	// the policy's methods read under the server's lock, and /lobby
 	// changes outside it.
 	closed atomic.Bool
-	core   *aprond.AccessCore
-	host   atomic.Pointer[aprond.Host]
+	// setting is held while closed changes, and is stored (setClosed).
+	setting sync.Mutex
+	core    *aprond.AccessCore
+	host    atomic.Pointer[aprond.Host]
 	// guests are the user_ids of the guests that arrived (Arrived), whom
 	// closing the Lobby lets go, and arrivals counts them.
 	guests   sync.Map
@@ -553,6 +555,9 @@ var closedError = aprond.Denied("The " + Title + " is closed. Ask for an invite 
 // its connections; either way every connection gets a new server frame,
 // which offers guests and sign-up, or not.
 func (a *Access) setClosed(closed bool) error {
+	// One at a time, so that what is stored is what is in force.
+	a.setting.Lock()
+	defer a.setting.Unlock()
 	host := a.host.Load()
 	if err := host.Store().Put(stateKey, state{Closed: closed}); err != nil {
 		return err

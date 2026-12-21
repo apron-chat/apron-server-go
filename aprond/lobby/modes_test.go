@@ -2,8 +2,12 @@ package lobby_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -279,7 +283,7 @@ func TestAccessConfiguration(t *testing.T) {
 	memory = store.NewMemory()
 	mail := &aprondtest.Mailbox{}
 	s = start(t, setup{mode: "public", store: memory, mail: mail})
-	s.emailSignUp(t, "lou@example.com", "lobby", "general")
+	s.emailSignUp(t, "lou@example.com", "Lobby", "general")
 	s.stop()
 	config = aprond.DefaultConfig()
 	config.Store = memory
@@ -309,6 +313,127 @@ func TestLobbyTakeOverWithoutARoom(t *testing.T) {
 	c.request(t, "message", map[string]any{"body": map[string]any{"text": "hi"}})
 	if rooms := <-taken; !reflect.DeepEqual(rooms, []string{"lobby"}) {
 		t.Fatalf("the write is in %v", rooms)
+	}
+}
+
+// Nobody takes a user_id that reads as the Lobby's room_id.
+func TestLobbyNamesNoUser(t *testing.T) {
+	s := start(t, setup{mode: lobby.ModeLobby})
+	if c, _ := s.emailSignUp(t, "lou@example.com", "LOBBY", "lobby"); strings.EqualFold(c.userID, "lobby") {
+		t.Fatalf("a user is %q", c.userID)
+	}
+}
+
+// Closing the Lobby ends what its guests were still writing there, which a
+// guest that leaves by itself goes on with.
+func TestLobbyCloseEndsWrites(t *testing.T) {
+	s := start(t, setup{mode: lobby.ModeLobby, configure: lobbyRoles})
+	ada, _ := s.emailSignUp(t, "ada@example.com", "ada", "general")
+	c, _ := s.lobbyGuest(t)
+	before, _ := c.request(t, "command", map[string]any{"room_id": "lobby", "body": map[string]any{"text": "/embed-append"}})
+	writeURL := ""
+	for _, frame := range before {
+		if match := regexp.MustCompile(`https?://[^\s"'<>\\]+/w[^\s"'<>\\]*`).FindString(fmt.Sprint(frame["params"])); match != "" {
+			writeURL = match
+		}
+	}
+	if writeURL == "" {
+		t.Fatalf("no write URL in %#v", before)
+	}
+	body, writer := io.Pipe()
+	done := make(chan int, 1)
+	request, err := http.NewRequest(http.MethodPut, writeURL, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		status := 0
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			status = response.StatusCode
+			_ = response.Body.Close()
+		}
+		_ = body.Close()
+		done <- status
+	}()
+	if _, err := io.WriteString(writer, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	text := func() string {
+		page := ada.result(t, "history", map[string]any{"room_id": "lobby"})
+		return fmt.Sprint(page["messages"])
+	}
+	// Its live text reads "kept" once the write has begun.
+	liveURL := ""
+	for deadline := time.Now().Add(5 * time.Second); liveURL == "" && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		liveURL = regexp.MustCompile(`https?://\S+/live/[^\]\s]+`).FindString(text())
+	}
+	live, err := http.Get(liveURL)
+	if err != nil {
+		t.Fatalf("live text %q: %v", liveURL, err)
+	}
+	defer live.Body.Close()
+	if _, err := io.ReadFull(live.Body, make([]byte, len("kept"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, reply := ada.command(t, "general", "/lobby close"); errorCode(reply) != 0 {
+		t.Fatalf("/lobby close = %#v", reply)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := io.WriteString(writer, "spam"); err != nil {
+			break
+		}
+	}
+	_ = writer.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write goes on")
+	}
+	if got := text(); strings.Contains(got, "spam") || !strings.Contains(got, "kept") {
+		t.Fatalf("a guest let go wrote on, or lost what arrived: %s", got)
+	}
+}
+
+// A waiting account lets no link act as it, which would name the link's
+// rooms, that it does not see; and a link it let act for it while the
+// server was public acts for it in no room by leaving the room out.
+func TestLobbyDelegation(t *testing.T) {
+	const address = "wss://irc.example/ws"
+	memory, mail := store.NewMemory(), &aprondtest.Mailbox{}
+	var link *aprond.Link
+	at := func(mode lobby.Mode) setup {
+		return setup{mode: mode, store: memory, mail: mail, configure: func(config *aprond.Config) {
+			config.Delegation = []string{"irc"}
+			config.Extensions = []aprond.Extension{extensionFunc{"irc", func(r *aprond.Registrar) error {
+				var err error
+				link, err = r.Remote(address, aprond.LinkOptions{Rooms: []aprond.LinkRoom{{Room: "general", Remote: "#general", Direction: aprond.LinkBoth}}})
+				return err
+			}}}
+		}}
+	}
+	s := start(t, at(lobby.ModeLobby))
+	wes, result := s.emailSignUp(t, "wes@example.com", "wes", "lobby")
+	frame := wes.call(t, "command", map[string]any{"room_id": "lobby", "body": map[string]any{"text": "/delegate " + address}})
+	if errorCode(frame) != aprond.CodeDenied || strings.Contains(fmt.Sprint(frame), "eneral") {
+		t.Fatalf("a waiting account's /delegate: %#v", frame)
+	}
+	wes.expectError(t, "account.delegate", map[string]any{"link": address}, aprond.CodeDenied)
+	s.stop()
+
+	s = start(t, at("public"))
+	wes, _ = s.resume(t, result["token"])
+	wes.request(t, "command", map[string]any{"room_id": "lobby", "body": map[string]any{"text": "/delegate " + address}})
+	s.stop()
+
+	start(t, at(lobby.ModeLobby))
+	actor, err := link.Actor(context.Background(), "wes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, params := range []map[string]any{{"body": map[string]any{"text": "hi"}}, {"room_id": "lobby", "body": map[string]any{"text": "hi"}}} {
+		if _, err := actor.Call(context.Background(), "message", params); !errors.Is(err, aprond.ErrDenied) {
+			t.Errorf("the link posts %v in the Lobby: %v", params, err)
+		}
 	}
 }
 
