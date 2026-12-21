@@ -60,12 +60,21 @@ export async function moreAction(message: Locator, name: string): Promise<Locato
 	return message.getByRole('button', { name, exact: true });
 }
 
+/** The editor of a message being edited: the pane's composer, which the web client edits in. */
+export function messageEditor(page: Page): { field: Locator; save: Locator } {
+	return {
+		field: page.getByRole('textbox', { name: 'Edit message', exact: true }),
+		save: page.getByRole('button', { name: 'Save changes', exact: true })
+	};
+}
+
 export async function editMessage(message: Locator, text: string): Promise<void> {
 	await (await messageAction(message, 'Edit message')).click();
-	const editor = message.getByRole('textbox', { name: 'Edit message', exact: true });
-	await expect(editor).toBeVisible();
-	await editor.fill(text);
-	await message.getByRole('button', { name: 'Save changes', exact: true }).click();
+	const { field, save } = messageEditor(message.page());
+	await expect(field).toBeVisible();
+	await field.fill(text);
+	await save.click();
+	await expect(field).toHaveCount(0);
 }
 
 export async function deleteMessage(page: Page, message: Locator): Promise<void> {

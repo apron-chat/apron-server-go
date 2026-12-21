@@ -7,6 +7,7 @@ import {
 	emojiPicker,
 	messageAction,
 	messageByText,
+	messageEditor,
 	moreAction,
 	moveMessage,
 	openChat,
@@ -24,6 +25,10 @@ import {
 	waitForDeletedMessage,
 	waitForMessage
 } from './test-helpers';
+import { SERVER_TITLE } from './server-look';
+
+/** The tab title in the default room. */
+const ROOM_TITLE = `General · ${SERVER_TITLE} · Apron`;
 
 // The tests tagged @slow check how the web client shows what it is sent,
 // such as in its tab title, its jump bar, and its emoji picker: the requests
@@ -509,16 +514,15 @@ test.describe('chat protocol interoperability', () => {
 			await contextC.close();
 
 			await (await messageAction(stableMessageA, 'Edit message')).click();
-			const editor = stableMessageA.getByRole('textbox', { name: 'Edit message', exact: true });
+			const { field: editor, save } = messageEditor(pageA);
 			await expect(editor).toHaveText(replacement);
 			await editor.fill('unsaved draft to discard');
-			// While it is edited the message's toolbar steps aside for the editor's own Cancel and Save, so the
-			// deletion goes over A's own connection, as another of A's clients would send it (§4.4); the
-			// unsaved draft goes with it.
+			// While it is edited in the composer, the deletion goes over A's own connection, as another of A's
+			// clients would send it (§4.4); the unsaved draft goes with it.
 			socketA!.send(JSON.stringify({ id: 'delete-while-editing', method: 'message', params: { message_id: eventId, room_id: 'general', deleted: true } }));
 			await waitForDeletedMessage(pageA, eventId as string);
 			await expect(editor).toHaveCount(0);
-			await expect(stableMessageA.getByRole('button', { name: 'Save changes', exact: true })).toHaveCount(0);
+			await expect(save).toHaveCount(0);
 			await waitForDeletedMessage(pageB, eventId as string);
 			await expect(pageA.getByText(replacement, { exact: true })).toHaveCount(0);
 			await expect(pageB.getByText(replacement, { exact: true })).toHaveCount(0);
@@ -875,19 +879,19 @@ test.describe('chat protocol interoperability', () => {
 			await sendMessage(pageA, [`${token}-intro`, ...Array.from({ length: 40 }, (_, line) => `Intro line ${line}`)].join('\n\n'));
 			await sendMessage(pageA, `${token}-latest`);
 			await waitForMessage(pageB, `${token}-latest`);
-			await expect(pageB).toHaveTitle('Apron');
+			await expect(pageB).toHaveTitle(ROOM_TITLE);
 
 			await pageB.getByTestId('message-list').evaluate((node) => { node.scrollTop = 0; });
 			await expect(pageB.getByTestId('jump-button')).toBeVisible();
 			await sendMessage(pageA, `${token}-one`);
 			await sendMessage(pageA, `${token}-two`);
-			await expect(pageB).toHaveTitle('(2) Apron');
+			await expect(pageB).toHaveTitle(`(2) ${ROOM_TITLE}`);
 			// Short times carry the exact local time on hover, the grouped follower's too.
 			const exact = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 			await expect((await waitForMessage(pageB, `${token}-intro`)).locator('.ap-msg-meta time')).toHaveAttribute('title', exact);
 			await expect((await waitForMessage(pageB, `${token}-two`)).locator('time.ap-msg-hovertime')).toHaveAttribute('title', exact);
 			await pageB.getByTestId('jump-button').click();
-			await expect(pageB).toHaveTitle('Apron');
+			await expect(pageB).toHaveTitle(ROOM_TITLE);
 		} finally {
 			await Promise.all([writer.close(), reader.close()]);
 		}
@@ -924,14 +928,14 @@ test.describe('chat protocol interoperability', () => {
 			await waitForMessage(pageB, `${token} focused`);
 			await pageB.waitForTimeout(300);
 			expect(await pageB.evaluate(() => (window as any).tones)).toBe(0);
-			await expect(pageB).toHaveTitle('Apron');
+			await expect(pageB).toHaveTitle(ROOM_TITLE);
 
 			await pageB.evaluate(() => window.dispatchEvent(new Event('blur')));
 			await sendMessage(pageA, `@${id} ${token} away`);
 			await expect(pageB).toHaveTitle('@ You were mentioned');
 			expect(await pageB.evaluate(() => (window as any).tones)).toBeGreaterThan(0);
 			await pageB.evaluate(() => window.dispatchEvent(new Event('focus')));
-			await expect(pageB).toHaveTitle('Apron');
+			await expect(pageB).toHaveTitle(ROOM_TITLE);
 		} finally {
 			await Promise.all([writer.close(), named.close()]);
 		}
@@ -1000,7 +1004,7 @@ test.describe('chat protocol interoperability', () => {
 			// The mention arrives out of sight: the bar turns rust and offers the mention itself.
 			await sendMessage(pageA, `@${id} can you check the migration logs?`);
 			const jump = pageB.getByTestId('jump-button');
-			await expect(jump).toHaveText('Jump to mention');
+			await expect(jump).toHaveAccessibleName('Jump to mention');
 			await expect(pageB.locator('.ap-jumpbar-at')).toBeVisible();
 			await jump.click();
 			const pinged = await waitForMessage(pageB, 'migration logs');
