@@ -632,6 +632,21 @@ func (s *Server) roomLinksLocked(roomID string) []string {
 	return links
 }
 
+// sharedLocked reports whether r, or a room it is a thread of, is shared
+// with another server or a bridge: links share it (roomLinksLocked), or it
+// mirrors a room that a link's server hosts (LinkRoom.Hosted).
+func (s *Server) sharedLocked(r *roomState) bool {
+	if len(s.roomLinksLocked(r.ID())) > 0 {
+		return true
+	}
+	for ; r != nil; r = r.Parent() {
+		if _, ok := s.hostedRooms[r.ID()]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // shareLocked keeps sharedRooms as the link l's rooms are now, for the
 // rooms of changed: those l lists now and did not, or did and does not.
 func (s *Server) shareLocked(l *Link, changed map[string]bool) {

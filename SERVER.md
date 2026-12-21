@@ -1000,9 +1000,9 @@ as `room_list` and a restart list them. The server refuses a move:
   thread for nobody, and no move snapshot of a private room's thread names
   it to others;
 - into or out of a room that a [link](#links-remote-users-and-delegation)
-  shares, or one of its threads (`denied`), as a federation's mirror keeps
-  each thread under the room where it started, and a bridge's remote room
-  would keep it too; and a link's act that moves a thread is refused unless
+  shares, a mirror room, or a thread of either (`denied`), as a
+  federation's mirror keeps each thread under the room where it started, and
+  a bridge's remote room would keep it too; and a link's act that moves a thread is refused unless
   both the thread and the room it moves into are the link's;
 - into a room the mover cannot see (`invalid_params`, as an unknown room),
   into the thread itself or one of its threads at any depth, which would
@@ -1017,8 +1017,10 @@ room it left and does not see it through the room it moved into leaves it
 and its threads, if it was in them, and its connections receive `room_update`
 `left` for those it knew of from the room above without being in them; one
 that sees it now through the new room receives it with that room's members.
-Unread counts of users with push registrations who muted a room above
-either room are counted again, as after a change of mute. This server
+A scoped account that stays in the room the thread left still finds the
+move's record, which names the new room, in that room's `history`.
+Unread counts of users with push registrations are counted again, as a mute
+of a room above the thread counts in it. This server
 never deletes a room, a thread included, so a room record of a thread in
 another room's log, a move's, is never one of a room that is gone.
 

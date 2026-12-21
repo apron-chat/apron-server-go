@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -527,10 +528,11 @@ func mayMoveRooms(u *userState) bool {
 // thread that everyone sees, into a room that everyone sees, so that the
 // move changes who sees the thread for nobody: a private thread or a
 // thread of a private room does not move, and nothing moves into one.
-// Nor does a thread move into or out of a room that a link shares (Shared
-// rooms in link.go), as a federation's mirror keeps each thread under the
-// room where it started (recipes/trusted_federation.md) and a bridge's
-// remote room would keep it too (denied).
+// Nor does a thread move into or out of a room that is shared with another
+// server or a bridge, on either side (sharedLocked), as a federation's
+// mirror keeps each thread under the room where it started
+// (recipes/trusted_federation.md) and a bridge's remote room would keep it
+// too (denied).
 func (s *Server) moveTargetLocked(u *userState, r *roomState, parentID string) (*roomState, *Error) {
 	if r.Parent() == nil {
 		return nil, invalidParams("Room %q is a top-level room, and a save cannot make it a thread", r.ID())
@@ -551,8 +553,8 @@ func (s *Server) moveTargetLocked(u *userState, r *roomState, parentID string) (
 	if everyone, _ := parent.Audience(); !everyone {
 		return nil, Denied("A thread cannot move into a private room or one of its threads")
 	}
-	if len(s.roomLinksLocked(r.ID())) > 0 || len(s.roomLinksLocked(parent.ID())) > 0 {
-		return nil, Denied("A thread cannot move into or out of a room that a link shares")
+	if s.sharedLocked(r) || s.sharedLocked(parent) {
+		return nil, Denied("A thread cannot move into or out of a shared room")
 	}
 	return parent, nil
 }
@@ -562,112 +564,87 @@ func (s *Server) moveTargetLocked(u *userState, r *roomState, parentID string) (
 // is logged in its own log and in the logs of the room it was a thread of
 // and of parent (§4.3.1), and goes as room_update updated to the members of
 // all three and to u (§4.2.3). Nobody's audience changes, as both rooms are
-// public, but a scoped user's view may (scope.go): one who saw r through
-// the room it left, and does not through parent, loses it and its threads
-// (moveHidesLocked). Counts of unread may change with the mutes of the
-// rooms above r (unread.go).
+// public, but what a scoped user sees may (scope.go, movedViewLocked).
+// Counts of unread may change with the mutes of the rooms above r
+// (userState.roomMuted), so each is taken again.
 func (s *Server) moveRoomLocked(u *userState, r, parent *roomState, fields roomlog.RoomRecord) {
-	saw := s.scopedViewersLocked(r)
+	moved := subtree(r)
+	views := s.scopedViewsLocked(moved)
 	from := s.rooms.Move(r, parent, fields)
 	s.announceRoomLocked(r, u, from)
-	for _, view := range saw {
-		s.moveHidesLocked(view)
+	for _, view := range views {
+		s.movedViewLocked(view, moved)
 	}
-	// What counts toward unread in a thread depends on the mutes of the
-	// rooms above it (userState.roomMuted): those of users who muted one
-	// above either parent are taken again, as a mute's change takes them.
-	if s.pushes == nil || s.pushes.Users() == 0 {
+	if s.pushes == nil {
 		return
 	}
-	above := make(map[string]bool)
-	for _, start := range []*roomState{from, parent} {
-		for room := start; room != nil; room = room.Parent() {
-			above[room.ID()] = true
+	for id := range s.pushes.UserIDs() {
+		if u := s.users.Get(id); u != nil {
+			s.unreadChangedLocked(u, "")
 		}
 	}
-	for _, id := range slices.Sorted(s.pushes.UserIDs()) {
-		pushed := s.users.Get(id)
-		if pushed == nil {
+}
+
+// subtree lists r and its threads at any depth, deepest first, as a user
+// leaves threads before the rooms above.
+func subtree(r *roomState) []*roomState {
+	var list []*roomState
+	for _, thread := range r.Children() {
+		list = append(list, subtree(thread)...)
+	}
+	return append(list, r)
+}
+
+// scopedView is what a scoped user saw of a thread and its threads before
+// a move (scopedViewsLocked): those it saw, and of them the ones whose
+// record it knew of without being in them, as a member of the room above.
+type scopedView struct {
+	u         *userState
+	saw, knew map[*roomState]bool
+}
+
+// scopedViewsLocked returns what each user whose view is limited (scope.go)
+// sees of the rooms of a thread that is to move, in the rooms or not: one
+// may write in a room it did not join. They are in user_id order.
+func (s *Server) scopedViewsLocked(moving []*roomState) []scopedView {
+	var views []scopedView
+	for id, u := range s.users.All() {
+		if u.view == nil {
 			continue
 		}
-		for muted := range pushed.RoomMutes {
-			if above[muted] {
-				s.unreadChangedLocked(pushed, "")
-				break
-			}
-		}
-	}
-}
-
-// scopedView is what a scoped user saw of a thread that moves and of its
-// threads (scopedViewersLocked): the rooms among them it saw, deepest
-// first, and of those the ones whose record it knew of without being in
-// them, as a member of the room above.
-type scopedView struct {
-	u    *userState
-	saw  []*roomState
-	knew map[*roomState]bool
-}
-
-// scopedViewersLocked returns what each scoped user who may see the thread
-// r or one of its threads saw of them before r moves: the users whose view
-// is limited (scope.go) who are members of r, of one of its threads, or
-// of the room r is a thread of, by user_id.
-func (s *Server) scopedViewersLocked(r *roomState) []scopedView {
-	var subtree []*roomState
-	var walk func(*roomState)
-	walk = func(room *roomState) {
-		subtree = append(subtree, room)
-		for _, thread := range room.Children() {
-			walk(thread)
-		}
-	}
-	walk(r)
-	// Deepest first, as a user leaves threads before the rooms above.
-	slices.SortStableFunc(subtree, func(a, b *roomState) int { return b.Depth() - a.Depth() })
-	users := make(map[string]*userState)
-	for _, room := range append(slices.Clone(subtree), r.Parent()) {
-		for id, member := range room.Members() {
-			if member.view != nil {
-				users[id] = member
-			}
-		}
-	}
-	var views []scopedView
-	for _, id := range slices.Sorted(maps.Keys(users)) {
-		u := users[id]
-		view := scopedView{u: u, knew: make(map[*roomState]bool)}
-		for _, room := range subtree {
+		view := scopedView{u: u, saw: make(map[*roomState]bool), knew: make(map[*roomState]bool)}
+		for _, room := range moving {
 			if room.VisibleTo(u) {
-				view.saw = append(view.saw, room)
-				if room.Member(id) == nil && room.Parent().Member(id) != nil {
-					view.knew[room] = true
-				}
+				view.saw[room] = true
+				view.knew[room] = room.Member(id) == nil && room.Parent().Member(id) != nil
 			}
 		}
-		if len(view.saw) > 0 {
-			views = append(views, view)
-		}
+		views = append(views, view)
 	}
+	slices.SortFunc(views, func(a, b scopedView) int { return cmp.Compare(a.u.id, b.u.id) })
 	return views
 }
 
-// moveHidesLocked follows a move after which a scoped user may no longer
-// see rooms it saw (scopedViewersLocked), as viewChangedLocked follows a
-// change of its view: it leaves those it is in, threads first, which ends
+// movedViewLocked follows a move after which a scoped user sees other rooms
+// of the moved thread than it did, as viewChangedLocked follows a change of
+// its view: it leaves those it no longer sees, threads first, which ends
 // its writes into them, and its connections receive room_update left for
-// the others whose record they had; room_list lists in full for a
-// latest_log_id up to the move, its mentions there no longer count, and
-// its unread count is taken again.
-func (s *Server) moveHidesLocked(view scopedView) {
+// the others whose record they had; its mentions there no longer count, and
+// its unread count is taken again. Whether it lost rooms or sees more,
+// room_list lists in full for a latest_log_id up to the move.
+func (s *Server) movedViewLocked(view scopedView, moved []*roomState) {
 	u := view.u
 	var hidden []apron.RoomRef
 	changed := false
-	for _, room := range view.saw {
-		if room.VisibleTo(u) {
+	for _, room := range moved {
+		sees := room.VisibleTo(u)
+		if sees == view.saw[room] {
 			continue
 		}
 		changed = true
+		if sees {
+			continue
+		}
 		delete(u.Pings, room.ID())
 		if !s.leaveLocked(u, room) && view.knew[room] {
 			hidden = append(hidden, apron.RoomRef{RoomID: room.ID()})

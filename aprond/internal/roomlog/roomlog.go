@@ -356,8 +356,8 @@ type Query struct {
 
 // Page merges the rooms' logs into one, by log_id, and returns the page of
 // it the query selects, in log_id order, and whether more records are past
-// its far end. A record in two of the logs, such as a move snapshot, is
-// one record and comes once.
+// its far end. A record in several of the logs, as a move's is, is one
+// record and comes once.
 func Page(rooms []*Timeline, q Query) (page []*Record, more bool) {
 	// The rooms' windows merge by log_id from the end the page starts at,
 	// until Limit+1 records.

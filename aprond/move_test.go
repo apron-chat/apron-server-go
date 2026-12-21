@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -329,6 +330,92 @@ func TestThreadMoveScopes(t *testing.T) {
 	defer app.mu.RUnlock()
 	if r := app.rooms.Get(joined); r.Member(leaving.UserID()) != nil || r.VisibleTo(app.users.Get(leaving.UserID())) {
 		t.Fatal("the scoped bot still sees the thread")
+	}
+}
+
+// A scoped user that writes in a thread without having joined it, or the
+// room above, stops when the thread moves out of its scope, as when its
+// scope narrows; one whose scope the thread moves into lists its threads,
+// which it sees for the first time, though they are older than what it
+// listed last.
+func TestThreadMoveScopedNonMembers(t *testing.T) {
+	var host *Host
+	var leaving, arriving *Bot
+	_, admin, _ := moveServer(t, func(config *Config) {
+		config.Extensions = []Extension{testExtension{"agents", func(r *Registrar) error {
+			host = r.Host
+			var err error
+			if leaving, err = r.Bot("leaving", BotOptions{Name: "Leaving"}); err != nil {
+				return err
+			}
+			arriving, err = r.Bot("arriving", BotOptions{Name: "Arriving"})
+			return err
+		}}}
+	})
+	ctx := testContext(t)
+	from, _ := saveRoom(t, admin, "from", map[string]any{"title": "From"})
+	to, _ := saveRoom(t, admin, "to", map[string]any{"title": "To"})
+	thread, _ := saveRoom(t, admin, "thread", map[string]any{"parent_room_id": from, "title": "Thread"})
+	nested, _ := saveRoom(t, admin, "nested", map[string]any{"parent_room_id": thread, "title": "Nested"})
+	for bot, room := range map[*Bot]string{leaving: from, arriving: to} {
+		if err := host.SetScope(ctx, bot.UserID(), RoomScope{Rooms: []string{room}, Threads: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stream, err := leaving.StreamAppend(ctx, thread, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	admin.drain(t)
+	last, _ := save(t, admin, "last", map[string]any{"room_id": to, "body": map[string]any{"text": "latest"}})
+
+	admin.reply(t, "room_set", map[string]any{"room_id": thread, "parent_room_id": to})
+	_, err = stream.Write([]byte("after the move"))
+	if err := errors.Join(err, stream.Close()); err == nil {
+		t.Fatal("the bot still writes in the thread that left its scope")
+	}
+	raw, err := arriving.Call(ctx, "room_list", map[string]any{"parent_room_id": thread, "latest_log_id": last})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"room_id":"`+nested+`"`) {
+		t.Fatalf("the bot that sees the thread now lists %s, without its thread %s", raw, nested)
+	}
+}
+
+// What counts as unread in a thread depends on the mutes of the rooms
+// above it, so a move into a muted room takes the count again, and a move
+// back does too.
+func TestThreadMoveRecountsUnread(t *testing.T) {
+	relay := newTestRelay(t)
+	app, httpServer := pushTestServer(t)
+	a := dialTestClient(t, httpServer)
+	app.mu.Lock()
+	app.users.Get(a.userID).roles = []string{RoleAdmin}
+	app.unlock()
+	carol := addAccount(t, app, "carol", a)
+	addPush(app, carol, pushRegistration{URL: relay.URL + "/carol", Triggers: triggerMentions})
+	muted, _ := saveRoom(t, a, "muted", map[string]any{"title": "Muted"})
+	thread, _ := saveRoom(t, a, "thread", map[string]any{"parent_room_id": "general", "title": "T"})
+	a.request(t, "room_join", "add-carol", map[string]any{"room_id": thread, "user_id": "carol"})
+	save(t, a, "p1", map[string]any{"room_id": thread, "body": map[string]any{"text": "one"}})
+	app.mu.Lock()
+	app.applyStatusLocked(nil, carol, statusUpdate{roomID: muted, scoped: true, set: apron.MuteFor(0)})
+	app.unlock()
+	if kept, fresh := unreadState(app, carol); kept != 1 || fresh != 1 {
+		t.Fatalf("before the move: kept %d, counted %d", kept, fresh)
+	}
+	for _, move := range []struct {
+		to   string
+		want int
+	}{{muted, 0}, {"general", 1}} {
+		a.reply(t, "room_set", map[string]any{"room_id": thread, "parent_room_id": move.to})
+		if kept, fresh := unreadState(app, carol); kept != move.want || fresh != move.want {
+			t.Fatalf("after the move into %s: kept %d, counted %d, want %d", move.to, kept, fresh, move.want)
+		}
 	}
 }
 
