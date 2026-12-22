@@ -736,9 +736,10 @@ func (s *Server) roomFor(c *client, roomID string) string {
 // a change of tier made it (retierLocked) or a guest's sign-up did: when it
 // sees the room and is not in it, it joins, and a room_list with a
 // latest_log_id from before then, its join included, lists in full, with
-// the top-level rooms it sees now (§4.2.1).
+// the top-level rooms it sees now (§4.2.1). A JoinedOnly tier that names no
+// home joins it nowhere.
 func (s *Server) joinHomeLocked(u *userState, before string) {
-	if s.homeIDLocked(u) == before {
+	if t := s.tierOfLocked(u); s.homeIDLocked(u) == before || t.JoinedOnly && t.Home == "" {
 		return
 	}
 	r := s.homeLocked(u)

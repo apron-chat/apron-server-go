@@ -576,13 +576,20 @@ func TestLobbyExtensions(t *testing.T) {
 		issued, err := account.IssueToken(r.Context(), aprond.ServiceTokenOptions{Name: "federation"})
 		token = issued.Token
 		return err
-	}))
+	}), func(config *aprond.Config) {
+		config.Roles[aprond.RoleModerator] = append(config.Roles[aprond.RoleModerator], "helper")
+	})
 	do(t, s.Guest("Gus"), "message", object{"body": object{"text": "hi"}})
 	if rooms := <-taken; !slices.Equal(rooms, []string{"lobby"}) {
 		t.Fatalf("a guest's write is in %v", rooms)
 	}
 	if _, err := bot.Post(t.Context(), "general", "hi"); err != nil || s.access.Waiting("helper") {
-		t.Fatalf("the bot waits, or posts in general: %v", err)
+		t.Fatalf("the bot waits, or does not post in general: %v", err)
+	}
+	// A moderator that is a bot welcomes nobody in: people do.
+	s.account(t, "wes")
+	if _, err := bot.Call(t.Context(), "command", object{"room_id": "general", "body": object{"text": "/welcome wes"}}); apron.CodeOf(err) != aprond.CodeDenied || !s.access.Waiting("wes") {
+		t.Fatalf("a bot's /welcome: %v", err)
 	}
 
 	// A link's rooms bound where its users act (Link.Share), and no link has
