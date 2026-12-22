@@ -728,6 +728,14 @@ func (m *mirror) session(ctx context.Context) error {
 	defer cancel()
 	m.setConn(conn, q)
 	defer m.setConn(nil, nil)
+	// A /remote revoke since the token was read above forgot it, and found
+	// no connection to close; one from now on closes this one.
+	m.f.mu.Lock()
+	token = m.token
+	m.f.mu.Unlock()
+	if token == "" {
+		return errRefused
+	}
 	sleeps := m.registerWake(ctx, conn)
 	if err := m.checkShares(ctx, conn); err != nil {
 		return err

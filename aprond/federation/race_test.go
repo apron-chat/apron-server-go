@@ -330,3 +330,23 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	}
 	find(t, c.dave, s.MirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
 }
+
+// A /remote revoke while the mirror signs in to the owner, before it has a
+// connection to close, ends the connection all the same.
+func TestRevokeWhileConnecting(t *testing.T) {
+	c := setUpChaos(t)
+	came, release := c.relay.hold(true, `"result"`, `"you"`)
+	c.relay.cut()
+	wait(t, "the owner's answer to the sign-in", came)
+	if _, err := c.dave.Command("general", "/remote revoke "+addressA); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	eventually(t, "the mirror forgets its token", func() bool {
+		state, _ := c.fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	eventually(t, "the owner sees the connection end", func() bool {
+		return strings.HasSuffix(c.fa.mirrorState(c.fa.peer(addressB)), "not connected")
+	})
+}
