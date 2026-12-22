@@ -769,12 +769,14 @@ func (m *mirror) session(ctx context.Context) error {
 			_ = m.applyQueued(ctx, conn)
 			return conn.Err()
 		case <-tick.C:
-			if sleeps && linger > 0 && m.idleFor() >= linger {
+			if sleeps && linger > 0 {
 				// What arrived meanwhile is applied before the close.
 				if err := m.applyQueued(ctx, conn); err != nil {
 					return err
 				}
-				return errIdle
+				if m.sleep(linger) {
+					return errIdle
+				}
 			}
 		}
 	}
@@ -784,6 +786,14 @@ func (m *mirror) session(ctx context.Context) error {
 func (m *mirror) setConn(conn *client.Conn, q *frameQueue) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.setConnLocked(conn, q)
+}
+
+// setConnLocked is setConn; m.mu is held.
+func (m *mirror) setConnLocked(conn *client.Conn, q *frameQueue) {
+	if conn == nil && m.conn == nil {
+		return
+	}
 	m.conn, m.queue, m.applied = conn, q, 0
 	m.active = time.Now()
 	if conn != nil {
@@ -798,14 +808,18 @@ func (m *mirror) setConn(conn *client.Conn, q *frameQueue) {
 	}
 }
 
-// idleFor is how long the connection has had nothing to do.
-func (m *mirror) idleFor() time.Duration {
+// sleep lets go of the connection, for the session to close it, once it
+// had nothing to do for the linger, and reports whether it did: in one
+// step, so that the owner's call of the webhook either keeps the
+// connection (active) or finds none, and wakes the mirror.
+func (m *mirror) sleep(linger time.Duration) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.busy > 0 {
-		return 0
+	if m.busy > 0 || time.Since(m.active) < linger {
+		return false
 	}
-	return time.Since(m.active)
+	m.setConnLocked(nil, nil)
+	return true
 }
 
 // connection returns the connection to the owner, waking the goroutine

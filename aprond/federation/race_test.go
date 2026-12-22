@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,6 +16,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
@@ -462,4 +467,119 @@ func TestHideWhileEditIsApplied(t *testing.T) {
 	if err := w.dave.Delete(w.mirrorRoom, copied.MessageID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A mirror lets go of its connection to sleep in one step with the look
+// at whether it was idle, so that a webhook call of the owner's either
+// keeps it, or finds none and wakes the mirror; and a write that waits for
+// the next connection from then on gets it.
+func TestSleepLetsGo(t *testing.T) {
+	m := newMirror(&Federation{}, &peer{address: addressA})
+	conn := new(client.Conn)
+	m.setConn(conn, newFrameQueue())
+	idle := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.active = time.Now().Add(-time.Hour)
+	}
+	m.mu.Lock()
+	m.active = time.Now()
+	m.mu.Unlock()
+	if m.sleep(time.Minute) || m.conn != conn {
+		t.Fatal("a mirror just called slept")
+	}
+	idle()
+	if !m.sleep(time.Minute) || m.conn != nil {
+		t.Fatal("an idle mirror did not sleep")
+	}
+	next := m.connected
+	// The session lets go of its connection as it ends, too.
+	m.setConn(nil, nil)
+	m.setConn(conn, newFrameQueue())
+	select {
+	case <-next:
+	default:
+		t.Fatal("a write that waited since the mirror slept missed the next connection")
+	}
+}
+
+// The owner's verification of a webhook registered anew, which comes
+// before the registration's result here, waits for the result, rather
+// than being answered for the webhook that the owner removed.
+func TestVerificationBeforeResult(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfB := "ws://" + listener.Addr().String() + "/ws"
+	w := &world{t: t}
+	w.a, w.fa = serve(t, addressA, nil)
+	relay := newRelay(t, w.a.URL)
+	w.carol = w.a.Member("carol", aprond.RoleAdmin)
+	w.ownerRoom, _ = w.carol.CreateRoom("Ops", false)
+	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
+	f.Settings.Self, f.Settings.Linger = selfB, time.Hour
+	f.Settings.Dial = []string{addressA + "=" + relay.url()}
+	w.b, w.fb = aprondtest.Serve(t, aprond.DefaultConfig(), f), f
+	// The owner's calls go on to B, with the verifications, and the
+	// statuses B answers them with, told to the test.
+	target, _ := url.Parse(w.b.URL)
+	called, statuses := make(chan struct{}, 100), make(chan int, 100)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	verifies := func(r *http.Request) bool { return r.Header.Get("webhook-challenge") != "" }
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if verifies(r.Request) {
+			statuses <- r.StatusCode
+		}
+		return nil
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if verifies(r) {
+			called <- struct{}{}
+		}
+		proxy.ServeHTTP(rw, r)
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() { _ = server.Close() })
+	w.dave = w.b.Member("dave", aprond.RoleAdmin)
+	account := "link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-")
+	verified := func() bool {
+		hooks := w.fa.host.Webhooks(account)
+		return len(hooks) == 1 && hooks[0].State == "on"
+	}
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+selfB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	if _, err := w.dave.Command("general", "/remote connect "+invite); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the webhook is on", verified)
+	for len(called) > 0 {
+		<-called
+	}
+	for len(statuses) > 0 {
+		<-statuses
+	}
+
+	// The owner loses the webhook, and the mirror registers another.
+	hook := w.fa.host.Webhooks(account)[0]
+	if !w.fa.host.RemoveWebhook(account, hook.EndpointID) {
+		t.Fatal("no webhook to remove")
+	}
+	came, release := relay.hold(true, `"result"`, `"endpoint_id"`)
+	relay.cut()
+	wait(t, "the registration's result", came)
+	wait(t, "the owner's verification", called)
+	select {
+	case status := <-statuses:
+		t.Fatalf("the verification got %d before the result came", status)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if status := <-statuses; status != http.StatusOK {
+		t.Fatalf("the verification got %d", status)
+	}
+	eventually(t, "the new webhook is on", verified)
 }
