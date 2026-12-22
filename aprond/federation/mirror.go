@@ -252,6 +252,14 @@ func (m *mirror) share(ownerRoom string) (share, bool) {
 	return *s, true
 }
 
+// mirrorsLocked reports whether s, a share or a copy of one, mirrors now:
+// it neither stopped nor made way for a later one of its room; f.mu is
+// held.
+func (m *mirror) mirrorsLocked(s *share) bool {
+	now, ok := m.shares[s.OwnerRoom]
+	return ok && now.MirrorRoom == s.MirrorRoom
+}
+
 // shareOf is a copy of the share of the mirror room or thread roomID
 // here, stopped or not, and whether the room mirrors one.
 func (f *Federation) shareOf(roomID string) (share, bool) {
@@ -479,7 +487,7 @@ func (m *mirror) seedThreads(ctx context.Context, conn *client.Conn, s *share) {
 			continue
 		}
 		made, err := m.makeThread(ctx, thread.Room, s, s.Start, thread.Members, users)
-		if err != nil {
+		if err != nil || made == nil {
 			continue
 		}
 		m.seedThreads(ctx, conn, made)
@@ -490,7 +498,7 @@ func (m *mirror) seedThreads(ctx context.Context, conn *client.Conn, s *share) {
 // thread of the share parent's room, from start, with its first members:
 // this server's own users join it as themselves, and the owner's as
 // their remote users. A thread mirrored already gets the members alone.
-// It returns the thread's share.
+// It returns the thread's share, nil when parent's room stopped.
 func (m *mirror) makeThread(ctx context.Context, record apron.Room, parent *share, start apron.LogID, members []apron.CurrentUser, users map[string]apron.User) (*share, error) {
 	// One at a time, so that a thread gets one mirror thread.
 	m.threadMu.Lock()
@@ -500,6 +508,10 @@ func (m *mirror) makeThread(ctx context.Context, record apron.Room, parent *shar
 		m.f.mu.Unlock()
 		m.seed(ctx, s.MirrorRoom, members, users)
 		return s, nil
+	}
+	if !m.mirrorsLocked(parent) {
+		m.f.mu.Unlock()
+		return nil, nil
 	}
 	m.f.mu.Unlock()
 	var own []string
@@ -520,14 +532,21 @@ func (m *mirror) makeThread(ctx context.Context, record apron.Room, parent *shar
 	}
 	s := &share{OwnerRoom: record.RoomID, MirrorRoom: id, Parent: parent.OwnerRoom, Start: start, m: m}
 	m.f.mu.Lock()
-	m.shares[record.RoomID] = s
+	mirrored := m.mirrorsLocked(parent)
+	if mirrored {
+		m.shares[record.RoomID] = s
+	} else {
+		// The room stopped as its thread was made (stop), which stops too.
+		s.Stopped = true
+		m.stopped = append(m.stopped, s)
+	}
 	m.f.rooms[id] = s
 	err = m.saveLocked()
 	m.f.mu.Unlock()
-	if err == nil {
-		err = m.f.bind(m.p)
+	if err != nil || !mirrored {
+		return nil, err
 	}
-	if err != nil {
+	if err := m.f.bind(m.p); err != nil {
 		return nil, err
 	}
 	m.seed(ctx, id, members, users)
@@ -885,6 +904,9 @@ func (m *mirror) setApplied(q *frameQueue, seq uint64) {
 // room the owner made private, and the mirror threads whose threads the
 // link left.
 func (m *mirror) checkShares(ctx context.Context, conn *client.Conn) error {
+	// The shares from before the owner lists the rooms: one that a /remote
+	// connect keeps meanwhile is of a room the link may have joined since.
+	shares := m.sharesList()
 	raw, _, err := m.call(ctx, conn, "", "room_list", apron.RoomListParams{Filter: apron.RoomsJoined}, false)
 	if err != nil {
 		return err
@@ -898,7 +920,7 @@ func (m *mirror) checkShares(ctx context.Context, conn *client.Conn) error {
 		joined[room.RoomID] = room
 	}
 	parents := make(map[string]bool)
-	for _, s := range m.sharesList() {
+	for _, s := range shares {
 		switch {
 		case s.Stopped:
 		case s.Parent != "":
@@ -916,6 +938,7 @@ func (m *mirror) checkShares(ctx context.Context, conn *client.Conn) error {
 		if _, ok := m.share(parent); !ok {
 			continue
 		}
+		shares := m.sharesList()
 		raw, _, err := m.call(ctx, conn, "", "room_list", apron.RoomListParams{ParentRoomID: parent, Filter: apron.RoomsJoined}, false)
 		if refusal(err) {
 			continue
@@ -931,7 +954,7 @@ func (m *mirror) checkShares(ctx context.Context, conn *client.Conn) error {
 		for _, room := range threads.Joined {
 			in[room.RoomID] = true
 		}
-		for _, s := range m.sharesList() {
+		for _, s := range shares {
 			if !s.Stopped && s.Parent == parent && !in[s.OwnerRoom] {
 				m.stop(ctx, s.OwnerRoom, m.stoppedBy())
 			}

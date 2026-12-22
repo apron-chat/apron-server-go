@@ -266,3 +266,67 @@ func TestRecordAppliedDuringConnect(t *testing.T) {
 	second, _ := m.share(room)
 	find(t, c.dave, second.MirrorRoom, withText("during the connect"))
 }
+
+// A room that stops while a thread of it is made stops the thread too,
+// whether it stops before the mirror thread is made or as it is.
+func TestStopWhileThreadIsMade(t *testing.T) {
+	w := setUp(t, false)
+	m := w.mirror()
+	parent, _ := m.share(w.ownerRoom)
+	m.stop(testContext(t), w.ownerRoom, "This room stops.")
+	record := apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: "Late"}
+	if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := m.share(record.RoomID); ok {
+		t.Fatalf("a thread of a room that stopped mirrors: %+v", s)
+	}
+
+	// Threads made in a loop as the room stops.
+	for i := range 20 {
+		room, _ := w.carol.CreateRoom("Another", false)
+		w.share(room)
+		parent, _ := m.share(room)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for j := range 20 {
+				record := apron.Room{RoomID: fmt.Sprintf("late-%d-%d", i, j), ParentRoomID: room, Title: "Late"}
+				if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		m.stop(testContext(t), room, "This room stops.")
+		wg.Wait()
+		for _, s := range m.sharesList() {
+			if s.Parent == room && !s.Stopped {
+				t.Fatalf("round %d: a thread of a room that stopped mirrors: %+v", i, s)
+			}
+		}
+	}
+}
+
+// A room connected while the owner's list of the link's rooms, from
+// before it was shared, is on its way to a mirror that connects again
+// goes on mirroring.
+func TestConnectWhileSharesAreChecked(t *testing.T) {
+	c := setUpChaos(t)
+	room, _ := c.carol.CreateRoom("Second", false)
+	came, release := c.relay.hold(true, `"result"`, `"joined"`)
+	c.relay.cut()
+	wait(t, "the owner's list", came)
+	if _, err := c.dave.Command("general", "/remote connect "+c.inviteTo(room)); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	id, err := c.carol.Post(room, "after the check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.caughtUp(c.carol, room)
+	s, ok := c.mirror().share(room)
+	if !ok {
+		t.Fatal("the room connected meanwhile stopped")
+	}
+	find(t, c.dave, s.MirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+}
