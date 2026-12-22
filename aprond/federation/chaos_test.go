@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -31,7 +32,8 @@ import (
 
 // relay forwards TCP connections to target, the owner's test server: it
 // can cut every connection, refuse new ones (down), and swallow what the
-// owner sends (deaf), as a connection whose results were lost.
+// owner sends (deaf), as a connection whose results were lost, or hold
+// back one thing it sends (hold).
 type relay struct {
 	t  *testing.T
 	ln net.Listener
@@ -41,6 +43,10 @@ type relay struct {
 	down   bool
 	deaf   bool
 	conns  map[net.Conn]struct{}
+	// held, if set, matches what the owner sends that hold holds back, on
+	// the connection made as the made-th.
+	held func(made int, sent []byte) (wait <-chan struct{})
+	made int
 }
 
 func newRelay(t *testing.T, target string) *relay {
@@ -82,6 +88,8 @@ func (r *relay) serve() {
 		}
 		r.mu.Lock()
 		r.conns[downstream], r.conns[upstream] = struct{}{}, struct{}{}
+		r.made++
+		made := r.made
 		r.mu.Unlock()
 		go func() {
 			_, _ = io.Copy(upstream, downstream)
@@ -93,8 +101,13 @@ func (r *relay) serve() {
 			for {
 				n, err := upstream.Read(buf)
 				r.mu.Lock()
-				deaf := r.deaf
+				deaf, held := r.deaf, r.held
 				r.mu.Unlock()
+				if held != nil {
+					if wait := held(made, buf[:n]); wait != nil {
+						<-wait
+					}
+				}
 				if n > 0 && !deaf {
 					if _, err := downstream.Write(buf[:n]); err != nil {
 						break
@@ -118,6 +131,34 @@ func (r *relay) cut() {
 		_ = c.Close()
 	}
 	clear(r.conns)
+}
+
+// hold holds back the first thing the owner sends from now on that holds
+// each of texts, such as the result of one request, and what follows it on
+// its connection, one made from now on if next is set: came is closed once
+// it came, and release, which the test's end calls too, lets it go.
+func (r *relay) hold(next bool, texts ...string) (came <-chan struct{}, release func()) {
+	arrived, released := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.set(func(r *relay) {
+		before := r.made
+		r.held = func(made int, sent []byte) <-chan struct{} {
+			if next && made <= before {
+				return nil
+			}
+			for _, text := range texts {
+				if !bytes.Contains(sent, []byte(text)) {
+					return nil
+				}
+			}
+			var wait <-chan struct{}
+			once.Do(func() { close(arrived); wait = released })
+			return wait
+		}
+	})
+	release = sync.OnceFunc(func() { close(released) })
+	r.t.Cleanup(release)
+	return arrived, release
 }
 
 func (r *relay) set(f func(r *relay)) {

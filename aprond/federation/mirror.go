@@ -42,9 +42,9 @@ type share struct {
 	m *mirror
 }
 
-// rewind is a room to read again from From: one connected while the
-// mirror reads the owner's log already, whose records the mirror skipped
-// before its mirror room existed.
+// rewind is a room to read again from From, or, without Room, every room:
+// one connected while the mirror reads the owner's log already, whose
+// records the mirror skipped before its mirror room existed.
 type rewind struct {
 	Room string      `json:"room"`
 	From apron.LogID `json:"from"`
@@ -65,13 +65,16 @@ type mirror struct {
 	// Guarded by f.mu: the token the mirror signs in with; the shares, by
 	// the owner's room_id, which mirror now, and those stopped; the
 	// owner's rooms that a /remote connect under way connects; the rooms
-	// to read again; and its place in the owner's log.
+	// to read again; its place in the owner's log, up to which it applied
+	// every record; and the latest record it began to apply (reach), which
+	// its place reaches once that is done.
 	token      string
 	shares     map[string]*share
 	stopped    []*share
 	connecting map[string]bool
 	rewinds    []rewind
 	cursor     apron.LogID
+	reached    apron.LogID
 
 	// wake asks the goroutine to connect, or, connected, to read the log
 	// again and send what waits.
@@ -273,6 +276,23 @@ func (m *mirror) advance(id apron.LogID) error {
 	return m.f.host.Store().Put(m.key("cursor"), id)
 }
 
+// reach notes that the mirror applies the owner's records up to id from
+// now on, by the shares there are then.
+func (m *mirror) reach(id apron.LogID) {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	m.reached = max(m.reached, id)
+}
+
+// readAgainLocked keeps that r is to be read again, if the mirror may have
+// passed records after r.From; f.mu is held, and the caller saves the
+// state.
+func (m *mirror) readAgainLocked(r rewind) {
+	if r.From < max(m.cursor, m.reached) {
+		m.rewinds = append(m.rewinds, r)
+	}
+}
+
 // position is the mirror's place.
 func (m *mirror) position() apron.LogID {
 	m.f.mu.Lock()
@@ -376,15 +396,15 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	f.rooms[mirrorRoom] = s
 	if fresh {
 		m.cursor = room.LatestLogID
-	} else if room.LatestLogID < m.cursor {
-		m.rewinds = append(m.rewinds, rewind{Room: ownerRoom, From: room.LatestLogID})
+	} else {
+		m.readAgainLocked(rewind{Room: ownerRoom, From: room.LatestLogID})
 	}
-	cursor := m.cursor
 	err = m.saveLocked()
-	f.mu.Unlock()
 	if err == nil {
-		err = f.host.Store().Put(m.key("cursor"), cursor)
+		// Under f.mu, as the mirror may move its place meanwhile.
+		err = f.host.Store().Put(m.key("cursor"), m.cursor)
 	}
+	f.mu.Unlock()
 	if err == nil {
 		err = f.bind(p)
 	}
@@ -399,6 +419,17 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	users := usersByID(listed.Users)
 	m.seed(ctx, mirrorRoom, room.Members, users)
 	m.seedThreads(ctx, conn, s)
+	// The owner's records since it listed the room, which the mirror may
+	// have applied before the listings were: messages of a thread that had
+	// no mirror thread yet, and leaves of members seeded since. Every room,
+	// as the threads are rooms of their own.
+	f.mu.Lock()
+	m.readAgainLocked(rewind{From: room.LatestLogID})
+	err = m.saveLocked()
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	m.start()
 	m.wakeUp()
 	call.Notice(fmt.Sprintf("Connected: room `%s` mirrors %s of %s from now on.", mirrorRoom, cmp.Or(room.Title, "room `"+ownerRoom+"`"), p.host))
@@ -448,7 +479,7 @@ func (m *mirror) seedThreads(ctx context.Context, conn *client.Conn, s *share) {
 			continue
 		}
 		made, err := m.makeThread(ctx, thread.Room, s, s.Start, thread.Members, users)
-		if err != nil || made == nil {
+		if err != nil {
 			continue
 		}
 		m.seedThreads(ctx, conn, made)
@@ -458,17 +489,17 @@ func (m *mirror) seedThreads(ctx context.Context, conn *client.Conn, s *share) {
 // makeThread makes the mirror thread of the owner's thread record, a
 // thread of the share parent's room, from start, with its first members:
 // this server's own users join it as themselves, and the owner's as
-// their remote users. It returns the thread's share, nil when it is
-// mirrored already.
+// their remote users. A thread mirrored already gets the members alone.
+// It returns the thread's share.
 func (m *mirror) makeThread(ctx context.Context, record apron.Room, parent *share, start apron.LogID, members []apron.CurrentUser, users map[string]apron.User) (*share, error) {
 	// One at a time, so that a thread gets one mirror thread.
 	m.threadMu.Lock()
 	defer m.threadMu.Unlock()
 	m.f.mu.Lock()
-	if _, ok := m.shares[record.RoomID]; ok {
+	if s, ok := m.shares[record.RoomID]; ok {
 		m.f.mu.Unlock()
-		m.seedMembers(ctx, record.RoomID, members, users)
-		return nil, nil
+		m.seed(ctx, s.MirrorRoom, members, users)
+		return s, nil
 	}
 	m.f.mu.Unlock()
 	var own []string
@@ -501,14 +532,6 @@ func (m *mirror) makeThread(ctx context.Context, record apron.Room, parent *shar
 	}
 	m.seed(ctx, id, members, users)
 	return s, nil
-}
-
-// seedMembers joins the owner's members of a thread mirrored already to
-// its mirror thread, as makeThread would.
-func (m *mirror) seedMembers(ctx context.Context, ownerRoom string, members []apron.CurrentUser, users map[string]apron.User) {
-	if s, ok := m.share(ownerRoom); ok && len(members) > 0 {
-		m.seed(ctx, s.MirrorRoom, members, users)
-	}
 }
 
 // unshare is /remote unshare in a mirror room: the link leaves the owner's
@@ -989,8 +1012,10 @@ func (m *mirror) rewind(ctx context.Context, conn *client.Conn) error {
 			}
 			after = page.LastLogID + 1
 		}
+		// The first alone, as only this removes any: the same one added
+		// meanwhile is of records this may have read before it was.
 		m.f.mu.Lock()
-		m.rewinds = slices.DeleteFunc(m.rewinds, func(other rewind) bool { return other == r })
+		m.rewinds = m.rewinds[1:]
 		err := m.saveLocked()
 		m.f.mu.Unlock()
 		if err != nil {

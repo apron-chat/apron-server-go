@@ -45,6 +45,7 @@ type record struct {
 // arrays, so that a thread exists before its messages, and a message
 // before its reactions.
 func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, live bool) error {
+	m.reach(page.LastLogID)
 	var records []record
 	for i := range page.Rooms {
 		records = append(records, record{logID: page.Rooms[i].LogID, room: &page.Rooms[i]})
@@ -126,6 +127,7 @@ func (m *mirror) applyFrame(ctx context.Context, conn *client.Conn, frame apron.
 
 // applyAndAdvance applies a live record, and moves the mirror's place.
 func (m *mirror) applyAndAdvance(ctx context.Context, r record) error {
+	m.reach(r.logID)
 	if err := m.apply(ctx, r, true); err != nil {
 		return err
 	}
