@@ -554,9 +554,13 @@ func (m *mirror) queueMembership(change pending) error {
 // names, each until the owner answers it; what the connection's end cuts
 // short goes on the next.
 func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
+	if ctx.Err() != nil {
+		// The next session, if there is one by now, flushes on its own.
+		return
+	}
 	m.mu.Lock()
 	if m.flushing {
-		m.flushAgain = true
+		m.flushNext = func() { m.flush(ctx, conn) }
 		m.mu.Unlock()
 		return
 	}
@@ -565,11 +569,11 @@ func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
 	defer func() {
 		m.mu.Lock()
 		m.flushing = false
-		again := m.flushAgain
-		m.flushAgain = false
+		next := m.flushNext
+		m.flushNext = nil
 		m.mu.Unlock()
-		if again && ctx.Err() == nil {
-			go m.flush(ctx, conn)
+		if next != nil {
+			go next()
 		}
 	}()
 	kv := m.f.host.Store()

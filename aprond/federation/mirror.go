@@ -109,9 +109,11 @@ type mirror struct {
 	keys       []ed25519.PublicKey
 	busy       int
 	active     time.Time
-	// running is set once the goroutine runs; flushing while flush
-	// runs, and flushAgain when it is to run again then.
-	running, flushing, flushAgain bool
+	// running is set once the goroutine runs; flushing while flush runs,
+	// and flushNext is the flush to run then, asked for meanwhile, on the
+	// connection there was: this one may be of the session before.
+	running, flushing bool
+	flushNext         func()
 	// state is the connection's, as /remote list shows it.
 	state MirrorState
 }

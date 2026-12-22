@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"regexp"
@@ -395,4 +396,37 @@ func TestRenameWhileNameIsSent(t *testing.T) {
 		}
 	}, "Erin Two")
 	during(func() { rename("Erin Three") }, "Erin Four")
+}
+
+// A join that a session's flush has not sent as the session ends goes on
+// the next one, though that one's flush starts before the last has ended.
+func TestFlushOnNextSession(t *testing.T) {
+	w := setUp(t, false)
+	m := w.mirror()
+	w.b.Member("erin")
+	flushing := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.flushing
+	}
+	eventually(t, "Bob's join is sent", func() bool {
+		return w.nameOnA("bob") != "" && len(w.fb.host.Store().Keys(m.key("pending", ""))) == 0 && !flushing()
+	})
+	conn, err := m.connection(testContext(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unblock := sync.OnceFunc(m.profileMu.Unlock)
+	m.profileMu.Lock()
+	t.Cleanup(unblock)
+	if err := m.queueMembership(pending{User: "erin", Room: w.ownerRoom, Joined: true, LogID: w.fb.host.LastLogID()}); err != nil {
+		t.Fatal(err)
+	}
+	last, end := context.WithCancel(testContext(t))
+	go m.flush(last, conn)
+	eventually(t, "the last session's flush", flushing)
+	end()
+	m.flush(testContext(t), conn)
+	unblock()
+	eventually(t, "Erin's join on A", func() bool { return w.nameOnA("erin") != "" })
 }
