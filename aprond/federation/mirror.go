@@ -366,6 +366,8 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is being connected already", ownerRoom, p.host))
 	}
 	m.connecting[ownerRoom] = true
+	// What the mirror applied by now, the listings below have.
+	seen := max(m.cursor, m.reached)
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
@@ -432,9 +434,10 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	// The owner's records since it listed the room, which the mirror may
 	// have applied before the listings were: messages of a thread that had
 	// no mirror thread yet, and leaves of members seeded since. Every room,
-	// as the threads are rooms of their own.
+	// as the threads are rooms of their own, but none from before: the
+	// room's latest record may be far older than the others'.
 	f.mu.Lock()
-	m.readAgainLocked(rewind{From: room.LatestLogID})
+	m.readAgainLocked(rewind{From: max(room.LatestLogID, seen)})
 	err = m.saveLocked()
 	f.mu.Unlock()
 	if err != nil {

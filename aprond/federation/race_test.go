@@ -583,3 +583,37 @@ func TestVerificationBeforeResult(t *testing.T) {
 	}
 	eventually(t, "the new webhook is on", verified)
 }
+
+// /remote connect reads again only what the owner logged as it ran, not
+// what the mirror applied since the invite was made: old joins, leaves and
+// titles of its other rooms would be made again.
+func TestConnectReadsNoOldRecords(t *testing.T) {
+	c := setUpChaos(t)
+	m := c.mirror()
+	room, _ := c.carol.CreateRoom("Second", false)
+	invite := c.inviteTo(room)
+	hank := c.a.Member("hank")
+	for _, method := range []string{"room_join", "room_leave"} {
+		if err := hank.Call(method, map[string]string{"room_id": c.ownerRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last, err := c.carol.Post(c.ownerRoom, "after Hank left")
+	if err != nil {
+		t.Fatal(err)
+	}
+	find(t, c.dave, c.mirrorRoom, withText("after Hank left"))
+	eventually(t, "the mirror's place", func() bool { return m.position() >= last })
+	before := roomOf(t, c.dave, c.mirrorRoom).LatestLogID
+	if _, err := c.dave.Command("general", "/remote connect "+invite); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the records read again", func() bool {
+		m.f.mu.Lock()
+		defer m.f.mu.Unlock()
+		return len(m.rewinds) == 0
+	})
+	if after := roomOf(t, c.dave, c.mirrorRoom).LatestLogID; after != before {
+		t.Fatalf("the first room's log went from %s to %s", before, after)
+	}
+}
