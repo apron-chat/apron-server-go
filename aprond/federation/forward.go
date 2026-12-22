@@ -1,11 +1,8 @@
 package federation
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -309,36 +306,33 @@ func (m *mirror) ownerMessage(id apron.LogID) string {
 
 // ---- Users ----
 
-// ownRecord is what the mirror keeps of one of this server's users on the
-// owner: its user_id there, and the name it last sent.
+// ownRecord is the name the mirror last sent the owner for one of this
+// server's users, the ID of the request, and whether the owner answered it:
+// one not answered may be the user's name there, or not.
 type ownRecord struct {
-	OwnerID string `json:"owner_id,omitempty"`
-	Name    string `json:"name"`
-	Sent    bool   `json:"sent"`
+	Name string `json:"name"`
+	ID   string `json:"id,omitempty"`
+	Sent bool   `json:"sent"`
 }
 
 // ownerID is the user_id on the owner of the user here localID: an owner's
-// user's, of which its remote user here is; this server's user's, as the
-// owner's result of its me said, or else <user_id>@<this server's host>;
-// and the user_id of a remote user of another link here, which the owner
-// derives alike.
+// user's, of which its remote user here is; this server's user's, or that
+// of a remote user of another link here, as the owner's results and
+// records said; or else this server's user's as the owner derives it,
+// <user_id>@<this server's host>, and the other's as it is.
 func (m *mirror) ownerID(localID string) string {
 	u, ok := m.f.host.User(localID)
 	if !ok {
 		return localID
 	}
-	if u.Remote.Server != "" {
-		if u.Remote.Server == m.p.address && u.Remote.Via == "" {
-			return u.Remote.UserID
-		}
-		if owner, ok := m.ownerOf(localID); ok {
-			return owner
-		}
-		return localID
+	if u.Remote.Server == m.p.address && u.Remote.Via == "" {
+		return u.Remote.UserID
 	}
-	var own ownRecord
-	if found, _ := m.f.host.Store().Get(m.key("own", localID), &own); found && own.OwnerID != "" {
-		return own.OwnerID
+	if owner, ok := m.ownerOf(localID); ok {
+		return owner
+	}
+	if u.Remote.Server != "" {
+		return localID
 	}
 	id, err := apron.RemoteUserID(localID, m.f.self)
 	if err != nil {
@@ -370,7 +364,9 @@ func (m *mirror) localID(ownerID string) string {
 
 // noteUser keeps that the owner's user ownerID is the user here localID.
 func (m *mirror) noteUser(ownerID, localID string) {
-	if known, ok := m.localOf(ownerID); ok && known == localID {
+	local, _ := m.localOf(ownerID)
+	owner, _ := m.ownerOf(localID)
+	if local == localID && owner == ownerID {
 		return
 	}
 	kv := m.f.host.Store()
@@ -390,19 +386,6 @@ func (m *mirror) ownerOf(localID string) (string, bool) {
 	var owner string
 	found, _ := m.f.host.Store().Get(m.key("local", localID), &owner)
 	return owner, found && owner != ""
-}
-
-// noteOwn keeps that this server's user localID is ownerID on the owner.
-func (m *mirror) noteOwn(localID, ownerID string) {
-	kv := m.f.host.Store()
-	var own ownRecord
-	_, _ = kv.Get(m.key("own", localID), &own)
-	if own.OwnerID == ownerID {
-		return
-	}
-	own.OwnerID = ownerID
-	_ = kv.Put(m.key("own", localID), own)
-	m.noteUser(ownerID, localID)
 }
 
 // sendProfile sends the name of this server's user localID to the owner,
@@ -439,35 +422,44 @@ func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID str
 // is the one it last sent.
 func (m *mirror) sendName(ctx context.Context, conn *client.Conn, u aprond.User) error {
 	kv := m.f.host.Store()
+	key := m.key("own", u.ID)
 	var own ownRecord
-	if _, err := kv.Get(m.key("own", u.ID), &own); err != nil {
+	if _, err := kv.Get(key, &own); err != nil {
 		return err
 	}
 	if own.Sent && own.Name == u.Name {
 		return nil
 	}
+	if own.Sent || own.ID == "" || own.Name != u.Name {
+		// Kept before it goes, as the owner may take a name whose answer is
+		// lost: another, the one before too, is then sent all the same. Each
+		// change has an ID of its own, which only a resend of it has: with
+		// one made from the name, a user who took an earlier name again would
+		// send a duplicate of that request, which changes nothing (§1.2).
+		own = ownRecord{Name: u.Name, ID: rand.Text()}
+		if err := kv.Put(key, own); err != nil {
+			return err
+		}
+	}
 	params := map[string]any{"ext": asUser(u.ID)}
 	if u.Name != "" {
 		params["name"] = u.Name
 	}
-	sum := sha256.Sum256([]byte(u.Name))
-	raw, _, err := m.call(ctx, conn, requestID(u.ID, "me:"+base64.RawURLEncoding.EncodeToString(sum[:9])), "me", params, false)
+	// Every other write waits for this one (profileMu).
+	ctx, cancel := context.WithTimeout(ctx, m.f.within)
+	defer cancel()
+	raw, _, err := m.call(ctx, conn, requestID(u.ID, "me:"+own.ID), "me", params, false)
 	if err != nil {
 		return err
 	}
 	var result struct {
 		You apron.User `json:"you"`
 	}
-	_ = json.Unmarshal(raw, &result)
-	own.Name, own.Sent = u.Name, true
-	own.OwnerID = cmp.Or(result.You.UserID, own.OwnerID)
-	if err := kv.Put(m.key("own", u.ID), own); err != nil {
-		return err
+	if json.Unmarshal(raw, &result) == nil && result.You.UserID != "" {
+		m.noteUser(result.You.UserID, u.ID)
 	}
-	if own.OwnerID != "" {
-		m.noteUser(own.OwnerID, u.ID)
-	}
-	return nil
+	own.Sent = true
+	return kv.Put(key, own)
 }
 
 // profileChanged follows a change of a user's profile here: the name of
@@ -489,7 +481,7 @@ func (f *Federation) profileChanged(_ context.Context, userID string) {
 	kv := f.host.Store()
 	for _, m := range mirrors {
 		var own ownRecord
-		if found, _ := kv.Get(m.key("own", userID), &own); !found || !own.Sent || own.Name == u.Name {
+		if found, _ := kv.Get(m.key("own", userID), &own); !found || own.Sent && own.Name == u.Name {
 			continue
 		}
 		if err := kv.Put(m.key("dirty", userID), true); err != nil {

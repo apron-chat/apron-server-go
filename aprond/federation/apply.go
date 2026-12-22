@@ -281,7 +281,7 @@ func (m *mirror) actorOf(ctx context.Context, u apron.User) (*aprond.Actor, bool
 		if _, ok := m.f.host.User(id); !ok {
 			return nil, true, nil
 		}
-		m.noteOwn(id, u.UserID)
+		m.noteUser(u.UserID, id)
 		actor, err := m.p.link.ApplyAs(ctx, id)
 		if errors.Is(err, aprond.ErrMayNotAct) {
 			m.leftOut(id, "a record of a user it cannot apply", err)

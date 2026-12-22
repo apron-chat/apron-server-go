@@ -458,8 +458,10 @@ func TestSessionRaces(t *testing.T) {
 	c := setUpChaos(t)
 
 	// A user who changes their name while the mirror sends the one before to
-	// the owner has the new one there, for the first name it sends, and for a
-	// later one.
+	// the owner has the new one there, for the first name it sends, for a
+	// later one, and for one they had before; and also when the connection
+	// ends before the owner's answer, which leaves open whether it took the
+	// name.
 	t.Run("rename", func(t *testing.T) {
 		erin := c.b.Member("erin")
 		rename := func(name string) {
@@ -469,11 +471,14 @@ func TestSessionRaces(t *testing.T) {
 			}
 			c.b.Settle()
 		}
-		during := func(first func(), second string) {
+		during := func(first func(), second string, lost bool) {
 			t.Helper()
 			came, release := c.relay.hold(false, `"result"`, `"you"`, "erin@b.example")
 			first()
 			wait(t, "the owner's answer to the name", came)
+			if lost {
+				c.relay.cut()
+			}
 			rename(second)
 			release()
 			eventually(t, "the name "+second+" on A", func() bool { return c.nameOnA("erin") == second })
@@ -482,8 +487,10 @@ func TestSessionRaces(t *testing.T) {
 			if err := erin.Call("room_join", map[string]string{"room_id": c.mirrorRoom}, nil); err != nil {
 				t.Fatal(err)
 			}
-		}, "Erin Two")
-		during(func() { rename("Erin Three") }, "Erin Four")
+		}, "Erin Two", false)
+		during(func() { rename("Erin Three") }, "Erin Four", false)
+		during(func() { rename("Erin Five") }, "Erin Four", false)
+		during(func() { rename("Erin Six") }, "Erin Four", true)
 	})
 
 	// A /remote revoke while the mirror signs in to the owner, before it has a
