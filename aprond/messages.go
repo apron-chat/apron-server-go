@@ -192,8 +192,6 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that fewer people can see"}
 		case s.tierRevealsLocked(destination, source):
 			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that people who cannot see its room see"}
-		case !s.permitsLocked(u, CapWrite):
-			return s.refusedLocked(u, writeRefusal(source))
 		}
 		from = current.From()
 		// An edit that names a remote ID alone keeps the remote room the

@@ -1363,6 +1363,10 @@ tiers and whether the Lobby is closed:
   stay, until `/welcome`, an allowlist entry, or a `--role` grant lets one
   in. An admin or moderator by `--role` is never waiting.
 - **private to either**: nothing to migrate.
+- **to a version from before access modes**: that version drops the tier of
+  a waiting account that signs in, which is then a member for good, also
+  back in lobby mode. To roll back without letting waiting accounts in,
+  keep them out until you are on this version again.
 
 
 ## Messages
