@@ -159,23 +159,26 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	f.waitConn = cmp.Or(f.waitConn, 5*time.Second)
 	f.peers, f.rooms = make(map[string]*peer), make(map[string]*share)
 	kv := r.Store()
-	for _, key := range kv.Keys(keyLink) {
-		p := f.peerLocked(strings.TrimPrefix(key, keyLink))
-		if err := f.bind(p); err != nil {
-			return err
-		}
-		if p.account, err = p.link.Account(r.Context(), aprond.LinkAccountOptions{}); err != nil {
+	for _, key := range kv.Keys(keyMirror) {
+		p := f.peerLocked(strings.TrimPrefix(key, keyMirror))
+		if p.mirror, err = loadMirror(f, p); err != nil {
 			return err
 		}
 	}
-	for _, key := range kv.Keys(keyMirror) {
-		p := f.peerLocked(strings.TrimPrefix(key, keyMirror))
-		m, err := loadMirror(f, p)
-		if err != nil {
+	links := kv.Keys(keyLink)
+	for _, key := range links {
+		f.peerLocked(strings.TrimPrefix(key, keyLink))
+	}
+	// Each once, with its mirror rooms: a bind without them would make the
+	// owner's users leave them.
+	for _, p := range f.peers {
+		if err := f.bind(p); err != nil {
 			return err
 		}
-		p.mirror = m
-		if err := f.bind(p); err != nil {
+	}
+	for _, key := range links {
+		p := f.peerLocked(strings.TrimPrefix(key, keyLink))
+		if p.account, err = p.link.Account(r.Context(), aprond.LinkAccountOptions{}); err != nil {
 			return err
 		}
 	}

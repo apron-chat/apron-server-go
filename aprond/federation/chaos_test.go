@@ -1099,6 +1099,10 @@ func TestBothRoles(t *testing.T) {
 
 	// B restarts, then A; each writes again.
 	carolToken, bobToken := carol.Token, bob.Token
+	members := memberIDs(t, bob, m1)
+	if !slices.Contains(members, "carol@a.example") {
+		t.Fatalf("the mirror room's members: %v", members)
+	}
 	if err := b.Shutdown(testContext(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -1113,6 +1117,11 @@ func TestBothRoles(t *testing.T) {
 	}
 	if err := bob.SignInWithToken(bobToken); err != nil {
 		t.Fatal(err)
+	}
+	// A's users are in B's mirror room still, though B's link to A is also
+	// its mirror's.
+	if after := memberIDs(t, bob, m1); !slices.Equal(after, members) {
+		t.Fatalf("the mirror room's members were %v, and are %v after the restart", members, after)
 	}
 	write(a, b, carol, bob, " again")
 	check("after the restarts", carol, bob)
