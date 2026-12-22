@@ -63,13 +63,15 @@ type mirror struct {
 	p *peer
 
 	// Guarded by f.mu: the token the mirror signs in with; the shares, by
-	// the owner's room_id, which mirror now, and those stopped; the rooms
+	// the owner's room_id, which mirror now, and those stopped; the
+	// owner's rooms that a /remote connect under way connects; the rooms
 	// to read again; and its place in the owner's log.
-	token   string
-	shares  map[string]*share
-	stopped []*share
-	rewinds []rewind
-	cursor  apron.LogID
+	token      string
+	shares     map[string]*share
+	stopped    []*share
+	connecting map[string]bool
+	rewinds    []rewind
+	cursor     apron.LogID
 
 	// wake asks the goroutine to connect, or, connected, to read the log
 	// again and send what waits.
@@ -113,7 +115,7 @@ type mirror struct {
 
 func newMirror(f *Federation, p *peer) *mirror {
 	return &mirror{
-		f: f, p: p, shares: make(map[string]*share), wake: make(chan struct{}, 1),
+		f: f, p: p, shares: make(map[string]*share), connecting: make(map[string]bool), wake: make(chan struct{}, 1),
 		slots: make(chan struct{}, 4), pace: rate.NewLimiter(10, 10), connected: make(chan struct{}),
 		state: MirrorConnecting,
 	}
@@ -327,7 +329,19 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		f.mu.Unlock()
 		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is mirrored here already, in `%s`", ownerRoom, p.host, s.MirrorRoom))
 	}
+	// Claimed until its share is kept, so that two admins who connect it at
+	// once do not each make a mirror room of it.
+	if m.connecting[ownerRoom] {
+		f.mu.Unlock()
+		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is being connected already", ownerRoom, p.host))
+	}
+	m.connecting[ownerRoom] = true
 	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(m.connecting, ownerRoom)
+		f.mu.Unlock()
+	}()
 	conn, err := client.Dial(ctx, f.dialURL(address), apron.AuthParams{Scheme: "token", Token: token})
 	if err != nil {
 		return aprond.InvalidParams(fmt.Sprintf("%s refused the invite: %v", p.host, err))

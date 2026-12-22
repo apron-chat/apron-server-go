@@ -2,11 +2,15 @@ package federation
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
 
 // Races between what one mirror has under way at once: /remote's
@@ -64,5 +68,53 @@ func TestBindAtOnce(t *testing.T) {
 		if bound, mirrored := w.boundRooms(); !slices.Equal(bound, mirrored) {
 			t.Fatalf("round %d: the link is bound with %v, and %v mirror", i, bound, mirrored)
 		}
+	}
+}
+
+// inviteTo has Carol invite B to A's room, and returns the invite.
+func (w *world) inviteTo(ownerRoom string) string {
+	w.t.Helper()
+	notices, err := w.carol.Command(ownerRoom, "/remote invite "+addressB)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+}
+
+// Two admins who connect one room at once make one mirror room of it: the
+// other is told so.
+func TestConnectAtOnce(t *testing.T) {
+	w := setUp(t, false)
+	room, err := w.carol.CreateRoom("Second", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := w.inviteTo(room)
+	admins := []*aprondtest.Client{w.dave, w.b.Member("erin", aprond.RoleAdmin)}
+	errs := make([]error, len(admins))
+	var wg sync.WaitGroup
+	for i, admin := range admins {
+		wg.Go(func() { _, errs[i] = admin.Command("general", "/remote connect "+invite) })
+	}
+	wg.Wait()
+	refused := 0
+	for _, err := range errs {
+		if err != nil {
+			refused++
+			if !strings.Contains(err.Error(), "already") {
+				t.Fatal(err)
+			}
+		}
+	}
+	made := 0
+	w.fb.mu.Lock()
+	for _, s := range w.fb.rooms {
+		if s.OwnerRoom == room {
+			made++
+		}
+	}
+	w.fb.mu.Unlock()
+	if made != 1 || refused != 1 {
+		t.Fatalf("%d mirror rooms of one room, and %d of %d refused", made, refused, len(admins))
 	}
 }
