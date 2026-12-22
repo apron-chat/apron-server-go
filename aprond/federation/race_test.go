@@ -430,3 +430,36 @@ func TestFlushOnNextSession(t *testing.T) {
 	unblock()
 	eventually(t, "Erin's join on A", func() bool { return w.nameOnA("erin") != "" })
 }
+
+// A copy that an admin hides as the mirror applies the owner's edit of it
+// stays hidden, though the edit's save comes after the hide.
+func TestHideWhileEditIsApplied(t *testing.T) {
+	w := setUp(t, false)
+	m := w.mirror()
+	id, err := w.carol.Post(w.ownerRoom, "to be hidden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := find(t, w.bob, w.mirrorRoom, withText("to be hidden"))
+	edit := find(t, w.carol, w.ownerRoom, withText("to be hidden"))
+	edit.Body.Text = "edited as it was hidden"
+	// What applyMessage found before the hide, and applies after it.
+	dest, _ := m.share(w.ownerRoom)
+	linked, ok := m.findCopy(id, w.ownerRoom)
+	if !ok || m.f.hidden(linked.MessageID) {
+		t.Fatalf("the copy: %+v, %v", linked, ok)
+	}
+	if err := w.dave.Delete(w.mirrorRoom, copied.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.changeCopy(testContext(t), linked, edit, dest, true); err != nil {
+		t.Fatal(err)
+	}
+	if now := find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == copied.MessageID }); !now.Deleted {
+		t.Fatalf("the hidden copy: %+v", now)
+	}
+	// The hide's delete may come after the mirror's as well.
+	if err := w.dave.Delete(w.mirrorRoom, copied.MessageID); err != nil {
+		t.Fatal(err)
+	}
+}

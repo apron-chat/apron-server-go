@@ -534,6 +534,11 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 		}
 		return err
 	}
+	if m.f.hidden(linked.MessageID) {
+		// Hidden since applyMessage looked: the save may have restored what
+		// the admin or the moderator deleted, and no later one would.
+		return actor.Delete(ctx, linked.MessageID)
+	}
 	if ids := m.embedIDs(linked.MessageID, owners); record.Copy != 0 || len(ids) > 0 {
 		record.Embeds = ids
 		if record.Copy == 0 {
