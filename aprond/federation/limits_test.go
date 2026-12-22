@@ -1,0 +1,127 @@
+package federation
+
+import (
+	"context"
+	"encoding/json/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond"
+)
+
+// Requests that the owner refuses, or puts off, by limits of its own,
+// which another implementation has where aprond has none.
+
+// refusals answers the mirror's requests in the owner's place, where refuse
+// returns an error, on every connection the mirror makes.
+type refusals struct {
+	mu     sync.Mutex
+	refuse func(method string) *apron.Error
+}
+
+func (r *refusals) set(refuse func(method string) *apron.Error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refuse = refuse
+}
+
+func (r *refusals) of(method string) *apron.Error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refuse == nil {
+		return nil
+	}
+	return r.refuse(method)
+}
+
+// proxy serves r in front of the owner at target, and returns its address.
+func (r *refusals) proxy(t *testing.T, target string) string {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mirror, err := websocket.Accept(w, req, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer mirror.CloseNow()
+		mirror.SetReadLimit(-1)
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		owner, _, err := websocket.Dial(ctx, target, nil)
+		if err != nil {
+			return
+		}
+		defer owner.CloseNow()
+		owner.SetReadLimit(-1)
+		go func() {
+			defer cancel()
+			for {
+				kind, frame, err := owner.Read(ctx)
+				if err != nil || mirror.Write(ctx, kind, frame) != nil {
+					return
+				}
+			}
+		}()
+		for {
+			kind, frame, err := mirror.Read(ctx)
+			if err != nil {
+				return
+			}
+			var request struct {
+				ID     string `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(frame, &request)
+			to := owner
+			if e := r.of(request.Method); e != nil {
+				to = mirror
+				frame, _ = json.Marshal(map[string]any{"id": request.ID, "error": e})
+			}
+			if to.Write(ctx, kind, frame) != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return "ws" + strings.TrimPrefix(server.URL, "http")
+}
+
+// setUpRefusing is setUp with an owner that refuses as refusals says.
+func setUpRefusing(t *testing.T) (*world, *refusals) {
+	w, r := &world{t: t}, new(refusals)
+	w.a, w.fa = serve(t, addressA, nil)
+	w.carol = w.a.Member("carol", aprond.RoleAdmin)
+	w.ownerRoom, _ = w.carol.CreateRoom("Ops", false)
+	w.b, w.fb = serve(t, addressB, nil, addressA+"="+r.proxy(t, w.a.WebSocketURL()))
+	w.fa.dial[addressB] = w.b.WebSocketURL()
+	w.dave = w.b.Member("dave", aprond.RoleAdmin)
+	w.mirrorRoom = w.share(w.ownerRoom)
+	return w, r
+}
+
+func TestOwnerRefuses(t *testing.T) {
+	w, owner := setUpRefusing(t)
+
+	// A user whose name the owner refuses writes all the same.
+	t.Run("name", func(t *testing.T) {
+		owner.set(func(method string) *apron.Error {
+			if method == "me" {
+				return apron.InvalidParams("That name is too long")
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		gwen := w.b.Member("gwen")
+		if err := gwen.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gwen.Post(w.mirrorRoom, "from someone with a long name"); err != nil {
+			t.Fatal(err)
+		}
+		find(t, w.carol, w.ownerRoom, withText("from someone with a long name"))
+	})
+}

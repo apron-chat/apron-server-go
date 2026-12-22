@@ -128,8 +128,10 @@ func (m *mirror) send(ctx context.Context, userID, id, method string, params any
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		if err := m.sendProfile(ctx, conn, userID); err != nil {
-			if ended == nil && !refusal(err) && errors.Is(err, apron.ErrClosed) {
+		// A name that the owner refuses, such as one too long there, does not
+		// keep the user from writing, as the user there with the name before.
+		if err := m.sendProfile(ctx, conn, userID); err != nil && !refusal(err) {
+			if ended == nil && errors.Is(err, apron.ErrClosed) {
 				ended = conn
 				continue
 			}
