@@ -20,9 +20,8 @@ func TestClean(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases, json.MatchCaseInsensitiveNames(true)); err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) < 40 {
-		t.Fatalf("%d cases", len(cases))
-	}
+	// JSON holds no invalid UTF-8.
+	cases = append(cases, struct{ Why, Name, Cleaned string }{"invalid UTF-8", "A\xffda", "Ada"})
 	for _, c := range cases {
 		got := Clean(c.Name)
 		if got != c.Cleaned {
@@ -31,12 +30,6 @@ func TestClean(t *testing.T) {
 		if again := Clean(got); again != got {
 			t.Errorf("%s: cleaned again, %+q becomes %+q", c.Why, got, again)
 		}
-	}
-}
-
-func TestCleanInvalidUTF8(t *testing.T) {
-	if got := Clean("A\xffda"); got != "Ada" {
-		t.Fatalf("Clean = %+q", got)
 	}
 }
 

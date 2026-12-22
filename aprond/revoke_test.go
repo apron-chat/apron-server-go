@@ -146,6 +146,7 @@ func TestAGuestsWriteOutlivesItsConnection(t *testing.T) {
 // A tier change that takes away a capability ends the writes that need it,
 // though the author is still admitted and still sees the room.
 func TestLosingACapabilityEndsWrites(t *testing.T) {
+	t.Parallel()
 	policy := newTestPolicy()
 	config := DefaultConfig()
 	config.Access = policy

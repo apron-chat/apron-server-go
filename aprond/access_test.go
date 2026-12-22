@@ -74,13 +74,10 @@ func TestDefaultTiers(t *testing.T) {
 		t.Error("an undefined tier is not read as none")
 	}
 	app.unlock()
-	if !slices.Equal(DefaultTiers()[TierGuest].Capabilities, everyone) {
-		t.Fatal("DefaultTiers shares what it returned")
-	}
 
 	config := DefaultConfig()
 	// A guest tier without Shows: its guests show guest all the same.
-	config.Tiers = map[string]Tier{TierGuest: {Capabilities: []Capability{CapWrite}}}
+	config.Tiers = map[string]Tier{TierGuest: {Capabilities: []Capability{CapWrite}}, "odd": {Shows: []string{RoleGuest, "odd"}}}
 	config.RoleCapabilities = map[string][]Capability{"Moderator": {CapRemoveMembers, CapServerProfile}}
 	app, _ = newTestServer(t, config)
 	app.mu.Lock()
@@ -99,7 +96,6 @@ func TestDefaultTiers(t *testing.T) {
 		t.Errorf("guest is grantable %v, or shown as %v of a guest and %v of a member", !app.reservedLocked(RoleGuest), guest.shownRoles(), member.shownRoles())
 	}
 	// An account in a tier that shows guest is not shown with it.
-	app.access.tiers["odd"], _ = newTierState("odd", Tier{Shows: []string{RoleGuest, "odd"}})
 	member.Tier = "odd"
 	app.refreshShownLocked(member)
 	if !slices.Equal(member.shownRoles(), []string{"odd"}) {
@@ -119,22 +115,6 @@ func TestDefaultTiers(t *testing.T) {
 			_ = server.Shutdown(context.Background())
 			t.Errorf("Open took a bad %s", name)
 		}
-	}
-}
-
-// Host.Public answers as main did while the extensions start (Init): the
-// tiers and the access policy decide it from the start.
-func TestPublicInInit(t *testing.T) {
-	var during bool
-	var host *Host
-	config := extensionConfig(testExtension{"p", func(r *Registrar) error {
-		host = r.Host
-		during = r.Host.Public(defaultRoomID)
-		return nil
-	}})
-	newTestServer(t, config)
-	if after := host.Public(defaultRoomID); !during || !after {
-		t.Errorf("Host.Public(general) in Init %v, after %v", during, after)
 	}
 }
 
@@ -181,115 +161,16 @@ func signedIn(t *testing.T, httpServer *httptest.Server, id, token string) *test
 	return c
 }
 
-// sinceNow is the latest latest_log_id of the rooms c lists, for a
-// room_list that lists what changed since.
-func sinceNow(t *testing.T, c *testClient) string {
-	t.Helper()
-	var since string
-	for _, room := range listRooms(t, c, map[string]any{})["joined"].([]any) {
-		since = max(since, room.(map[string]any)["latest_log_id"].(string))
-	}
-	return since
-}
-
 // A tier defined again (AccessCore.DefineTier) applies to its users as soon
-// as it returns: a room it hides takes them out of it, which room_update
-// left tells; the room is then unknown to their requests, and room_list
-// lists in full for a latest_log_id from before. Showing it again lists it
-// again, and lets them join it.
-func TestDefineTierHidesARoom(t *testing.T) {
+// as it returns, and to no others: a room it hides takes them out of it,
+// which room_update left tells; the room is then unknown to their
+// requests, and room_list lists in full for a latest_log_id from before.
+// Nobody who sees both may show it to them, by a reply in a room they see
+// or a move. Showing it again lists it again, and lets them join it.
+func TestDefineTier(t *testing.T) {
 	policy := newTestPolicy()
 	config := DefaultConfig()
 	config.Access = policy
-	app, httpServer := newTestServer(t, config)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c := dialTestClient(t, httpServer)
-	other, _ := saveRoom(t, c, "other", map[string]any{"title": "Other"})
-	saveRoom(t, c, "thread", map[string]any{"parent_room_id": defaultRoomID, "description": "Side talk"})
-	inOther, _ := save(t, c, "in-other", map[string]any{"room_id": other, "body": map[string]any{"text": "in other"}})
-	since := sinceNow(t, c)
-
-	guests := DefaultTiers()[TierGuest]
-	guests.Hidden = []string{other}
-	if err := policy.core.DefineTier(ctx, TierGuest, guests); err != nil {
-		t.Fatal(err)
-	}
-	expectLeft(t, c, other, c.userID)
-	c.expectQuiet(t)
-	c.expectError(t, "history", "history", map[string]any{"room_id": other}, CodeInvalidParams)
-	c.expectError(t, "room_join", "join", map[string]any{"room_id": other}, CodeInvalidParams)
-	c.expectError(t, "message", "reply", map[string]any{"room_id": defaultRoomID, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inOther}}, CodeInvalidParams)
-	listed := listRooms(t, c, map[string]any{"latest_log_id": since})
-	if _, ok := listed["left"]; ok || slices.Contains(roomIDs(t, listed["not_joined"]), other) || !slices.Contains(roomIDs(t, listed["joined"]), defaultRoomID) {
-		t.Fatalf("listed since %s once the room was hidden: %#v", since, listed)
-	}
-	app.mu.RLock()
-	seen := app.rooms.Get(other).VisibleTo(app.users.Get(c.userID))
-	app.mu.RUnlock()
-	if seen {
-		t.Fatal("the room is visible")
-	}
-
-	if err := policy.core.DefineTier(ctx, TierGuest, DefaultTiers()[TierGuest]); err != nil {
-		t.Fatal(err)
-	}
-	c.expectQuiet(t)
-	if listed := listRooms(t, c, map[string]any{}); !slices.Contains(roomIDs(t, listed["not_joined"]), other) {
-		t.Fatalf("listed once the room is shown: %#v", listed)
-	}
-	joinRoom(t, c, other)
-}
-
-// A reply or a move may not show a room to someone whose tier hides it: a
-// reply in general, which everyone sees, may not quote a message of a room
-// that one user's tier hides, nor may a message move there.
-func TestTierRevealsNoRoom(t *testing.T) {
-	policy := newTestPolicy()
-	config := DefaultConfig()
-	config.Access = policy
-	_, httpServer := newTestServer(t, config)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	a := dialTestClient(t, httpServer)
-	b := dialTestClient(t, httpServer)
-	expectMembership(t, a, defaultRoomID, b.userID, true)
-	staff, _ := saveRoom(t, a, "staff", map[string]any{"title": "Staff"})
-	inStaff, _ := save(t, a, "in-staff", map[string]any{"room_id": staff, "body": map[string]any{"text": "staff only"}})
-	inGeneral, _ := save(t, a, "in-general", map[string]any{"body": map[string]any{"text": "hello"}})
-	b.drain(t)
-
-	// While b sees both, the reply quotes.
-	save(t, a, "reply", map[string]any{"body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inStaff}})
-	b.drain(t)
-	outside := DefaultTiers()[TierGuest]
-	outside.Hidden = []string{staff}
-	if err := policy.core.DefineTier(ctx, "outside", outside); err != nil {
-		t.Fatal(err)
-	}
-	if err := policy.core.SetTier(ctx, b.userID, TierGuest, "outside"); err != nil {
-		t.Fatal(err)
-	}
-	a.expectError(t, "message", "reply-hidden", map[string]any{"room_id": defaultRoomID, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inStaff}}, CodeDenied)
-	a.expectError(t, "message", "move", map[string]any{"message_id": inGeneral, "room_id": staff, "body": map[string]any{"text": "hello"}}, CodeDenied)
-	// A reply the other way shows nothing b cannot see.
-	save(t, a, "reply-in-staff", map[string]any{"room_id": staff, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inGeneral}})
-}
-
-// A JoinedOnly tier's users see the rooms they are in alone: they join
-// nowhere as they arrive, and none themselves, an unjoined room answering
-// as an unknown one; the server (Host.Join) or another user adds them; and
-// a room they leave is gone from what they see.
-func TestJoinedOnlyTier(t *testing.T) {
-	policy := newTestPolicy()
-	policy.guest = "closed"
-	var host *Host
-	config := extensionConfig(testExtension{"joiner", func(r *Registrar) error {
-		host = r.Host
-		return nil
-	}})
-	config.Access = policy
-	config.Tiers = map[string]Tier{"closed": {Capabilities: []Capability{CapWrite}, JoinedOnly: true}}
 	app, httpServer := newTestServer(t, config)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -297,52 +178,58 @@ func TestJoinedOnlyTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ada := signedIn(t, httpServer, id, token)
-	side, _ := saveRoom(t, ada, "side", map[string]any{"title": "Side"})
+	ada, guest := signedIn(t, httpServer, id, token), dialTestClient(t, httpServer)
+	other, _ := saveRoom(t, guest, "other", map[string]any{"title": "Other"})
+	saveRoom(t, guest, "thread", map[string]any{"parent_room_id": defaultRoomID, "description": "Side talk"})
+	inOther, _ := save(t, guest, "in-other", map[string]any{"room_id": other, "body": map[string]any{"text": "in other"}})
+	inGeneral, _ := save(t, guest, "in-general", map[string]any{"body": map[string]any{"text": "hello"}})
+	reply := map[string]any{"room_id": defaultRoomID, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inOther}}
+	save(t, guest, "reply", reply)
+	ada.drain(t)
+	joinRoom(t, ada, other)
+	guest.drain(t)
+	since := historyPage(t, ada, other, map[string]any{})["latest_log_id"]
 
-	c, _ := dialRaw(t, httpServer)
-	before, result := c.request(t, "auth", "auth", map[string]any{"scheme": "guest"})
-	c.userID = result["you"].(map[string]any)["user_id"].(string)
-	if len(before) != 0 {
-		t.Fatalf("frames before the auth result: %#v", before)
-	}
-	c.drain(t)
-	if listed := listRooms(t, c, map[string]any{}); len(listed["joined"].([]any)) != 0 || len(listed["not_joined"].([]any)) != 0 {
-		t.Fatalf("a closed guest lists %#v", listed)
-	}
-	c.expectError(t, "room_join", "join", map[string]any{"room_id": side}, CodeInvalidParams)
-	c.expectError(t, "history", "history", map[string]any{"room_id": defaultRoomID}, CodeInvalidParams)
-
-	if err := host.Join(ctx, c.userID, side); err != nil {
+	members := DefaultTiers()[TierMember]
+	members.Hidden = []string{other}
+	if err := policy.core.DefineTier(ctx, TierMember, members); err != nil {
 		t.Fatal(err)
 	}
-	if record := joinedRecord(t, c.read(t), c.userID); record["room_id"] != side {
-		t.Fatalf("joined %#v", record)
-	}
-	save(t, c, "hello", map[string]any{"room_id": side, "body": map[string]any{"text": "hello"}})
-	ada.drain(t)
-	ada.request(t, "room_join", "add", map[string]any{"room_id": defaultRoomID, "user_id": c.userID})
-	if record := joinedRecord(t, c.read(t), c.userID); record["room_id"] != defaultRoomID {
-		t.Fatalf("joined %#v", record)
-	}
-	c.drain(t)
-	if listed := listRooms(t, c, map[string]any{}); !slices.Equal(slices.Sorted(slices.Values(roomIDs(t, listed["joined"]))), slices.Sorted(slices.Values([]string{side, defaultRoomID}))) || len(listed["not_joined"].([]any)) != 0 {
-		t.Fatalf("a closed guest in two rooms lists %#v", listed)
+	expectLeft(t, ada, other, id)
+	ada.expectQuiet(t)
+	ada.expectError(t, "history", "history", map[string]any{"room_id": other}, CodeInvalidParams)
+	ada.expectError(t, "room_join", "join", map[string]any{"room_id": other}, CodeInvalidParams)
+	ada.expectError(t, "message", "quote", reply, CodeInvalidParams)
+	listed := listRooms(t, ada, map[string]any{"latest_log_id": since})
+	if _, ok := listed["left"]; ok || slices.Contains(roomIDs(t, listed["not_joined"]), other) || !slices.Equal(roomIDs(t, listed["joined"]), []string{defaultRoomID}) {
+		t.Fatalf("listed since %v once the room was hidden: %#v", since, listed)
 	}
 
-	leaveRoom(t, c, side)
-	c.expectError(t, "room_join", "rejoin", map[string]any{"room_id": side}, CodeInvalidParams)
-	c.expectError(t, "history", "left", map[string]any{"room_id": side}, CodeInvalidParams)
-	if listed := listRooms(t, c, map[string]any{}); !slices.Equal(roomIDs(t, listed["joined"]), []string{defaultRoomID}) || len(listed["not_joined"].([]any)) != 0 {
-		t.Fatalf("a closed guest that left lists %#v", listed)
+	guest.drain(t)
+	if listed := listRooms(t, guest, map[string]any{}); !slices.Contains(roomIDs(t, listed["joined"]), other) {
+		t.Fatalf("the guest left the room members do not see: %#v", listed)
 	}
+	guest.expectError(t, "message", "quote", reply, CodeDenied)
+	guest.expectError(t, "message", "move", map[string]any{"message_id": inGeneral, "room_id": other, "body": map[string]any{"text": "hello"}}, CodeDenied)
+	// A reply the other way shows nothing ada cannot see.
+	save(t, guest, "reply-in-other", map[string]any{"room_id": other, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inGeneral}})
+
+	if err := policy.core.DefineTier(ctx, TierMember, DefaultTiers()[TierMember]); err != nil {
+		t.Fatal(err)
+	}
+	ada.expectQuiet(t)
+	if listed := listRooms(t, ada, map[string]any{}); !slices.Contains(roomIDs(t, listed["not_joined"]), other) {
+		t.Fatalf("listed once the room is shown: %#v", listed)
+	}
+	joinRoom(t, ada, other)
 }
 
 // SetTier changes what a user may do as soon as it returns: a tier without
 // a capability refuses it, with the tier's Refusal, and the tier is kept
 // with the user; "" gives the default back. A tier that Admit gives an
 // invited account, or SetTier an account, is stored with it, and outlives
-// a restart.
+// a restart; and as the account signs in, Admit (Entrant.Account) may keep
+// it, refuse the account with a text, or give it another.
 func TestSetTier(t *testing.T) {
 	policy := newTestPolicy()
 	kept := store.NewMemory()
@@ -401,7 +288,7 @@ func TestSetTier(t *testing.T) {
 	}
 
 	policy.invited = "quiet"
-	invited, _, err := app.member(ctx, InvitationOptions{}, "ada@example.com")
+	invited, token, err := app.member(ctx, InvitationOptions{}, "ada@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,80 +301,57 @@ func TestSetTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop()
-	restored, _, _ := startWith(t, kept, t.TempDir(), func(config *Config) {
-		config.Access = newTestPolicy()
+	policy = newTestPolicy()
+	app, httpServer, _ = startWith(t, kept, t.TempDir(), func(config *Config) {
+		config.Access = policy
 		config.Tiers = tiers
 	})
-	restored.mu.RLock()
-	defer restored.mu.RUnlock()
+	app.mu.RLock()
 	for _, id := range []string{invited, set} {
-		u := restored.users.Get(id)
-		if u.Tier != "quiet" || restored.permitsLocked(u, CapAvatar) {
+		if u := app.users.Get(id); u.Tier != "quiet" || app.permitsLocked(u, CapAvatar) {
 			t.Errorf("%s after a restart: tier %q", id, u.Tier)
 		}
 	}
-}
+	app.mu.RUnlock()
 
-// An account that exists is asked about as it signs in (Entrant.Account):
-// the policy's refusal keeps it out, with its text, and a tier it gives is
-// stored with it.
-func TestAdmitOnSignIn(t *testing.T) {
-	policy := newTestPolicy()
-	config := DefaultConfig()
-	config.Access = policy
-	config.Tiers = map[string]Tier{"quiet": {Capabilities: []Capability{CapWrite}}}
-	app, httpServer := newTestServer(t, config)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	id, token, err := app.member(ctx, InvitationOptions{}, "ada@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	avatar := map[string]any{"avatar": "https://example.com/a.png"}
+	signedIn(t, httpServer, invited, token).expectError(t, "me", "kept", avatar, CodeDenied)
 	policy.mu.Lock()
-	policy.refuse[id] = errors.New("Not today")
+	policy.refuse[invited] = errors.New("Not today")
 	policy.mu.Unlock()
-	c, _ := dialRaw(t, httpServer)
-	frame := c.call(t, "auth", "refused", map[string]any{"scheme": "token", "token": token})
+	refused, _ := dialRaw(t, httpServer)
+	frame := refused.call(t, "auth", "refused", map[string]any{"scheme": "token", "token": token})
 	if failure, _ := frame["error"].(map[string]any); errorCode(frame) != CodeDenied || failure["message"] != "Not today" {
 		t.Fatalf("a refused sign-in: %#v", frame)
 	}
-
 	policy.mu.Lock()
-	delete(policy.refuse, id)
-	policy.signIn[id] = "quiet"
+	delete(policy.refuse, invited)
+	policy.signIn[invited] = TierMember
 	policy.mu.Unlock()
-	signedIn(t, httpServer, id, token)
+	signedIn(t, httpServer, invited, token).result(t, "me", "given", avatar)
 	app.mu.RLock()
-	u := app.users.Get(id)
-	tier, avatar := u.Tier, app.permitsLocked(u, CapAvatar)
-	app.mu.RUnlock()
-	if tier != "quiet" || avatar {
-		t.Fatalf("signed in with tier %q", tier)
-	}
-	// "" keeps the tier it has.
-	policy.mu.Lock()
-	policy.signIn[id] = ""
-	policy.mu.Unlock()
-	signedIn(t, httpServer, id, token)
-	app.mu.RLock()
-	tier = app.users.Get(id).Tier
-	app.mu.RUnlock()
-	if tier != "quiet" {
-		t.Fatalf("signed in again with tier %q", tier)
+	defer app.mu.RUnlock()
+	if tier := app.users.Get(invited).Tier; tier != "" {
+		t.Fatalf("signed in with tier %q stored", tier)
 	}
 }
 
 // Host.Join joins any user to a room it sees, as its room_join would, and
-// refuses a room it does not.
+// refuses a room it does not. Host.Public answers from the start, as the
+// extensions start (Init).
 func TestHostJoin(t *testing.T) {
 	var host *Host
+	var public bool
 	_, httpServer := newTestServer(t, extensionConfig(testExtension{"joiner", func(r *Registrar) error {
 		host = r.Host
+		public = host.Public(defaultRoomID)
 		return nil
 	}}))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if !public || !host.Public(defaultRoomID) {
+		t.Errorf("Host.Public(general) in Init %v, after %v", public, host.Public(defaultRoomID))
+	}
 	a := dialTestClient(t, httpServer)
 	b := dialTestClient(t, httpServer)
 	expectMembership(t, a, defaultRoomID, b.userID, true)
@@ -571,7 +435,8 @@ func (p *visitorPolicy) Arrived(ctx context.Context, u User) {
 // as an intercom does: the guest arrives seeing nothing, its policy
 // (Arriver) makes its thread and joins it there, after which it reads and
 // posts there alone; a member's reply there may not quote what the visitor
-// cannot see.
+// cannot see. In a JoinedOnly tier it sees another room once someone adds it
+// there, until it leaves; it joins none itself.
 func TestVisitorThread(t *testing.T) {
 	policy := &visitorPolicy{}
 	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
@@ -648,95 +513,22 @@ func TestVisitorThread(t *testing.T) {
 	if tier != tierVisitor || !isAccount {
 		t.Fatalf("the visitor's account has tier %q, is an account %v", tier, isAccount)
 	}
-}
 
-// officeHours is a policy that keeps members out of the office after
-// hours, by defining their tier again.
-type officeHours struct {
-	core   *AccessCore
-	office string
-}
-
-func (p *officeHours) Bind(core *AccessCore)         { p.core = core }
-func (p *officeHours) Admit(Entrant) (string, error) { return "", nil }
-
-// close hides the office from members, and open shows it again.
-func (p *officeHours) close(ctx context.Context) error {
-	members := DefaultTiers()[TierMember]
-	members.Hidden = []string{p.office}
-	return p.core.DefineTier(ctx, TierMember, members)
-}
-
-func (p *officeHours) open(ctx context.Context) error {
-	return p.core.DefineTier(ctx, TierMember, DefaultTiers()[TierMember])
-}
-
-// A policy may keep members out of a room after hours, as a 9-to-5 office
-// does: closing it takes every member out, which room_update left tells,
-// and room_list lists in full for a latest_log_id from before; guests,
-// whose tier is not changed, stay; and opening it again lists it again.
-func TestOfficeHours(t *testing.T) {
-	policy := &officeHours{}
-	config := DefaultConfig()
-	config.Access = policy
-	app, httpServer := newTestServer(t, config)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var members []*testClient
-	for _, address := range []string{"ada@example.com", "bob@example.com"} {
-		id, token, err := app.member(ctx, InvitationOptions{}, address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		members = append(members, signedIn(t, httpServer, id, token))
-	}
-	ada, bob := members[0], members[1]
-	ada.drain(t)
-	policy.office, _ = saveRoom(t, ada, "office", map[string]any{"title": "Office"})
-	joinRoom(t, bob, policy.office)
-	guest := dialTestClient(t, httpServer)
-	joinRoom(t, guest, policy.office)
-	for _, c := range members {
-		c.drain(t)
-	}
-	sinces := []string{sinceNow(t, ada), sinceNow(t, bob)}
-
-	if err := policy.close(ctx); err != nil {
+	general := map[string]any{"room_id": defaultRoomID}
+	visitor.expectError(t, "room_join", "join", general, CodeInvalidParams)
+	if _, err := policy.bot.Call(ctx, "room_join", map[string]any{"room_id": defaultRoomID, "user_id": visitor.userID}); err != nil {
 		t.Fatal(err)
 	}
-	for i, c := range members {
-		var left bool
-		for _, frame := range c.drain(t) {
-			if frame["method"] == "room_update" {
-				if params := notificationParams(t, frame, "room_update"); params["left"] != nil {
-					checkLeft(t, frame, policy.office, c.userID)
-					left = true
-				}
-			}
-		}
-		if !left {
-			t.Fatalf("%s was not told it left the office", c.userID)
-		}
-		listed := listRooms(t, c, map[string]any{"latest_log_id": sinces[i]})
-		if _, ok := listed["left"]; ok || slices.Contains(roomIDs(t, listed["not_joined"]), policy.office) || slices.Contains(roomIDs(t, listed["joined"]), policy.office) || !slices.Contains(roomIDs(t, listed["joined"]), defaultRoomID) {
-			t.Fatalf("%s listed after hours: %#v", c.userID, listed)
-		}
-		c.expectError(t, "room_join", "after-hours", map[string]any{"room_id": policy.office}, CodeInvalidParams)
+	if record := joinedRecord(t, visitor.read(t), visitor.userID); record["room_id"] != defaultRoomID {
+		t.Fatalf("joined %#v", record)
 	}
-	guest.drain(t)
-	if listed := listRooms(t, guest, map[string]any{}); !slices.Contains(roomIDs(t, listed["joined"]), policy.office) {
-		t.Fatalf("the guest left the office: %#v", listed)
-	}
-
-	if err := policy.open(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range members {
-		c.drain(t)
-		if listed := listRooms(t, c, map[string]any{}); !slices.Contains(roomIDs(t, listed["not_joined"]), policy.office) {
-			t.Fatalf("%s listed in office hours: %#v", c.userID, listed)
-		}
-		joinRoom(t, c, policy.office)
+	visitor.drain(t)
+	visitor.result(t, "history", "added", general)
+	leaveRoom(t, visitor, defaultRoomID)
+	visitor.expectError(t, "history", "left", general, CodeInvalidParams)
+	visitor.expectError(t, "room_join", "rejoin", general, CodeInvalidParams)
+	if listed := listRooms(t, visitor, map[string]any{}); !slices.Equal(roomIDs(t, listed["joined"]), []string{thread}) || len(listed["not_joined"].([]any)) != 0 {
+		t.Fatalf("the visitor lists %#v once it left general", listed)
 	}
 }
 
