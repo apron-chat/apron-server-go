@@ -106,7 +106,15 @@ type peer struct {
 	// host is the address's host and port, as its users' user_ids here
 	// end with.
 	host string
+	// link is the link to address, which its first bind sets, for good:
+	// Host.Remote returns the same one at each. f.mu guards it, but only
+	// bind takes it for that: whoever else uses the link got to it by the
+	// peer's account, a mirror room, or the mirror's goroutine, which
+	// come after a bind.
 	link *aprond.Link
+	// bindMu is held while the link is bound (bind). It is taken before
+	// f.mu.
+	bindMu sync.Mutex
 	// account is the link's account, which the mirror signs in as, nil
 	// for an owner whose mirror this server is alone.
 	account *aprond.Bot
@@ -213,6 +221,12 @@ func (f *Federation) peer(address string) *peer {
 // p's that mirror now, each hosted, so that the link acts in them as
 // anyone; an owner role's rooms are its account's, which need no binding.
 func (f *Federation) bind(p *peer) error {
+	// One at a time, from the listing of the rooms on: /remote's commands
+	// and the mirror's goroutine bind at once, and an older list bound
+	// last would take the rooms it lacks from the link, whose remote users
+	// leave them, and whose records there are refused.
+	p.bindMu.Lock()
+	defer p.bindMu.Unlock()
 	f.mu.Lock()
 	var rooms []aprond.LinkRoom
 	if m := p.mirror; m != nil {
@@ -231,7 +245,9 @@ func (f *Federation) bind(p *peer) error {
 		return err
 	}
 	f.mu.Lock()
-	p.link = link
+	if p.link == nil {
+		p.link = link
+	}
 	f.mu.Unlock()
 	return nil
 }
