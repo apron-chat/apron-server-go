@@ -11,17 +11,16 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
+	"github.com/apron-chat/apron-server-go/aprond/internal/names"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/internal/authn"
-	"golang.org/x/text/secure/precis"
 	"golang.org/x/time/rate"
 )
 
@@ -326,32 +325,14 @@ func (u *userState) profile() apron.CurrentUser {
 	return u.object(currentUser, false)
 }
 
-// normalizeName prepares a requested display name with the PRECIS
-// Nickname profile (RFC 8266): it maps compatibility characters, folds
-// runs of spaces, and trims. Invisible characters, such as controls and
-// bidirectional overrides, are dropped first rather than refused, and a
-// name that still cannot be a nickname becomes empty. The result is capped
-// at maxNameRunes. The server may alter names (§3.3) and `you.name` is the
-// answer.
+// normalizeName prepares a requested display name (names.Clean), capped at
+// maxNameRunes. The server may alter names (§3.3) and `you.name` is the
+// answer; a name with nothing left to show becomes empty.
 func normalizeName(name string) string {
-	name = prepareName(name)
+	name = names.Clean(name)
 	if utf8.RuneCountInString(name) > maxNameRunes {
-		name = strings.TrimSpace(string([]rune(name)[:maxNameRunes]))
-	}
-	return name
-}
-
-// prepareName is normalizeName without the cap.
-func prepareName(name string) string {
-	name = strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co, unicode.Cs) {
-			return -1
-		}
-		return r
-	}, name)
-	name, err := precis.Nickname.String(name)
-	if err != nil {
-		return ""
+		// Cleaned again: the cut may leave half an emoji's joiner at the end.
+		name = names.Clean(string([]rune(name)[:maxNameRunes]))
 	}
 	return name
 }

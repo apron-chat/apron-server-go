@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/internal/names"
 )
 
 // The server's profile, the server frame's title, description, and avatar
@@ -214,9 +215,8 @@ func (s *Server) setProfileTextLocked(field string, value string) string {
 	return fmt.Sprintf("Set the %s.", field)
 }
 
-// serverTitle validates a title as a display name (§3.3): one line,
-// prepared with the PRECIS Nickname profile, at most maxNameRunes. Empty
-// clears it.
+// serverTitle validates a title as a display name (§3.3): one line, cleaned
+// (names.Clean), at most maxNameRunes. Empty clears it.
 func serverTitle(value string) (string, *Error) {
 	if value == "" {
 		return "", nil
@@ -224,7 +224,7 @@ func serverTitle(value string) (string, *Error) {
 	if strings.ContainsFunc(value, unicode.IsControl) {
 		return "", invalidParams("A title is one line of plain text")
 	}
-	title := prepareName(value)
+	title := names.Clean(value)
 	if title == "" {
 		return "", invalidParams("%q cannot be a title; use visible letters, digits, or symbols", value)
 	}

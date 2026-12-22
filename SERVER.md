@@ -798,10 +798,13 @@ signs up.
 
 `me` merges into the caller's profile: a given field replaces its value, an
 omitted field is unchanged, and an empty value removes it. `roles` cannot be
-set and, like other unknown fields, is ignored. `name` is prepared
-with the PRECIS Nickname profile (RFC 8266: compatibility characters are
-mapped, runs of spaces folded, and the ends trimmed), after invisible
-characters such as controls and bidirectional overrides are dropped, and is
+set and, like other unknown fields, is ignored. `name` is cleaned
+(`aprond/internal/names`), by the same rules as in apron-server-cloudflare:
+characters that show nothing or may mislead are dropped, such as controls,
+bidirectional overrides, unassigned characters, and Hangul fillers; joiners,
+variation selectors and tags stay only where they change how the name reads,
+as in ❤️, 👩‍💻, and Persian, Hindi and Japanese names; compatibility
+characters are mapped (NFKC), runs of spaces folded, and the ends trimmed. It is
 capped at 64 characters; `avatar` must be an `https:` URL or a
 `data:image/{png,jpeg,gif,webp};base64,` URL of at most 64 KiB (a larger
 one is `too_large`); `ext` merges into the profile's one level deep (§4.12):
