@@ -87,6 +87,14 @@ func (r *relay) serve() {
 			continue
 		}
 		r.mu.Lock()
+		if r.target != target {
+			// The owner restarted, and cut missed this connection, on which
+			// its old server would answer 503 for good.
+			r.mu.Unlock()
+			_ = upstream.Close()
+			_ = downstream.Close()
+			continue
+		}
 		r.conns[downstream], r.conns[upstream] = struct{}{}, struct{}{}
 		r.made++
 		made := r.made
