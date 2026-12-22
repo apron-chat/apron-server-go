@@ -350,3 +350,49 @@ func TestRevokeWhileConnecting(t *testing.T) {
 		return strings.HasSuffix(c.fa.mirrorState(c.fa.peer(addressB)), "not connected")
 	})
 }
+
+// nameOnA is the name A has of B's user userID, as a member of the shared
+// room.
+func (w *world) nameOnA(userID string) string {
+	w.t.Helper()
+	var listed apron.RoomListResult
+	if err := w.carol.Call("room_list", apron.RoomListParams{RoomID: w.ownerRoom, Members: true}, &listed); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, u := range listed.Users {
+		if u.UserID == userID+"@b.example" {
+			return u.Name
+		}
+	}
+	return ""
+}
+
+// A user who changes their name while the mirror sends the one before to
+// the owner has the new one there, for the first name it sends, and for a
+// later one.
+func TestRenameWhileNameIsSent(t *testing.T) {
+	c := setUpChaos(t)
+	erin := c.b.Member("erin")
+	rename := func(name string) {
+		t.Helper()
+		if err := erin.Call("me", map[string]any{"name": name}, nil); err != nil {
+			t.Fatal(err)
+		}
+		c.b.Settle()
+	}
+	during := func(first func(), second string) {
+		t.Helper()
+		came, release := c.relay.hold(false, `"result"`, `"you"`, "erin@b.example")
+		first()
+		wait(t, "the owner's answer to the name", came)
+		rename(second)
+		release()
+		eventually(t, "the name "+second+" on A", func() bool { return c.nameOnA("erin") == second })
+	}
+	during(func() {
+		if err := erin.Call("room_join", map[string]string{"room_id": c.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}, "Erin Two")
+	during(func() { rename("Erin Three") }, "Erin Four")
+}

@@ -408,30 +408,50 @@ func (m *mirror) noteOwn(localID, ownerID string) {
 // sendProfile sends the name of this server's user localID to the owner,
 // with a me request as its remote user there, when it first sends for the
 // user, and when the name changed since it last did; the result says the
-// user's ID there.
+// user's ID there. It forgets the user's mark (profileChanged) once the
+// owner answered for the name the user has.
 func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID string) error {
 	// One at a time: the same name sent at once by a write and by a join
 	// would be one request id twice.
 	m.profileMu.Lock()
 	defer m.profileMu.Unlock()
-	u, ok := m.f.host.User(localID)
-	if !ok {
-		return nil
+	kv := m.f.host.Store()
+	for {
+		u, ok := m.f.host.User(localID)
+		if !ok {
+			_ = kv.Delete(m.key("dirty", localID))
+			return nil
+		}
+		err := m.sendName(ctx, conn, u)
+		if err != nil && !refusal(err) {
+			return err
+		}
+		// A change of the name while it was sent is seen here, or finds the
+		// name kept (profileChanged) and marks it after this.
+		_ = kv.Delete(m.key("dirty", localID))
+		if now, ok := m.f.host.User(localID); !ok || now.Name == u.Name {
+			return err
+		}
 	}
+}
+
+// sendName sends the name of this server's user u to the owner, unless it
+// is the one it last sent.
+func (m *mirror) sendName(ctx context.Context, conn *client.Conn, u aprond.User) error {
 	kv := m.f.host.Store()
 	var own ownRecord
-	if _, err := kv.Get(m.key("own", localID), &own); err != nil {
+	if _, err := kv.Get(m.key("own", u.ID), &own); err != nil {
 		return err
 	}
 	if own.Sent && own.Name == u.Name {
 		return nil
 	}
-	params := map[string]any{"ext": asUser(localID)}
+	params := map[string]any{"ext": asUser(u.ID)}
 	if u.Name != "" {
 		params["name"] = u.Name
 	}
 	sum := sha256.Sum256([]byte(u.Name))
-	raw, _, err := m.call(ctx, conn, requestID(localID, "me:"+base64.RawURLEncoding.EncodeToString(sum[:9])), "me", params, false)
+	raw, _, err := m.call(ctx, conn, requestID(u.ID, "me:"+base64.RawURLEncoding.EncodeToString(sum[:9])), "me", params, false)
 	if err != nil {
 		return err
 	}
@@ -441,12 +461,11 @@ func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID str
 	_ = json.Unmarshal(raw, &result)
 	own.Name, own.Sent = u.Name, true
 	own.OwnerID = cmp.Or(result.You.UserID, own.OwnerID)
-	if err := kv.Put(m.key("own", localID), own); err != nil {
+	if err := kv.Put(m.key("own", u.ID), own); err != nil {
 		return err
 	}
-	_ = kv.Delete(m.key("dirty", localID))
 	if own.OwnerID != "" {
-		m.noteUser(own.OwnerID, localID)
+		m.noteUser(own.OwnerID, u.ID)
 	}
 	return nil
 }
@@ -589,6 +608,5 @@ func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
 		if err := m.sendProfile(ctx, conn, userID); err != nil && !refusal(err) {
 			return
 		}
-		_ = kv.Delete(key)
 	}
 }
