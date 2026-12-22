@@ -151,8 +151,7 @@ func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[
 
 // apply applies one record of the owner's. A write this server refuses,
 // such as a copy in a mirror room the link no longer acts in, is logged
-// and skipped; any other error ends the session, which reads the record
-// again.
+// and skipped (skipRefusal).
 func (m *mirror) apply(ctx context.Context, r record, live bool) error {
 	var err error
 	switch {
@@ -168,17 +167,23 @@ func (m *mirror) apply(ctx context.Context, r record, live bool) error {
 	return m.skipRefusal(err, "a record of the owner's")
 }
 
-// skipRefusal logs and drops an error this server answered a write of the
-// mirror's with, which it would answer again, and returns any other.
+// skipRefusal logs and drops an error of a write of the mirror's here that
+// it would get again, and returns one that may pass, or the server's end,
+// which ends the session: the next one applies the record again. So a record
+// that this server can never take, such as a thread with a title longer than
+// it allows, does not hold back every record after it.
 func (m *mirror) skipRefusal(err error, what string) error {
-	if err == nil {
+	e, isError := errors.AsType[*apron.Error](err)
+	switch {
+	case err == nil:
 		return nil
+	case isError && (e.Code == apron.CodeRetryAfter || e.Code == apron.CodeInternalError),
+		errors.Is(err, aprond.ErrServerClosed), errors.Is(err, aprond.ErrStoreFailed), errors.Is(err, apron.ErrClosed),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
 	}
-	if e, ok := errors.AsType[*apron.Error](err); ok && e.Code != apron.CodeRetryAfter && e.Code != apron.CodeInternalError || errors.Is(err, aprond.ErrMayNotAct) {
-		m.f.host.Logger().Warn("the mirror skips "+what+" this server refused", "owner", m.p.address, "error", err)
-		return nil
-	}
-	return err
+	m.f.host.Logger().Warn("the mirror skips "+what+" this server refused", "owner", m.p.address, "error", err)
+	return nil
 }
 
 // ---- Users ----

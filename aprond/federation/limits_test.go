@@ -15,8 +15,9 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
-// Requests that the owner refuses, or puts off, by limits of its own,
-// which another implementation has where aprond has none.
+// Limits that differ between the two servers: requests that the owner
+// refuses, or puts off, by limits that aprond has none of, and records of
+// the owner's that this server does not take.
 
 // refusals answers the mirror's requests in the owner's place, where refuse
 // returns an error, on every connection the mirror makes.
@@ -124,4 +125,14 @@ func TestOwnerRefuses(t *testing.T) {
 		}
 		find(t, w.carol, w.ownerRoom, withText("from someone with a long name"))
 	})
+}
+
+// A record that this server can never take, such as a thread with a title
+// longer than it allows, does not hold back those after it.
+func TestRecordPastLimits(t *testing.T) {
+	w := setUp(t, false)
+	thread := apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: strings.Repeat("long ", 1000)}
+	if err := w.mirror().apply(testContext(t), record{room: &thread}, false); err != nil {
+		t.Fatalf("the session ends, and the next one at the same record: %v", err)
+	}
 }
