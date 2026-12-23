@@ -1277,8 +1277,7 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 			l.users[id] = last.user
 		}
 	}
-	// lacking is set when the list has not the members of a room to fill or to
-	// make.
+	// lacking is set when another list is to fill or make a room.
 	lacking := false
 	var unfilled []share
 	for _, s := range m.sharesList() {
@@ -1329,14 +1328,16 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 			if _, ok := m.share(view.RoomID); ok {
 				continue
 			}
-			if view.Members == nil {
+			// A room connected since comes up from later on than this list, which
+			// may lack what changed in the thread before that.
+			parent, _ := m.share(view.ParentRoomID)
+			if view.Members == nil || !l.shares[parent.MirrorRoom] {
 				lacking = true
 				continue
 			}
 			if time.Now().After(until) {
 				return false, nil
 			}
-			parent, _ := m.share(view.ParentRoomID)
 			m.f.mu.Lock()
 			start := m.sinceLocked()
 			m.f.mu.Unlock()
