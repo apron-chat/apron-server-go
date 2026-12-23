@@ -556,6 +556,7 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	c.disconnected()
 	m := c.mirror()
 	view := roomOf(t, c.carol, thread)
+	view.Members = []apron.CurrentUser{}
 	left := apron.RoomUpdate{Left: []apron.RoomRef{{RoomID: thread}}}
 	joined := apron.RoomUpdate{Joined: []apron.RoomView{view}}
 	apply := func(shared, asked bool, frames ...apron.RoomUpdate) (share, bool) {
@@ -568,7 +569,7 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 			}
 			q.push(encoded)
 		}
-		l := &listing{members: true, shares: make(map[string]bool)}
+		l := &listing{shares: make(map[string]bool)}
 		for _, s := range m.sharesList() {
 			l.shares[s.MirrorRoom] = asked || s.OwnerRoom != thread
 		}

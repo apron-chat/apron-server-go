@@ -25,11 +25,32 @@ import (
 
 // refusals answers the mirror's requests in the owner's place, where refuse
 // returns an error, on every connection the mirror makes, which it makes none
-// of while down is set.
+// of while down is set. brief has the owner's lists of several rooms lack
+// their members, as those of an owner that bounds its frames do.
 type refusals struct {
-	mu     sync.Mutex
-	refuse func(method string, params jsontext.Value) *apron.Error
-	down   bool
+	mu          sync.Mutex
+	refuse      func(method string, params jsontext.Value) *apron.Error
+	down, brief bool
+}
+
+// shorten is the owner's frame as the mirror gets it (brief).
+func (r *refusals) shorten(frame []byte) []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var reply struct {
+		ID     string `json:"id"`
+		Result struct {
+			Joined []map[string]jsontext.Value `json:"joined"`
+		} `json:"result"`
+	}
+	if !r.brief || json.Unmarshal(frame, &reply) != nil || len(reply.Result.Joined) < 2 {
+		return frame
+	}
+	for _, room := range reply.Result.Joined {
+		delete(room, "members")
+	}
+	short, _ := json.Marshal(reply)
+	return short
 }
 
 func (r *refusals) away(down bool) {
@@ -81,7 +102,7 @@ func (r *refusals) proxy(t *testing.T, target string) string {
 			defer cancel()
 			for {
 				kind, frame, err := owner.Read(ctx)
-				if err != nil || mirror.Write(ctx, kind, frame) != nil {
+				if err != nil || mirror.Write(ctx, kind, r.shorten(frame)) != nil {
 					return
 				}
 			}
@@ -286,6 +307,46 @@ func TestOwnerRefuses(t *testing.T) {
 		owner.set(nil)
 		if lists != 1 {
 			t.Fatalf("%d lists asked for", lists)
+		}
+	})
+
+	// An owner whose list would be too long with the members leaves them out
+	// (§4.2.1): the mirror asks for those of the rooms that it needs, as fast
+	// as the owner gives them.
+	t.Run("lists without members", func(t *testing.T) {
+		room, err := w.carol.CreateRoom("Many", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rooms := []string{room, w.thread(room, "One"), w.thread(room, "Two")}
+		hank := w.a.Member("hank")
+		for _, id := range rooms {
+			if err := hank.Call("room_join", map[string]string{"room_id": id}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		owner.mu.Lock()
+		owner.brief = true
+		owner.mu.Unlock()
+		lists := 0
+		owner.set(func(method string, params jsontext.Value) *apron.Error {
+			if method == "room_list" && strings.Contains(string(params), `"members"`) {
+				if lists++; lists == 3 {
+					return apron.RetryAfter("Slow down", time.Second)
+				}
+			}
+			return nil
+		})
+		defer func() {
+			owner.set(nil)
+			owner.mu.Lock()
+			owner.brief = false
+			owner.mu.Unlock()
+		}()
+		w.share(room)
+		for _, id := range rooms {
+			mirrorRoom := w.mirrorThread(id)
+			eventually(t, "Hank in "+id, func() bool { return slices.Contains(memberIDs(t, w.dave, mirrorRoom), "hank@a.example") })
 		}
 	})
 
