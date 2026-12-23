@@ -180,7 +180,7 @@ func (f *Federation) list() string {
 					continue
 				}
 				state := "mirroring, " + m.describeState()
-				if s.Stopped {
+				if s.stopped() {
 					state = "stopped"
 				}
 				title := s.MirrorRoom

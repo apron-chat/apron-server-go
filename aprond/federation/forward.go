@@ -47,7 +47,7 @@ func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (aprond.Writ
 		switch {
 		case s.m != m:
 			return aprond.WriteResult{}, aprond.Denied("A message moves only between rooms that one server hosts")
-		case s.Stopped:
+		case s.stopped():
 			return aprond.WriteResult{}, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s, and takes no more writes", m.p.host))
 		}
 	}
@@ -517,7 +517,7 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 		return aprond.SkipEvent(err)
 	}
 	s, ok := f.shareOf(record.RoomID)
-	if !ok || s.Stopped {
+	if !ok || s.stopped() {
 		return nil
 	}
 	m := s.m

@@ -234,9 +234,7 @@ func (f *Federation) bind(p *peer) error {
 	var rooms []aprond.LinkRoom
 	if m := p.mirror; m != nil {
 		for _, s := range m.shares {
-			if !s.Stopped {
-				rooms = append(rooms, aprond.LinkRoom{Room: s.MirrorRoom, Remote: s.OwnerRoom, Direction: aprond.LinkIn, Hosted: true})
-			}
+			rooms = append(rooms, aprond.LinkRoom{Room: s.MirrorRoom, Remote: s.OwnerRoom, Direction: aprond.LinkIn, Hosted: true})
 		}
 	}
 	f.mu.Unlock()

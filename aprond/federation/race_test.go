@@ -2,7 +2,6 @@ package federation
 
 import (
 	"context"
-	"encoding/json/v2"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
@@ -33,7 +34,7 @@ func (w *world) boundRooms() (bound, mirrored []string) {
 		bound = append(bound, room.Room)
 	}
 	for _, s := range m.sharesList() {
-		if !s.Stopped {
+		if !s.stopped() {
 			mirrored = append(mirrored, s.MirrorRoom)
 		}
 	}
@@ -72,25 +73,24 @@ func (w *world) thread(ownerRoom, title string) string {
 	return made.RoomID
 }
 
-// connectHeld runs Dave's /remote connect of A's room, and, while the
-// owner's result that holds each of texts is on its way to it, meanwhile.
-func (c *chaos) connectHeld(ownerRoom string, meanwhile func(), texts ...string) {
-	c.t.Helper()
-	invite := c.inviteTo(ownerRoom)
-	c.caughtUp(c.carol, ownerRoom)
-	came, release := c.relay.hold(true, append(texts, `"result"`)...)
-	connected := make(chan struct{})
+// connecting starts Dave's /remote connect of A's room with invite, and
+// returns what waits for its notice.
+func (w *world) connecting(invite string) (notice func() string) {
+	w.t.Helper()
+	done := make(chan struct{})
+	var notices []string
 	var err error
 	go func() {
-		defer close(connected)
-		_, err = c.dave.Command("general", "/remote connect "+invite)
+		defer close(done)
+		notices, err = w.dave.Command("general", "/remote connect "+invite)
 	}()
-	wait(c.t, "the owner's result", came)
-	meanwhile()
-	release()
-	wait(c.t, "/remote connect", connected)
-	if err != nil {
-		c.t.Fatal(err)
+	return func() string {
+		w.t.Helper()
+		wait(w.t, "/remote connect", done)
+		if err != nil || len(notices) != 1 {
+			w.t.Fatalf("/remote connect: %q, %v", notices, err)
+		}
+		return notices[0]
 	}
 }
 
@@ -185,11 +185,7 @@ func TestMirrorRaces(t *testing.T) {
 		if _, err := w.dave.Command("general", "/remote connect "+invite); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "the records read again", func() bool {
-			m.f.mu.Lock()
-			defer m.f.mu.Unlock()
-			return len(m.rewinds) == 0
-		})
+		eventually(t, "the records read again", func() bool { s, _ := m.share(room); return s.State == shareMirrors })
 		if after := roomOf(t, w.dave, w.mirrorRoom).LatestLogID; after != before {
 			t.Fatalf("the first room's log went from %s to %s", before, after)
 		}
@@ -255,7 +251,7 @@ func TestMirrorRaces(t *testing.T) {
 				})
 			}
 			record := apron.Room{RoomID: fmt.Sprintf("owner-thread-%d", i), ParentRoomID: w.ownerRoom, Title: "At once"}
-			_, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil)
+			_, err := m.makeThread(testContext(t), record, parent, nil, nil)
 			close(made)
 			wg.Wait()
 			if err != nil {
@@ -275,14 +271,16 @@ func TestMirrorRaces(t *testing.T) {
 		parent, _ := m.share(room)
 		m.stop(testContext(t), room, "This room stops.")
 		record := apron.Room{RoomID: "owner-thread", ParentRoomID: room, Title: "Late"}
-		if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
+		if _, err := m.makeThread(testContext(t), record, parent, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if s, ok := m.share(record.RoomID); ok {
 			t.Fatalf("a thread of a room that stopped mirrors: %+v", s)
 		}
 
-		// Threads made in a loop as the room stops.
+		// Threads made in a loop as the room stops, by a mirror that does not
+		// pace what connecting so many rooms asks the owner.
+		m.pace.SetLimit(rate.Inf)
 		for i := range 20 {
 			room, _ := w.carol.CreateRoom("Another", false)
 			w.share(room)
@@ -291,7 +289,7 @@ func TestMirrorRaces(t *testing.T) {
 			wg.Go(func() {
 				for j := range 20 {
 					record := apron.Room{RoomID: fmt.Sprintf("late-%d-%d", i, j), ParentRoomID: room, Title: "Late"}
-					if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
+					if _, err := m.makeThread(testContext(t), record, parent, nil, nil); err != nil {
 						t.Error(err)
 					}
 				}
@@ -299,7 +297,7 @@ func TestMirrorRaces(t *testing.T) {
 			m.stop(testContext(t), room, "This room stops.")
 			wg.Wait()
 			for _, s := range m.sharesList() {
-				if s.Parent == room && !s.Stopped {
+				if s.Parent == room && !s.stopped() {
 					t.Fatalf("round %d: a thread of a room that stopped mirrors: %+v", i, s)
 				}
 			}
@@ -307,108 +305,135 @@ func TestMirrorRaces(t *testing.T) {
 	})
 }
 
-// What the owner logs in a room's thread while /remote connect lists the
-// threads, which the mirror's connection has before the thread has its
-// mirror thread, reaches it: a message, and a member's leave, over the
-// listing's older members.
-func TestThreadWritesDuringConnect(t *testing.T) {
+// What the owner logs while /remote connect makes a mirror room, and gives
+// it its members and threads, reaches it, though the mirror's session has
+// passed it by then; and neither the end of the connection nor a restart of
+// the mirror meanwhile leaves any out. Each case connects a room of its own,
+// with a thread.
+func TestConnectRaces(t *testing.T) {
 	c := setUpChaos(t)
-	room, _ := c.carol.CreateRoom("Second", false)
-	thread := c.thread(room, "Early")
-	hank := c.a.Member("hank")
-	for _, id := range []string{room, thread} {
-		if err := hank.Call("room_join", map[string]string{"room_id": id}, nil); err != nil {
+	setUp := func(t *testing.T) (room, thread, invite string) {
+		t.Helper()
+		room, err := c.carol.CreateRoom("Second", false)
+		if err != nil {
 			t.Fatal(err)
 		}
+		thread = c.thread(room, "Early")
+		invite = c.inviteTo(room)
+		c.caughtUp(c.carol, room)
+		return room, thread, invite
 	}
-	var during apron.LogID
-	c.connectHeld(room, func() {
-		var err error
-		if during, err = c.carol.Post(thread, "during the connect"); err != nil {
+	copied := func(t *testing.T, room, text string) {
+		t.Helper()
+		find(t, c.dave, c.mirrorThread(room), withText(text))
+	}
+
+	// Logged before the mirror room is kept.
+	t.Run("room", func(t *testing.T) {
+		room, thread, invite := setUp(t)
+		came, release := c.relay.hold(true, `"joined":[`, `"Second"`)
+		notice := c.connecting(invite)
+		wait(t, "the owner's record of the room", came)
+		for _, id := range []string{room, thread} {
+			if _, err := c.carol.Post(id, "as it connected"); err != nil {
+				t.Fatal(err)
+			}
+			c.caughtUp(c.carol, id)
+		}
+		release()
+		notice()
+		copied(t, room, "as it connected")
+		copied(t, thread, "as it connected")
+	})
+
+	// Logged after the owner listed the threads, before the thread has its
+	// mirror thread: a message, and the leave of a member it listed.
+	t.Run("thread", func(t *testing.T) {
+		room, thread, invite := setUp(t)
+		hank := c.a.Member("hank")
+		for _, id := range []string{room, thread} {
+			if err := hank.Call("room_join", map[string]string{"room_id": id}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.caughtUp(c.carol, thread)
+		m := c.mirror()
+		came, release := c.relay.hold(false, `"joined":[`, `"Early"`, `"members"`)
+		notice := c.connecting(invite)
+		wait(t, "the owner's list of the threads", came)
+		unblock := sync.OnceFunc(m.threadMu.Unlock)
+		m.threadMu.Lock()
+		t.Cleanup(unblock)
+		release()
+		if _, err := c.carol.Post(thread, "as it was listed"); err != nil {
 			t.Fatal(err)
 		}
 		if err := hank.Call("room_leave", map[string]string{"room_id": thread}, nil); err != nil {
 			t.Fatal(err)
 		}
 		c.caughtUp(c.carol, thread)
-	}, `"Early"`, `"members"`)
-	mirrorThread := c.mirrorThread(thread)
-	copied := find(t, c.dave, mirrorThread, withText("during the connect"))
-	if remoteOf(copied.Ext).MessageID != during.String() {
-		t.Fatalf("the copy: %+v", copied)
-	}
-	eventually(t, "Hank's leave", func() bool {
-		return !slices.Contains(memberIDs(t, c.dave, mirrorThread), "hank@a.example")
-	})
-}
-
-// A thread that the owner's records had mirrored before /remote connect
-// got to it, such as one renamed meanwhile, gets the mirror threads of its
-// own threads all the same.
-func TestThreadMadeDuringConnect(t *testing.T) {
-	c := setUpChaos(t)
-	room, _ := c.carol.CreateRoom("Second", false)
-	thread := c.thread(room, "Early")
-	below := c.thread(thread, "Below")
-	c.connectHeld(room, func() {
-		if err := c.carol.Call("room_set", map[string]any{"room_id": thread, "title": "Early (renamed)"}, nil); err != nil {
-			t.Fatal(err)
-		}
-		c.mirrorThread(thread)
-	}, `"Early"`, `"members"`)
-	c.mirrorThread(below)
-}
-
-// A record that the mirror passed over just before /remote connect kept
-// the share of its room, and has not moved its place past yet, is read
-// again: the mirror's place alone does not say what it has seen.
-func TestRecordAppliedDuringConnect(t *testing.T) {
-	c := setUpChaos(t)
-	m := c.mirror()
-	room, _ := c.carol.CreateRoom("Second", false)
-	link := c.linkConn()
-	unblock := sync.OnceFunc(m.threadMu.Unlock)
-	var page apron.HistoryResult
-	c.connectHeld(room, func() {
-		// The mirror's goroutine waits to make a thread of the first room,
-		// and the test applies the page that follows in its place.
-		m.threadMu.Lock()
-		t.Cleanup(unblock)
-		held := roomOf(t, c.carol, c.thread(c.ownerRoom, "Held")).LogID
-		eventually(t, "the mirror applies the thread", func() bool {
-			// From a history page, or live.
-			m.f.mu.Lock()
-			reached := m.reached
-			m.f.mu.Unlock()
-			if reached >= held {
-				return true
-			}
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			m.queue.mu.Lock()
-			defer m.queue.mu.Unlock()
-			return m.applied+uint64(len(m.queue.frames)) < m.queue.pushed
+		unblock()
+		notice()
+		copied(t, thread, "as it was listed")
+		eventually(t, "Hank's leave", func() bool {
+			return !slices.Contains(memberIDs(t, c.dave, c.mirrorThread(thread)), "hank@a.example")
 		})
-		after := m.position() + 1
-		if _, err := c.carol.Post(room, "during the connect"); err != nil {
+	})
+
+	// A thread that the owner's records had mirrored before the listing got to
+	// it gets the mirror threads of its own threads all the same.
+	t.Run("thread of a thread", func(t *testing.T) {
+		room, thread, invite := setUp(t)
+		below := c.thread(thread, "Below")
+		c.caughtUp(c.carol, below)
+		came, release := c.relay.hold(false, `"joined":[`, `"Second"`, `"members"`)
+		notice := c.connecting(invite)
+		wait(t, "the owner's list of the members", came)
+		parent, ok := c.mirror().share(room)
+		if !ok {
+			t.Fatal("no mirror room yet")
+		}
+		if _, err := c.mirror().makeThread(testContext(t), roomOf(t, c.carol, thread).Room, parent, nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		raw, err := link.Call(testContext(t), "history", apron.HistoryParams{After: apron.At(after)})
-		if err != nil || json.Unmarshal(raw, &page) != nil || len(page.Messages) != 1 {
-			t.Fatalf("the page: %s, %v", raw, err)
+		release()
+		notice()
+		c.mirrorThread(below)
+	})
+
+	// The connection ends before the owner's list of the threads comes: the
+	// admin's notice waits for the next one's.
+	t.Run("cut", func(t *testing.T) {
+		_, thread, invite := setUp(t)
+		came, release := c.relay.hold(false, `"joined":[`, `"Early"`, `"members"`)
+		notice := c.connecting(invite)
+		wait(t, "the owner's list of the threads", came)
+		c.relay.cut()
+		release()
+		if text := notice(); !strings.HasSuffix(text, "from now on.") {
+			t.Fatalf("the notice: %q", text)
 		}
-		page.Rooms, page.Memberships = nil, nil
-		if err := m.applyPage(testContext(t), page, false); err != nil {
+		if _, ok := c.mirror().share(thread); !ok {
+			t.Fatal("connected, without the thread")
+		}
+	})
+
+	// The mirror restarts before it has the threads.
+	t.Run("restart", func(t *testing.T) {
+		_, thread, invite := setUp(t)
+		came, release := c.relay.hold(false, `"joined":[`, `"Early"`, `"members"`)
+		conn := dialAs(t, c.b, c.dave)
+		go conn.Command(testContext(t), apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/remote connect " + invite}})
+		wait(t, "the owner's list of the threads", came)
+		c.relay.set(func(r *relay) { r.down = true })
+		c.relay.cut()
+		release()
+		c.restartMirror(func() { c.relay.set(func(r *relay) { r.down = false }) })
+		if _, err := c.carol.Post(thread, "after the restart"); err != nil {
 			t.Fatal(err)
 		}
-	}, `"Second"`, `"members"`)
-	if err := m.advance(page.LastLogID); err != nil {
-		t.Fatal(err)
-	}
-	unblock()
-	m.wakeUp()
-	second, _ := m.share(room)
-	find(t, c.dave, second.MirrorRoom, withText("during the connect"))
+		copied(t, thread, "after the restart")
+	})
 }
 
 // nameOnA is the name A has of B's user userID, as a member of the shared
@@ -436,10 +461,10 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	came, release := c.relay.hold(true, `"result"`, `"joined"`)
 	c.relay.cut()
 	wait(t, "the owner's list", came)
-	if _, err := c.dave.Command("general", "/remote connect "+c.inviteTo(room)); err != nil {
-		t.Fatal(err)
-	}
+	notice := c.connecting(c.inviteTo(room))
+	eventually(t, "the mirror room", func() bool { _, ok := c.mirror().share(room); return ok })
 	release()
+	notice()
 	id, err := c.carol.Post(room, "after the check")
 	if err != nil {
 		t.Fatal(err)

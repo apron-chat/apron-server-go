@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -124,6 +125,47 @@ func TestOwnerRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		find(t, w.carol, w.ownerRoom, withText("from someone with a long name"))
+	})
+
+	// An owner that puts off every other list, where a mirror asks for one for
+	// each room with threads, holds up neither the owner's messages nor, but
+	// for a while, a room connected meanwhile.
+	t.Run("lists put off", func(t *testing.T) {
+		more, err := w.carol.CreateRoom("More", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.share(more)
+		for _, room := range []string{w.ownerRoom, more} {
+			w.mirrorThread(w.thread(room, "Deploys"))
+		}
+		late, err := w.carol.CreateRoom("Late", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		early := w.thread(late, "Early")
+		lists := 0
+		owner.set(func(method string) *apron.Error {
+			if method != "room_list" {
+				return nil
+			}
+			if lists++; lists%2 == 0 {
+				return apron.RetryAfter("Slow down", time.Second)
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		conn, err := w.mirror().connection(testContext(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if _, err := w.carol.Post(w.ownerRoom, "after the reconnect"); err != nil {
+			t.Fatal(err)
+		}
+		find(t, w.dave, w.mirrorRoom, withText("after the reconnect"))
+		w.share(late)
+		w.mirrorThread(early)
 	})
 }
 

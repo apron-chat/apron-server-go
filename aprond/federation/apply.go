@@ -41,11 +41,24 @@ type record struct {
 	membership *apron.Membership
 }
 
+// roomID is the owner's room that the record is of.
+func (r record) roomID() string {
+	switch {
+	case r.message != nil:
+		return r.message.RoomID
+	case r.reactions != nil:
+		return r.reactions.RoomID
+	case r.room != nil:
+		return r.room.RoomID
+	}
+	return r.membership.RoomID
+}
+
 // applyPage applies a history page's records in log_id order across its
 // arrays, so that a thread exists before its messages, and a message
-// before its reactions.
-func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, live bool) error {
-	m.reach(page.LastLogID)
+// before its reactions: those of the mirror room of the owner's room top
+// and its threads alone, unless it is "".
+func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, top string) error {
 	var records []record
 	for i := range page.Rooms {
 		records = append(records, record{logID: page.Rooms[i].LogID, room: &page.Rooms[i]})
@@ -61,7 +74,10 @@ func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, live b
 	}
 	slices.SortStableFunc(records, func(a, b record) int { return cmp.Compare(a.logID, b.logID) })
 	for _, r := range records {
-		if err := m.apply(ctx, r, live); err != nil {
+		if top != "" && !m.partOf(r, top) {
+			continue
+		}
+		if err := m.apply(ctx, r, false); err != nil {
 			return err
 		}
 	}
@@ -127,7 +143,6 @@ func (m *mirror) applyFrame(ctx context.Context, conn *client.Conn, frame apron.
 
 // applyAndAdvance applies a live record, and moves the mirror's place.
 func (m *mirror) applyAndAdvance(ctx context.Context, r record) error {
-	m.reach(r.logID)
 	if err := m.apply(ctx, r, true); err != nil {
 		return err
 	}
@@ -138,14 +153,14 @@ func (m *mirror) applyAndAdvance(ctx context.Context, r record) error {
 // or of a mirror thread, gets its mirror thread, with the members the
 // room_update lists, which carry its creator, who joined before the link.
 func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[string]apron.User) error {
-	if !view.IsThread() || view.Private {
+	if !view.IsThread() {
 		return nil
 	}
 	parent, ok := m.share(view.ParentRoomID)
 	if !ok {
 		return nil
 	}
-	_, err := m.makeThread(ctx, view.Room, &parent, 0, view.Members, users)
+	_, err := m.mirrorThread(ctx, view, parent, users)
 	return m.skipRefusal(err, "a thread of the owner's")
 }
 
@@ -741,7 +756,7 @@ func (m *mirror) applyRoom(ctx context.Context, room apron.Room) error {
 		if !ok {
 			return nil
 		}
-		_, err := m.makeThread(ctx, room, &parent, 0, nil, nil)
+		_, err := m.makeThread(ctx, room, parent, nil, nil)
 		return err
 	}
 	return nil

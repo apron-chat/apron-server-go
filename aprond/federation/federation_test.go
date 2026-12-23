@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
@@ -537,6 +539,7 @@ func TestExistingThreads(t *testing.T) {
 func TestExistingThreadsWhileConnected(t *testing.T) {
 	for range 5 {
 		w := setUp(t, false)
+		w.mirror().pace.SetLimit(rate.Inf)
 		room, _ := w.carol.CreateRoom("Second", false)
 		var thread apron.RoomSetResult
 		if err := w.carol.Call("room_set", map[string]any{"parent_room_id": room, "title": "Early", "private": false}, &thread); err != nil {
@@ -571,7 +574,7 @@ func TestMakeThreadOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
+			if _, err := m.makeThread(testContext(t), record, parent, nil, nil); err != nil {
 				t.Error(err)
 			}
 		})
@@ -671,7 +674,7 @@ func TestLinkRemovedOnOwner(t *testing.T) {
 	}
 	eventually(t, "the mirror thread stops", func() bool {
 		s, ok := w.fb.shareOf(thread)
-		return ok && s.Stopped
+		return ok && s.stopped()
 	})
 	if _, err := w.bob.Post(thread, "in the stopped thread"); err == nil {
 		t.Fatal("a stopped thread took a write")
@@ -682,7 +685,7 @@ func TestLinkRemovedOnOwner(t *testing.T) {
 	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": link}, nil); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the mirror room stops", func() bool { s, _ := w.fb.shareOf(w.mirrorRoom); return s.Stopped })
+	eventually(t, "the mirror room stops", func() bool { s, _ := w.fb.shareOf(w.mirrorRoom); return s.stopped() })
 	if _, err := w.bob.Post(w.mirrorRoom, "after"); err == nil {
 		t.Fatal("a stopped mirror room took a write")
 	}
