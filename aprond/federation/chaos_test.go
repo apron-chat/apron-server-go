@@ -724,7 +724,25 @@ func TestSharedAgainWhileAway(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	release()
+	// The mirror stops a room that it reads the link left, unless the joining
+	// is there too: it applies the log once both rooms' are.
+	m := c.mirror()
+	func() {
+		c.fb.mu.Lock()
+		defer c.fb.mu.Unlock()
+		release()
+		eventually(t, "the link's joinings", func() bool {
+			m.mu.Lock()
+			q := m.queue
+			m.mu.Unlock()
+			if q == nil {
+				return false
+			}
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			return joinsAgain(c.ownerRoom, q.queued) && joinsAgain(thread, q.queued)
+		})
+	}()
 	for _, room := range []string{c.mirrorRoom, again} {
 		find(t, c.dave, room, withText("shared at once"))
 	}
