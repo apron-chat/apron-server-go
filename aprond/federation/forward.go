@@ -83,7 +83,9 @@ func (m *mirror) forward(ctx context.Context, w *aprond.Write, shares []share) (
 			m.f.host.Logger().Info("a write could not reach the owner", "owner", m.p.address, "error", err)
 			return aprond.WriteResult{}, unreachable(m.p.host)
 		}
-		if remoteReason(err) == "not_joined" {
+		// Of a message that exists, it may be about another room, which the
+		// message is in by now: what the owner says of the link's rooms decides.
+		if newIn := w.Method == "room_set" || w.Method == "message" && w.Message.MessageID == 0; newIn && remoteReason(err) == "not_joined" {
 			m.stop(shares[0], m.stoppedBy())
 		}
 		return aprond.WriteResult{}, err

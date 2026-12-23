@@ -661,6 +661,29 @@ func TestLinkRemovedOnOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	thread := w.mirrorThread(made.RoomID)
+
+	// Bob's reaction to the copy of a message that moved to a room that the
+	// link is not in, which the owner refuses for that one, stops no room.
+	elsewhere, err := w.carol.CreateRoom("Not shared", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := w.carol.Post(w.ownerRoom, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := find(t, w.bob, w.mirrorRoom, withText("moved")).MessageID
+	if err := w.carol.Call("message", map[string]any{"message_id": moved, "room_id": elsewhere, "body": map[string]string{"text": "moved"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == copied && m.Deleted })
+	if err := w.bob.Call("reactions", map[string]any{"message_id": copied, "emojis": []string{"👀"}}, nil); remoteReason(err) != "not_joined" {
+		t.Fatalf("a reaction to a message elsewhere: %v", err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "goes on"); err != nil {
+		t.Fatal(err)
+	}
+
 	link := "link-b.example"
 	if err := w.carol.Call("room_leave", map[string]string{"room_id": made.RoomID, "user_id": link}, nil); err != nil {
 		t.Fatal(err)
