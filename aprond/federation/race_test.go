@@ -136,8 +136,16 @@ func TestMirrorRaces(t *testing.T) {
 	// next one.
 	t.Run("flush", func(t *testing.T) {
 		fay := w.b.Member("fay")
-		unblock := sync.OnceFunc(m.profileMu.Unlock)
-		m.profileMu.Lock()
+		sending := make(chan struct{})
+		m.mu.Lock()
+		m.naming["fay"] = sending
+		m.mu.Unlock()
+		unblock := sync.OnceFunc(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			delete(m.naming, "fay")
+			close(sending)
+		})
 		t.Cleanup(unblock)
 		if err := fay.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
 			t.Fatal(err)
@@ -183,6 +191,26 @@ func TestMirrorRaces(t *testing.T) {
 		if after := roomOf(t, w.dave, w.mirrorRoom).LatestLogID; after != before {
 			t.Fatalf("the first room's log went from %s to %s", before, after)
 		}
+	})
+
+	// The mirror fills a room that /remote connect kept and has not bound the
+	// link with yet, which the owner's members join only then.
+	t.Run("fill before bind", func(t *testing.T) {
+		room, err := w.carol.CreateRoom("Second", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.inviteTo(room)
+		mirrorRoom, err := m.p.link.CreateRoom(testContext(t), aprond.LinkRoomOptions{Title: "Second", Members: []string{"dave"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &share{OwnerRoom: room, MirrorRoom: mirrorRoom, Start: roomOf(t, w.carol, room).LatestLogID, State: shareListing, m: m}
+		m.f.mu.Lock()
+		m.shares[room], m.f.rooms[mirrorRoom] = s, s
+		m.f.mu.Unlock()
+		m.wakeUp()
+		eventually(t, "the owner's members", func() bool { return slices.Contains(memberIDs(t, w.dave, mirrorRoom), "carol@a.example") })
 	})
 
 	// Two admins who connect one room at once make one mirror room of it: the
@@ -244,16 +272,18 @@ func TestMirrorRaces(t *testing.T) {
 					}
 				})
 			}
-			record := apron.Room{RoomID: fmt.Sprintf("owner-thread-%d", i), ParentRoomID: w.ownerRoom, Title: "At once"}
-			_, err := m.makeThread(testContext(t), record, parent, nil, nil)
+			thread := apron.RoomView{Room: apron.Room{RoomID: fmt.Sprintf("owner-thread-%d", i), ParentRoomID: w.ownerRoom, Title: "At once"}}
+			err := m.makeThread(testContext(t), thread, parent, 0, nil)
 			close(made)
 			wg.Wait()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bound, mirrored := w.boundRooms(); !slices.Equal(bound, mirrored) {
-				t.Fatalf("round %d: the link is bound with %v, and %v mirror", i, bound, mirrored)
-			}
+			// In time, as the owner's list may stop such a thread meanwhile.
+			eventually(t, "the link is bound with what mirrors", func() bool {
+				bound, mirrored := w.boundRooms()
+				return slices.Equal(bound, mirrored)
+			})
 		}
 	})
 
@@ -263,12 +293,12 @@ func TestMirrorRaces(t *testing.T) {
 		room, _ := w.carol.CreateRoom("Another", false)
 		w.share(room)
 		parent, _ := m.share(room)
-		m.stop(testContext(t), room, "This room stops.")
-		record := apron.Room{RoomID: "owner-thread", ParentRoomID: room, Title: "Late"}
-		if _, err := m.makeThread(testContext(t), record, parent, nil, nil); err != nil {
+		m.stop(parent, "This room stops.")
+		thread := apron.RoomView{Room: apron.Room{RoomID: "owner-thread", ParentRoomID: room, Title: "Late"}}
+		if err := m.makeThread(testContext(t), thread, parent, 0, nil); err != nil {
 			t.Fatal(err)
 		}
-		if s, ok := m.share(record.RoomID); ok {
+		if s, ok := m.share(thread.RoomID); ok {
 			t.Fatalf("a thread of a room that stopped mirrors: %+v", s)
 		}
 
@@ -282,13 +312,13 @@ func TestMirrorRaces(t *testing.T) {
 			var wg sync.WaitGroup
 			wg.Go(func() {
 				for j := range 20 {
-					record := apron.Room{RoomID: fmt.Sprintf("late-%d-%d", i, j), ParentRoomID: room, Title: "Late"}
-					if _, err := m.makeThread(testContext(t), record, parent, nil, nil); err != nil {
+					thread := apron.RoomView{Room: apron.Room{RoomID: fmt.Sprintf("late-%d-%d", i, j), ParentRoomID: room, Title: "Late"}}
+					if err := m.makeThread(testContext(t), thread, parent, 0, nil); err != nil {
 						t.Error(err)
 					}
 				}
 			})
-			m.stop(testContext(t), room, "This room stops.")
+			m.stop(parent, "This room stops.")
 			wg.Wait()
 			for _, s := range m.sharesList() {
 				if s.Parent == room && !s.stopped() {
@@ -332,10 +362,22 @@ func TestConnectRaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		find(t, c.dave, c.mirrorRoom, withText("about to move"))
+		elsewhere, err := c.carol.CreateRoom("Not shared", false)
+		if err != nil {
+			t.Fatal(err)
+		}
 		came, release := c.relay.hold(true, `"joined":[`, `"Second"`)
 		notice := c.connecting(invite)
 		wait(t, "the owner's record of the room", came)
 		for _, id := range []string{room, thread} {
+			// One that moves out of the shared rooms does not come.
+			out, err := c.carol.Post(id, "in the wrong room")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.carol.Call("message", map[string]any{"message_id": out, "room_id": elsewhere, "body": map[string]string{"text": "in the wrong room"}}, nil); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := c.carol.Post(id, "as it connected"); err != nil {
 				t.Fatal(err)
 			}
@@ -350,10 +392,18 @@ func TestConnectRaces(t *testing.T) {
 		copied(t, room, "as it connected")
 		copied(t, room, "about to move")
 		copied(t, thread, "as it connected")
+		for _, id := range []string{room, thread} {
+			for _, m := range messages(t, c.dave, c.mirrorThread(id)) {
+				if m.Body.Text == "in the wrong room" && !m.Deleted {
+					t.Fatalf("room %s has a message that moved out of the shared rooms", id)
+				}
+			}
+		}
 	})
 
 	// Logged after the owner listed the threads, before the thread has its
-	// mirror thread: a message, and the leave of a member it listed.
+	// mirror thread: a message, and the leave of a member it listed; and
+	// threads that it listed and shares no more, or again.
 	t.Run("thread", func(t *testing.T) {
 		room, thread, invite := setUp(t)
 		hank := c.a.Member("hank")
@@ -362,49 +412,33 @@ func TestConnectRaces(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		c.caughtUp(c.carol, thread)
-		m := c.mirror()
+		gone, back := c.thread(room, "Gone"), c.thread(room, "Back")
+		c.caughtUp(c.carol, back)
 		came, release := c.relay.hold(false, `"joined":[`, `"Early"`, `"members"`)
 		notice := c.connecting(invite)
 		wait(t, "the owner's list of the threads", came)
-		unblock := sync.OnceFunc(m.threadMu.Unlock)
-		m.threadMu.Lock()
-		t.Cleanup(unblock)
-		release()
 		if _, err := c.carol.Post(thread, "as it was listed"); err != nil {
 			t.Fatal(err)
 		}
 		if err := hank.Call("room_leave", map[string]string{"room_id": thread}, nil); err != nil {
 			t.Fatal(err)
 		}
-		c.caughtUp(c.carol, thread)
-		unblock()
-		notice()
-		copied(t, thread, "as it was listed")
-		eventually(t, "Hank's leave", func() bool {
-			return !slices.Contains(memberIDs(t, c.dave, c.mirrorThread(thread)), "hank@a.example")
-		})
-	})
-
-	// A thread that the owner's records had mirrored before the listing got to
-	// it gets the mirror threads of its own threads all the same.
-	t.Run("thread of a thread", func(t *testing.T) {
-		room, thread, invite := setUp(t)
-		below := c.thread(thread, "Below")
-		c.caughtUp(c.carol, below)
-		came, release := c.relay.hold(false, `"joined":[`, `"Second"`, `"members"`)
-		notice := c.connecting(invite)
-		wait(t, "the owner's list of the members", came)
-		parent, ok := c.mirror().share(room)
-		if !ok {
-			t.Fatal("no mirror room yet")
+		for _, change := range [][2]string{{"room_leave", gone}, {"room_leave", back}, {"room_join", back}} {
+			if err := c.carol.Call(change[0], map[string]string{"room_id": change[1], "user_id": "link-b.example"}, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := c.mirror().makeThread(testContext(t), roomOf(t, c.carol, thread).Room, parent, nil, nil); err != nil {
+		if _, err := c.carol.Post(back, "shared again"); err != nil {
 			t.Fatal(err)
 		}
 		release()
 		notice()
-		c.mirrorThread(below)
+		copied(t, thread, "as it was listed")
+		copied(t, back, "shared again")
+		eventually(t, "the thread not shared stops", func() bool { _, ok := c.mirror().share(gone); return !ok })
+		eventually(t, "Hank's leave", func() bool {
+			return !slices.Contains(memberIDs(t, c.dave, c.mirrorThread(thread)), "hank@a.example")
+		})
 	})
 
 	// The connection ends before the owner's list of the threads comes: the
@@ -482,6 +516,66 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 		t.Fatal("the room connected meanwhile stopped")
 	}
 	find(t, c.dave, s.MirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+
+	// A list that the owner made before a frame that comes ahead of it, or
+	// before a mirror room was made, does not undo what they say: applied by
+	// hand, as the mirror is away.
+	thread := c.thread(c.ownerRoom, "Deploys")
+	first := c.mirrorThread(thread)
+	c.relay.set(func(r *relay) { r.down = true })
+	c.relay.cut()
+	c.disconnected()
+	m := c.mirror()
+	view := roomOf(t, c.carol, thread)
+	left := apron.RoomUpdate{Left: []apron.RoomRef{{RoomID: thread}}}
+	joined := apron.RoomUpdate{Joined: []apron.RoomView{view}}
+	apply := func(shared, asked bool, frames ...apron.RoomUpdate) (share, bool) {
+		t.Helper()
+		q := newFrameQueue()
+		for _, frame := range frames {
+			encoded, err := apron.Marshal(map[string]any{"method": "room_update", "params": frame})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.push(encoded)
+		}
+		l := &listing{members: true, shares: make(map[string]bool)}
+		for _, s := range m.sharesList() {
+			l.shares[s.MirrorRoom] = asked || s.OwnerRoom != thread
+		}
+		for _, room := range []string{c.ownerRoom, room} {
+			l.joined = append(l.joined, roomOf(t, c.carol, room))
+		}
+		if shared {
+			l.joined = append(l.joined, view)
+		}
+		q.add(queued{list: l})
+		if err := m.applyQueued(testContext(t), q); err != nil {
+			t.Fatal(err)
+		}
+		return m.share(thread)
+	}
+	if s, ok := apply(false, true, left, joined); !ok || s.MirrorRoom != first || s.State != shareReading {
+		t.Fatalf("a thread shared again at once: %+v, %v", s, ok)
+	}
+	if s, ok := apply(true, true, left); ok {
+		t.Fatalf("a thread not shared since the list mirrors: %+v", s)
+	}
+	if s, ok := apply(false, true, joined); !ok || s.MirrorRoom == first {
+		t.Fatalf("a thread shared since the list: %+v, %v", s, ok)
+	}
+	if _, ok := apply(false, false); !ok {
+		t.Fatal("a thread that is mirrored since the list was asked for stopped")
+	}
+	if s, ok := apply(false, true); ok {
+		t.Fatalf("a thread that the list lacks mirrors: %+v", s)
+	}
+	if _, ok := apply(true, true); !ok {
+		t.Fatal("a thread that the list has does not mirror")
+	}
+	if _, ok := m.share(room); !ok {
+		t.Fatal("the other room stopped")
+	}
 }
 
 // What a mirror's admin and users do while it signs in to the owner, and
@@ -524,6 +618,27 @@ func TestSessionRaces(t *testing.T) {
 		during(func() { rename("Erin Three") }, "Erin Four", false)
 		during(func() { rename("Erin Five") }, "Erin Four", false)
 		during(func() { rename("Erin Six") }, "Erin Four", true)
+	})
+
+	// A user who makes a thread is a member of it, also when the connection
+	// ends before the owner's word that the link joined it, so that the mirror
+	// has it from the owner's list.
+	t.Run("thread", func(t *testing.T) {
+		came, release := c.relay.hold(false, `"joined":[`, `"Bob's"`)
+		var made apron.RoomSetResult
+		done := make(chan error)
+		go func() {
+			done <- c.bob.Call("room_set", map[string]any{"parent_room_id": c.mirrorRoom, "title": "Bob's", "private": false}, &made)
+		}()
+		wait(t, "the link's joining", came)
+		c.relay.cut()
+		release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if members := memberIDs(t, c.bob, made.RoomID); !slices.Contains(members, "bob") {
+			t.Fatalf("Bob's thread has the members %v", members)
+		}
 	})
 
 	// A /remote revoke while the mirror signs in to the owner, before it has a

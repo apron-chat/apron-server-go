@@ -2,7 +2,9 @@ package federation
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,30 +24,45 @@ import (
 // the owner's that this server does not take.
 
 // refusals answers the mirror's requests in the owner's place, where refuse
-// returns an error, on every connection the mirror makes.
+// returns an error, on every connection the mirror makes, which it makes none
+// of while down is set.
 type refusals struct {
 	mu     sync.Mutex
-	refuse func(method string) *apron.Error
+	refuse func(method string, params jsontext.Value) *apron.Error
+	down   bool
 }
 
-func (r *refusals) set(refuse func(method string) *apron.Error) {
+func (r *refusals) away(down bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.down = down
+}
+
+func (r *refusals) set(refuse func(method string, params jsontext.Value) *apron.Error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refuse = refuse
 }
 
-func (r *refusals) of(method string) *apron.Error {
+func (r *refusals) of(method string, params jsontext.Value) *apron.Error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.refuse == nil {
 		return nil
 	}
-	return r.refuse(method)
+	return r.refuse(method, params)
 }
 
 // proxy serves r in front of the owner at target, and returns its address.
 func (r *refusals) proxy(t *testing.T, target string) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		down := r.down
+		r.mu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
 		mirror, err := websocket.Accept(w, req, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
 			return
@@ -75,12 +92,13 @@ func (r *refusals) proxy(t *testing.T, target string) string {
 				return
 			}
 			var request struct {
-				ID     string `json:"id"`
-				Method string `json:"method"`
+				ID     string         `json:"id"`
+				Method string         `json:"method"`
+				Params jsontext.Value `json:"params"`
 			}
 			_ = json.Unmarshal(frame, &request)
 			to := owner
-			if e := r.of(request.Method); e != nil {
+			if e := r.of(request.Method, request.Params); e != nil {
 				to = mirror
 				frame, _ = json.Marshal(map[string]any{"id": request.ID, "error": e})
 			}
@@ -93,13 +111,15 @@ func (r *refusals) proxy(t *testing.T, target string) string {
 	return "ws" + strings.TrimPrefix(server.URL, "http")
 }
 
-// setUpRefusing is setUp with an owner that refuses as refusals says.
+// setUpRefusing is setUp with an owner that refuses as refusals says, and a
+// mirror that asks again soon.
 func setUpRefusing(t *testing.T) (*world, *refusals) {
 	w, r := &world{t: t}, new(refusals)
 	w.a, w.fa = serve(t, addressA, nil)
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
 	w.ownerRoom, _ = w.carol.CreateRoom("Ops", false)
-	w.b, w.fb = serve(t, addressB, nil, addressA+"="+r.proxy(t, w.a.WebSocketURL()))
+	tune := func(f *Federation) { f.least = time.Millisecond }
+	w.b, w.fb = serveTuned(t, addressB, nil, nil, tune, addressA+"="+r.proxy(t, w.a.WebSocketURL()))
 	w.fa.dial[addressB] = w.b.WebSocketURL()
 	w.dave = w.b.Member("dave", aprond.RoleAdmin)
 	w.mirrorRoom = w.share(w.ownerRoom)
@@ -110,49 +130,110 @@ func TestOwnerRefuses(t *testing.T) {
 	t.Parallel()
 	w, owner := setUpRefusing(t)
 
-	// A user whose name the owner refuses writes all the same.
-	t.Run("name", func(t *testing.T) {
-		owner.set(func(method string) *apron.Error {
-			if method == "me" {
-				return apron.InvalidParams("That name is too long")
-			}
-			return nil
-		})
-		defer owner.set(nil)
-		gwen := w.b.Member("gwen")
-		if err := gwen.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := gwen.Post(w.mirrorRoom, "from someone with a long name"); err != nil {
-			t.Fatal(err)
-		}
-		find(t, w.carol, w.ownerRoom, withText("from someone with a long name"))
-	})
-
-	// A join that the owner puts off is sent again on the same connection.
-	t.Run("join put off", func(t *testing.T) {
-		// For long enough that what else has the mirror send again is over.
+	// A join that the owner fails at each time holds up nobody else's, one
+	// that it puts off is sent again on the same connection, and a user whose
+	// join failed leaves all the same, in the end. None has the mirror read
+	// the owner's log, which an owner limits.
+	t.Run("joins", func(t *testing.T) {
 		var first time.Time
-		owner.set(func(method string) *apron.Error {
-			if method == "room_join" && first.IsZero() {
-				first = time.Now()
-			}
-			if method == "room_join" && time.Since(first) < 500*time.Millisecond {
-				return apron.RetryAfter("Slow down", time.Second)
+		failed, history := 0, 0
+		owner.set(func(method string, params jsontext.Value) *apron.Error {
+			switch {
+			case method == "history":
+				history++
+			case method == "room_join" && strings.Contains(string(params), `"ann"`):
+				failed++
+				return apron.ErrInternalError
+			case method == "room_join":
+				// For long enough that what else has the mirror send again is over.
+				if first.IsZero() {
+					first = time.Now()
+				}
+				if time.Since(first) < 500*time.Millisecond {
+					return apron.RetryAfter("Slow down", time.Second)
+				}
 			}
 			return nil
 		})
 		defer owner.set(nil)
-		fay := w.b.Member("fay")
-		if err := fay.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"ann", "fay"} {
+			if err := w.b.Member(name).Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 		eventually(t, "Fay's join on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "fay@b.example") })
+		m := w.mirror()
+		eventually(t, "the mirror gives up on Ann's join", func() bool { return len(w.fb.host.Store().Keys(m.key("pending", ""))) == 0 })
+		owner.set(nil)
+		if failed != mostTries || history > 0 {
+			t.Fatalf("%d joins of Ann's sent, and %d history pages read", failed, history)
+		}
 	})
 
-	// An owner that puts off every other list, where a mirror asks for one for
-	// each room with threads, holds up neither the owner's messages nor, but
-	// for a while, a room connected meanwhile.
+	// The owner invites the mirror to a room with many threads while it is
+	// away, and stops sharing a thread of another: the mirror asks for one
+	// list of it all, also when the owner fails at it at first, which holds up
+	// nothing meanwhile.
+	t.Run("lists", func(t *testing.T) {
+		thread := w.thread(w.ownerRoom, "Soon not shared")
+		mirrorThread := w.mirrorThread(thread)
+		m := w.mirror()
+		conn, err := m.connection(testContext(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner.away(true)
+		conn.Close()
+		w.disconnected()
+		if err := w.carol.Call("room_leave", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		room, err := w.carol.CreateRoom("Not connected", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 25 {
+			w.thread(room, fmt.Sprintf("Thread %d", i))
+		}
+		w.inviteTo(room)
+		if _, err := w.carol.Post(w.ownerRoom, "while away"); err != nil {
+			t.Fatal(err)
+		}
+		lists := 0
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "room_list" {
+				return apron.ErrInternalError
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		owner.away(false)
+		w.connected()
+		if _, err := w.dave.Post(w.mirrorRoom, "as the lists fail"); err != nil {
+			t.Fatal(err)
+		}
+		find(t, w.dave, w.mirrorRoom, withText("while away"))
+		if _, ok := m.share(thread); !ok {
+			t.Fatal("the thread stopped before the list came")
+		}
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "room_list" {
+				lists++
+			}
+			return nil
+		})
+		eventually(t, "the thread that is shared no more stops", func() bool { s, _ := w.fb.shareOf(mirrorThread); return s.stopped() })
+		if _, ok := m.share(room); ok {
+			t.Fatal("a room that nobody connected mirrors")
+		}
+		owner.set(nil)
+		if lists != 1 {
+			t.Fatalf("%d lists asked for", lists)
+		}
+	})
+
+	// An owner that puts off every other list holds up neither its messages
+	// nor, but for a while, a room connected meanwhile.
 	t.Run("lists put off", func(t *testing.T) {
 		more, err := w.carol.CreateRoom("More", false)
 		if err != nil {
@@ -168,7 +249,7 @@ func TestOwnerRefuses(t *testing.T) {
 		}
 		early := w.thread(late, "Early")
 		lists := 0
-		owner.set(func(method string) *apron.Error {
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
 			if method != "room_list" {
 				return nil
 			}
@@ -197,8 +278,9 @@ func TestOwnerRefuses(t *testing.T) {
 func TestRecordPastLimits(t *testing.T) {
 	t.Parallel()
 	w := setUp(t, false)
-	thread := apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: strings.Repeat("long ", 1000)}
-	if err := w.mirror().apply(testContext(t), record{room: &thread}, false); err != nil {
+	parent, _ := w.mirror().share(w.ownerRoom)
+	thread := apron.RoomView{Room: apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: strings.Repeat("long ", 1000)}}
+	if err := w.mirror().makeThread(testContext(t), thread, parent, 0, nil); err != nil {
 		t.Fatalf("the session ends, and the next one at the same record: %v", err)
 	}
 }

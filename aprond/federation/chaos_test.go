@@ -699,6 +699,32 @@ func TestSharedAgainWhileAway(t *testing.T) {
 	if again == stopped {
 		t.Fatal("the thread that stopped mirrors again")
 	}
+
+	// And as the mirror that comes back reads the log, before it has a list
+	// of what is shared: both go on, with what they got meanwhile.
+	c.relay.set(func(r *relay) { r.down = true })
+	c.relay.cut()
+	c.disconnected()
+	if _, err := c.carol.Post(c.ownerRoom, "while away"); err != nil {
+		t.Fatal(err)
+	}
+	came, release := c.relay.hold(true, `"result"`, "while away")
+	c.relay.set(func(r *relay) { r.down = false })
+	wait(t, "the owner's log", came)
+	for _, room := range []string{c.ownerRoom, thread} {
+		for _, method := range []string{"room_leave", "room_join"} {
+			if err := c.carol.Call(method, map[string]string{"room_id": room, "user_id": "link-b.example"}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := c.carol.Post(room, "shared at once"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release()
+	for _, room := range []string{c.mirrorRoom, again} {
+		find(t, c.dave, room, withText("shared at once"))
+	}
 }
 
 // TestOwnerWritesDuringShutdown: the link's writes that A answers as it
