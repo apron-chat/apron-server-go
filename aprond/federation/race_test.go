@@ -616,7 +616,11 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	}
 
 	// A list with many members is applied in pieces, between which the mirror
-	// applies what arrives, such as a member's new name.
+	// applies what arrives, such as a member's new name. As a room was connected since it was asked for,
+	// whose threads it may lack, the mirror's look stays.
+	c.fb.mu.Lock()
+	m.shares[room].State, m.look = shareListing, 1
+	c.fb.mu.Unlock()
 	view.RoomID = "a-large-thread"
 	for i := range 500 {
 		view.Members = append(view.Members, apron.CurrentUser{User: apron.User{UserID: fmt.Sprintf("member%d", i)}})
@@ -640,6 +644,9 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	}
 	if u, _ := c.fb.host.User("member499@a.example"); u.Name != "After" {
 		t.Fatalf("the member renamed since the list is %q", u.Name)
+	}
+	if m.look != 1 {
+		t.Fatalf("the mirror looks from %v on", m.look)
 	}
 }
 

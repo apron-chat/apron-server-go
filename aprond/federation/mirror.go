@@ -103,9 +103,10 @@ type mirror struct {
 	// have not stopped, by the owner's room_id (f.rooms has those that did
 	// too); the owner's rooms that a /remote connect under way connects; its
 	// place in the owner's log, up to which it applied every record; and
-	// look, its place when the connection began, until the owner's list of
-	// the link's rooms is applied (applyList), or 0: a thread that the list
-	// or a joining shows may have been shared since then.
+	// look, its place when it first wanted the owner's list of the link's rooms
+	// that it still waits for, as a connection began or a room was connected,
+	// or 0 once one is applied whole (applyList): a thread that the list or a
+	// joining shows may have been shared since then.
 	token      string
 	shares     map[string]*share
 	connecting map[string]bool
@@ -483,6 +484,11 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		m.cursor = s.Start
 		err = f.host.Store().Put(m.key("cursor"), m.cursor)
 	}
+	if m.look == 0 {
+		// What is said in its threads from now on finds no mirror thread, until
+		// the list that has them all.
+		err = cmp.Or(err, m.setLookLocked(min(m.cursor, s.Start)))
+	}
 	m.shares[ownerRoom] = s
 	f.rooms[mirrorRoom] = s
 	err = cmp.Or(err, m.saveLocked())
@@ -594,8 +600,8 @@ func (m *mirror) fill(ctx context.Context, s share, view *apron.RoomView, users 
 
 // sinceLocked is the owner's log_id from which on the mirror may lack
 // records of a room that the link joined by now: its place, or, until the
-// owner's list of the link's rooms is applied, its place when the connection
-// began. f.mu is held.
+// owner's list of the link's rooms is applied, its place when it first wanted
+// that. f.mu is held.
 func (m *mirror) sinceLocked() apron.LogID {
 	if m.look != 0 {
 		return m.look
@@ -1306,10 +1312,6 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 			m.f.mu.Lock()
 			start := m.sinceLocked()
 			m.f.mu.Unlock()
-			if parent.State != shareMirrors {
-				// Shared before its room was connected, it comes up with it.
-				start = parent.Start
-			}
 			// Once more, as its own threads may be listed before it.
 			l.tried[view.RoomID], more = true, true
 			s, ok, err := m.newThread(ctx, *view, parent, start, l.users)
@@ -1336,6 +1338,12 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 	clear(q.renamed)
 	m.f.mu.Lock()
 	defer m.f.mu.Unlock()
+	for _, s := range m.shares {
+		if s.State == shareListing {
+			// Connected since, with threads that this list may lack.
+			return true, nil
+		}
+	}
 	return true, m.setLookLocked(0)
 }
 

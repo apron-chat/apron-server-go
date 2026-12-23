@@ -81,7 +81,7 @@ func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, from s
 }
 
 // applyFrame applies a frame the owner sent live, past the mirror's place
-// but for room records, which keep their log_ids. later are those that
+// but for a room's record, which a frame may repeat. later are those that
 // arrived after it.
 func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, later []queued) error {
 	head, err := next.frame.Head()
@@ -129,7 +129,7 @@ func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, lat
 			}
 		}
 		for i := range update.Updated {
-			if err := m.apply(ctx, record{logID: update.Updated[i].LogID, room: &update.Updated[i].Room}, live); err != nil {
+			if err := m.applyAndAdvance(ctx, record{logID: update.Updated[i].LogID, room: &update.Updated[i].Room}); err != nil {
 				return err
 			}
 		}
@@ -798,12 +798,16 @@ func setReactions(ctx context.Context, actor *aprond.Actor, id apron.LogID, emoj
 // sets its title and description; the mirror room keeps its own, and stops
 // when it is public and the owner's room became private. One of a thread
 // without a mirror thread changes nothing: the link's joining it, or the
-// owner's list, says whether it is shared, and with whom. Nor does one read
-// again: a share takes them as they come whatever its state, and its thread
-// was made of the latest.
+// owner's list, says whether it is shared, and with whom. A share takes
+// those that arrive whatever its state; and a thread's those read again, one
+// of which may be from between the list and its making.
 func (m *mirror) applyRoom(ctx context.Context, room apron.Room, from source) error {
 	s, ok := m.share(room.RoomID)
-	if !ok || from == again {
+	if from == again {
+		s, ok = m.takes(room.RoomID, room.LogID, from)
+		ok = ok && s.Parent != ""
+	}
+	if !ok {
 		return nil
 	}
 	if s.Parent == "" {

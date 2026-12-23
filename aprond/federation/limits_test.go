@@ -351,7 +351,8 @@ func TestOwnerRefuses(t *testing.T) {
 	// An owner whose list would be too long with the members leaves them out
 	// (§4.2.1): the mirror asks for those of the rooms that it needs, as fast
 	// as the owner gives them. One that the owner fails at each time holds up
-	// no other.
+	// no other, and what happens in a thread whose turn is still to come is in
+	// its mirror thread.
 	t.Run("lists without members", func(t *testing.T) {
 		bad, err := w.carol.CreateRoom("Bad", false)
 		if err != nil {
@@ -363,7 +364,8 @@ func TestOwnerRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		one := w.thread(room, "One")
-		rooms := []string{room, one, w.thread(room, "Two"), w.thread(one, "Deep")}
+		deep := w.thread(one, "Deep")
+		rooms := []string{room, one, w.thread(room, "Two"), deep}
 		hank := w.a.Member("hank")
 		for _, id := range rooms {
 			if err := hank.Call("room_join", map[string]string{"room_id": id}, nil); err != nil {
@@ -374,7 +376,7 @@ func TestOwnerRefuses(t *testing.T) {
 		owner.brief = true
 		owner.mu.Unlock()
 		var asked []string
-		lists := 0
+		lists, came := 0, false
 		owner.set(func(method string, params jsontext.Value) *apron.Error {
 			if method != "room_list" || !strings.Contains(string(params), `"members"`) {
 				return nil
@@ -391,6 +393,15 @@ func TestOwnerRefuses(t *testing.T) {
 			}
 			if of.RoomID == bad {
 				return apron.ErrInternalError
+			}
+			if !came && of.RoomID == deep {
+				came = true
+				if _, err := w.carol.Post(deep, "said meanwhile"); err != nil {
+					t.Error(err)
+				}
+				if err := w.carol.Call("room_set", map[string]any{"room_id": deep, "title": "Deeper"}, nil); err != nil {
+					t.Error(err)
+				}
 			}
 			return nil
 		})
@@ -419,9 +430,11 @@ func TestOwnerRefuses(t *testing.T) {
 			mirrorRoom := w.mirrorThread(id)
 			eventually(t, "Hank in "+id, func() bool { return slices.Contains(memberIDs(t, w.dave, mirrorRoom), "hank@a.example") })
 		}
-		if asked[0] != bad || asked[1] == bad {
+		if !came || asked[0] != bad || asked[1] == bad {
 			t.Fatalf("the rooms asked for, in order, of which %s is bad: %v", bad, asked)
 		}
+		find(t, w.dave, w.mirrorThread(deep), withText("said meanwhile"))
+		eventually(t, "the thread's new title", func() bool { return roomOf(t, w.dave, w.mirrorThread(deep)).Title == "Deeper" })
 		if err := <-connected; err != nil {
 			t.Fatal(err)
 		}
