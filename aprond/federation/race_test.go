@@ -597,6 +597,17 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 		t.Fatalf("a thread shared again at once: %+v, %v", s, ok)
 	}
 
+	// A record of the thread from before the mirror's place, which waited while
+	// the mirror read the log, changes nothing.
+	older := view
+	older.Title = "Before"
+	if err := m.applyQueued(testContext(t), queue(apron.RoomUpdate{Updated: []apron.RoomView{older}})); err != nil {
+		t.Fatal(err)
+	}
+	if title := roomOf(t, c.dave, first).Title; title != "Deploys" {
+		t.Fatalf("the thread has the title %q", title)
+	}
+
 	// A page of the log that the owner made while the link was out of the thread
 	// lacks its records, which are read again once the link is back.
 	id, err = c.carol.Post(thread, "to be read again")

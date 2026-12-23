@@ -80,9 +80,8 @@ func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, from s
 	return nil
 }
 
-// applyFrame applies a frame the owner sent live, past the mirror's place
-// but for a room's record, which a frame may repeat. later are those that
-// arrived after it.
+// applyFrame applies a frame the owner sent live, past the mirror's place.
+// later are those that arrived after it.
 func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, later []queued) error {
 	head, err := next.frame.Head()
 	if err != nil || head.Method == "" {
@@ -129,6 +128,11 @@ func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, lat
 			}
 		}
 		for i := range update.Updated {
+			// One that waited while the mirror read the log, which has a later
+			// one, would undo that.
+			if update.Updated[i].LogID <= through {
+				continue
+			}
 			if err := m.applyAndAdvance(ctx, record{logID: update.Updated[i].LogID, room: &update.Updated[i].Room}); err != nil {
 				return err
 			}
