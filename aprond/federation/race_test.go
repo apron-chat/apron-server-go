@@ -697,7 +697,8 @@ func TestSessionRaces(t *testing.T) {
 // the next connection from then on gets it.
 func TestSleepLetsGo(t *testing.T) {
 	t.Parallel()
-	m := newMirror(&Federation{}, &peer{address: addressA})
+	_, f := serve(t, addressB, nil)
+	m := newMirror(f, &peer{address: addressA})
 	conn := new(client.Conn)
 	m.setConn(conn, newFrameQueue())
 	idle := func() {
@@ -723,6 +724,19 @@ func TestSleepLetsGo(t *testing.T) {
 	case <-next:
 	default:
 		t.Fatal("a write that waited since the mirror slept missed the next connection")
+	}
+
+	// A wake from then on is for the next connection, also when the work
+	// beside the one that ends takes it first.
+	ended := make(chan struct{})
+	m.wakeUp()
+	go func() { defer close(ended); m.work(testContext(t), conn, newFrameQueue()) }()
+	eventually(t, "the work takes a wake", func() bool { return len(m.wake) == 0 })
+	eventually(t, "the mirror sleeps", func() bool { idle(); return m.sleep(time.Minute) })
+	m.wakeUp()
+	wait(t, "the work ends", ended)
+	if len(m.wake) != 1 {
+		t.Fatal("the work kept a wake for the next connection")
 	}
 }
 

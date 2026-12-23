@@ -582,19 +582,25 @@ const (
 // rooms, then each user's name, joins, and leaves, in order. What the owner
 // puts off, or fails at, waits, and holds up nothing of the others'.
 func (m *mirror) work(ctx context.Context, conn *client.Conn, q *frameQueue) {
-	for {
+	done, ok := m.keepAwakeOn(conn)
+	for ok {
 		m.workOnce(ctx, conn, q)
+		done()
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.wake:
 		}
+		if done, ok = m.keepAwakeOn(conn); !ok {
+			// It came after the mirror let go of the connection, and asks for
+			// the next one (run).
+			m.wakeUp()
+		}
 	}
 }
 
-// workOnce is a turn of work.
+// workOnce is a turn of work, which keeps the mirror awake (work).
 func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue) {
-	defer m.keepAwake()()
 	if m.retry != nil {
 		m.retry.Stop()
 	}

@@ -949,12 +949,26 @@ func (m *mirror) keepAwake() (done func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.busy++
-	return func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.busy--
-		m.active = time.Now()
+	return m.rest
+}
+
+// keepAwakeOn is keepAwake, unless the mirror let go of conn already.
+func (m *mirror) keepAwakeOn(conn *client.Conn) (done func(), ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conn != conn {
+		return nil, false
 	}
+	m.busy++
+	return m.rest, true
+}
+
+// rest is the end of what kept the mirror awake.
+func (m *mirror) rest() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.busy--
+	m.active = time.Now()
 }
 
 // call sends a request on the connection, at most 4 at once and 10 a
