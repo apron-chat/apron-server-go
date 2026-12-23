@@ -662,6 +662,33 @@ func TestMirrorRestartWhileOwnerAway(t *testing.T) {
 	}
 }
 
+// TestThreadSharedAgainWhileAway: the owner shares a thread again that it
+// had stopped sharing, by inviting the mirror again, while the mirror is
+// away: it mirrors the thread, in a new mirror thread, from then on, as it
+// does when it is told of it live.
+func TestThreadSharedAgainWhileAway(t *testing.T) {
+	c := setUpChaos(t)
+	thread := c.thread(c.ownerRoom, "Deploys")
+	stopped := c.mirrorThread(thread)
+	if err := c.carol.Call("room_leave", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the thread stops", func() bool { _, ok := c.mirror().share(thread); return !ok })
+	c.relay.set(func(r *relay) { r.down = true })
+	c.relay.cut()
+	c.disconnected()
+	c.inviteTo(c.ownerRoom)
+	if _, err := c.carol.Post(thread, "shared again"); err != nil {
+		t.Fatal(err)
+	}
+	c.relay.set(func(r *relay) { r.down = false })
+	again := c.mirrorThread(thread)
+	find(t, c.dave, again, withText("shared again"))
+	if again == stopped {
+		t.Fatal("the thread that stopped mirrors again")
+	}
+}
+
 // TestOwnerWritesDuringShutdown: the link's writes that A answers as it
 // shuts down are answered with an error that a mirror sends again
 // (retry_after, internal_error), or by the connection's end, never as a

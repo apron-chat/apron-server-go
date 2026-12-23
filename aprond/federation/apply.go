@@ -177,7 +177,7 @@ func (m *mirror) apply(ctx context.Context, r record, live bool) error {
 	case r.room != nil:
 		err = m.applyRoom(ctx, *r.room, live)
 	case r.membership != nil:
-		err = m.applyMembership(ctx, *r.membership)
+		err = m.applyMembership(ctx, *r.membership, live)
 	}
 	return m.skipRefusal(err, "a record of the owner's")
 }
@@ -770,8 +770,11 @@ func (m *mirror) applyRoom(ctx context.Context, room apron.Room, live bool) erro
 // of links, nor of this server's own users, whose memberships here are
 // this server's, so that the owner's removal of one of them is not copied.
 // The link's own leave stops the mirror room.
-func (m *mirror) applyMembership(ctx context.Context, record apron.Membership) error {
+func (m *mirror) applyMembership(ctx context.Context, record apron.Membership, live bool) error {
 	s, ok := m.share(record.RoomID)
+	if !ok && !live {
+		return m.joinedAway(ctx, record)
+	}
 	if !ok || record.LogID <= s.Start {
 		return nil
 	}
@@ -800,4 +803,32 @@ func (m *mirror) applyMembership(ctx context.Context, record apron.Membership) e
 		}
 	}
 	return nil
+}
+
+// joinedAway follows the link's own join, from history, of a room that has
+// no mirror room: of a thread, as when the owner shares one again that it
+// had stopped sharing, whose own record is older (applyRoom). It asks the
+// owner for what a live joining brings (joinedRoom).
+func (m *mirror) joinedAway(ctx context.Context, record apron.Membership) error {
+	if !slices.ContainsFunc(record.Members, func(member apron.Member) bool {
+		remote, _ := member.User.Ext.Remote()
+		return member.Joined && isLink(member.User) && remote.Server == m.f.self
+	}) {
+		return nil
+	}
+	m.mu.Lock()
+	conn := m.conn
+	m.mu.Unlock()
+	if conn == nil {
+		return apron.ErrClosed
+	}
+	listed, err := m.list(ctx, conn, apron.RoomListParams{RoomID: record.RoomID, Members: true})
+	if refusal(err) || err == nil && len(listed.Joined) == 0 {
+		// It left again.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return m.joinedRoom(ctx, listed.Joined[0], usersByID(listed.Users))
 }
