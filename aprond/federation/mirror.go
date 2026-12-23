@@ -560,7 +560,9 @@ func (m *mirror) fillThreads(ctx context.Context, conn *client.Conn, s share) (l
 		if err := m.skipRefusal(err, "a thread of the owner's"); err != nil {
 			return true, err
 		}
-		if thread != nil {
+		// One listed under a room that it is no thread of, as only a server
+		// gone wrong would, might lead back here, without end.
+		if thread != nil && thread.Parent == s.OwnerRoom {
 			threads = append(threads, *thread)
 		}
 	}
