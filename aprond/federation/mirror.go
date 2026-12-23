@@ -118,8 +118,8 @@ type mirror struct {
 	slots chan struct{}
 	pace  *rate.Limiter
 
-	// later is what the owner put off, or failed at, by listKey or the user
-	// it was for, and retry the timer that wakes the mirror for the first of
+	// later is what the owner put off, or failed at, by what it is of
+	// (listKey), and retry the timer that wakes the mirror for the first of
 	// them (putOff). The work's alone.
 	later map[string]putOff
 	retry *time.Timer

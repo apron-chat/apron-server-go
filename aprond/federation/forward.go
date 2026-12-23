@@ -567,9 +567,11 @@ type putOff struct {
 }
 
 const (
-	// listKey is the owner's list in mirror.later, where the others are of
-	// users.
-	listKey = ""
+	// listKey is the owner's list in mirror.later, where the others are a
+	// user's name, by the user, and a user's joins and leaves, by the user and
+	// membershipsKey.
+	listKey        = ""
+	membershipsKey = " memberships"
 	// mostPutOff is the longest that the mirror leaves alone what the owner
 	// failed at, twice as long each time in a row, and mostTries how often it
 	// asks for a join, a leave, or a name before it drops it: in half an hour.
@@ -618,20 +620,21 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 		}
 	}()
 	kv := m.f.host.Store()
+	// waiting are the keys of what waits, by what it is of (mirror.later).
 	waiting := map[string][]string{listKey: nil}
 	pending := m.key("pending", "")
 	keys := kv.Keys(pending)
 	slices.Sort(keys)
 	for _, key := range keys {
 		_, userID, _ := strings.Cut(strings.TrimPrefix(key, pending), " ")
-		waiting[userID] = append(waiting[userID], key)
+		waiting[userID+membershipsKey] = append(waiting[userID+membershipsKey], key)
 	}
 	for _, key := range kv.Keys(m.key("dirty", "")) {
-		userID := strings.TrimPrefix(key, m.key("dirty", ""))
-		waiting[userID] = append(waiting[userID], "")
+		waiting[strings.TrimPrefix(key, m.key("dirty", ""))] = []string{key}
 	}
 	maps.DeleteFunc(m.later, func(who string, _ putOff) bool { _, ok := waiting[who]; return !ok })
-	// Those never put off first, the list before the users.
+	// Those never put off first: the list, then each user's name before the
+	// user's joins and leaves.
 	limits := 0
 	turns := slices.SortedFunc(maps.Keys(waiting), func(a, b string) int {
 		return cmp.Or(m.later[a].until.Compare(m.later[b].until), strings.Compare(a, b))
@@ -641,10 +644,12 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 			continue
 		}
 		var err error
-		if who == listKey {
+		if userID, memberships := strings.CutSuffix(who, membershipsKey); who == listKey {
 			err = m.askList(ctx, conn, q)
-		} else {
-			err = m.sendWaiting(ctx, conn, who, waiting[who])
+		} else if memberships {
+			err = m.sendMemberships(ctx, conn, userID, waiting[who])
+		} else if err = m.sendProfile(ctx, conn, userID); err != nil && m.givesUp(ctx, who, err) {
+			err = kv.Delete(waiting[who][0])
 		}
 		if err == nil {
 			delete(m.later, who)
@@ -660,7 +665,7 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 			limits++
 		} else {
 			delay = min(m.f.least<<min(tries, 10), mostPutOff)
-			m.f.host.Logger().Info("the owner did not answer the mirror", "owner", m.p.address, "user", who, "tries", tries, "error", err)
+			m.f.host.Logger().Info("the owner did not answer the mirror", "owner", m.p.address, "what", cmp.Or(who, "its list of rooms"), "tries", tries, "error", err)
 		}
 		m.later[who] = putOff{until: time.Now().Add(delay), tries: tries}
 		if limits == 2 {
@@ -671,33 +676,32 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 	}
 }
 
-// sendWaiting sends the owner what waits of this server's user: the name,
-// then the joins and leaves that keys keep, in order, each until the owner
-// answers it, or failed at it mostTries times. A name that fails does not
-// keep the rest.
-func (m *mirror) sendWaiting(ctx context.Context, conn *client.Conn, userID string, keys []string) error {
+// givesUp reports whether the mirror asks the owner no more for what it
+// answered with err: it refused it, or failed at it mostTries times in a row.
+func (m *mirror) givesUp(ctx context.Context, who string, err error) bool {
+	_, _, limited := apron.RetryDelay(err)
+	last := m.later[who].tries+1 >= mostTries
+	return refusal(err) || last && !limited && ctx.Err() == nil && !errors.Is(err, apron.ErrClosed)
+}
+
+// sendMemberships sends the owner the joins and leaves of this server's user
+// that keys keep, in order, each until the owner answers it (givesUp), as the
+// user with the name it has here, if the owner takes that now.
+func (m *mirror) sendMemberships(ctx context.Context, conn *client.Conn, userID string, keys []string) error {
 	kv := m.f.host.Store()
-	logger := m.f.host.Logger()
-	last := m.later[userID].tries+1 >= mostTries
-	// failed is an error that ends the turn of what it is of.
-	failed := func(err error) bool {
-		_, _, limited := apron.RetryDelay(err)
-		return err != nil && !refusal(err) && (!last || limited || ctx.Err() != nil || errors.Is(err, apron.ErrClosed))
-	}
-	named := m.sendProfile(ctx, conn, userID)
-	if _, _, limited := apron.RetryDelay(named); limited || errors.Is(named, apron.ErrClosed) {
-		return named
-	}
-	if named != nil && !failed(named) {
-		if err := kv.Delete(m.key("dirty", userID)); err != nil {
+	if _, put := m.later[userID]; !put {
+		if err := m.sendProfile(ctx, conn, userID); errors.Is(err, apron.ErrClosed) {
 			return err
+		} else if err != nil {
+			// It goes on its own.
+			if err := m.renamed(userID); err != nil {
+				return err
+			}
 		}
-		named = nil
 	}
 	for _, key := range keys {
 		var change pending
 		if found, err := kv.Get(key, &change); err != nil || !found {
-			// The mark of a name, or one sent since.
 			continue
 		}
 		method := "room_leave"
@@ -709,11 +713,11 @@ func (m *mirror) sendWaiting(ctx context.Context, conn *client.Conn, userID stri
 		asking, cancel := context.WithTimeout(ctx, m.f.within)
 		_, _, err := m.call(asking, conn, requestID(change.User, method+":"+change.LogID.String()), method, params, false)
 		cancel()
-		if failed(err) {
-			return err
-		}
 		if err != nil {
-			logger.Info("the owner refused a membership", "owner", m.p.address, "user", change.User, "room", change.Room, "error", err)
+			if !m.givesUp(ctx, userID+membershipsKey, err) {
+				return err
+			}
+			m.f.host.Logger().Info("the owner refused a membership", "owner", m.p.address, "user", change.User, "room", change.Room, "error", err)
 			if shared && remoteReason(err) == "not_joined" {
 				m.stop(s, m.stoppedBy())
 			}
@@ -721,6 +725,8 @@ func (m *mirror) sendWaiting(ctx context.Context, conn *client.Conn, userID stri
 		if err := kv.Delete(key); err != nil {
 			return err
 		}
+		// The next one has its own tries.
+		delete(m.later, userID+membershipsKey)
 	}
-	return named
+	return nil
 }

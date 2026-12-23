@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,8 +182,9 @@ func TestOwnerRefuses(t *testing.T) {
 		}
 	})
 
-	// A name that the owner puts off holds up neither the user's writes nor,
-	// for good, the name.
+	// A name that the owner puts off holds up neither the user's writes, joins,
+	// and leaves nor, for good, the name; and one that it fails at has no part
+	// in how often the mirror tries a join or a leave.
 	t.Run("name put off", func(t *testing.T) {
 		names := 0
 		owner.set(func(method string, _ jsontext.Value) *apron.Error {
@@ -206,6 +208,42 @@ func TestOwnerRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, "Hal's name on A", func() bool { return w.nameOnA("hal") == "Hal" })
+
+		var failed atomic.Int32
+		left := false
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "me" {
+				failed.Add(1)
+				return apron.ErrInternalError
+			}
+			if first := method == "room_leave" && !left; first {
+				left = true
+				return apron.ErrInternalError
+			}
+			return nil
+		})
+		isOnA := func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "hal@b.example") }
+		if err := hal.Call("me", map[string]any{"name": "Hal Two"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the last try but one of the name", func() bool { return failed.Load() >= mostTries-1 })
+		if err := hal.Call("room_leave", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "Hal's leaving on A", func() bool { return !isOnA() })
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "me" {
+				return apron.RetryAfter("Slow down", time.Hour)
+			}
+			return nil
+		})
+		if err := hal.Call("me", map[string]any{"name": "Hal Three"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := hal.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "Hal's join on A", isOnA)
 	})
 
 	// A join that the owner fails at each time holds up nobody else's, one
