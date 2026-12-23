@@ -775,7 +775,9 @@ func (m *mirror) applyRoom(ctx context.Context, room apron.Room, live bool) erro
 // and leaves of the owner's users, as their remote users here; not those
 // of links, nor of this server's own users, whose memberships here are
 // this server's, so that the owner's removal of one of them is not copied.
-// The link's own leave stops the mirror room.
+// The link's own leave stops the mirror room, if it comes live: the link may
+// be back since one that history shows, and the owner's lists say whether it
+// is (checkRooms, checkThreads).
 func (m *mirror) applyMembership(ctx context.Context, record apron.Membership, live bool) error {
 	s, ok := m.share(record.RoomID)
 	if !ok && !live {
@@ -786,7 +788,7 @@ func (m *mirror) applyMembership(ctx context.Context, record apron.Membership, l
 	}
 	for _, member := range record.Members {
 		if isLink(member.User) {
-			if remote, _ := member.User.Ext.Remote(); !member.Joined && remote.Server == m.f.self {
+			if remote, _ := member.User.Ext.Remote(); live && !member.Joined && remote.Server == m.f.self {
 				m.stop(ctx, record.RoomID, m.stoppedBy())
 				return nil
 			}

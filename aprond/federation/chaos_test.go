@@ -662,11 +662,12 @@ func TestMirrorRestartWhileOwnerAway(t *testing.T) {
 	}
 }
 
-// TestThreadSharedAgainWhileAway: the owner shares a thread again that it
-// had stopped sharing, by inviting the mirror again, while the mirror is
-// away: it mirrors the thread, in a new mirror thread, from then on, as it
-// does when it is told of it live.
-func TestThreadSharedAgainWhileAway(t *testing.T) {
+// TestSharedAgainWhileAway: the owner invites the mirror again while it is
+// away, and so shares a thread again that it had stopped sharing, which the
+// mirror mirrors, in a new mirror thread, from then on, as it does when it is
+// told of it live; and the room, which it stopped sharing meanwhile, whose
+// mirror room goes on.
+func TestSharedAgainWhileAway(t *testing.T) {
 	c := setUpChaos(t)
 	thread := c.thread(c.ownerRoom, "Deploys")
 	stopped := c.mirrorThread(thread)
@@ -677,11 +678,17 @@ func TestThreadSharedAgainWhileAway(t *testing.T) {
 	c.relay.set(func(r *relay) { r.down = true })
 	c.relay.cut()
 	c.disconnected()
-	c.inviteTo(c.ownerRoom)
-	if _, err := c.carol.Post(thread, "shared again"); err != nil {
+	if err := c.carol.Call("room_leave", map[string]string{"room_id": c.ownerRoom, "user_id": "link-b.example"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	c.inviteTo(c.ownerRoom)
+	for _, room := range []string{c.ownerRoom, thread} {
+		if _, err := c.carol.Post(room, "shared again"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c.relay.set(func(r *relay) { r.down = false })
+	find(t, c.dave, c.mirrorRoom, withText("shared again"))
 	again := c.mirrorThread(thread)
 	find(t, c.dave, again, withText("shared again"))
 	if again == stopped {
