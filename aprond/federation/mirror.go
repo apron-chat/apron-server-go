@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -531,45 +532,55 @@ func usersByID(users []apron.CurrentUser) map[string]apron.User {
 // seed joins the owner's members of a room to its mirror room s, the
 // owner's users and those it relays as remote users here, from the
 // owner's member list: not links, nor this server's own users, whose
-// memberships here are this server's.
-func (m *mirror) seed(ctx context.Context, s share, members []apron.CurrentUser, users map[string]apron.User) error {
-	for _, member := range members {
+// memberships here are this server's. It returns those that are left at
+// until, if that is not zero, for another time.
+func (m *mirror) seed(ctx context.Context, s share, members []apron.CurrentUser, users map[string]apron.User, until time.Time) (left []apron.CurrentUser, err error) {
+	for i, member := range members {
+		if i > 0 && !until.IsZero() && time.Now().After(until) {
+			return members[i:], nil
+		}
 		u, ok := users[member.UserID]
 		if !ok {
 			u = member.User
 		}
 		actor, _, err := m.remoteUser(ctx, u)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if actor == nil {
 			continue
 		}
 		if err := m.skipRefusal(actor.Join(ctx, s.MirrorRoom), "a member of the owner's"); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // fill gives the share s, which is in shareListing and which the link is
-// bound with, the owner's members, and has it read again what the mirror
-// passed since its Start, if anything.
-func (m *mirror) fill(ctx context.Context, s share, members []apron.CurrentUser, users map[string]apron.User) error {
-	if err := m.seed(ctx, s, members, users); err != nil {
-		return err
+// bound with, the members of view, the owner's room, and then has it read
+// again what the mirror passed since its Start, if anything. It stops at
+// until, with the members that are left in view, and reports whether none are.
+func (m *mirror) fill(ctx context.Context, s share, view *apron.RoomView, users map[string]apron.User, until time.Time) (whole bool, err error) {
+	left, err := m.seed(ctx, s, view.Members, users, until)
+	if err != nil {
+		return false, err
+	}
+	if len(left) > 0 {
+		view.Members = left
+		return false, nil
 	}
 	m.f.mu.Lock()
 	defer m.f.mu.Unlock()
 	now := m.f.rooms[s.MirrorRoom]
 	if now.State != shareListing {
-		return nil
+		return true, nil
 	}
 	now.State = shareMirrors
 	if m.cursor > now.Start {
 		now.State = shareReading
 	}
-	return m.saveLocked()
+	return true, m.saveLocked()
 }
 
 // sinceLocked is the owner's log_id from which on the mirror may lack
@@ -598,14 +609,25 @@ func (m *mirror) lacks(s share) error {
 
 // makeThread makes the mirror thread of the owner's thread view, a thread of
 // parent's room, which the link has joined, with its members, of whom users
-// has the complete objects, and which mirrors it from start on. It makes
-// none, and no error, of one that this server refuses, such as one with a
-// title longer than it allows, which the next connection tries again.
+// has the complete objects, and which mirrors it from start on (newThread).
 func (m *mirror) makeThread(ctx context.Context, view apron.RoomView, parent share, start apron.LogID, users map[string]apron.User) error {
+	s, made, err := m.newThread(ctx, view, parent, start, users)
+	if err != nil || !made {
+		return err
+	}
+	_, err = m.fill(ctx, s, &view, users, time.Time{})
+	return err
+}
+
+// newThread is makeThread but for the members of the owner's, which the
+// share it returns, in shareListing, lacks. It makes none, and no error, of
+// one that this server refuses, such as one with a title longer than it
+// allows, which the next list tries again.
+func (m *mirror) newThread(ctx context.Context, view apron.RoomView, parent share, start apron.LogID, users map[string]apron.User) (made share, ok bool, err error) {
 	if parent.State == shareListing {
 		// The command that made it may not have come to this yet.
 		if err := m.f.bind(m.p); err != nil {
-			return err
+			return share{}, false, err
 		}
 	}
 	var own []string
@@ -622,7 +644,7 @@ func (m *mirror) makeThread(ctx context.Context, view apron.RoomView, parent sha
 	}
 	id, err := m.p.link.CreateRoom(ctx, aprond.LinkRoomOptions{Parent: parent.MirrorRoom, Title: view.Title, Description: view.Description, Members: own})
 	if err != nil {
-		return m.skipRefusal(err, "a thread of the owner's")
+		return share{}, false, m.skipRefusal(err, "a thread of the owner's")
 	}
 	s := &share{OwnerRoom: view.RoomID, MirrorRoom: id, Parent: parent.OwnerRoom, Start: max(start, parent.Start), State: shareListing, m: m}
 	m.f.mu.Lock()
@@ -633,16 +655,13 @@ func (m *mirror) makeThread(ctx context.Context, view apron.RoomView, parent sha
 		m.shares[s.OwnerRoom] = s
 	}
 	m.f.rooms[id] = s
-	made := *s
+	made = *s
 	err = m.saveLocked()
 	m.f.mu.Unlock()
 	if err == nil && !made.stopped() {
 		err = m.f.bind(m.p)
 	}
-	if err != nil || made.stopped() {
-		return err
-	}
-	return m.fill(ctx, made, view.Members, users)
+	return made, !made.stopped(), err
 }
 
 // unshare is /remote unshare in a mirror room: the link leaves the owner's
@@ -845,6 +864,9 @@ func (m *mirror) session(ctx context.Context) error {
 	for {
 		if err := m.applyQueued(ctx, q); err != nil {
 			return err
+		}
+		if q.list != nil {
+			continue
 		}
 		if put == nil {
 			more, delay, err := m.readAgain(ctx, conn)
@@ -1091,14 +1113,25 @@ const (
 )
 
 // listing is the owner's list of the rooms and threads that the link is in,
-// with the members of those that the mirror asked them of, else nil. asked is
-// the number of the frames queued, and shares the mirror rooms there were, as
-// it was asked for.
+// with the members of those that the mirror asked them of, else nil, and the
+// complete users. asked is the number of the frames queued, and shares the
+// mirror rooms there were, as it was asked for, and those made of it since.
+// tried are the threads that the mirror made, or was refused, of it, and
+// applied is closed once it is applied.
 type listing struct {
-	joined []apron.RoomView
-	users  []apron.CurrentUser
-	asked  uint64
-	shares map[string]bool
+	joined  []apron.RoomView
+	users   map[string]apron.User
+	asked   uint64
+	shares  map[string]bool
+	tried   map[string]bool
+	applied chan struct{}
+}
+
+func newListing(asked uint64) *listing {
+	return &listing{
+		asked: asked, users: make(map[string]apron.User), shares: make(map[string]bool), tried: make(map[string]bool),
+		applied: make(chan struct{}),
+	}
 }
 
 // askList asks for the list that the mirror wants, if any, with the members
@@ -1107,7 +1140,7 @@ type listing struct {
 // a list that would be too long with them: those of the rooms that need them
 // are asked for one room at a time, as far as the owner gives them now.
 func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) error {
-	l := &listing{shares: make(map[string]bool), asked: q.count()}
+	l := newListing(q.count())
 	m.mu.Lock()
 	want := m.want
 	m.want = noList
@@ -1128,7 +1161,7 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 		m.mu.Unlock()
 		return err
 	}
-	l.joined, l.users = listed.Joined, listed.Users
+	l.joined, l.users = listed.Joined, usersByID(listed.Users)
 	var err error
 	for i := range l.joined {
 		view := &l.joined[i]
@@ -1145,10 +1178,14 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 		err, view.Members = nil, []apron.CurrentUser{}
 		if len(one.Joined) > 0 {
 			view.Members = append(view.Members, one.Joined[0].Members...)
-			l.users = append(l.users, one.Users...)
+			maps.Copy(l.users, usersByID(one.Users))
 		}
 	}
-	m.waitApplied(ctx, conn, q.add(queued{list: l}))
+	q.add(queued{list: l})
+	select {
+	case <-l.applied:
+	case <-ctx.Done():
+	}
 	return err
 }
 
@@ -1159,21 +1196,32 @@ func (m *mirror) mirrorable(view apron.RoomView) bool {
 	return ok && !view.Private
 }
 
+// listPiece is about how long the mirror applies an owner's list for before
+// it applies the frames that arrived meanwhile, which writes wait for.
+const listPiece = 50 * time.Millisecond
+
 // applyList brings the shares in line with the owner's list, which names
 // every room and thread that the link is in, at any depth (§4.2.1). It stops
 // those that the link is not in, which history leaves out without a word;
 // fills those that /remote connect made, or a crash left unfilled; and makes
 // the threads that lack a mirror thread, which were shared while the mirror
 // was away, or before their room was connected. A room that the link joined
-// or left since the list was asked for is as the frame said (moved), which
-// may be from after the list.
-func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) error {
-	joined := make(map[string]apron.RoomView)
-	for _, view := range l.joined {
-		if last := q.moved[view.RoomID]; last.seq > l.asked && !last.joined {
-			continue
+// or left, and a user that changed, since the list was asked for is as the
+// frame said (moved, renamed), which may be from after the list. It does a piece of that (listPiece), and
+// reports whether it is the last: each begins anew, with what is left to do.
+func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whole bool, err error) {
+	until := time.Now().Add(listPiece)
+	joined := make(map[string]*apron.RoomView)
+	for i := range l.joined {
+		view := &l.joined[i]
+		if last := q.moved[view.RoomID]; last.seq <= l.asked || last.joined {
+			joined[view.RoomID] = view
 		}
-		joined[view.RoomID] = view
+	}
+	for id, last := range q.renamed {
+		if last.seq > l.asked {
+			l.users[id] = last.user
+		}
 	}
 	// lacking is set when the list has not the members of a room to fill or to
 	// make.
@@ -1199,24 +1247,23 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) error
 			unfilled = append(unfilled, s)
 		}
 	}
-	users := usersByID(l.users)
 	if len(unfilled) > 0 {
 		// The command that made one may not have come to this yet, and the
 		// owner's users join only a room that the link is bound with.
 		if err := m.f.bind(m.p); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for _, s := range unfilled {
-		if err := m.fill(ctx, s, joined[s.OwnerRoom].Members, users); err != nil {
-			return err
+		if filled, err := m.fill(ctx, s, joined[s.OwnerRoom], l.users, until); err != nil || !filled {
+			return false, err
 		}
 	}
-	tried := make(map[string]bool)
 	for more := true; more; {
 		more = false
-		for _, view := range l.joined {
-			if _, ok := joined[view.RoomID]; !ok || tried[view.RoomID] || !m.mirrorable(view) {
+		for i := range l.joined {
+			view, ok := joined[l.joined[i].RoomID]
+			if !ok || l.tried[view.RoomID] || !m.mirrorable(*view) {
 				continue
 			}
 			if _, ok := m.share(view.RoomID); ok {
@@ -1226,6 +1273,9 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) error
 				lacking = true
 				continue
 			}
+			if time.Now().After(until) {
+				return false, nil
+			}
 			parent, _ := m.share(view.ParentRoomID)
 			m.f.mu.Lock()
 			start := m.sinceLocked()
@@ -1234,11 +1284,19 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) error
 				// Shared before its room was connected, it comes up with it.
 				start = parent.Start
 			}
-			if err := m.makeThread(ctx, view, parent, start, users); err != nil {
-				return err
-			}
 			// Once more, as its own threads may be listed before it.
-			tried[view.RoomID], more = true, true
+			l.tried[view.RoomID], more = true, true
+			s, ok, err := m.newThread(ctx, *view, parent, start, l.users)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				continue
+			}
+			l.shares[s.MirrorRoom] = true
+			if filled, err := m.fill(ctx, s, view, l.users, until); err != nil || !filled {
+				return false, err
+			}
 		}
 	}
 	if lacking {
@@ -1246,22 +1304,22 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) error
 		m.want = membersList
 		m.mu.Unlock()
 		m.wakeUp()
-		return nil
+		return true, nil
 	}
 	clear(q.moved)
-	return m.setLook(0)
+	clear(q.renamed)
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	return true, m.setLookLocked(0)
 }
 
-// setLook sets the place that a thread the owner's list shows may have been
-// shared since (sinceLocked), 0 for the mirror's own.
-func (m *mirror) setLook(place apron.LogID) error {
-	m.f.mu.Lock()
-	same := m.look == place
-	m.look = place
-	m.f.mu.Unlock()
-	if same {
+// setLookLocked sets the place that a thread the owner's list shows may have
+// been shared since (sinceLocked), 0 for the mirror's own. f.mu is held.
+func (m *mirror) setLookLocked(place apron.LogID) error {
+	if m.look == place {
 		return nil
 	}
+	m.look = place
 	return m.f.host.Store().Put(m.key("look"), place)
 }
 
@@ -1292,9 +1350,10 @@ const readAgainEvery = 30 * time.Second
 // logs from then on arrives.
 func (m *mirror) catchUp(ctx context.Context, conn *client.Conn) error {
 	m.f.mu.Lock()
-	since, after := m.sinceLocked(), m.cursor+1
+	after := m.cursor + 1
+	err := m.setLookLocked(m.sinceLocked())
 	m.f.mu.Unlock()
-	if err := m.setLook(since); err != nil {
+	if err != nil {
 		return err
 	}
 	for {
@@ -1378,31 +1437,38 @@ func (m *mirror) readAgain(ctx context.Context, conn *client.Conn) (more bool, w
 }
 
 // applyQueued applies what arrived live, and moves the mirror's place past
-// each record.
+// each record; and a piece of the owner's list, if one has arrived.
 func (m *mirror) applyQueued(ctx context.Context, q *frameQueue) error {
 	arrived := q.take()
 	for i, next := range arrived {
-		var err error
 		if next.list != nil {
-			err = m.applyList(ctx, q, next.list)
-		} else {
-			err = m.applyFrame(ctx, q, next, arrived[i+1:])
-		}
-		if err != nil {
+			q.list = next.list
+		} else if err := m.applyFrame(ctx, q, next, arrived[i+1:]); err != nil {
 			return err
 		}
 		m.setApplied(q, next.seq)
 	}
-	return nil
+	if q.list == nil {
+		return nil
+	}
+	whole, err := m.applyList(ctx, q, q.list)
+	if whole && err == nil {
+		close(q.list.applied)
+		q.list = nil
+	}
+	return err
 }
 
 // frameQueue holds the frames the owner sends live, numbered, and its lists
 // of the link's rooms, for the session to apply in order: unbounded, as the
 // session may be catching up meanwhile.
 type frameQueue struct {
-	// moved are the owner's rooms that the link joined or left by a frame
-	// applied since the last list was. The session's alone.
-	moved map[string]moved
+	// moved are the owner's rooms that the link joined or left, and renamed its
+	// users that changed, by a frame applied since the last list was, and list
+	// the one being applied, if any. The session's alone.
+	moved   map[string]moved
+	renamed map[string]renamed
+	list    *listing
 
 	mu     sync.Mutex
 	queued []queued
@@ -1424,8 +1490,14 @@ type moved struct {
 	joined bool
 }
 
+// renamed is a user as the latest frame about the user has it, and its number.
+type renamed struct {
+	seq  uint64
+	user apron.User
+}
+
 func newFrameQueue() *frameQueue {
-	return &frameQueue{moved: make(map[string]moved), ready: make(chan struct{}, 1)}
+	return &frameQueue{moved: make(map[string]moved), renamed: make(map[string]renamed), ready: make(chan struct{}, 1)}
 }
 
 func (q *frameQueue) push(frame apron.Frame) { q.add(queued{frame: frame}) }

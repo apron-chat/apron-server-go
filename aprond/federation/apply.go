@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
@@ -143,6 +144,7 @@ func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, lat
 	case "user":
 		var update apron.UserUpdate
 		if json.Unmarshal(head.Params, &update) == nil && update.New.UserID != "" {
+			q.renamed[update.New.UserID] = renamed{next.seq, update.New.User}
 			m.rename(ctx, update.New.User)
 		}
 	}
@@ -188,7 +190,7 @@ func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[
 			m.wakeUp()
 			return nil
 		}
-		if err := m.seed(ctx, s, view.Members, users); err != nil {
+		if _, err := m.seed(ctx, s, view.Members, users, time.Time{}); err != nil {
 			return err
 		}
 		return m.lacks(s)

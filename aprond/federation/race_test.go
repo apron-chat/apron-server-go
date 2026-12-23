@@ -559,17 +559,25 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	view.Members = []apron.CurrentUser{}
 	left := apron.RoomUpdate{Left: []apron.RoomRef{{RoomID: thread}}}
 	joined := apron.RoomUpdate{Joined: []apron.RoomView{view}}
-	apply := func(shared, asked bool, frames ...apron.RoomUpdate) (share, bool) {
+	push := func(q *frameQueue, method string, params any) {
+		t.Helper()
+		encoded, err := apron.Marshal(map[string]any{"method": method, "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.push(encoded)
+	}
+	queue := func(frames ...apron.RoomUpdate) *frameQueue {
 		t.Helper()
 		q := newFrameQueue()
 		for _, frame := range frames {
-			encoded, err := apron.Marshal(map[string]any{"method": "room_update", "params": frame})
-			if err != nil {
-				t.Fatal(err)
-			}
-			q.push(encoded)
+			push(q, "room_update", frame)
 		}
-		l := &listing{shares: make(map[string]bool)}
+		return q
+	}
+	apply := func(shared, asked bool, frames ...apron.RoomUpdate) (share, bool) {
+		t.Helper()
+		q, l := queue(frames...), newListing(0)
 		for _, s := range m.sharesList() {
 			l.shares[s.MirrorRoom] = asked || s.OwnerRoom != thread
 		}
@@ -605,6 +613,33 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	}
 	if _, ok := m.share(room); !ok {
 		t.Fatal("the other room stopped")
+	}
+
+	// A list with many members is applied in pieces, between which the mirror
+	// applies what arrives, such as a member's new name.
+	view.RoomID = "a-large-thread"
+	for i := range 500 {
+		view.Members = append(view.Members, apron.CurrentUser{User: apron.User{UserID: fmt.Sprintf("member%d", i)}})
+	}
+	q, l := newFrameQueue(), newListing(0)
+	l.joined = []apron.RoomView{view}
+	l.users["member499"] = apron.User{UserID: "member499", Name: "Before"}
+	q.add(queued{list: l})
+	pieces := 0
+	for ; pieces == 0 || q.list != nil; pieces++ {
+		if pieces == 1 {
+			push(q, "user", map[string]any{"new": map[string]string{"user_id": "member499", "name": "After"}})
+		}
+		if err := m.applyQueued(testContext(t), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	large, _ := m.share(view.RoomID)
+	if members := memberIDs(t, c.dave, large.MirrorRoom); pieces < 2 || len(members) < 500 {
+		t.Fatalf("%d members in %d pieces", len(members), pieces)
+	}
+	if u, _ := c.fb.host.User("member499@a.example"); u.Name != "After" {
+		t.Fatalf("the member renamed since the list is %q", u.Name)
 	}
 }
 

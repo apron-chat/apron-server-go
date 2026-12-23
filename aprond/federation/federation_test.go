@@ -452,7 +452,7 @@ func (w *world) mirrorThread(ownerThread string) string {
 	eventually(w.t, "the mirror thread", func() bool {
 		s, ok := w.mirror().share(ownerThread)
 		id = s.MirrorRoom
-		return ok
+		return ok && s.State == shareMirrors
 	})
 	return id
 }
