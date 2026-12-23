@@ -29,7 +29,7 @@ type frameView struct {
 	revealed bool
 	// home is the room_id of the home room of the connection's user's
 	// tier, or a new guest's for someone who has not signed in
-	// (Tier.Home), whose description is the frame's where it would be
+	// (View), whose description is the frame's where it would be
 	// general's, when the two differ; "" otherwise, and always while no
 	// tier has a home.
 	home string

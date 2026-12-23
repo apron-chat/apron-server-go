@@ -118,7 +118,7 @@ func (l *Link) AccountConnected() bool {
 
 // MayShare says why no link shares the room roomID (Link.Share), as
 // invalid_params, or nil when one may: no such room exists, or newcomers
-// may see it (Tier.Rooms).
+// may see it (OnlyRooms).
 func (h *Host) MayShare(roomID string) error {
 	s := h.s
 	s.mu.RLock()
@@ -136,7 +136,7 @@ func (h *Host) MayShare(roomID string) error {
 // and to its threads that every member of it sees, so that the link
 // shares it, as an admin who adds the account does. It is refused for a
 // link without an account, for a room that does not exist, and for one
-// that newcomers may see, which links' users do not (Tier.Rooms).
+// that newcomers may see, which links' users do not (OnlyRooms).
 func (l *Link) Share(ctx context.Context, roomID string) error {
 	if err := l.host.MayShare(roomID); err != nil {
 		return err

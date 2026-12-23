@@ -285,7 +285,7 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		case r == nil:
 			return nil, fmt.Errorf("apron: the link's room %q does not exist", room.Room)
 		case s.confinedLocked(r):
-			return nil, fmt.Errorf("apron: the link's room %q is one that newcomers may see, which no link shares (Tier.Rooms)", room.Room)
+			return nil, fmt.Errorf("apron: the link's room %q is one that newcomers may see, which no link shares (OnlyRooms)", room.Room)
 		}
 	}
 	l := s.links[normalized]

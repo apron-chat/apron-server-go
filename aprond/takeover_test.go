@@ -92,7 +92,7 @@ func TestTakeOverLeavesRefusedWrites(t *testing.T) {
 		})
 		return err
 	}})
-	config.Tiers = map[string]Tier{TierGuest: {Capabilities: []Capability{CapCreateRoom}, Refusal: "Read only"}}
+	config.Access = newTestPolicy(Tiers{Guest: NewTier("guest", EveryRoom(""), TierOptions{Capabilities: []Capability{CapCreateRoom}, Refusal: "Read only"})})
 	_, httpServer := newTestServer(t, config)
 	guest := dialTestClient(t, httpServer)
 	for _, request := range []struct {

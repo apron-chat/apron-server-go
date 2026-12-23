@@ -348,7 +348,7 @@ func TestLobbyWelcome(t *testing.T) {
 		stale := read(guest)
 		s.prove(t, guest, "gus2@example.com", "")
 		welcome(stale, " is in: ")
-		if now := read(guest); now.Tier != aprond.TierMember {
+		if now := read(guest); now.Tier != aprond.MemberTier() {
 			t.Fatalf("after a stale welcome: %+v", now)
 		}
 		// One welcomed meanwhile is welcomed already.
@@ -607,7 +607,7 @@ func TestLobbyExtensions(t *testing.T) {
 		return object{"room_id": roomID, "body": object{"text": "hi from b"}, "ext": object{"remote": object{"user_id": "bob"}}}
 	}
 	do(t, peer, "message", asBob("general"))
-	if u, ok := host.User(bob); !ok || u.Tier != aprond.TierMember || s.access.Waiting(bob) {
+	if u, ok := host.User(bob); !ok || u.Tier != aprond.MemberTier() || s.access.Waiting(bob) {
 		t.Fatalf("the remote user is %+v", u)
 	}
 	if err := link.Share(t.Context(), "lobby"); err == nil {

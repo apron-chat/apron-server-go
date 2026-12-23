@@ -231,9 +231,9 @@ func (s *Server) guestsAllowedLocked() bool {
 // guestRefusalLocked is the tier of a new guest (Access.Admit), or why
 // there are none: unsupported, as the server frame then offers none
 // (§3.2).
-func (s *Server) guestRefusalLocked() (string, *Error) {
+func (s *Server) guestRefusalLocked() (*tierState, *Error) {
 	if !s.guestsOfferedLocked() {
-		return "", &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
+		return nil, &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
 	}
 	return s.admitLockedBy(Entrant{Guest: true}, CodeUnsupported)
 }
@@ -296,7 +296,7 @@ func (s *Server) listAdmitsWithLocked(u *userState, id authn.Identity) bool {
 // guestSignUpLocked is the tier of the account that a guest's sign-up
 // with the identity id makes, or the access policy's refusal of it
 // (Access.Admit).
-func (s *Server) guestSignUpLocked(guest *userState, id authn.Identity) (string, *Error) {
+func (s *Server) guestSignUpLocked(guest *userState, id authn.Identity) (*tierState, *Error) {
 	return s.admitLockedBy(s.entrantLocked(id, guest), CodeDenied)
 }
 
@@ -336,7 +336,7 @@ func (s *Server) signInLocked(u *userState) *Error {
 	if err != nil {
 		return err
 	}
-	if tier != "" {
+	if tier != nil {
 		s.setTierLocked(u, tier)
 	}
 	return nil
@@ -370,7 +370,7 @@ func (s *Server) admitsNewLocked(id authn.Identity) bool {
 // newAccountRefusalLocked is the tier of a new account for an identity
 // that someone signs up with, or why it may not be made: the list does not
 // name the identity, or the access policy refuses it (Access.Admit).
-func (s *Server) newAccountRefusalLocked(id authn.Identity) (string, *Error) {
+func (s *Server) newAccountRefusalLocked(id authn.Identity) (*tierState, *Error) {
 	tier, err := s.admitLockedBy(s.entrantLocked(id, nil), CodeDenied)
 	if err == nil && s.allowlist != nil && !s.allowlist.principals[principalOf(id)] {
 		err = notAdmitted()
@@ -388,6 +388,9 @@ func (s *Server) startSignIn() error {
 	defer s.unlock()
 	if err := s.restoreSchemesLocked(); err != nil {
 		return fmt.Errorf("restoring the stored state: %w", err)
+	}
+	if err := s.checkHomesLocked(); err != nil {
+		return err
 	}
 	s.access.offered = s.offeredLocked()
 	if len(s.schemes) == 0 && !s.guestsOfferedLocked() {
@@ -408,7 +411,7 @@ func (s *Server) startSignIn() error {
 			}
 		}
 	}
-	// Each account starts in its home room (Tier.Home), as the extensions
+	// Each account starts in its home room (View), as the extensions
 	// may have made it.
 	s.joinHomesLocked()
 	return nil

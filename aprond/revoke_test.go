@@ -147,10 +147,10 @@ func TestAGuestsWriteOutlivesItsConnection(t *testing.T) {
 // though the author is still admitted and still sees the room.
 func TestLosingACapabilityEndsWrites(t *testing.T) {
 	t.Parallel()
-	policy := newTestPolicy()
+	mute := NewTier("mute", EveryRoom(""), TierOptions{})
+	policy := newTestPolicy(Tiers{Others: []Tier{mute}})
 	config := DefaultConfig()
 	config.Access = policy
-	config.Tiers = map[string]Tier{"mute": {}}
 	app, httpServer := newTestServer(t, config)
 	a := dialTestClient(t, httpServer)
 	_, unusedURL, _ := liveCommand(t, a, "unused", map[string]any{"room_id": "general", "body": map[string]any{"text": "/embed-terminal later"}})
@@ -160,7 +160,7 @@ func TestLosingACapabilityEndsWrites(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := policy.core.SetTier(ctx, a.userID, TierGuest, "mute"); err != nil {
+	if err := policy.core.SetTier(ctx, a.userID, GuestTier(), mute); err != nil {
 		t.Fatal(err)
 	}
 	select {

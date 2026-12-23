@@ -303,8 +303,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 		return err
 	}
 	user := newUserState(s.assignUserIDLocked(requested), normalizeName(name))
-	user.Tier = tier
-	s.accessLocked(user)
+	s.accessLocked(user, tier)
 	s.users.Add(user)
 	s.arrivedLocked(user)
 	// A new guest joins its home room, so their room list is not empty.
@@ -385,7 +384,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	account := c.user
 	// A guest's sign-up makes an account, which the access policy admits,
 	// with a tier, or refuses.
-	var tier string
+	var tier *tierState
 	var refusal *Error
 	if account != nil && !account.Account() {
 		tier, refusal = s.guestSignUpLocked(account, id)
@@ -564,9 +563,9 @@ type newAccount struct {
 	owner string
 	bot   bool
 	// tier is the tier the access policy gave it when it admitted it
-	// (Access.Admit), "" for the default, as for an account a principal
-	// owns, which no policy admits.
-	tier string
+	// (Access.Admit), nil for an account a principal owns, which no policy
+	// admits, and is a member.
+	tier *tierState
 }
 
 // newAccountLocked makes an account (§3.2), as every account is made: of
@@ -607,7 +606,9 @@ func (s *Server) newAccountLocked(a newAccount) *userState {
 		s.setGrantLocked(u, invitationGrant, a.inv.Roles)
 	}
 	// The roles take again what it may do and is shown with, of its tier.
-	s.storeTierLocked(u, a.tier)
+	if a.tier != nil {
+		s.storeTierLocked(u, a.tier)
+	}
 	s.grantRolesLocked(u)
 	if a.guest != nil {
 		// The guest that became the account is told of the change, and

@@ -197,7 +197,7 @@ func (r *Room[U]) Reads() iter.Seq2[string, Cursor] {
 }
 
 // VisibleTo reports whether u may see r (§4.2.4): r must be in u's scope,
-// and joined when the scope takes in only joined rooms (JoinedOnly), and u
+// and joined when the scope takes in only joined rooms (JoinedScope), and u
 // a member of every private room on the way up from r, r included, or r is
 // invisible, and answered like an unknown room. So a thread of a private
 // room is hidden from everyone outside that room, members of the thread
@@ -223,7 +223,7 @@ func (r *Room[U]) VisibleWith(u U, sc *Scope) bool {
 
 // AddableFor reports whether u may be made a member of r by someone else,
 // such as a member's add or the server's (§4.2.2): u would see r once it
-// is in it (VisibleTo), its scope's JoinedOnly aside.
+// is in it (VisibleTo), its scope's joined rooms (JoinedScope) aside.
 func (r *Room[U]) AddableFor(u U) bool {
 	return r.InScope(u.MemberScope()) && r.openTo(u.MemberID())
 }
@@ -362,9 +362,9 @@ func List[U Member](u U, rooms []*Room[U], l Listing, leftAt func(id string) int
 
 // Scope limits a user, such as a bot, to some rooms: those it lists, and
 // their threads if it takes threads in. A scope may also be the meeting of
-// several (Both), which holds the rooms in every one of them. A scope
-// NewViewScope makes may instead list every room but those it hides, and
-// take in only the rooms the user joined.
+// several (Both), which holds the rooms in every one of them. One that
+// ScopeWithout makes instead takes in every room but some, and
+// JoinedScope's, only the rooms the user joined.
 type Scope struct {
 	// rooms are the rooms listed, nil for every room.
 	rooms   map[string]bool
@@ -377,27 +377,21 @@ type Scope struct {
 	and *Scope
 }
 
-// NewViewScope returns the scope of the rooms ids, with their threads with
-// threads, or with all of every room, less the rooms hidden and their
-// threads, and with joinedOnly, of only the rooms the user is a member of:
-// nil when that is no limit.
-func NewViewScope(ids []string, all, threads bool, hidden []string, joinedOnly bool) *Scope {
-	if all && len(hidden) == 0 && !joinedOnly {
+// ScopeWithout returns the scope of every room but the rooms hidden and
+// their threads, nil, which is no limit, for none.
+func ScopeWithout(hidden []string) *Scope {
+	if len(hidden) == 0 {
 		return nil
 	}
-	sc := &Scope{joined: joinedOnly}
-	if !all {
-		sc = NewScope(ids, threads)
-		sc.joined = joinedOnly
-	}
-	if len(hidden) > 0 {
-		sc.hidden = make(map[string]bool, len(hidden))
-		for _, id := range hidden {
-			sc.hidden[id] = true
-		}
+	sc := &Scope{hidden: make(map[string]bool, len(hidden))}
+	for _, id := range hidden {
+		sc.hidden[id] = true
 	}
 	return sc
 }
+
+// JoinedScope returns the scope of the rooms the user is a member of.
+func JoinedScope() *Scope { return &Scope{joined: true} }
 
 // NewScope returns the scope of the rooms ids, and their threads with
 // threads.
@@ -449,7 +443,7 @@ func (sc *Scope) Threads() bool {
 }
 
 // Lists reports whether the scope, or one Both met it with, lists its
-// rooms, rather than taking in every room but some (NewViewScope).
+// rooms, rather than taking in every room but some (ScopeWithout).
 func (sc *Scope) Lists() bool {
 	for ; sc != nil; sc = sc.and {
 		if sc.rooms != nil {
@@ -475,7 +469,7 @@ func (sc *Scope) Equal(other *Scope) bool {
 // InScope reports whether r is in the scope sc: listed, or a thread of a
 // listed room when the scope takes threads in, and not hidden, and so in
 // each scope Both met. Every room is in no scope (nil). Whether the user
-// joined r, which a JoinedOnly scope asks too, is VisibleTo's.
+// joined r, which a JoinedScope asks too, is VisibleTo's.
 func (r *Room[U]) InScope(sc *Scope) bool {
 	for ; sc != nil; sc = sc.and {
 		if !r.inOne(sc) {

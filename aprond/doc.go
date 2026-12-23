@@ -82,10 +82,10 @@
 // the process, expire on time, and are revoked at once.
 //
 // Each user has a tier ([Tier]), a class of users such as guests and
-// members, that says which rooms it sees and what it may do; [Config].Tiers
-// defines them over [DefaultTiers]. [Config].Access is the access policy
-// ([Access]): who comes in, and with which tier, and through its
-// [AccessCore], which tiers there are and who is in which. Package lobby's
+// members, that says which rooms it sees and what it may do: [GuestTier]
+// and [MemberTier], unless [Config].Access, the access policy ([Access]),
+// declares others. The policy decides who comes in, and with which tier,
+// and changes who is in which through its [AccessCore]. Package lobby's
 // is the lobby and private access modes: in lobby mode guests and accounts
 // that sign themselves up see only one room, the Lobby, until an admin or
 // moderator lets them in with /welcome; private mode has no guests and no

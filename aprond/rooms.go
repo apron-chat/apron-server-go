@@ -250,12 +250,12 @@ func (s *Server) addMemberLocked(u *userState, r *roomState) (apron.Membership, 
 
 // joinDefaultRoomLocked joins a new identity to its home room, the default
 // room unless its tier names another (homeLocked), so its room list is not
-// empty; none for a JoinedOnly tier that names none, whose users the
-// server or others add to rooms. Like any join, its connections receive
+// empty; none for a tier that sees joined rooms alone (JoinedRooms), whose
+// users the server or others add to rooms. Like any join, its connections receive
 // room_update joined with the membership (§4.2.3), after the auth result
 // (§3.2).
 func (s *Server) joinDefaultRoomLocked(u *userState) {
-	if t := s.tierOfLocked(u); t.JoinedOnly && t.Home == "" {
+	if s.tierOfLocked(u).joined {
 		return
 	}
 	if r := s.homeLocked(u); r != nil {

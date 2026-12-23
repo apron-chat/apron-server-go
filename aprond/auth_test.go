@@ -113,7 +113,7 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 	}
 }
 
-// A role a tier shows (Tier.Shows) is granted by nothing: Open refuses
+// A role a tier shows (TierOptions.Shows) is granted by nothing: Open refuses
 // Config.Roles with one, in any case, and Invite an invitation's; an
 // identity's proof grants the others, and stores none of it; and a grant
 // stored before the role was reserved grants nothing. What a user holds is
@@ -121,7 +121,7 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 // and no other.
 func TestReservedRolesAreNotGranted(t *testing.T) {
 	config := DefaultConfig()
-	config.Tiers = map[string]Tier{"waiting": {Capabilities: []Capability{CapWrite}, Shows: []string{"Waiting"}}}
+	config.Access = newTestPolicy(Tiers{Others: []Tier{NewTier("waiting", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}, Shows: []string{"Waiting"}})}})
 	config.Roles = map[string][]string{" Waiting ": {"ada"}}
 	if bad, err := Open(config); err == nil {
 		_ = bad.Shutdown(context.Background())

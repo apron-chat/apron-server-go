@@ -510,7 +510,7 @@ func Open(config Config) (*Server, error) {
 	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue, UnreadDue: s.unreadDue})
 
 	// The tiers decide what the restored users see, and which roles
-	// nothing may grant (reservedLocked); the policy may define more.
+	// nothing may grant (reservedLocked); the policy declares them.
 	if err := s.setAccess(config); err != nil {
 		return fail(err)
 	}

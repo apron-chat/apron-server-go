@@ -1085,8 +1085,8 @@ theirs:
   `activity`, `read_message_id`), and `room_list` never lists it. A
   request without `room_id` addresses the Lobby, and a new restricted user
   joins the Lobby in place of `general`: the Lobby is its home room
-  (`Tier.Home`). The policy's tiers limit what a restricted user sees to
-  the Lobby and its threads (`Tier.Rooms`), met with any scope of its own
+  (`OnlyRooms`). The policy's tiers limit what a restricted user sees to
+  the Lobby and its threads, met with any scope of its own
   ([Room scopes](#room-scopes)), and a newcomer, who has not signed in,
   sees what a new guest's tier does (`Host.Public`). A waiting account
   that joined other rooms while the server was public leaves them, logged,
@@ -1177,7 +1177,7 @@ account is a member, and so is an account whose roles make it an admin or
 moderator, or that `--role` or an allowlist names.
 
 User objects carry a role the policy's tiers show of where a user stands
-(`Tier.Shows`), which grants nothing, and which the store does not keep:
+(`TierOptions.Shows`), which grants nothing, and which the store does not keep:
 `waiting` on a waiting account, in lobby and in private mode, and
 `guest` and `welcomed` on a welcomed guest; a guest that is not welcomed
 shows `guest`, as in public mode. `waiting` and `welcomed` are reserved
@@ -4415,7 +4415,7 @@ the account's connections, its bot's in-process ones, and those its
 The scope is stored with the account, and lifted with a nil scope. It
 limits what the account sees, not who sees the account: its profile still
 reaches the members of the rooms it is in. A tier limits its users the
-same way (`Tier.Rooms`, [Access policy](#access-policy)), met with any
+same way (`OnlyRooms`, [Access policy](#access-policy)), met with any
 scope of their own: in lobby mode guests and waiting accounts to the
 Lobby with its threads, where they start no thread either
 ([Access modes](#access-modes)).
@@ -4423,96 +4423,103 @@ Lobby with its threads, where they start no thread either
 ### Access policy
 
 Who sees which rooms and may do what is data the server holds. Each user
-has a **tier**, a class of users that is never sent, stored with the
-account (`tier`, absent for the default) and with a guest for as long as
-it lasts, and a tier's definition (`Tier`) says what its users may do,
-which rooms they see, where they start, and which roles they are shown
+has a **tier**, a class of users that is never sent, stored by name with
+the account (`tier`, absent for the default) and with a guest for as long
+as it lasts. `NewTier(name, view, options)` makes one, a value that does
+not change and is compared with `==`; it says which rooms its users see
+and where they start, what they may do, and which roles they are shown
 with:
 
+- Its view (`View`), one of three, which a tier cannot leave out:
+  - `EveryRoom(home)`: every room.
+  - `OnlyRooms(home, others...)`: the rooms listed, home first, with their
+    threads, as a [scope](#room-scopes) limits an account. `Open` fails
+    unless, once the extensions have started, the home is a room that is
+    neither private nor a thread.
+  - `JoinedRooms()`: the rooms its users are members of. They start in
+    none and join none themselves (`room_join` of another room is
+    `invalid_params`, as for an unknown room); the server (`Host.Join`) or
+    another user adds them, and a room they leave is gone from what they
+    see.
+
+  A tier's view is met with the user's own scope, and sits on the server's
+  own rules: private rooms, the allowlist, and `--disable-guests`. The
+  home, `""` for `general`, is the room its users start in, and that a
+  request without `room_id` addresses, and its description is the one the
+  `server` frame carries for them when it differs from `general`'s. A user
+  that a change of tier gives another home joins it, and so does an
+  account not in its home as the server starts.
 - `Capabilities`: what its users may do (`Capability`: `write`,
   `create_room`, `create_thread`, `edit_room`, `add_members`, `avatar`,
-  `push`, `emoji`, and those roles add), with what their roles add
-  (`Config.RoleCapabilities`, over `DefaultRoles`: `admin` and
-  `moderator` remove others from rooms (`remove_members`), delete any
-  message they see (`delete_messages`), and edit the record of a room a
-  tier confined to some rooms sees, and of its threads (`manage_rooms`,
-  which such a room takes in place of `edit_room`, as lobby mode's Lobby
-  does), `admin` sets the server's
-  profile, manages custom emoji and others' webhooks, and `bot` has
-  webhooks).
-- `Rooms`: the rooms its users see, with their threads when `Threads` is
-  set, as a [scope](#room-scopes) limits an account; nil is no limit.
-  `Hidden`: rooms its users never see, with their threads. `JoinedOnly`:
-  its users see only the rooms they are members of; they join none
-  themselves (`room_join` of another room is `invalid_params`, as for an
-  unknown room), the server (`Host.Join`) or another user adds them, and a
-  room they leave is gone from what they see. A tier's view is met with
-  the user's own scope, and sits on the server's own rules: private rooms,
-  the allowlist, and `--disable-guests`.
-- `Home`: the room its users start in, and that a request without
-  `room_id` addresses, in place of `general`, and whose description the
-  `server` frame carries for them when it differs from `general`'s. A
-  user that a change of tier gives another home joins it, and so does an
-  account not in its home as the server starts. A `JoinedOnly` tier
-  without one joins its users nowhere.
+  `push`, `emoji`), with what their roles add: `admin` and `moderator`
+  remove others from rooms (`remove_members`), delete any message they see
+  (`delete_messages`), and edit the record of a room an `OnlyRooms` view
+  lists, and of its threads (`manage_rooms`, which such a room takes in
+  place of `edit_room`, as lobby mode's Lobby does), `admin` sets the
+  server's profile, manages custom emoji and others' webhooks, and `bot`
+  has webhooks.
 - `Shows`: roles its users are shown with beside those they hold, which
   grant nothing, and which no `--role`, invitation, or identity grants.
   Whatever the tiers say, the server shows `guest` on every guest and on
-  no account, and keeps it reserved, so that a tier that redefines
-  `guest` neither drops it nor lends it to an account.
+  no account, and keeps it reserved.
 - `Refusal`: the text of the `denied` error its users get for what they
   may not do, in place of the server's own.
 
-`Config.Tiers` defines tiers over `DefaultTiers`, which are `guest` and
-`member`: each may do what everyone may above, and sees every room. A user
-with no tier stored, or one stored that no tier defines, is in `guest` or
-`member`, as it is a guest or an account; so a server that drops a tier
-keeps its users' tiers for when it defines it again. The server derives
-each user's view and capabilities from its tier, its scope, and its roles
-once, when one of them changes, and every check reads what it keeps: with
-the default tiers it keeps no view, and costs what it did without tiers.
-A reply or a move across rooms, which must not show a room to who cannot
-see it, asks the tiers' scopes while some tier limits what its users see,
-not who has the tier now, so that a user who takes it later reads nothing
-it may not see; a `JoinedOnly` tier's users see the rooms they are in, so
-for it the server asks about the room's members of that tier, as it does
-of a private room's. A message moves neither into nor out of such
+Without a policy there are two tiers, `GuestTier()` and `MemberTier()`:
+each may do what everyone may above, and sees every room. A policy
+(`Config.Access`, an `Access`) declares its own when `Open` starts it, and
+they stay as they are while the server runs. The server derives each
+user's view and capabilities from its tier, its scope, and its roles once,
+when one of them changes, and every check reads what it keeps: with the
+default tiers it keeps no view, and costs what it did without tiers. A
+reply or a move across rooms, which must not show a room to who cannot see
+it, asks the tiers' views while some tier limits what its users see, not
+who has the tier now, so that a user who takes it later reads nothing it
+may not see; the users of a `JoinedRooms` tier see the rooms they are in,
+so for it the server asks about the room's members of that tier, as it
+does of a private room's. A message moves neither into nor out of such
 rooms.
 
-`Config.Access` (an `Access`, nil to admit everyone the server's own
-checks admit) decides who comes in, and with which tier: `Admit(Entrant)`
-is asked of a new guest; of a new account, with the scheme and identity
-it came by, whether an invitation made it, whether the operator names it
-(`--role` or an allowlist), and the guest whose sign-up makes it an
-account in place (`From`), which takes the tier returned; and
-of an account that exists signing in (`Account`), by any scheme, a
-session, device, or service token's resume, a webhook's call token,
-whether email sign-in mails it a code, and of every account at start and
-as an allowlist entry is added, signing out the ones it refuses. It
-returns the tier, `""` for the default, or for an existing account to keep
-its own, or a refusal, `denied` unless it is an `*aprond.Error`. The
-server also asks it about newcomers who are not there, to say in the
-`server` frame whether it offers guests, and which schemes `signup`
-lists. `Admit` runs holding the server's lock, and is the only policy code
-that does: it is quick, and calls nothing that takes the lock.
-
 `Bind(*AccessCore)` hands the policy its handle, as `Open` starts the
-server, before it restores its state. Through it:
+server, before it restores its state, and returns the policy's `Tiers`:
+`Guest`, the tier of a guest or someone not signed in that was given no
+other; `Member`, that of an account with none stored, or one stored that
+no declared tier has the name of, and of every bot and remote user; and
+`Others`. So a server that drops a tier keeps its users' tiers for when it
+declares it again. `Open` fails on a tier missing its name or view, two of
+one name, a `Capability` the server does not check, or no `Guest` or
+`Member`.
 
-- `DefineTier(ctx, name, tier)` defines a tier, in place of any
-  definition, `Config.Tiers`' and the defaults' included, and applies it
-  to every user of the tier as a scope change is applied: a user taken
-  out of rooms it no longer sees gets `room_update` `left`, then
-  `room_list` lists in full for a `latest_log_id` from before, and the
-  threads of its rooms that it sees now come in `room_update` `updated`.
-  A policy may call it in `Bind` to define its own tiers.
-- `SetTier(ctx, user_id, from, to)` stores a user's tier, `""` for the
-  default, and applies it the same way, if the user's tier is still
-  `from` (its name as `User.Tier` has it, the default's included): if not,
-  it changes nothing and returns `ErrTierChanged`, so that a policy that
+`Admit(Entrant)` decides who comes in, and with which tier. It is asked of
+a new guest; of a new account, with the scheme and identity it came by,
+whether an invitation made it, whether the operator names it (`--role` or
+an allowlist), and the guest whose sign-up makes it an account in place
+(`From`), which takes the tier given; and of an account that exists
+signing in (`Account`), by any scheme, a session, device, or service
+token's resume, a webhook's call token, whether email sign-in mails it a
+code, and of every account at start and as an allowlist entry is added,
+signing out the ones it refuses. It returns a `Decision`: `Enter(tier)`;
+`KeepTier()`, for an account that exists; or `Refuse(err)`, `denied`
+unless `err` is an `*aprond.Error`. The zero `Decision` refuses, and so do
+a tier the policy did not declare and `KeepTier` for a newcomer, which the
+server logs as errors. The server also asks it about newcomers who are not
+there, to say in the `server` frame whether it offers guests, and which
+schemes `signup` lists. `Admit` runs holding the server's lock, and is the
+only policy code that does: it is quick, and calls nothing that takes the
+lock.
+
+Through its `AccessCore` a policy changes its mind:
+
+- `SetTier(ctx, user_id, from, to)` gives a user another declared tier, if
+  its tier is still `from` (`User.Tier`), and applies it as a scope change
+  is applied: a user taken out of rooms it no longer sees gets
+  `room_update` `left`, then `room_list` lists in full for a
+  `latest_log_id` from before, and the threads of its rooms that it sees
+  now come in `room_update` `updated`. If the user's tier is another, it
+  changes nothing and returns `ErrTierChanged`, so that a policy that
   decided on an old copy of the user tries again on a new one, and
-  `ErrNoSuchUser` for a user that is gone. A user whose home changed
-  joins its new home.
+  `ErrNoSuchUser` for a user that is gone. A user whose home changed joins
+  its new home.
 - `OfferChanged()` sends every connection a new `server` frame when what
   the policy offers newcomers changed, as `/lobby` does.
 
@@ -4522,8 +4529,8 @@ a bot and `Host.Join` it there; a guest's sign-up is no newcomer. Users a
 principal owns, extensions' bots and links' remote users (ext:remote
 federation's included), are never asked about: they are members, in
 every mode, and the link's rooms bound where a remote user acts. A link's
-users, its account and remote users, never see a room a tier confined to
-some rooms sees, nor its threads, and no link shares one, so that what
+users, its account and remote users, never see a room an `OnlyRooms` view
+lists, nor its threads, and no link shares one, so that what
 newcomers read leaves for no other server. An account's tier is asked of
 the policy again whenever its roles change, as when it adds an identity
 `--role` names. A policy that is an `Extension` starts
@@ -4531,8 +4538,7 @@ first of the extensions, without being listed, so it may register
 commands and keep state in its store; `Host.SeedRoom` creates or adopts a
 room at start, `Host.Disconnect` closes a user's connections with an
 error without `id`, then WebSocket status 1008, and `Host.Schemes` lists
-the sign-in schemes. `User.Tier` is the user's tier by name, `guest` or
-`member` for the default. Package
+the sign-in schemes. `User.Tier` is the user's tier. Package
 `aprond/lobby` is such a policy ([Access modes](#access-modes)): tiers for
 guests, welcomed guests, and waiting accounts, limited to the Lobby, and
 `Admit`.

@@ -1,10 +1,10 @@
 package aprond
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -15,60 +15,55 @@ import (
 
 // Access. Who may see which rooms and do what is data the server holds:
 // each user has a tier, a class of user that is never sent (users.User.Tier),
-// and the tier's definition (Tier) says what its users may do, which rooms
-// they see, where they start, and which roles they are shown with. The
-// server derives each user's view and capabilities from its tier, its own
-// scope (SetScope), and its roles, and keeps them (userState.view,
+// and the tier (Tier) says what its users may do, which rooms they see,
+// where they start, and which roles they are shown with. The server
+// derives each user's view and capabilities from its tier, its own scope
+// (SetScope), and its roles, and keeps them (userState.view,
 // userState.caps), so that every check reads what it has, under any tier,
 // as it reads a scope. They layer on the server's own rules: private rooms
 // (§4.2.4), which only their members see, and the allowlist (allowlist.go)
 // and Config.DisableGuests, which keep out who they keep out.
 //
-// Who comes in, and with which tier, is an Access policy's to decide
-// (Config.Access): the server asks it once for each newcomer and sign-in
-// (Access.Admit), and that is the only policy code that runs holding the
-// server's lock. A policy that changes its mind sets a user's tier, or
-// defines a tier again, through its AccessCore, which applies the change
-// as a scope change is applied (viewChangedLocked). With no policy, every
-// newcomer the server's own checks admit comes in, as a guest or a member.
+// Which tiers there are, and who comes in with which, is an Access policy's
+// to decide (Config.Access). It declares its tiers once, as the server
+// starts (Access.Bind), and they stay as they are while it runs. The server
+// asks it once for each newcomer and sign-in (Access.Admit), and that is
+// the only policy code that runs holding the server's lock. A policy that
+// changes its mind sets a user's tier through its AccessCore, which applies
+// the change as a scope change is applied (viewChangedLocked). With no
+// policy, every newcomer the server's own checks admit comes in, as a guest
+// (GuestTier) or a member (MemberTier).
+//
+// A policy's mistake keeps people out, or the server from starting, and
+// lets nobody see more: a tier says what it sees, a view of rooms always
+// holds the home room, a Decision that says nothing refuses, and so does
+// one with a tier the policy did not declare.
 //
 // Who a room's records reach is still the server's: its members, each of
 // whom sees it, and, for push, the users of its private rooms (§4.9.2),
 // each checked again. A reply or a move across rooms, which must not show
-// a room to who cannot see it, is decided by the tiers' scopes, not by who
+// a room to who cannot see it, is decided by the tiers' views, not by who
 // has them now (tierRevealsLocked).
 
 // Tier is a class of users, such as guests, members, or the newcomers a
-// policy holds back, as the server keeps it (Config.Tiers,
-// AccessCore.DefineTier). It is never sent: clients see roles, and the
-// tier's Shows. A user's view is its own scope (SetScope) met with Rooms,
-// less Hidden, and with JoinedOnly the rooms it is a member of, on top of
-// the private rooms it is in (§4.2.4); a room it does not see is answered
-// like an unknown room. What it may do is Capabilities with what its roles
-// add (Config.RoleCapabilities).
-type Tier struct {
+// policy holds back: what its users may do, and which rooms they see. It is
+// a value that does not change, made by NewTier, and compared with ==: two
+// that NewTier made are different tiers, whatever they say. The zero Tier
+// is none. It is never sent: clients see roles, and the tier's Shows.
+type Tier struct{ def *tierDef }
+
+// tierDef is what NewTier was given.
+type tierDef struct {
+	name string
+	sees View
+	TierOptions
+}
+
+// TierOptions are what NewTier takes beside the tier's name and view.
+type TierOptions struct {
 	// Capabilities are what the tier's users may do; their roles add
-	// theirs.
+	// theirs, as RoleAdmin's do.
 	Capabilities []Capability
-	// Rooms limits the tier's users to some rooms, and their threads with
-	// Threads, as SetScope does; nil is no limit. A room made later is
-	// outside it until it is listed.
-	Rooms *RoomScope
-	// Hidden are rooms the tier's users never see, with their threads.
-	Hidden []string
-	// JoinedOnly limits the tier's users to the rooms they are members
-	// of: they join none themselves, and see one once the server or
-	// another user adds them (Host.Join, room_join with user_id), until
-	// they leave it.
-	JoinedOnly bool
-	// Home is the room_id of the room the tier's users start in, "" for the
-	// server's default room (general): a new user joins it (§3.2), a
-	// request without room_id addresses it (§3.5.1), ext:command_list asks
-	// about it first, and its description is the server frame's when no
-	// other is set (§3.1). A user that a change of tier gives another home
-	// joins it, when it sees it, and so does one that is not in it when the
-	// server starts. A JoinedOnly tier without one joins its users nowhere.
-	Home string
 	// Shows are roles the tier's users are shown with beside those they
 	// hold (§3.3.4), which grant nothing. Nothing else grants them: Open
 	// refuses Config.Roles with one, Server.Invite an invitation, and an
@@ -80,52 +75,119 @@ type Tier struct {
 	Refusal string
 }
 
-// The tiers the server gives a user that has none stored, or one stored
-// that no tier defines, which DefaultTiers defines.
+// NewTier makes a tier, for a policy to declare (Access.Bind), which checks
+// it. The store keeps an account's tier by its name: a policy that declares
+// a tier of the same name when the server next starts has the account in it.
+func NewTier(name string, sees View, options TierOptions) Tier {
+	options.Capabilities, options.Shows = slices.Clone(options.Capabilities), slices.Clone(options.Shows)
+	return Tier{&tierDef{name, sees, options}}
+}
+
+// Name is the tier's name, "" for the zero Tier.
+func (t Tier) Name() string {
+	if t.def == nil {
+		return ""
+	}
+	return t.def.name
+}
+
+// String is Name.
+func (t Tier) String() string { return t.Name() }
+
+// View is which rooms a tier's users see, and which one they start in,
+// their home: EveryRoom, OnlyRooms, or JoinedRooms. The zero View is none
+// of them, which no tier may have. A user sees the rooms its tier's view
+// and its own scope (SetScope) both hold, on top of the private rooms it is
+// in (§4.2.4); a room it does not see is answered like an unknown room.
+//
+// A new user joins its home room (§3.2), a request without room_id
+// addresses it (§3.5.1), ext:command_list asks about it first, and its
+// description is the server frame's when no other is set (§3.1). A user
+// that a change of tier gives another home joins it, and so does an account
+// that is not in it when the server starts.
+type View struct {
+	kind  viewKind
+	home  string
+	rooms []string
+}
+
+type viewKind int
+
 const (
-	// TierGuest is a guest's (§3.2).
-	TierGuest = "guest"
-	// TierMember is an account's.
-	TierMember = "member"
+	viewNone viewKind = iota
+	viewEvery
+	viewOnly
+	viewJoined
 )
 
-// DefaultTiers returns the tiers the server defines unless Config.Tiers
-// defines them otherwise: TierGuest and TierMember, which may each write,
-// make rooms and threads, edit rooms, add others to them, set an avatar,
-// register for push, and add custom emoji, and see every room. It is a new
-// map each time.
-func DefaultTiers() map[string]Tier {
-	return map[string]Tier{
-		TierGuest:  {Capabilities: slices.Clone(everyoneMay)},
-		TierMember: {Capabilities: slices.Clone(everyoneMay)},
-	}
+// EveryRoom is the view of every room, those made later included. Its users
+// start in the room home, "" for the server's default room, general, as
+// they do while no room home exists.
+func EveryRoom(home string) View { return View{kind: viewEvery, home: home} }
+
+// OnlyRooms is the view of the room home, where its users start, "" for
+// general, the rooms others, and the threads of each, and no room besides.
+// Once the extensions have started (Extension.Init), home must be a room
+// newcomers can be in, neither private nor a thread, or Open fails. The
+// view's rooms are ones newcomers read: only those who may manage rooms
+// (CapManageRooms) edit their records, and links share none of them.
+func OnlyRooms(home string, others ...string) View {
+	return View{kind: viewOnly, home: home, rooms: append([]string{cmp.Or(home, defaultRoomID)}, others...)}
 }
 
-// DefaultRoles returns the capabilities that each role adds to a user's
-// tier's unless Config.RoleCapabilities says otherwise (§3.3.4): RoleAdmin
-// may remove people from any room, delete any message it sees, edit the
-// rooms newcomers see, set the server's profile, replace and remove any
-// custom emoji, and see and change any account's webhooks; RoleModerator
-// may remove people from any room, delete any message it sees, and edit
-// the rooms newcomers see; and RoleBot may have webhooks. It is a new map
-// each time.
-func DefaultRoles() map[string][]Capability {
-	return map[string][]Capability{
-		RoleAdmin:     {CapRemoveMembers, CapDeleteMessages, CapManageRooms, CapServerProfile, CapManageEmoji, CapManageWebhooks},
-		RoleModerator: {CapRemoveMembers, CapDeleteMessages, CapManageRooms},
-		RoleBot:       {CapWebhooks},
-	}
-}
+// JoinedRooms is the view of the rooms the user is a member of alone. Its
+// users start in none, and join none themselves: they see a room once the
+// server or another user adds them (Host.Join, room_join with user_id),
+// until they leave it.
+func JoinedRooms() View { return View{kind: viewJoined} }
+
+// guestTier and memberTier are GuestTier and MemberTier.
+var (
+	guestTier  = NewTier("guest", EveryRoom(""), TierOptions{Capabilities: everyoneMay})
+	memberTier = NewTier("member", EveryRoom(""), TierOptions{Capabilities: everyoneMay})
+)
+
+// GuestTier is the tier of a guest (§3.2) without a policy: it sees every
+// room, and may write, make rooms and threads, edit rooms, add others to
+// them, set an avatar, register for push, and add custom emoji. It is the
+// same Tier each time.
+func GuestTier() Tier { return guestTier }
+
+// MemberTier is the tier of an account without a policy, whose users see
+// and may do what GuestTier's may. It is the same Tier each time.
+func MemberTier() Tier { return memberTier }
 
 var everyoneMay = []Capability{CapWrite, CapCreateRoom, CapCreateThread, CapEditRoom, CapAddMembers, CapAvatar, CapPush, CapEmoji}
+
+// roleCapabilities are the capabilities that each role adds to a user's
+// tier's (§3.3.4).
+var roleCapabilities = map[string][]Capability{
+	RoleAdmin:     {CapRemoveMembers, CapDeleteMessages, CapManageRooms, CapServerProfile, CapManageEmoji, CapManageWebhooks},
+	RoleModerator: {CapRemoveMembers, CapDeleteMessages, CapManageRooms},
+	RoleBot:       {CapWebhooks},
+}
+
+// Tiers are the tiers a policy declares (Access.Bind), each with a name of
+// its own. Open fails without Guest or Member.
+type Tiers struct {
+	// Guest is the tier of a guest, and of someone who has not signed in,
+	// that the policy gave no other, such as GuestTier.
+	Guest Tier
+	// Member is the tier of an account that has none stored, or one stored
+	// whose name no tier declared has, such as MemberTier: every account
+	// from before the policy, and every bot and remote user.
+	Member Tier
+	// Others are the policy's other tiers.
+	Others []Tier
+}
 
 // Access decides who comes in, and with which tier (Config.Access).
 type Access interface {
 	// Bind hands the policy the server's handle on it, once, as Open
-	// starts the server, before it restores its state. A policy may define
-	// its tiers there (AccessCore.DefineTier), and keeps the handle to set
-	// users' tiers later.
-	Bind(core *AccessCore)
+	// starts the server, before it restores its state, and returns the
+	// policy's tiers, which stay as they are while the server runs. A
+	// policy keeps the handle to set users' tiers later.
+	Bind(core *AccessCore) Tiers
 	// Admit decides whether someone may come in, after the server's own
 	// checks (Config.DisableGuests, the allowlist): a new guest, a new
 	// account, a guest's sign-up's included (Entrant.From), one an
@@ -133,20 +195,40 @@ type Access interface {
 	// signing in (Entrant.Account): by any scheme, a session's, device's,
 	// or service token's resume, a webhook's call token (§4.9.4), and
 	// whether email sign-in mails a code to its address; and every account
-	// as the server starts, and as Allowlist.Allow names someone new. It
-	// returns the user's tier, "" for the default (TierGuest or TierMember)
-	// for a newcomer, or to keep its own for an account; or why it may not
-	// come in, denied unless it is an *Error. The server stores the tier
-	// in the change that makes or signs in the user. It also asks about
-	// newcomers who are not there, to tell clients what it offers (the
-	// server frame's auth and signup), so Admit changes nothing.
+	// as the server starts, and as Allowlist.Allow names someone new,
+	// which signs out those it refuses. The server stores the tier in the
+	// change that makes or signs in the user. It also asks about newcomers
+	// who are not there, to tell clients what it offers (the server frame's
+	// auth and signup), so Admit changes nothing.
 	//
 	// Admit runs holding the server's lock, perhaps for reading, beside
 	// other calls: it is quick, safe for concurrent use, and calls no
 	// method of a Host, a Server, an AccessCore, or anything else that
 	// takes the lock. It is the only policy code that runs holding it.
-	Admit(e Entrant) (tier string, err error)
+	Admit(e Entrant) Decision
 }
+
+// Decision is an Access policy's answer to someone coming in
+// (Access.Admit): Enter, KeepTier, or Refuse. The zero Decision refuses.
+type Decision struct {
+	tier Tier
+	keep bool
+	err  error
+}
+
+// Enter lets someone in with the tier t, one the policy declared
+// (Access.Bind); any other refuses them, and is logged as the policy's
+// mistake.
+func Enter(t Tier) Decision { return Decision{tier: t} }
+
+// KeepTier lets an account that exists (Entrant.Account) in with the tier
+// it has. A newcomer has none: for one it refuses, and is logged as the
+// policy's mistake.
+func KeepTier() Decision { return Decision{keep: true} }
+
+// Refuse keeps someone out, with err, denied unless it is an *Error; nil
+// says only that they may not come in.
+func Refuse(err error) Decision { return Decision{err: err} }
 
 // Arriver is an Access policy that is told of each newcomer it admitted
 // (Access.Admit) once it is in: a new guest, or a new account. A guest's
@@ -187,15 +269,15 @@ type Entrant struct {
 	Named bool
 	// From is the guest whose sign-up makes it an account, in place: the
 	// account keeps the guest's user_id and rooms (§3.2.2), and takes the
-	// tier Admit returns. It is nil for none.
+	// tier Admit gives it. It is nil for none.
 	From *User
 	// Account is the account that exists signing in, nil for a newcomer.
 	Account *User
 }
 
-// Capability is an action that a tier grants (Tier.Capabilities), or a
-// role (Config.RoleCapabilities), such as CapCreateRoom: one of those the
-// server checks, listed below.
+// Capability is an action that a tier grants (TierOptions.Capabilities), or
+// a role, such as CapCreateRoom: one of those the server checks, listed
+// below.
 type Capability string
 
 // The capabilities the server checks.
@@ -211,7 +293,7 @@ const (
 	// rooms newcomers see (CapManageRooms).
 	CapEditRoom Capability = "edit_room"
 	// CapManageRooms is changing the record of a room that a tier
-	// confined to some rooms sees (Tier.Rooms), such as lobby mode's
+	// confined to some rooms sees (OnlyRooms), such as lobby mode's
 	// Lobby, whose description is what newcomers see as the server's.
 	CapManageRooms Capability = "manage_rooms"
 	// CapAddMembers is adding someone else to a room, with room_join's
@@ -269,54 +351,67 @@ func capSetOf(capabilities []Capability) (capSet, error) {
 	return cs, nil
 }
 
-// tierState is a tier as the server keeps it.
+// tierState is a tier as the server keeps it, the same one while it runs.
 type tierState struct {
 	Tier
-	name string
 	caps capSet
-	// scope is the tier's part of its users' view (Rooms, Hidden,
-	// JoinedOnly), nil for no limit.
+	// home is the room_id of the view's home, "" for general; and joined
+	// reports a view of the rooms its users are in (JoinedRooms), who
+	// start in none.
+	home   string
+	joined bool
+	// scope is the tier's part of its users' view (View), nil for no limit.
 	scope *rooms.Scope
 	// shows are Shows, normalized.
 	shows []string
 }
 
-func newTierState(name string, t Tier) (*tierState, error) {
-	if t.Home != "" && !validID(t.Home) {
-		return nil, fmt.Errorf("tier %q: Home %q is no room_id", name, t.Home)
+func newTierState(t Tier) (*tierState, error) {
+	if t.Name() == "" {
+		return nil, errors.New("a tier has no name")
 	}
-	caps, err := capSetOf(t.Capabilities)
+	caps, err := capSetOf(t.def.Capabilities)
 	if err != nil {
-		return nil, fmt.Errorf("tier %q: %w", name, err)
+		return nil, fmt.Errorf("the tier %q: %w", t, err)
 	}
-	ts := &tierState{
-		Tier: t, name: name, caps: caps, shows: normalizeRoles(t.Shows),
-		scope: rooms.NewViewScope(roomsOf(t.Rooms), t.Rooms == nil, t.Rooms != nil && t.Rooms.Threads, t.Hidden, t.JoinedOnly),
+	sees := t.def.sees
+	for _, id := range append(slices.Clone(sees.rooms), cmp.Or(sees.home, defaultRoomID)) {
+		if !validID(id) {
+			return nil, fmt.Errorf("the tier %q sees %q, which is no room_id", t, id)
+		}
+	}
+	ts := &tierState{Tier: t, caps: caps, home: sees.home, joined: sees.kind == viewJoined, shows: normalizeRoles(t.def.Shows)}
+	if ts.home == defaultRoomID {
+		ts.home = ""
+	}
+	switch sees.kind {
+	case viewEvery:
+	case viewOnly:
+		ts.scope = rooms.NewScope(sees.rooms, true)
+	case viewJoined:
+		ts.scope = rooms.JoinedScope()
+	default:
+		return nil, fmt.Errorf("the tier %q does not say which rooms it sees: EveryRoom, OnlyRooms, or JoinedRooms", t)
 	}
 	return ts, nil
 }
 
-func roomsOf(scope *RoomScope) []string {
-	if scope == nil {
-		return nil
-	}
-	return scope.Rooms
-}
-
-// accessState is the server's tiers, roles, and access policy.
+// accessState is the server's tiers and access policy.
 type accessState struct {
 	// policy is Config.Access, nil for none.
 	policy Access
-	tiers  map[string]*tierState
-	roles  map[string]capSet
-	// reserved are the roles the tiers show (Tier.Shows), and guest
+	// tiers are the policy's tiers (Tiers), or the defaults, by name;
+	// guest and member are those of a user that has none stored.
+	tiers         map[string]*tierState
+	guest, member *tierState
+	// reserved are the roles the tiers show (TierOptions.Shows), and guest
 	// (RoleGuest), which nothing may grant.
 	reserved []string
-	// homes are the room_ids of the tiers' homes (Tier.Home), sorted, nil
-	// for none; limited are the tiers whose scope limits what their users
-	// see (tierRevealsLocked); and unshared is the scope of the rooms that
-	// links' users see: every room but those a confined tier sees
-	// (confinedLocked), nil for every room.
+	// homes are the room_ids of the tiers' homes (View) but general,
+	// sorted, nil for none; limited are the tiers whose view limits what
+	// their users see (tierRevealsLocked); and unshared is the scope of the
+	// rooms that links' users see: every room but those a confined tier
+	// sees (confinedLocked), nil for every room.
 	homes    []string
 	limited  []*tierState
 	unshared *roomScope
@@ -328,80 +423,92 @@ type accessState struct {
 // offered is what the server frame offers whoever has not signed in, as
 // the access policy decides it: guests (§3.2), and sign-up.
 type offered struct {
-	guests bool
 	signUp authn.SignUp
 	// signup lists the schemes that make an account (serverParams).
 	signup string
-	// newcomer is the tier a new guest gets, "" when there are none.
-	newcomer string
+	// newcomer is the tier a new guest gets, nil when there are none.
+	newcomer *tierState
 }
 
-// setAccess takes the server's tiers, Config.Tiers over DefaultTiers, its
-// roles' capabilities, and its policy, and binds the policy, which may
-// define tiers of its own.
+// setAccess binds the server's access policy, and takes the tiers it
+// declares, or the defaults without one, and what follows from them.
 func (s *Server) setAccess(config Config) error {
-	tiers := DefaultTiers()
-	maps.Copy(tiers, config.Tiers)
-	s.access = accessState{policy: config.Access, tiers: make(map[string]*tierState, len(tiers)), roles: make(map[string]capSet)}
-	for name, t := range tiers {
-		ts, err := newTierState(name, t)
+	a := &s.access
+	a.policy = config.Access
+	tiers := Tiers{Guest: guestTier, Member: memberTier}
+	if a.policy != nil {
+		tiers = a.policy.Bind(&AccessCore{s: s})
+	}
+	switch (Tier{}) {
+	case tiers.Guest:
+		return errors.New("Config.Access declares no tier for guests (Tiers.Guest)")
+	case tiers.Member:
+		return errors.New("Config.Access declares no tier for members (Tiers.Member)")
+	}
+	a.tiers, a.reserved = make(map[string]*tierState), []string{RoleGuest}
+	var confined []string
+	for _, t := range append([]Tier{tiers.Guest, tiers.Member}, tiers.Others...) {
+		ts, err := newTierState(t)
 		if err != nil {
-			return fmt.Errorf("Config.Tiers: %w", err)
+			return fmt.Errorf("Config.Access: %w", err)
 		}
-		s.access.tiers[name] = ts
-	}
-	// Config.RoleCapabilities' go after the defaults they replace, in
-	// whatever case they name a role.
-	for _, roles := range []map[string][]Capability{DefaultRoles(), config.RoleCapabilities} {
-		for role, capabilities := range roles {
-			caps, err := capSetOf(capabilities)
-			if err != nil {
-				return fmt.Errorf("Config.RoleCapabilities: role %q: %w", role, err)
-			}
-			s.access.roles[normalizeRole(role)] = caps
+		if a.tiers[t.Name()] != nil {
+			return fmt.Errorf("Config.Access declares two tiers named %q", t)
 		}
+		a.tiers[t.Name()] = ts
+		a.reserved = append(a.reserved, ts.shows...)
+		if ts.home != "" {
+			a.homes = append(a.homes, ts.home)
+		}
+		if ts.scope != nil {
+			a.limited = append(a.limited, ts)
+		}
+		confined = append(confined, t.def.sees.rooms...)
 	}
-	s.tiersChangedLocked()
-	if config.Access != nil {
-		config.Access.Bind(&AccessCore{s: s})
-	}
+	a.guest, a.member = a.tiers[tiers.Guest.Name()], a.tiers[tiers.Member.Name()]
+	slices.Sort(a.homes)
+	a.homes = slices.Compact(a.homes)
+	a.unshared = rooms.ScopeWithout(confined)
 	// What newcomers are offered, which the extensions' Init may ask of
 	// (Host.Public), before sign-in starts and takes it again.
-	s.access.offered = s.offeredLocked()
+	a.offered = s.offeredLocked()
 	return nil
 }
 
-// tiersChangedLocked takes again what follows from every tier: the roles
-// they show, their homes, which limit a view, and the rooms links' users
-// do not see.
-func (s *Server) tiersChangedLocked() {
-	a := &s.access
-	a.reserved, a.homes, a.limited = []string{RoleGuest}, nil, nil
-	var confined []string
-	for _, t := range a.tiers {
-		a.reserved = append(a.reserved, t.shows...)
-		if t.Home != "" {
-			a.homes = append(a.homes, t.Home)
+// declaredLocked is the tier t as the server keeps it, nil for one the
+// policy did not declare.
+func (s *Server) declaredLocked(t Tier) *tierState {
+	if ts := s.access.tiers[t.Name()]; ts != nil && ts.Tier == t {
+		return ts
+	}
+	return nil
+}
+
+// checkHomesLocked checks, once the extensions have started, that each tier
+// that sees some rooms alone (OnlyRooms) starts its users in a room they
+// see: one that exists, and is neither private nor a thread.
+func (s *Server) checkHomesLocked() error {
+	for _, t := range s.access.limited {
+		if t.joined {
+			continue
 		}
-		if t.scope != nil {
-			a.limited = append(a.limited, t)
+		id := cmp.Or(t.home, defaultRoomID)
+		r := s.rooms.Get(id)
+		if r == nil {
+			return fmt.Errorf("the tier %q starts its users in the room %q, which does not exist (Host.SeedRoom makes one)", t, id)
 		}
-		if t.Rooms != nil {
-			confined = append(confined, t.Rooms.Rooms...)
+		if everyone, _ := r.Audience(); !everyone || r.Parent() != nil {
+			return fmt.Errorf("the tier %q starts its users in the room %q, which is private or a thread", t, id)
 		}
 	}
-	for _, list := range []*[]string{&a.reserved, &a.homes, &confined} {
-		slices.Sort(*list)
-		*list = slices.Compact(*list)
-	}
-	a.unshared = rooms.NewViewScope(nil, true, false, confined, false)
+	return nil
 }
 
 // tierOfLocked is u's tier: the one stored with it if a tier of that name
-// is defined, else TierGuest for a guest, or someone who has not signed in
-// (nil), and TierMember for an account. So a server that drops a tier, as
-// one that drops a policy does, lets its users do what everyone does, and
-// keeps their tiers for when it defines them again.
+// is declared, else the policy's for guests, for a guest or someone who has
+// not signed in (nil), and for members, for an account. So a server that
+// drops a tier, as one that drops a policy does, lets its users do what
+// everyone does, and keeps their tiers for when it declares them again.
 func (s *Server) tierOfLocked(u *userState) *tierState {
 	if u != nil && u.Tier != "" {
 		if t := s.access.tiers[u.Tier]; t != nil {
@@ -414,22 +521,23 @@ func (s *Server) tierOfLocked(u *userState) *tierState {
 // defaultTierLocked is the tier of u when it has none stored.
 func (s *Server) defaultTierLocked(u *userState) *tierState {
 	if u != nil && u.Account() {
-		return s.access.tiers[TierMember]
+		return s.access.member
 	}
-	return s.access.tiers[TierGuest]
+	return s.access.guest
 }
 
-// refreshCapsLocked takes again u's tier's name (User.Tier) and what u may
-// do (capsOfLocked), which permitsLocked reads.
+// refreshCapsLocked takes again u's tier (User.Tier) and what u may do
+// (capsOfLocked), which permitsLocked reads.
 func (s *Server) refreshCapsLocked(u *userState) {
-	u.tierName, u.caps, u.capsSet = s.tierOfLocked(u).name, s.capsOfLocked(u), true
+	u.tier, u.caps = s.tierOfLocked(u).Tier, s.capsOfLocked(u)
 }
 
 // capsOfLocked is what u may do: its tier's capabilities and its roles'.
 func (s *Server) capsOfLocked(u *userState) capSet {
 	caps := s.tierOfLocked(u).caps
 	for _, role := range u.roles {
-		caps |= s.access.roles[role]
+		added, _ := capSetOf(roleCapabilities[role])
+		caps |= added
 	}
 	return caps
 }
@@ -438,7 +546,7 @@ func (s *Server) capsOfLocked(u *userState) capSet {
 // it, as the server keeps it (refreshCapsLocked): a user that is being
 // made, which it does not keep yet for, it asks of afresh.
 func (s *Server) permitsLocked(u *userState, c Capability) bool {
-	if !u.capsSet {
+	if u.tier == (Tier{}) {
 		return s.capsOfLocked(u).has(c)
 	}
 	return u.caps.has(c)
@@ -447,15 +555,14 @@ func (s *Server) permitsLocked(u *userState, c Capability) bool {
 // refusedLocked is the error that refuses u an action it may not take:
 // its tier's Refusal, else fallback.
 func (s *Server) refusedLocked(u *userState, fallback *Error) *Error {
-	if refusal := s.tierOfLocked(u).Refusal; refusal != "" {
+	if refusal := s.tierOfLocked(u).def.Refusal; refusal != "" {
 		return Denied(refusal)
 	}
 	return fallback
 }
 
 // viewOfLocked is what u may see as scopes go: its own scope met with its
-// tier's (Tier.Rooms, Hidden, JoinedOnly), and for a link's user with the
-// rooms links' users see (confinedLocked).
+// tier's (View), and for a link's user with the rooms links' users see (confinedLocked).
 func (s *Server) viewOfLocked(u *userState) *roomScope {
 	view := rooms.Both(u.Scope, s.tierOfLocked(u).scope)
 	if linkUser(u) {
@@ -465,7 +572,7 @@ func (s *Server) viewOfLocked(u *userState) *roomScope {
 }
 
 // refreshShownLocked takes again the roles u's user objects carry: those
-// it holds, and those its tier shows (Tier.Shows), with guest (RoleGuest)
+// it holds, and those its tier shows (TierOptions.Shows), with guest (RoleGuest)
 // for a guest, whatever its tier, and never for an account; and reports
 // whether they changed (shownRoles).
 func (s *Server) refreshShownLocked(u *userState) bool {
@@ -484,28 +591,29 @@ func (s *Server) refreshShownLocked(u *userState) bool {
 	return !slices.Equal(before, u.shownRoles())
 }
 
-// accessLocked takes what u may do, sees, and is shown with from its tier
-// and roles, for a guest being made, before anyone is told of it.
-func (s *Server) accessLocked(u *userState) {
-	s.storeTierLocked(u, u.Tier)
+// accessLocked gives a guest being made the tier t, and takes what it may
+// do, sees, and is shown with, before anyone is told of it.
+func (s *Server) accessLocked(u *userState, t *tierState) {
+	s.storeTierLocked(u, t)
 	s.refreshCapsLocked(u)
 	s.refreshShownLocked(u)
 	u.view = s.viewOfLocked(u)
 }
 
-// storeTierLocked stores tier as u's, "" when it is u's default
+// storeTierLocked stores t as u's tier, as "" when it is u's default
 // (defaultTierLocked), and reports whether that changed u's.
-func (s *Server) storeTierLocked(u *userState, tier string) bool {
-	if t := s.access.tiers[tier]; t != nil && t == s.defaultTierLocked(u) {
-		tier = ""
+func (s *Server) storeTierLocked(u *userState, t *tierState) bool {
+	name := ""
+	if t != s.defaultTierLocked(u) {
+		name = t.Name()
 	}
-	changed := u.Tier != tier
-	u.Tier = tier
+	changed := u.Tier != name
+	u.Tier = name
 	return changed
 }
 
 // AccessCore is the server's handle on its access policy (Access.Bind),
-// through which the policy changes users' tiers and the tiers themselves.
+// through which the policy changes users' tiers.
 // Its methods take the server's lock, so they may be called from any
 // goroutine, such as a policy's timer, or an extension's command or
 // Host.Go, but never from Admit, which runs holding the lock, nor while
@@ -521,70 +629,30 @@ var ErrNoSuchUser = errors.New("apron: no such user")
 // guest's sign-up, or another SetTier.
 var ErrTierChanged = errors.New("apron: the user's tier changed")
 
-// SetTier stores the user's tier to, "" for the default (TierGuest or
-// TierMember), if its tier is from now (User.Tier), and applies what
-// changes with it (retierLocked); otherwise it changes nothing and returns
-// ErrTierChanged, so that a policy that decided from what it read of the
-// user decides again. It returns once the tier is stored, and
-// ErrNoSuchUser for a user that does not exist. A guest's tier lasts as
-// long as the guest.
-func (a *AccessCore) SetTier(ctx context.Context, userID, from, to string) error {
+// SetTier gives the user the tier to, if its tier is from now (User.Tier),
+// and applies what changes with it (retierLocked); otherwise it changes
+// nothing and returns ErrTierChanged, so that a policy that decided from
+// what it read of the user decides again. It returns once the tier is
+// stored, ErrNoSuchUser for a user that does not exist, and another error
+// for a tier the policy did not declare (Access.Bind). A guest's tier lasts
+// as long as the guest.
+func (a *AccessCore) SetTier(ctx context.Context, userID string, from, to Tier) error {
 	s := a.s
 	s.mu.Lock()
+	next := s.declaredLocked(to)
 	u := s.users.Get(userID)
 	switch {
+	case next == nil || s.declaredLocked(from) == nil:
+		s.unlock()
+		return fmt.Errorf("apron: SetTier from %q to %q: the access policy did not declare both tiers", from, to)
 	case u == nil:
 		s.unlock()
 		return ErrNoSuchUser
-	case s.tierOfLocked(u).name != from:
+	case s.tierOfLocked(u).Tier != from:
 		s.unlock()
 		return ErrTierChanged
 	}
-	s.setTierLocked(u, to)
-	f := s.newFenceLocked()
-	s.unlock()
-	return f.Wait(ctx)
-}
-
-// DefineTier defines the tier name as t, in place of any definition of it,
-// Config.Tiers' and DefaultTiers' included, and applies it to every user of
-// the tier (retierLocked), and to newcomers (OfferChanged). A policy may
-// call it in Bind, before the server restores its users, to define its own
-// tiers; then it returns at once. Otherwise it returns once the changes are
-// stored.
-func (a *AccessCore) DefineTier(ctx context.Context, name string, t Tier) error {
-	if name == "" {
-		return errors.New("apron: a tier has a name")
-	}
-	ts, err := newTierState(name, t)
-	if err != nil {
-		return err
-	}
-	s := a.s
-	s.mu.Lock()
-	before, unshared := s.access.tiers[name], s.access.unshared
-	s.access.tiers[name] = ts
-	s.tiersChangedLocked()
-	if s.store == nil {
-		// In Bind: there are no users yet, nobody to tell, and no store.
-		s.mu.Unlock()
-		return nil
-	}
-	home := ""
-	if before != nil {
-		home = before.Home
-	}
-	shares := !s.access.unshared.Equal(unshared)
-	for _, u := range s.users.All() {
-		switch {
-		case s.tierOfLocked(u) == ts:
-			s.retierLocked(u, home)
-		case shares && linkUser(u):
-			// The rooms links' users see changed.
-			s.viewChangedLocked(u)
-		}
-	}
-	s.offerChangedLocked()
+	s.setTierLocked(u, next)
 	f := s.newFenceLocked()
 	s.unlock()
 	return f.Wait(ctx)
@@ -613,36 +681,28 @@ func (s *Server) offerChangedLocked() {
 
 // offeredLocked is what the server frames offer newcomers now.
 func (s *Server) offeredLocked() offered {
-	o := offered{signUp: s.signUpLocked(), signup: strings.Join(s.signupSchemesLocked(s.authSchemesLocked()), " ")}
-	if tier, err := s.guestRefusalLocked(); err == nil {
-		o.guests = true
-		if o.newcomer = tier; tier == "" || s.access.tiers[tier] == nil {
-			o.newcomer = TierGuest
-		}
+	newcomer, _ := s.guestRefusalLocked()
+	return offered{
+		signUp:   s.signUpLocked(),
+		signup:   strings.Join(s.signupSchemesLocked(s.authSchemesLocked()), " "),
+		newcomer: newcomer,
 	}
-	return o
 }
 
 // newcomerTierLocked is the tier of someone who has not signed in: the one
 // a new guest gets, nil when there are no guests.
-func (s *Server) newcomerTierLocked() *tierState {
-	if !s.access.offered.guests {
-		return nil
-	}
-	return s.access.tiers[s.access.offered.newcomer]
-}
+func (s *Server) newcomerTierLocked() *tierState { return s.access.offered.newcomer }
 
-// setTierLocked stores u's tier, the default as "", and applies what
-// changes with it (retierLocked).
-func (s *Server) setTierLocked(u *userState, tier string) {
-	home := s.tierOfLocked(u).Home
-	if s.storeTierLocked(u, tier) {
+// setTierLocked stores t as u's tier, and applies what changes with it
+// (retierLocked).
+func (s *Server) setTierLocked(u *userState, t *tierState) {
+	home := s.tierOfLocked(u).home
+	if s.storeTierLocked(u, t) {
 		s.retierLocked(u, home)
 	}
 }
 
-// retierLocked applies a change of u's tier, or of its definition, or of
-// u's roles: what it may do; the roles it is shown with, told as any
+// retierLocked applies a change of u's tier: what it may do; the roles it is shown with, told as any
 // change of u (§3.3.3); what it sees (viewChangedLocked), which takes it
 // out of the rooms it no longer sees and tells it of the threads of its
 // rooms that it sees now; its webhooks, which stop calling if it may no
@@ -678,7 +738,7 @@ func (s *Server) applyAccessLocked(u *userState, notify bool, except *client, be
 	s.webhookRolesChangedLocked(u)
 }
 
-// homeIDLocked is the room_id of u's home room (Tier.Home), "" for
+// homeIDLocked is the room_id of u's home room (View), "" for
 // general; u is nil for someone who has not signed in, whose home is a
 // new guest's.
 func (s *Server) homeIDLocked(u *userState) string {
@@ -687,14 +747,14 @@ func (s *Server) homeIDLocked(u *userState) string {
 	}
 	if u == nil {
 		if t := s.newcomerTierLocked(); t != nil {
-			return t.Home
+			return t.home
 		}
 		return ""
 	}
-	return s.tierOfLocked(u).Home
+	return s.tierOfLocked(u).home
 }
 
-// homeLocked is u's home room (Tier.Home), where it starts, and what
+// homeLocked is u's home room (View), where it starts, and what
 // requests without room_id address: the server's default room unless its
 // tier names another that exists. u is nil for someone who has not signed
 // in.
@@ -707,7 +767,7 @@ func (s *Server) homeLocked(u *userState) *roomState {
 	return s.rooms.Get(defaultRoomID)
 }
 
-// isHomeLocked reports whether r is some tier's home (Tier.Home), whose
+// isHomeLocked reports whether r is some tier's home (View), whose
 // description is the server frame's for its users.
 func (s *Server) isHomeLocked(r *roomState) bool {
 	_, found := slices.BinarySearch(s.access.homes, r.ID())
@@ -736,10 +796,10 @@ func (s *Server) roomFor(c *client, roomID string) string {
 // a change of tier made it (retierLocked) or a guest's sign-up did: when it
 // sees the room and is not in it, it joins, and a room_list with a
 // latest_log_id from before then, its join included, lists in full, with
-// the top-level rooms it sees now (§4.2.1). A JoinedOnly tier that names no
-// home joins it nowhere.
+// the top-level rooms it sees now (§4.2.1). A tier that sees joined rooms
+// alone (JoinedRooms) joins it nowhere.
 func (s *Server) joinHomeLocked(u *userState, before string) {
-	if t := s.tierOfLocked(u); s.homeIDLocked(u) == before || t.JoinedOnly && t.Home == "" {
+	if s.homeIDLocked(u) == before || s.tierOfLocked(u).joined {
 		return
 	}
 	r := s.homeLocked(u)
@@ -751,7 +811,7 @@ func (s *Server) joinHomeLocked(u *userState, before string) {
 	s.users.Touch(u.id)
 }
 
-// joinHomesLocked joins each account to its tier's home room (Tier.Home),
+// joinHomesLocked joins each account to its tier's home room (View),
 // when it is not in it, as the server starts: so an account is in its home
 // room, as when the home was made since it was last in, or it left it
 // while its tier had another.
@@ -761,10 +821,10 @@ func (s *Server) joinHomesLocked() {
 	}
 	for _, u := range s.users.All() {
 		t := s.tierOfLocked(u)
-		if t.Home == "" || !u.Account() {
+		if t.home == "" || !u.Account() {
 			continue
 		}
-		if r := s.rooms.Get(t.Home); r != nil && u.joined[r.ID()] == nil && r.AddableFor(u) {
+		if r := s.rooms.Get(t.home); r != nil && u.joined[r.ID()] == nil && r.AddableFor(u) {
 			s.joinLocked(u, r)
 		}
 	}
@@ -780,7 +840,7 @@ func (s *Server) newcomerSeesLocked(r *roomState) bool {
 		return false
 	}
 	everyone, _ := r.Audience()
-	return everyone && (t.scope == nil || !t.JoinedOnly && r.InScope(t.scope))
+	return everyone && !t.joined && r.InScope(t.scope)
 }
 
 // revealsLocked reports whether a record in r that names to, such as a
@@ -792,12 +852,12 @@ func (s *Server) revealsLocked(r, to *roomState) bool {
 }
 
 // tierRevealsLocked reports whether some tier's users may see r but not
-// to, as the tiers' scopes say (Tier.Rooms, Hidden), whoever has the tier
-// now: so that a record in r that names to reaches none of them, those who
-// have it later included, as a newcomer who reads the Lobby's history of
-// lobby mode once it opens. A JoinedOnly tier's users see the rooms they
-// are in, so for its tier it asks about r's members of it now, as
-// rooms.Room.RevealsTo asks about a private room's.
+// to, as the tiers' views say (OnlyRooms), whoever has the tier now: so
+// that a record in r that names to reaches none of them, those who have it
+// later included, as a newcomer who reads the Lobby's history of lobby mode
+// once it opens. The users of a tier that sees joined rooms (JoinedRooms)
+// see those they are in, so for that tier it asks about r's members of it
+// now, as rooms.Room.RevealsTo asks about a private room's.
 func (s *Server) tierRevealsLocked(r, to *roomState) bool {
 	if r == to {
 		return false
@@ -807,7 +867,7 @@ func (s *Server) tierRevealsLocked(r, to *roomState) bool {
 		case !r.InScope(t.scope):
 		case !to.InScope(t.scope):
 			return true
-		case t.JoinedOnly:
+		case t.joined:
 			for id, member := range r.Members() {
 				if to.Member(id) == nil && s.tierOfLocked(member) == t {
 					return true
@@ -819,7 +879,7 @@ func (s *Server) tierRevealsLocked(r, to *roomState) bool {
 }
 
 // confinedLocked reports whether r is a room that a tier confined to some
-// rooms sees (Tier.Rooms), with its threads: a room newcomers may see,
+// rooms sees (OnlyRooms), with its threads: a room newcomers may see,
 // such as lobby mode's Lobby, whose record those who may manage rooms edit
 // alone (CapManageRooms), and that links' users never see (linkUser).
 func (s *Server) confinedLocked(r *roomState) bool {
@@ -834,18 +894,35 @@ func linkUser(u *userState) bool {
 }
 
 // admitLockedBy asks the policy whether e may come in, after the server's
-// own checks, and with which tier (Access.Admit); its refusal is an *Error
-// of code, unless it is one already. With no policy, everyone comes in
-// with the default tier.
-func (s *Server) admitLockedBy(e Entrant, code int) (string, *Error) {
+// own checks, and with which tier (Access.Admit): nil for an account that
+// keeps its own, and never nil for a newcomer. Its refusal is an *Error of
+// code, unless it is one already. With no policy, everyone comes in, a
+// newcomer with the default tier.
+func (s *Server) admitLockedBy(e Entrant, code int) (*tierState, *Error) {
 	if s.access.policy == nil {
-		return "", nil
+		switch {
+		case e.Account != nil:
+			return nil, nil
+		case e.Guest:
+			return s.access.guest, nil
+		}
+		return s.access.member, nil
 	}
-	tier, err := s.access.policy.Admit(e)
-	if err == nil {
-		return tier, nil
+	d := s.access.policy.Admit(e)
+	switch {
+	case d.tier != (Tier{}):
+		if t := s.declaredLocked(d.tier); t != nil {
+			return t, nil
+		}
+		s.logger.Error("apron: refused someone the access policy lets in with a tier it did not declare", "tier", d.tier)
+	case d.keep && e.Account != nil:
+		return nil, nil
+	case d.keep:
+		s.logger.Error("apron: refused a newcomer the access policy lets in with the tier they have, as they have none")
+	case d.err != nil:
+		return nil, asError(d.err, code)
 	}
-	return "", asError(err, code)
+	return nil, &Error{Code: code, Message: "You may not sign in to this server"}
 }
 
 // asError is a policy's refusal as the server replies with it: as it is
@@ -872,11 +949,11 @@ func (s *Server) entrantLocked(id authn.Identity, from *userState) Entrant {
 }
 
 // signInTierLocked asks the policy whether the account u may sign in
-// (Entrant.Account), and returns the tier it gives, "" to keep its own,
+// (Entrant.Account), and returns the tier it gives, nil to keep its own,
 // or its refusal. A user a principal owns is not asked about.
-func (s *Server) signInTierLocked(u *userState) (string, *Error) {
+func (s *Server) signInTierLocked(u *userState) (*tierState, *Error) {
 	if s.access.policy == nil || !u.Account() || u.Owned() {
-		return "", nil
+		return nil, nil
 	}
 	user := userViewOf(u)
 	return s.admitLockedBy(Entrant{Account: &user, Named: s.vouchedLocked(u)}, CodeDenied)
@@ -947,13 +1024,13 @@ func avatarRefusal() *Error {
 }
 
 // Join joins the user to a room, as its own room_join would (§4.2.2), or
-// as another user's add, for a user whose tier is JoinedOnly: the room's
-// members, the user's connections included, receive the logged
-// membership, and its connections room_update joined. A room the user
-// would not see once in it, a private one it is not in included, is an
-// error, and so is one another user removed a remote user from
-// (ext:remote); joining a room the user is in changes nothing. It returns
-// once the membership is stored.
+// as another user's add, for a user whose tier sees joined rooms alone
+// (JoinedRooms): the room's members, the user's connections included,
+// receive the logged membership, and its connections room_update joined. A
+// room the user would not see once in it, a private one it is not in
+// included, is an error, and so is one another user removed a remote user
+// from (ext:remote); joining a room the user is in changes nothing. It
+// returns once the membership is stored.
 func (h *Host) Join(ctx context.Context, userID, roomID string) error {
 	s := h.s
 	s.mu.Lock()
@@ -978,7 +1055,7 @@ func (h *Host) Join(ctx context.Context, userID, roomID string) error {
 }
 
 // SeedRoom makes sure a top-level room with the room_id roomID exists, as
-// a policy whose tiers start users in a room of its own needs (Tier.Home):
+// a policy whose tiers start users in a room of its own needs (View):
 // it creates one, public and titled title, with a logged room record, as
 // the server creates general, unless one exists, which it leaves as it is.
 // It is an error for a room_id that is a user's user_id. It returns the

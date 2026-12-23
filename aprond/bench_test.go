@@ -238,7 +238,7 @@ func (bs *benchServer) quietMembers(n int) []string {
 		for _, inv := range invited {
 			presented := s.invitations.Presented(inv.Token, now)
 			id := authn.Identity{Scheme: email.Name, Subject: fmt.Sprintf("quiet%d@example.com", len(tokens))}
-			u := s.enrollAccountLocked(presented, inv.Token, id, nil, authn.Proof{}, now)
+			u := s.enrollAccountLocked(presented, inv.Token, id, nil, authn.Proof{}, nil, now)
 			u.Presence.Chosen = presence.Invisible
 			s.joinDefaultRoomLocked(u)
 			token, _ := s.sessions.Issue(u, "", true, now)

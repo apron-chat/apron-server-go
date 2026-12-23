@@ -86,8 +86,8 @@ const (
 	RoleModerator = "moderator"
 	// RoleBot marks an extension's bot (Registrar.Bot).
 	RoleBot = "bot"
-	// RoleGuest marks a guest (§3.2), as the default guest tier shows it
-	// (DefaultTiers). Nothing may grant it.
+	// RoleGuest marks a guest (§3.2), whatever its tier. Nothing may
+	// grant it.
 	RoleGuest = "guest"
 )
 
@@ -315,7 +315,7 @@ type Form struct {
 	// it about the room a command runs in, to refuse the command as denied
 	// where it is not, and to list the form in /help; and
 	// ext:command_list about each room the user can see, the user's home
-	// room (Tier.Home) first, until it reports one. So it may be called
+	// room (View) first, until it reports one. So it may be called
 	// once for each room the user can see on every listing: keep it cheap
 	// and free of side effects. A user who can see no room may use no command; nil makes
 	// the form available to everyone else.
@@ -354,7 +354,7 @@ const (
 // with what.
 type CommandCall struct {
 	// User ran the command in Room: the room the request names, or the
-	// user's home room (Tier.Home) for one without room_id, which the user can
+	// user's home room (View) for one without room_id, which the user can
 	// see.
 	User User
 	Room Room
@@ -882,9 +882,9 @@ type User struct {
 	Roles []string
 	// Account is false for a guest.
 	Account bool
-	// Tier is the name of the user's tier (Access.Admit,
-	// AccessCore.SetTier): TierGuest or TierMember by default.
-	Tier string
+	// Tier is the user's tier (Access.Admit, AccessCore.SetTier): without
+	// an access policy, GuestTier or MemberTier.
+	Tier Tier
 	// Owner is the ID of the principal that manages the user, "" for a
 	// person or a guest: ~ext:<name> for an extension's bot
 	// (Registrar.Bot), when Bot is set, and for the remote users of the
@@ -910,7 +910,7 @@ func userViewOf(u *userState) User {
 		return User{}
 	}
 	return User{
-		ID: u.id, Name: u.Name, Avatar: u.Avatar, Roles: slices.Clone(u.roles), Account: u.Account(), Tier: u.tierName, Owner: u.Owner, Bot: u.Bot,
+		ID: u.id, Name: u.Name, Avatar: u.Avatar, Roles: slices.Clone(u.roles), Account: u.Account(), Tier: u.tier, Owner: u.Owner, Bot: u.Bot,
 		Remote: u.remote(), Email: u.Identities[email.Name], Created: u.Created,
 	}
 }

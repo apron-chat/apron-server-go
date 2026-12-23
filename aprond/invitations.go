@@ -277,7 +277,8 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 	if s.users.ByIdentity(id) != nil {
 		return &Error{Code: CodeDenied, Message: "This " + scheme.Label() + " belongs to an account"}
 	}
-	if _, err := s.invitedLocked(id); err != nil {
+	tier, err := s.invitedLocked(id)
+	if err != nil {
 		return err
 	}
 	record, err := s.commit(proof)
@@ -285,7 +286,7 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 		return err
 	}
 	now := time.Now()
-	user := s.enrollAccountLocked(inv, mustString(authParams(reply), "invitation"), id, record, proof, now)
+	user := s.enrollAccountLocked(inv, mustString(authParams(reply), "invitation"), id, record, proof, tier, now)
 	// Nothing the connection is sent from here on goes before the account
 	// and the used invitation are stored.
 	c.fenceLocked()
@@ -300,7 +301,7 @@ func (s *Server) enrollLocked(c *client, reply server.Reply[apron.AuthResult], s
 // invitedLocked is the tier of the account an invitation makes for an
 // identity, or the access policy's refusal of it (Access.Admit), which the
 // allowlist does not refuse.
-func (s *Server) invitedLocked(id authn.Identity) (string, *Error) {
+func (s *Server) invitedLocked(id authn.Identity) (*tierState, *Error) {
 	e := s.entrantLocked(id, nil)
 	e.Invited = true
 	return s.admitLockedBy(e, CodeDenied)
@@ -309,10 +310,9 @@ func (s *Server) invitedLocked(id authn.Identity) (string, *Error) {
 // enrollAccountLocked makes the account that the invitation of token makes
 // for an identity, with the record its scheme keeps and the name, user_id,
 // and roles its proof asked for, else the invitation's name and user_id,
-// and the tier the access policy gives it (newAccountLocked), and uses the
-// invitation up. The caller has asked the policy already (invitedLocked).
-func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, now time.Time) *userState {
-	tier, _ := s.invitedLocked(id)
+// with the tier the access policy gave it (invitedLocked), and uses the
+// invitation up.
+func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, tier *tierState, now time.Time) *userState {
 	user := s.newAccountLocked(newAccount{
 		userID: cmp.Or(proof.UserID, inv.UserID), name: cmp.Or(proof.Name, inv.Name),
 		id: id, record: record, roles: proof.Roles, inv: inv, now: now, tier: tier,
