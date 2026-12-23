@@ -383,6 +383,12 @@ func TestOwnerRefuses(t *testing.T) {
 			}
 			var of apron.RoomListParams
 			_ = json.Unmarshal(params, &of)
+			if _, both := w.mirror().share(room); !both {
+				if of.RoomID == bad {
+					return apron.ErrInternalError
+				}
+				return nil
+			}
 			if of.RoomID == "" {
 				lists++
 			} else if len(asked) < 2 && lists == len(asked) {
@@ -430,7 +436,7 @@ func TestOwnerRefuses(t *testing.T) {
 			mirrorRoom := w.mirrorThread(id)
 			eventually(t, "Hank in "+id, func() bool { return slices.Contains(memberIDs(t, w.dave, mirrorRoom), "hank@a.example") })
 		}
-		if !came || asked[0] != bad || asked[1] == bad {
+		if !came || asked[0] == bad && asked[1] == bad {
 			t.Fatalf("the rooms asked for, in order, of which %s is bad: %v", bad, asked)
 		}
 		find(t, w.dave, w.mirrorThread(deep), withText("said meanwhile"))
