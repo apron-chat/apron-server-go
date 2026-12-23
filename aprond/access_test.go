@@ -115,7 +115,7 @@ func (p bindPolicy) Bind(*AccessCore) Tiers { return Tiers(p) }
 
 func (p bindPolicy) Admit(Newcomer) (Tier, error) { return p.Guest, nil }
 
-func (p bindPolicy) SignIn(u User, _ bool) (Tier, error) { return u.Tier, nil }
+func (p bindPolicy) SignIn(u User) (Tier, error) { return u.Tier, nil }
 
 // Open refuses tiers that do not say all they must, or that would start
 // their users in a room they cannot see, and names what is wrong.
@@ -183,7 +183,7 @@ func (p *answerPolicy) Admit(Newcomer) (Tier, error) {
 	return a.tier, a.err
 }
 
-func (p *answerPolicy) SignIn(User, bool) (Tier, error) { return p.Admit(Newcomer{}) }
+func (p *answerPolicy) SignIn(User) (Tier, error) { return p.Admit(Newcomer{}) }
 
 // Whatever a policy leaves out or gets wrong in its answer keeps newcomers
 // and accounts out: no tier, or one it did not declare, one of a declared
@@ -283,7 +283,7 @@ func (p *testPolicy) Admit(n Newcomer) (Tier, error) {
 	return p.tiers.Member, nil
 }
 
-func (p *testPolicy) SignIn(u User, _ bool) (Tier, error) {
+func (p *testPolicy) SignIn(u User) (Tier, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if a, ok := p.signIn[u.ID]; ok {
@@ -613,7 +613,7 @@ func (*visitorPolicy) Admit(n Newcomer) (Tier, error) {
 	return MemberTier(), nil
 }
 
-func (*visitorPolicy) SignIn(u User, _ bool) (Tier, error) { return u.Tier, nil }
+func (*visitorPolicy) SignIn(u User) (Tier, error) { return u.Tier, nil }
 
 func (p *visitorPolicy) Arrived(ctx context.Context, u User) {
 	if u.Account {
@@ -760,7 +760,7 @@ func (p rolePolicy) Admit(n Newcomer) (Tier, error) {
 	return quietTier, nil
 }
 
-func (rolePolicy) SignIn(u User, _ bool) (Tier, error) {
+func (rolePolicy) SignIn(u User) (Tier, error) {
 	if u.HasRole(RoleModerator) {
 		return MemberTier(), nil
 	}

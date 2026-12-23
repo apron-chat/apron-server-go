@@ -150,9 +150,9 @@ func (*Access) Name() string { return "lobby" }
 // guest every guest shows (aprond.RoleGuest). In private mode a waiting
 // account left from lobby mode, which may not sign in, shows that it waits,
 // and its home is the Lobby, so the change of tier that lets it in, by a
-// welcome or as it signs in once the operator names it, joins it to general
-// (aprond.EveryRoom); welcomed stays a role nothing grants, and there are no
-// guests.
+// welcome or as it signs in once it is an admin or a moderator, joins it to
+// general (aprond.EveryRoom); welcomed stays a role nothing grants, and there
+// are no guests.
 func (a *Access) Bind(core *aprond.AccessCore) aprond.Tiers {
 	a.core = core
 	return aprond.Tiers{Guest: a.guest, Member: aprond.MemberTier(), Others: []aprond.Tier{a.waiting, a.welcomed}}
@@ -202,7 +202,7 @@ func (a *Access) Admit(n aprond.Newcomer) (aprond.Tier, error) {
 		switch {
 		case n.Guest:
 			return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "This server has no guests; sign in with an account"}
-		case n.Invited, n.Named:
+		case n.Invited, n.Preapproved:
 			return aprond.MemberTier(), nil
 		}
 		return aprond.Tier{}, inviteOnly()
@@ -210,23 +210,23 @@ func (a *Access) Admit(n aprond.Newcomer) (aprond.Tier, error) {
 	switch {
 	case a.closed.Load() && n.Guest:
 		return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "The " + Title + " is closed; sign in with an account"}
-	case a.closed.Load() && !n.Invited && !n.Named:
+	case a.closed.Load() && !n.Invited && !n.Preapproved:
 		return aprond.Tier{}, aprond.Denied("The " + Title + " is closed; ask for an invite link")
 	case n.Guest:
 		return a.guest, nil
-	case n.Invited, n.Named, n.From != nil && n.From.Tier == a.welcomed:
+	case n.Invited, n.Preapproved, n.From != nil && n.From.Tier == a.welcomed:
 		return aprond.MemberTier(), nil
 	}
 	return a.waiting, nil
 }
 
-// SignIn lets an account in as it is, but an admin or a moderator, who is a
-// member, and, in private mode, a waiting account, which signs in as a
-// member once the operator names it, and not before.
-func (a *Access) SignIn(u aprond.User, named bool) (aprond.Tier, error) {
+// SignIn lets an account in as it is, but a waiting account that is an
+// admin or a moderator, which is a member, and any other in private mode,
+// which may not sign in until /welcome lets it in.
+func (a *Access) SignIn(u aprond.User) (aprond.Tier, error) {
 	switch {
 	case u.Tier != a.waiting:
-	case moderates(u), a.mode == ModePrivate && named:
+	case moderates(u):
 		return aprond.MemberTier(), nil
 	case a.mode == ModePrivate:
 		return aprond.Tier{}, inviteOnly()

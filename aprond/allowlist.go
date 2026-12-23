@@ -172,15 +172,6 @@ func (a *Allowlist) Allow(principals ...Principal) error {
 	for _, p := range principals {
 		s.allowlist.principals[p] = true
 	}
-	if s.access.policy != nil {
-		// The access policy may let in, or in with another tier, an account
-		// the list names now (Access.SignIn).
-		for _, u := range s.users.All() {
-			if u.Account() {
-				s.signInLocked(u)
-			}
-		}
-	}
 	return nil
 }
 

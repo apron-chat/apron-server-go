@@ -1336,11 +1336,9 @@ and joins `general`; it was signed out at start, so it has no connection
 to tell. Guests do not exist there, and nothing makes new waiting accounts.
 Its target rules are lobby mode's: a member is left as it is, and an
 unknown user is `invalid_params`. `Waiting` reports such an account, and
-`Welcome` lets it in. The operator's word admits one as well: a waiting
-account that an allowlist entry or a `--role` grant names signs in as a
-member, and joins `general`, rather than being refused (the policy's
-`Admit` of an existing account, which the server asks at every sign-in
-and of every account at start and when an allowlist entry is added).
+`Welcome` lets it in. An allowlist entry does not, nor does a `--role`
+grant, but of `admin` or `moderator`, whose holder signs in as a member
+and joins `general` (the policy's `SignIn`).
 
 ### Switching modes
 
@@ -1360,8 +1358,8 @@ tiers and whether the Lobby is closed:
   server is invite-only; ask for an invite link"), and are signed out at
   start: their session, device, and service tokens and push registrations
   are forgotten, while what they posted, their profiles, and their tiers
-  stay, until `/welcome`, an allowlist entry, or a `--role` grant lets one
-  in. An admin or moderator by `--role` is never waiting.
+  stay, until `/welcome` lets one in. An admin or moderator by `--role` is
+  never waiting.
 - **private to either**: nothing to migrate.
 - **to a version from before access modes**: that version drops the tier of
   a waiting account that signs in, which is then a member for good, also
@@ -4504,20 +4502,20 @@ an error, whose text is the `denied` refusal's unless it is an
 
 - `Admit(Newcomer)` is asked of a new guest, and of a new account, with
   the scheme and identity it came by, whether an invitation made it,
-  whether the operator names it (`--role` or an allowlist), and the guest
-  whose sign-up makes it an account in place (`From`), which takes the
-  tier given. The server also asks it about newcomers who are not there,
-  to say in the `server` frame whether it offers guests, and which schemes
-  `signup` lists.
-- `SignIn(User, named)` is asked of an account that exists, by any scheme,
-  a session, device, or service token's resume, a webhook's call token,
-  and whether email sign-in mails it a code, and wherever else the server
+  whether the operator let it in ahead (`Preapproved`: by `--role` or an
+  allowlist), and the guest whose sign-up makes it an account in place
+  (`From`), which takes the tier given. The server also asks it about
+  newcomers who are not there, to say in the `server` frame whether it
+  offers guests, and which schemes `signup` lists.
+- `SignIn(User)` is asked of an account that exists, by any scheme, a
+  session, device, or service token's resume, a webhook's call token, and
+  whether email sign-in mails it a code, and wherever else the server
   checks that it may still sign in. A new account signs in right after
   `Admit` made it, so what `Admit` lets in, `SignIn` must too. It is asked
-  of every account at start, signing out the ones it refuses; and as an
-  allowlist entry is added, and of an account whose roles changed, where a
-  refusal waits for the next sign-in. It returns the user's own `Tier` to
-  let it in as it is; another is stored.
+  of every account at start, signing out the ones it refuses; and of an
+  account whose roles changed, where a refusal waits for the next sign-in.
+  It returns the user's own `Tier` to let it in as it is; another is
+  stored.
 
 Any error refuses, whatever tier is beside it, and so do no tier and a
 tier the policy did not declare, which the server logs as errors. Both run

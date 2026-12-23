@@ -225,8 +225,8 @@ func sso(identity *aprond.Identity) func(*aprond.Config) {
 }
 
 // In private mode nobody makes an account by themselves, by any scheme,
-// but with an invitation or if the operator names them; accounts sign in
-// as ever; and /welcome lets in those that lobby mode left waiting.
+// but with an invitation or if the operator let them in ahead; accounts
+// sign in as ever; and /welcome lets in those that lobby mode left waiting.
 func TestPrivateMode(t *testing.T) {
 	t.Parallel()
 	memory := store.NewMemory()
@@ -246,7 +246,7 @@ func TestPrivateMode(t *testing.T) {
 	}
 	configure := []func(*aprond.Config){keptIn(memory), sso(identity), func(config *aprond.Config) {
 		config.WebAuthn = webAuthn(t)
-		config.Roles["staff"] = []string{"sam@example.com"}
+		config.Roles["staff"] = []string{"sam@example.com", "sal@example.com"}
 	}}
 	s := serve(t, lobby.ModeLobby, configure[0], configure[1])
 	s.account(t, "eve")
@@ -288,9 +288,12 @@ func TestPrivateMode(t *testing.T) {
 		if status, result := external(s); result.You.UserID != "ext" {
 			t.Fatalf("an external identity that has an account: %d, %+v", status, result)
 		}
-		// A role the operator grants, to an account that waits or to nobody
-		// yet, lets its holder in.
-		shows(t, s, s.account(t, "sam"), "staff")
+		// A role the operator grants to nobody yet lets its holder in, and
+		// an account that waits only if it is a moderator's or an admin's.
+		shows(t, s, s.account(t, "sal"), "staff")
+		if !s.access.Waiting("sam") {
+			t.Fatal("sam does not wait")
+		}
 		shows(t, s, s.account(t, "mo"), "moderator")
 	})
 	t.Run("welcome", func(t *testing.T) {
@@ -313,14 +316,13 @@ func TestPrivateMode(t *testing.T) {
 }
 
 // An allowlist is the operator's own word in private mode: an address it
-// names may make its account, and one that waits is a member, from when it
-// is named.
+// names may make its account. An account that waits is let in by /welcome,
+// not by the list, which it must be on as well.
 func TestPrivateModeAllowlist(t *testing.T) {
 	t.Parallel()
 	memory := store.NewMemory()
 	s := serve(t, lobby.ModeLobby, keptIn(memory))
 	s.account(t, "wes")
-	s.account(t, "xan")
 	s.stop(t)
 
 	address := func(address string) aprond.Principal {
@@ -330,25 +332,21 @@ func TestPrivateModeAllowlist(t *testing.T) {
 		}
 		return p
 	}
-	var list *aprond.Allowlist
 	s = serve(t, lobby.ModePrivate, keptIn(memory), with("private", func(r *aprond.Registrar) error {
-		list = r.RestrictSignIn()
-		return list.Allow(address("ann@example.com"), address("wes@example.com"))
+		return r.RestrictSignIn().Allow(address("ann@example.com"), address("wes@example.com"))
 	}))
 	if info := s.Dial().ServerInfo(); !slices.Equal(info.Signup, []string{"email"}) {
 		t.Fatalf("signup %v", info.Signup)
 	}
 	s.noCodes(t, "bob@example.com")
 	inRooms(t, s.account(t, "ann"), "general")
-	if s.access.Waiting("wes") || !s.access.Waiting("xan") {
-		t.Fatal("wes waits, or xan does not")
+	if !s.access.Waiting("wes") {
+		t.Fatal("wes does not wait")
 	}
-	if err := list.Allow(address("xan@example.com")); err != nil {
+	if err := s.access.Welcome(t.Context(), "wes"); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"wes", "xan"} {
-		c := s.account(t, id)
-		shows(t, s, c)
-		inRooms(t, c, "general", "lobby")
-	}
+	wes := s.account(t, "wes")
+	shows(t, s, wes)
+	inRooms(t, wes, "general", "lobby")
 }

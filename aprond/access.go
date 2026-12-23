@@ -224,13 +224,11 @@ type Access interface {
 	// account signs in right after Admit made it, so what Admit lets in,
 	// SignIn must too: a refusal then leaves the account made, and its
 	// invitation used. It is asked of every account as the server starts,
-	// which signs out those it refuses; and as Allowlist.Allow names
-	// someone new, and of an account whose roles changed, where a refusal
-	// waits for the next sign-in. It is not asked of a user a principal
-	// owns (User.Owner). Returning u.Tier lets the account in as it is;
-	// another tier is stored as the account's. named reports an account
-	// the operator names, as Newcomer.Named does.
-	SignIn(u User, named bool) (Tier, error)
+	// which signs out those it refuses; and of an account whose roles
+	// changed, where a refusal waits for the next sign-in. It is not asked
+	// of a user a principal owns (User.Owner). Returning u.Tier lets the
+	// account in as it is; another tier is stored as the account's.
+	SignIn(u User) (Tier, error)
 }
 
 // Arriver is an Access policy that is told of each newcomer it admitted
@@ -265,9 +263,10 @@ type Newcomer struct {
 	// Invited reports an invitation's admission (Server.Invite), which
 	// lets in whom the server's own checks do not.
 	Invited bool
-	// Named reports an identity the operator names: on the allowlist
-	// (Registrar.RestrictSignIn), or granted a role by Config.Roles.
-	Named bool
+	// Preapproved reports an identity the operator let in before it has an
+	// account: one on the allowlist (Registrar.RestrictSignIn), or granted
+	// a role by Config.Roles.
+	Preapproved bool
 	// From is the guest whose sign-up makes it an account, in place: the
 	// account keeps the guest's user_id and rooms (§3.2.2), and takes the
 	// tier Admit gives it. It is nil for none.
@@ -975,7 +974,7 @@ func asError(err error, code int, fallback string) *Error {
 // newcomerLocked is a newcomer of an identity a scheme proved, from a
 // guest's sign-up when from is not nil, as the policy sees it.
 func (s *Server) newcomerLocked(id authn.Identity, from *userState) Newcomer {
-	n := Newcomer{Scheme: id.Scheme, Named: s.namedLocked(id)}
+	n := Newcomer{Scheme: id.Scheme, Preapproved: s.preapprovedLocked(id)}
 	if id != (authn.Identity{}) {
 		n.Identity = principalOf(id)
 	}
@@ -994,7 +993,7 @@ func (s *Server) signInTierLocked(u *userState) (*tierState, *Error) {
 		return nil, nil
 	}
 	user := userViewOf(u)
-	t, err := s.access.policy.SignIn(user, s.vouchedLocked(u))
+	t, err := s.access.policy.SignIn(user)
 	if err == nil && t == user.Tier && t != (Tier{}) && u.Tier != "" {
 		// Its own, which is the members' when the policy does not declare
 		// the one stored: that stays stored (tierOfLocked). An account with
@@ -1004,28 +1003,10 @@ func (s *Server) signInTierLocked(u *userState) (*tierState, *Error) {
 	return s.answerLocked(t, err, CodeDenied)
 }
 
-// vouchedLocked reports whether the operator names an account, by its
-// user_id or an identity: on the allowlist, or granted a role by
-// Config.Roles (Access.SignIn).
-func (s *Server) vouchedLocked(u *userState) bool {
-	if s.allowlist != nil && s.listedLocked(u) {
-		return true
-	}
-	holders := []Principal{UserID(u.id)}
-	for scheme, subject := range u.Identities {
-		holders = append(holders, principalOf(authn.Identity{Scheme: scheme, Subject: subject}))
-	}
-	for _, granted := range s.roleHolders {
-		if slices.ContainsFunc(granted, func(p Principal) bool { return slices.Contains(holders, p) }) {
-			return true
-		}
-	}
-	return false
-}
-
-// namedLocked reports whether the operator names an identity: on the
-// allowlist, or granted a role by Config.Roles.
-func (s *Server) namedLocked(id authn.Identity) bool {
+// preapprovedLocked reports whether the operator let an identity in ahead
+// (Newcomer.Preapproved): on the allowlist, or granted a role by
+// Config.Roles.
+func (s *Server) preapprovedLocked(id authn.Identity) bool {
 	if id == (authn.Identity{}) {
 		return false
 	}
