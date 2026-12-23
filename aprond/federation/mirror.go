@@ -106,12 +106,15 @@ type mirror struct {
 	// look, its place when it first wanted the owner's list of the link's rooms
 	// that it still waits for, as a connection began or a room was connected,
 	// or 0 once one is applied whole (applyList): a thread that the list shows
-	// may have been shared since then.
+	// may have been shared since then. unread is from where on one that stopped
+	// lacked the log then, by the owner's room_id, for the mirror thread that
+	// it gets once it is shared again (newThread).
 	token      string
 	shares     map[string]*share
 	connecting map[string]bool
 	cursor     apron.LogID
 	look       apron.LogID
+	unread     map[string]apron.LogID
 
 	// wake asks for a connection, and, on one, for a turn of work.
 	wake chan struct{}
@@ -166,7 +169,7 @@ type mirror struct {
 
 func newMirror(f *Federation, p *peer) *mirror {
 	return &mirror{
-		f: f, p: p, shares: make(map[string]*share), connecting: make(map[string]bool),
+		f: f, p: p, shares: make(map[string]*share), unread: make(map[string]apron.LogID), connecting: make(map[string]bool),
 		wake: make(chan struct{}, 1), later: make(map[string]putOff), naming: make(map[string]chan struct{}),
 		slots: make(chan struct{}, 4), pace: rate.NewLimiter(10, 10), connected: make(chan struct{}),
 		state: MirrorConnecting,
@@ -670,8 +673,12 @@ func (m *mirror) newThread(ctx context.Context, view apron.RoomView, parent shar
 	if err != nil {
 		return share{}, false, m.skipRefusal(err, "a thread of the owner's")
 	}
-	s := &share{OwnerRoom: view.RoomID, MirrorRoom: id, Parent: parent.OwnerRoom, Start: max(start, parent.Start), State: shareListing, m: m}
 	m.f.mu.Lock()
+	if from, ok := m.unread[view.RoomID]; ok {
+		start = min(start, from)
+		delete(m.unread, view.RoomID)
+	}
+	s := &share{OwnerRoom: view.RoomID, MirrorRoom: id, Parent: parent.OwnerRoom, Start: max(start, parent.Start), State: shareListing, m: m}
 	if m.f.rooms[parent.MirrorRoom].stopped() {
 		// Its room stopped as it was made (stop), which stops it too.
 		s.State = shareStopped
@@ -718,6 +725,9 @@ func (m *mirror) stop(s share, why string) {
 			return
 		}
 		delete(m.shares, s.OwnerRoom)
+		if s.State == shareListing || s.State == shareReading {
+			m.unread[s.OwnerRoom] = max(s.Start, s.read)
+		}
 		s.State = shareStopped
 		stopped = append(stopped, s)
 		for _, other := range m.shares {

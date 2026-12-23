@@ -641,14 +641,31 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	}
 	find(t, c.dave, first, withText("to be read again"))
 
+	// One that stops before it is read has the rest in its next mirror thread.
+	apply(false, true, left, joined)
+	if id, err = c.carol.Post(thread, "not read yet"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.advance(id); err != nil {
+		t.Fatal(err)
+	}
 	if s, ok := apply(true, true, left); ok {
 		t.Fatalf("a thread not shared since the list mirrors: %+v", s)
 	}
+	view = roomOf(t, c.carol, thread)
+	view.Members, joined.Joined[0] = []apron.CurrentUser{}, view
+	next, _ := apply(false, true, joined)
+	if _, _, err := m.readAgain(testContext(t), conn, newFrameQueue()); err != nil {
+		t.Fatal(err)
+	}
+	find(t, c.dave, next.MirrorRoom, withText("not read yet"))
+	apply(false, true, left)
+
 	// From then on, however long the mirror has wanted a list.
 	c.fb.mu.Lock()
 	m.look = 1
 	c.fb.mu.Unlock()
-	if s, ok := apply(false, true, joined); !ok || s.MirrorRoom == first || s.Start != view.LatestLogID {
+	if s, ok := apply(false, true, joined); !ok || s.MirrorRoom == next.MirrorRoom || s.Start != view.LatestLogID {
 		t.Fatalf("a thread shared since the list: %+v, %v", s, ok)
 	}
 	if _, ok := apply(false, false); !ok {
