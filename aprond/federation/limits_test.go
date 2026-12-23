@@ -447,6 +447,78 @@ func TestOwnerRefuses(t *testing.T) {
 		})
 	})
 
+	// The link is out of two threads for one connection, on which the owner
+	// puts off its list, so that nothing says so, and in them again on the next:
+	// the mirror threads have what was said, and deleted, meanwhile, and one
+	// that the mirror had not read yet what was said before.
+	t.Run("out for one connection", func(t *testing.T) {
+		away := func(meanwhile func()) {
+			t.Helper()
+			conn, err := w.mirror().connection(testContext(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner.away(true)
+			conn.Close()
+			w.disconnected()
+			meanwhile()
+			owner.away(false)
+		}
+		post := func(room, text string) apron.LogID {
+			t.Helper()
+			id, err := w.carol.Post(room, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		thread := w.thread(w.ownerRoom, "Out")
+		mirrorThread := w.mirrorThread(thread)
+		gone := post(thread, "to be deleted")
+		find(t, w.dave, mirrorThread, withText("to be deleted"))
+		defer owner.set(nil)
+		limit := func(limited, params string) {
+			owner.set(func(method string, p jsontext.Value) *apron.Error {
+				if method == limited && strings.Contains(string(p), params) {
+					return apron.RetryAfter("Slow down", time.Second)
+				}
+				return nil
+			})
+		}
+
+		limit("history", `"before"`)
+		var unread string
+		away(func() {
+			unread = w.thread(w.ownerRoom, "Not read yet")
+			post(unread, "not read yet")
+		})
+		eventually(t, "a mirror thread to read again", func() bool { s, _ := w.mirror().share(unread); return s.State == shareReading })
+		link := func(method string) {
+			t.Helper()
+			for _, thread := range []string{thread, unread} {
+				if err := w.carol.Call(method, map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		away(func() { link("room_leave"); limit("room_list", "") })
+		post(thread, "while out")
+		if err := w.carol.Call("message", map[string]any{"message_id": gone, "deleted": true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		// The last comes after the mirror could read a page.
+		for _, text := range []string{"past that", "and that", "and all"} {
+			post(w.ownerRoom, text)
+			find(t, w.dave, w.mirrorRoom, withText(text))
+		}
+		away(func() { link("room_join"); owner.set(nil) })
+		find(t, w.dave, w.mirrorThread(unread), withText("not read yet"))
+		find(t, w.dave, mirrorThread, withText("while out"))
+		eventually(t, "the deletion", func() bool {
+			return !slices.ContainsFunc(messages(t, w.dave, mirrorThread), func(m apron.Message) bool { return withText("to be deleted")(m) && !m.Deleted })
+		})
+	})
+
 	// An owner that puts off every other list holds up neither its messages
 	// nor, but for a while, a room connected meanwhile.
 	t.Run("lists put off", func(t *testing.T) {

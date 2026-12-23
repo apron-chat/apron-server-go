@@ -596,6 +596,40 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	if s, ok := apply(false, true, left, joined); !ok || s.MirrorRoom != first || s.State != shareReading {
 		t.Fatalf("a thread shared again at once: %+v, %v", s, ok)
 	}
+
+	// A page of the log that the owner made while the link was out of the thread
+	// lacks its records, which are read again once the link is back.
+	id, err = c.carol.Post(thread, "to be read again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.advance(id); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := client.Dial(testContext(t), c.a.WebSocketURL(), apron.AuthParams{Scheme: "token", Token: m.token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	member := map[string]string{"room_id": thread, "user_id": conn.UserID()}
+	if err := c.carol.Call("room_leave", member, nil); err != nil {
+		t.Fatal(err)
+	}
+	q := queue(left, joined)
+	if _, _, err := m.readAgain(testContext(t), conn, q); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.carol.Call("room_join", member, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.applyQueued(testContext(t), q); err != nil {
+		t.Fatal(err)
+	}
+	if more, _, err := m.readAgain(testContext(t), conn, q); more || err != nil {
+		t.Fatalf("the thread is not read again whole: %v, %v", more, err)
+	}
+	find(t, c.dave, first, withText("to be read again"))
+
 	if s, ok := apply(true, true, left); ok {
 		t.Fatalf("a thread not shared since the list mirrors: %+v", s)
 	}

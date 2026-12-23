@@ -128,6 +128,9 @@ type mirror struct {
 	// asked is how often the mirror asked for the members of each of the
 	// owner's rooms that needs them still (askList). The work's alone.
 	asked map[string]int
+	// unlisted is set when the last connection ended before the owner's list:
+	// the link may have been out of any room for as long. The session's alone.
+	unlisted bool
 
 	mu sync.Mutex
 	// conn is the connection to the owner, nil while there is none, and
@@ -247,7 +250,7 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 	if _, err := kv.Get(m.key("look"), &m.look); err != nil {
 		return nil, err
 	}
-	m.token = state.Token
+	m.token, m.unlisted = state.Token, m.look != 0
 	for i := range state.Shares {
 		s := &state.Shares[i].share
 		s.m = m
@@ -609,16 +612,22 @@ func (m *mirror) sinceLocked() apron.LogID {
 	return m.cursor
 }
 
-// lacks has the share s read again what the owner logged since sinceLocked,
-// as the link was out of its room meanwhile.
-func (m *mirror) lacks(s share) error {
+// lacks has the shares that mirror read again what the owner logged since
+// sinceLocked, as the link was, or may have been, out of their rooms
+// meanwhile. One that is being read has those to come (readAgain).
+func (m *mirror) lacks(shares ...share) error {
 	m.f.mu.Lock()
 	defer m.f.mu.Unlock()
-	now := m.f.rooms[s.MirrorRoom]
-	if now.State != shareMirrors {
+	changed := false
+	for _, s := range shares {
+		if now := m.f.rooms[s.MirrorRoom]; now.State == shareMirrors {
+			now.State, now.Start, now.read = shareReading, max(now.Start, m.sinceLocked()), 0
+			changed = true
+		}
+	}
+	if !changed {
 		return nil
 	}
-	now.State, now.Start, now.read = shareReading, max(now.Start, m.sinceLocked()), 0
 	return m.saveLocked()
 }
 
@@ -862,6 +871,7 @@ func (m *mirror) session(ctx context.Context) error {
 	if token == "" {
 		return errRefused
 	}
+	q.unlisted, m.unlisted = m.unlisted, true
 	sleeps := m.registerWake(ctx, conn)
 	if err := m.catchUp(ctx, conn); err != nil {
 		return err
@@ -883,8 +893,10 @@ func (m *mirror) session(ctx context.Context) error {
 		if q.list != nil {
 			continue
 		}
-		if put == nil {
-			more, delay, err := m.readAgain(ctx, conn)
+		// Not before the list, which says what the link is out of, and history
+		// lacks.
+		if put == nil && q.listed {
+			more, delay, err := m.readAgain(ctx, conn, q)
 			if err != nil {
 				return err
 			}
@@ -1279,6 +1291,12 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 			unfilled = append(unfilled, s)
 		}
 	}
+	if q.unlisted {
+		if err := m.lacks(m.sharesList()...); err != nil {
+			return false, err
+		}
+		q.unlisted = false
+	}
 	if len(unfilled) > 0 {
 		// The command that made one may not have come to this yet, and the
 		// owner's users join only a room that the link is bound with.
@@ -1419,7 +1437,10 @@ func (m *mirror) catchUp(ctx context.Context, conn *client.Conn) error {
 // place, and has those that lack no more mirror from then on. It reports
 // whether there is more to read, or how long to wait first, after the owner
 // put it off or failed at it.
-func (m *mirror) readAgain(ctx context.Context, conn *client.Conn) (more bool, wait time.Duration, err error) {
+//
+// A page lacks the records of a room that the link was out of as the owner
+// made it, which the owner said before it: that page is none of the room's.
+func (m *mirror) readAgain(ctx context.Context, conn *client.Conn, q *frameQueue) (more bool, wait time.Duration, err error) {
 	through := m.position()
 	from := through
 	var reading []share
@@ -1433,6 +1454,7 @@ func (m *mirror) readAgain(ctx context.Context, conn *client.Conn) (more bool, w
 		return false, 0, nil
 	}
 	read := through
+	var left map[string]bool
 	if from < through {
 		var page apron.HistoryResult
 		if err := m.get(ctx, conn, "history", apron.HistoryParams{After: apron.At(from + 1), Before: apron.At(through), Limit: historyPage}, &page); err != nil {
@@ -1446,6 +1468,7 @@ func (m *mirror) readAgain(ctx context.Context, conn *client.Conn) (more bool, w
 			}
 			return false, delay, nil
 		}
+		left = q.left()
 		if err := m.applyPage(ctx, page, again); err != nil {
 			return false, 0, err
 		}
@@ -1457,7 +1480,7 @@ func (m *mirror) readAgain(ctx context.Context, conn *client.Conn) (more bool, w
 	defer m.f.mu.Unlock()
 	for _, s := range reading {
 		now := m.f.rooms[s.MirrorRoom]
-		if now.State != shareReading {
+		if now.State != shareReading || left[s.OwnerRoom] {
 			continue
 		}
 		if now.read = max(now.read, read); read == through {
@@ -1488,7 +1511,7 @@ func (m *mirror) applyQueued(ctx context.Context, q *frameQueue) error {
 	whole, err := m.applyList(ctx, q, q.list)
 	if whole && err == nil {
 		close(q.list.applied)
-		q.list = nil
+		q.list, q.listed, m.unlisted = nil, true, false
 	}
 	return err
 }
@@ -1498,11 +1521,13 @@ func (m *mirror) applyQueued(ctx context.Context, q *frameQueue) error {
 // session may be catching up meanwhile.
 type frameQueue struct {
 	// moved are the owner's rooms that the link joined or left, and renamed its
-	// users that changed, by a frame applied since the last list was, and list
-	// the one being applied, if any. The session's alone.
-	moved   map[string]moved
-	renamed map[string]renamed
-	list    *listing
+	// users that changed, by a frame applied since the last list was, list the
+	// one being applied, if any, listed whether one was, and unlisted whether
+	// none was on the connection before. The session's alone.
+	moved            map[string]moved
+	renamed          map[string]renamed
+	list             *listing
+	listed, unlisted bool
 
 	mu     sync.Mutex
 	queued []queued
@@ -1556,6 +1581,23 @@ func (q *frameQueue) take() []queued {
 	taken := q.queued
 	q.queued = nil
 	return taken
+}
+
+// left are the owner's rooms that a frame still queued says the link left.
+func (q *frameQueue) left() map[string]bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	left := make(map[string]bool)
+	for _, next := range q.queued {
+		head, err := next.frame.Head()
+		var update apron.RoomUpdate
+		if err == nil && head.Method == "room_update" && json.Unmarshal(head.Params, &update) == nil {
+			for _, room := range update.Left {
+				left[room.RoomID] = true
+			}
+		}
+	}
+	return left
 }
 
 // count is the number of the latest one queued.
