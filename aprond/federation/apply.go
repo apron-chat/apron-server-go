@@ -208,10 +208,17 @@ func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[
 	// link was in it then, is in the mirror thread that stopped.
 	start := view.LatestLogID
 	m.f.mu.Lock()
-	if m.look == 0 || start == 0 {
+	look := m.look
+	if look == 0 || start == 0 {
 		start = max(start, m.sinceLocked())
 	}
 	m.f.mu.Unlock()
+	if look != 0 && start < parent.Start {
+		// Its room was connected since, and comes up from later on than this
+		// record, which may lack what changed in the thread before that. The
+		// list to come has it as it is then.
+		return nil
+	}
 	return m.makeThread(ctx, view, parent, start, users)
 }
 

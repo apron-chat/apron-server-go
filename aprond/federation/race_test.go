@@ -693,16 +693,25 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	}
 	q, l := newFrameQueue(), newListing(0)
 	l.joined = []apron.RoomView{roomOf(t, c.carol, c.ownerRoom), view}
+	parent, _ := m.share(c.ownerRoom)
+	// What was on its way as the room was connected makes none of its threads,
+	// which may have changed before the place that the room comes up from.
+	before := view
+	before.LatestLogID = parent.Start - 1
+	push(q, "room_update", apron.RoomUpdate{Joined: []apron.RoomView{before}})
 	early := newListing(0)
 	early.joined = slices.Clone(l.joined)
-	q.add(queued{list: early})
-	if err := m.applyQueued(testContext(t), q); err != nil {
-		t.Fatal(err)
+	for _, list := range []*listing{nil, early} {
+		if list != nil {
+			q.add(queued{list: list})
+		}
+		if err := m.applyQueued(testContext(t), q); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := m.share(view.RoomID); ok {
+			t.Fatalf("made its thread: a list: %v", list != nil)
+		}
 	}
-	if _, ok := m.share(view.RoomID); ok {
-		t.Fatal("a list from before a room was connected made its thread")
-	}
-	parent, _ := m.share(c.ownerRoom)
 	l.shares[parent.MirrorRoom] = true
 	l.users["member499"] = apron.User{UserID: "member499", Name: "Before"}
 	q.add(queued{list: l})
