@@ -1261,8 +1261,9 @@ const listPiece = 50 * time.Millisecond
 // the threads that lack a mirror thread, which were shared while the mirror
 // was away, or before their room was connected. A room that the link joined
 // or left, and a user that changed, since the list was asked for is as the
-// frame said (moved, renamed), which may be from after the list. It does a piece of that (listPiece), and
-// reports whether it is the last: each begins anew, with what is left to do.
+// frame said (moved, renamed), which may be from after the list. It does a
+// piece of that (listPiece), and reports whether it is the last: each begins
+// anew, with what is left to do.
 func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whole bool, err error) {
 	until := time.Now().Add(listPiece)
 	joined := make(map[string]*apron.RoomView)
