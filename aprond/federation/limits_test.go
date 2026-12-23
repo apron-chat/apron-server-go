@@ -350,13 +350,20 @@ func TestOwnerRefuses(t *testing.T) {
 
 	// An owner whose list would be too long with the members leaves them out
 	// (§4.2.1): the mirror asks for those of the rooms that it needs, as fast
-	// as the owner gives them.
+	// as the owner gives them. One that the owner fails at each time holds up
+	// no other.
 	t.Run("lists without members", func(t *testing.T) {
+		bad, err := w.carol.CreateRoom("Bad", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badInvite := w.inviteTo(bad)
 		room, err := w.carol.CreateRoom("Many", false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rooms := []string{room, w.thread(room, "One"), w.thread(room, "Two")}
+		one := w.thread(room, "One")
+		rooms := []string{room, one, w.thread(room, "Two"), w.thread(one, "Deep")}
 		hank := w.a.Member("hank")
 		for _, id := range rooms {
 			if err := hank.Call("room_join", map[string]string{"room_id": id}, nil); err != nil {
@@ -366,12 +373,24 @@ func TestOwnerRefuses(t *testing.T) {
 		owner.mu.Lock()
 		owner.brief = true
 		owner.mu.Unlock()
+		var asked []string
 		lists := 0
 		owner.set(func(method string, params jsontext.Value) *apron.Error {
-			if method == "room_list" && strings.Contains(string(params), `"members"`) {
-				if lists++; lists == 3 {
-					return apron.RetryAfter("Slow down", time.Second)
-				}
+			if method != "room_list" || !strings.Contains(string(params), `"members"`) {
+				return nil
+			}
+			var of apron.RoomListParams
+			_ = json.Unmarshal(params, &of)
+			if of.RoomID == "" {
+				lists++
+			} else if len(asked) < 2 && lists == len(asked) {
+				// One room for each of the first two lists.
+				return apron.RetryAfter("Slow down", time.Second)
+			} else {
+				asked = append(asked, of.RoomID)
+			}
+			if of.RoomID == bad {
+				return apron.ErrInternalError
 			}
 			return nil
 		})
@@ -381,11 +400,38 @@ func TestOwnerRefuses(t *testing.T) {
 			owner.brief = false
 			owner.mu.Unlock()
 		}()
-		w.share(room)
+		// The bad room is the first on the list, as the latest active.
+		invite := w.inviteTo(room)
+		if _, err := w.carol.Post(bad, "the latest"); err != nil {
+			t.Fatal(err)
+		}
+		other := dialAs(t, w.b, w.dave)
+		connected := make(chan error)
+		go func() {
+			_, err := other.Command(testContext(t), apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/remote connect " + badInvite}})
+			connected <- err
+		}()
+		eventually(t, "the bad room's mirror room", func() bool { _, ok := w.mirror().share(bad); return ok })
+		if notices, err := w.dave.Command("general", "/remote connect "+invite); err != nil {
+			t.Fatalf("/remote connect: %q, %v", notices, err)
+		}
 		for _, id := range rooms {
 			mirrorRoom := w.mirrorThread(id)
 			eventually(t, "Hank in "+id, func() bool { return slices.Contains(memberIDs(t, w.dave, mirrorRoom), "hank@a.example") })
 		}
+		if asked[0] != bad || asked[1] == bad {
+			t.Fatalf("the rooms asked for, in order, of which %s is bad: %v", bad, asked)
+		}
+		if err := <-connected; err != nil {
+			t.Fatal(err)
+		}
+		m := w.mirror()
+		eventually(t, "the mirror gives up on the bad room's members", func() bool {
+			s, _ := m.share(bad)
+			m.f.mu.Lock()
+			defer m.f.mu.Unlock()
+			return s.State == shareMirrors && m.look == 0
+		})
 	})
 
 	// An owner that puts off every other list holds up neither its messages
@@ -426,6 +472,32 @@ func TestOwnerRefuses(t *testing.T) {
 		find(t, w.dave, w.mirrorRoom, withText("after the reconnect"))
 		w.share(late)
 		w.mirrorThread(early)
+
+		// For long, but a room connected since is asked for at once.
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "room_list" {
+				lists = -1
+				return apron.RetryAfter("Slow down", time.Hour)
+			}
+			return nil
+		})
+		conn, err = w.mirror().connection(testContext(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		eventually(t, "the list put off", func() bool {
+			owner.mu.Lock()
+			defer owner.mu.Unlock()
+			return lists == -1
+		})
+		owner.set(nil)
+		later, err := w.carol.CreateRoom("Later", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.share(later)
+		w.mirrorThread(later)
 	})
 }
 

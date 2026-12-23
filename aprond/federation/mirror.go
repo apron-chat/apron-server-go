@@ -124,6 +124,9 @@ type mirror struct {
 	// them (putOff). The work's alone.
 	later map[string]putOff
 	retry *time.Timer
+	// asked is how often the mirror asked for the members of each of the
+	// owner's rooms that needs them still (askList). The work's alone.
+	asked map[string]int
 
 	mu sync.Mutex
 	// conn is the connection to the owner, nil while there is none, and
@@ -145,8 +148,11 @@ type mirror struct {
 	active     time.Time
 	// running is set once the goroutine runs.
 	running bool
-	// want is the list of the link's rooms that the mirror is to ask for.
+	// want is the list of the link's rooms that the mirror is to ask for, and
+	// anew is set when it is for a room connected since the last, whatever the
+	// owner failed at before.
 	want wantedList
+	anew bool
 	// naming are the users whose names are being sent, each with what is
 	// closed once it is (sendProfile).
 	naming map[string]chan struct{}
@@ -492,6 +498,9 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	if err := m.queueMembership(pending{User: call.User.ID, Room: ownerRoom, Joined: true, LogID: f.host.LastLogID()}); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	m.anew = true
+	m.mu.Unlock()
 	m.start()
 	m.wakeUp()
 	// As long as a write waits for the owner.
@@ -1138,7 +1147,10 @@ func newListing(asked uint64) *listing {
 // when a share is to be filled, and waits until the session applied it, in
 // its place among the frames (applyList). An owner leaves the members out of
 // a list that would be too long with them: those of the rooms that need them
-// are asked for one room at a time, as far as the owner gives them now.
+// are asked for one room at a time, as far as the owner gives them now, those
+// first that the mirror asked for the least. So one that the owner fails at
+// each time holds up no other, and is filled without members in the end
+// (mostTries), as one is whose members the owner refuses.
 func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) error {
 	l := newListing(q.count())
 	m.mu.Lock()
@@ -1162,20 +1174,34 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 		return err
 	}
 	l.joined, l.users = listed.Joined, usersByID(listed.Users)
-	var err error
+	var need []*apron.RoomView
+	asked := make(map[string]int)
 	for i := range l.joined {
 		view := &l.joined[i]
 		s, ok := m.share(view.RoomID)
-		if needs := s.State == shareListing || !ok && m.mirrorable(*view); view.Members != nil || want != membersList || !needs {
-			continue
+		if needs := s.State == shareListing || !ok && m.mirrorable(*view); view.Members == nil && want == membersList && needs {
+			need = append(need, view)
+			asked[view.RoomID] = m.asked[view.RoomID]
 		}
+	}
+	m.asked = asked
+	slices.SortStableFunc(need, func(a, b *apron.RoomView) int { return cmp.Compare(asked[a.RoomID], asked[b.RoomID]) })
+	var failed error
+	for _, view := range need {
 		var one apron.RoomListResult
-		if err = m.get(ctx, conn, "room_list", apron.RoomListParams{RoomID: view.RoomID, Members: true}, &one); err != nil && !refusal(err) {
+		err := m.get(ctx, conn, "room_list", apron.RoomListParams{RoomID: view.RoomID, Members: true}, &one)
+		if _, _, limited := apron.RetryDelay(err); limited || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
+			failed = err
 			break
+		}
+		asked[view.RoomID]++
+		if err != nil && !refusal(err) && asked[view.RoomID] < mostTries {
+			failed = err
+			continue
 		}
 		// Not nil, so that one that the owner lists no members of is not asked
 		// for again; one that the link is no longer in is passed over (moved).
-		err, view.Members = nil, []apron.CurrentUser{}
+		view.Members = []apron.CurrentUser{}
 		if len(one.Joined) > 0 {
 			view.Members = append(view.Members, one.Joined[0].Members...)
 			maps.Copy(l.users, usersByID(one.Users))
@@ -1186,7 +1212,7 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	case <-l.applied:
 	case <-ctx.Done():
 	}
-	return err
+	return failed
 }
 
 // mirrorable reports whether the owner's room, which has no mirror room, is

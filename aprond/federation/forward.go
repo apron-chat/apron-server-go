@@ -621,6 +621,12 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 			m.retry = time.AfterFunc(time.Until(first), m.wakeUp)
 		}
 	}()
+	m.mu.Lock()
+	if m.anew {
+		delete(m.later, listKey)
+	}
+	m.anew = false
+	m.mu.Unlock()
 	kv := m.f.host.Store()
 	// waiting are the keys of what waits, by what it is of (mirror.later).
 	waiting := map[string][]string{listKey: nil}
