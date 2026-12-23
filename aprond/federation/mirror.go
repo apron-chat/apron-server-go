@@ -133,11 +133,8 @@ type mirror struct {
 	keys       []ed25519.PublicKey
 	busy       int
 	active     time.Time
-	// running is set once the goroutine runs; flushing while flush runs,
-	// and flushNext is the flush to run then, asked for meanwhile, on the
-	// connection there was: this one may be of the session before.
-	running, flushing bool
-	flushNext         func()
+	// running is set once the goroutine runs.
+	running bool
 	// state is the connection's, as /remote list shows it.
 	state MirrorState
 }
@@ -842,7 +839,9 @@ func (m *mirror) session(ctx context.Context) error {
 	if err := m.checkRooms(ctx, conn); err != nil {
 		return err
 	}
-	go m.flush(ctx, conn)
+	waiting := make(chan struct{}, 1)
+	ask(waiting)
+	beside.Go(func() { m.keepSending(ctx, conn, waiting) })
 	beside.Go(func() { m.keepShares(ctx, conn) })
 	if err := m.catchUp(ctx, conn); err != nil {
 		return err
@@ -861,7 +860,7 @@ func (m *mirror) session(ctx context.Context) error {
 			if err := m.catchUp(ctx, conn); err != nil {
 				return err
 			}
-			go m.flush(ctx, conn)
+			ask(waiting)
 		case <-q.ready:
 			if err := m.applyQueued(ctx, conn); err != nil {
 				return err

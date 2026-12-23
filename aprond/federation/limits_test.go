@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -125,6 +126,27 @@ func TestOwnerRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		find(t, w.carol, w.ownerRoom, withText("from someone with a long name"))
+	})
+
+	// A join that the owner puts off is sent again on the same connection.
+	t.Run("join put off", func(t *testing.T) {
+		// For long enough that what else has the mirror send again is over.
+		var first time.Time
+		owner.set(func(method string) *apron.Error {
+			if method == "room_join" && first.IsZero() {
+				first = time.Now()
+			}
+			if method == "room_join" && time.Since(first) < 500*time.Millisecond {
+				return apron.RetryAfter("Slow down", time.Second)
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		fay := w.b.Member("fay")
+		if err := fay.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "Fay's join on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "fay@b.example") })
 	})
 
 	// An owner that puts off every other list, where a mirror asks for one for

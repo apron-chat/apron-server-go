@@ -544,32 +544,37 @@ func (m *mirror) queueMembership(change pending) error {
 	return m.f.host.Store().Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User), change)
 }
 
-// flush sends what waits for the owner: joins and leaves, in order, and
-// names, each until the owner answers it; what the connection's end cuts
-// short goes on the next.
-func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
-	if ctx.Err() != nil {
-		// The next session, if there is one by now, flushes on its own.
-		return
-	}
-	m.mu.Lock()
-	if m.flushing {
-		m.flushNext = func() { m.flush(ctx, conn) }
-		m.mu.Unlock()
-		return
-	}
-	m.flushing = true
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.flushing = false
-		next := m.flushNext
-		m.flushNext = nil
-		m.mu.Unlock()
-		if next != nil {
-			go next()
+// keepSending sends what waits for the owner (flush) beside a session, each
+// time it is asked to.
+func (m *mirror) keepSending(ctx context.Context, conn *client.Conn, asked <-chan struct{}) {
+	var retry *time.Timer
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-asked:
 		}
-	}()
+		if retry != nil {
+			retry.Stop()
+		}
+		err := m.flush(ctx, conn)
+		if err == nil || ctx.Err() != nil || errors.Is(err, apron.ErrClosed) {
+			continue
+		}
+		delay, _, ok := apron.RetryDelay(err)
+		if !ok {
+			delay = retryEvery
+		}
+		// The mirror, not this session: asleep by then, it connects for it.
+		retry = time.AfterFunc(delay, m.wakeUp)
+	}
+}
+
+// flush sends what waits for the owner: joins and leaves, in order, and
+// names, each until the owner answers it. What an error cuts short, such as
+// the connection's end or a limit of the owner's, waits on.
+func (m *mirror) flush(ctx context.Context, conn *client.Conn) error {
+	defer m.keepAwake()()
 	kv := m.f.host.Store()
 	logger := m.f.host.Logger()
 	keys := kv.Keys(m.key("pending", ""))
@@ -580,7 +585,7 @@ func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
 			continue
 		}
 		if err := m.sendProfile(ctx, conn, change.User); err != nil && !refusal(err) {
-			return
+			return err
 		}
 		method := "room_leave"
 		if change.Joined {
@@ -589,7 +594,7 @@ func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
 		params := map[string]any{"room_id": change.Room, "ext": asUser(change.User)}
 		_, _, err := m.call(ctx, conn, requestID(change.User, method+":"+change.LogID.String()), method, params, false)
 		if err != nil && !refusal(err) {
-			return
+			return err
 		}
 		if err != nil {
 			logger.Info("the owner refused a membership", "owner", m.p.address, "user", change.User, "room", change.Room, "error", err)
@@ -598,13 +603,14 @@ func (m *mirror) flush(ctx context.Context, conn *client.Conn) {
 			}
 		}
 		if err := kv.Delete(key); err != nil {
-			return
+			return err
 		}
 	}
 	for _, key := range kv.Keys(m.key("dirty", "")) {
 		userID := strings.TrimPrefix(key, m.key("dirty", ""))
 		if err := m.sendProfile(ctx, conn, userID); err != nil && !refusal(err) {
-			return
+			return err
 		}
 	}
+	return nil
 }

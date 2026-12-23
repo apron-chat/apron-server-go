@@ -1,7 +1,6 @@
 package federation
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -132,33 +131,27 @@ func TestMirrorRaces(t *testing.T) {
 		}
 	})
 
-	// A join that a session's flush has not sent as the session ends goes on
-	// the next one, though that one's flush starts before the last has ended.
+	// A join that a session has not sent as its connection ends goes on the
+	// next one.
 	t.Run("flush", func(t *testing.T) {
-		w.b.Member("fay")
-		flushing := func() bool {
+		fay := w.b.Member("fay")
+		unblock := sync.OnceFunc(m.profileMu.Unlock)
+		m.profileMu.Lock()
+		t.Cleanup(unblock)
+		if err := fay.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Settled: what it reads of the owner's log is not what is under way.
+		eventually(t, "the join is about to be sent", func() bool {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			return m.flushing
-		}
-		eventually(t, "Bob's join is sent", func() bool {
-			return w.nameOnA("bob") != "" && len(w.fb.host.Store().Keys(m.key("pending", ""))) == 0 && !flushing()
+			return m.busy > 0 && len(w.fb.host.Store().Keys(m.key("pending", ""))) > 0
 		})
 		conn, err := m.connection(testContext(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		unblock := sync.OnceFunc(m.profileMu.Unlock)
-		m.profileMu.Lock()
-		t.Cleanup(unblock)
-		if err := m.queueMembership(pending{User: "fay", Room: w.ownerRoom, Joined: true, LogID: w.fb.host.LastLogID()}); err != nil {
-			t.Fatal(err)
-		}
-		last, end := context.WithCancel(testContext(t))
-		go m.flush(last, conn)
-		eventually(t, "the last session's flush", flushing)
-		end()
-		m.flush(testContext(t), conn)
+		conn.Close()
 		unblock()
 		eventually(t, "Fay's join on A", func() bool { return w.nameOnA("fay") != "" })
 	})
