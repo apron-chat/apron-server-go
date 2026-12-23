@@ -307,13 +307,17 @@ func signedIn(t *testing.T, httpServer *httptest.Server, id, token string) *test
 // room_update left tells; the room is then unknown to its requests, and
 // room_list lists in full for a latest_log_id from before. Nobody who sees
 // both may show the room to such users, by a reply in a room they see or a
-// move, whoever has the tier. A tier that sees it lists it again, and lets
-// the user join it.
+// move, whoever has the tier; but from one room of its view to another they
+// may. A tier that sees it lists it again, and lets the user join it.
 func TestOnlyRooms(t *testing.T) {
-	narrow := NewTier("narrow", OnlyRooms(""), TierOptions{Capabilities: everyoneMay})
+	narrow := NewTier("narrow", OnlyRooms("", "faq"), TierOptions{Capabilities: everyoneMay})
 	policy := newTestPolicy(Tiers{Others: []Tier{narrow}})
 	config := DefaultConfig()
 	config.Access = policy
+	config.Extensions = []Extension{testExtension{"faq", func(r *Registrar) error {
+		_, err := r.Host.SeedRoom(r.Host.Context(), "faq", "FAQ")
+		return err
+	}}}
 	app, httpServer := newTestServer(t, config)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -342,9 +346,15 @@ func TestOnlyRooms(t *testing.T) {
 	ada.expectError(t, "room_join", "join", map[string]any{"room_id": other}, CodeInvalidParams)
 	ada.expectError(t, "message", "quote", reply, CodeInvalidParams)
 	listed := listRooms(t, ada, map[string]any{"latest_log_id": since})
-	if _, ok := listed["left"]; ok || slices.Contains(roomIDs(t, listed["not_joined"]), other) || !slices.Equal(roomIDs(t, listed["joined"]), []string{defaultRoomID}) {
+	if _, ok := listed["left"]; ok || !slices.Equal(roomIDs(t, listed["not_joined"]), []string{"faq"}) || !slices.Equal(roomIDs(t, listed["joined"]), []string{defaultRoomID}) {
 		t.Fatalf("listed since %v once the room was out of view: %#v", since, listed)
 	}
+
+	// The view's other room is as its home is: joined, posted in, and with
+	// its record left to those who manage rooms.
+	joinRoom(t, ada, "faq")
+	save(t, ada, "in-faq", map[string]any{"room_id": "faq", "body": map[string]any{"text": "why?"}})
+	ada.expectError(t, "room_set", "retitle", map[string]any{"room_id": "faq", "title": "Mine"}, CodeDenied)
 
 	guest.drain(t)
 	if listed := listRooms(t, guest, map[string]any{}); !slices.Contains(roomIDs(t, listed["joined"]), other) {
@@ -352,7 +362,11 @@ func TestOnlyRooms(t *testing.T) {
 	}
 	guest.expectError(t, "message", "quote", reply, CodeDenied)
 	guest.expectError(t, "message", "move", map[string]any{"message_id": inGeneral, "room_id": other, "body": map[string]any{"text": "hello"}}, CodeDenied)
-	// A reply the other way shows nothing ada cannot see.
+	// Between the rooms of the view, either shows nothing ada cannot see; nor
+	// does a reply the other way.
+	joinRoom(t, guest, "faq")
+	save(t, guest, "reply-in-faq", map[string]any{"room_id": "faq", "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inGeneral}})
+	save(t, guest, "move-to-faq", map[string]any{"message_id": inGeneral, "room_id": "faq", "body": map[string]any{"text": "hello"}})
 	save(t, guest, "reply-in-other", map[string]any{"room_id": other, "body": map[string]any{"text": "re"}, "reply_to": map[string]any{"message_id": inGeneral}})
 
 	ada.drain(t)
