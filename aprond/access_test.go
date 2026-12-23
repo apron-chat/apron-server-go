@@ -1,9 +1,11 @@
 package aprond
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -231,6 +233,11 @@ func newTestPolicy(tiers Tiers) *testPolicy {
 
 func (p *testPolicy) Bind(core *AccessCore) Tiers {
 	p.core = core
+	// Until Bind returns there is nothing to change.
+	core.OfferChanged()
+	if err := core.SetTier(context.Background(), "ada", GuestTier(), MemberTier()); err == nil {
+		panic("SetTier before the tiers are declared")
+	}
 	return p.tiers
 }
 
@@ -447,6 +454,14 @@ func TestSetTier(t *testing.T) {
 	if posted := c.notification(t, "message"); posted["room_id"] != "away" || posted["reply_to"] != nil {
 		t.Fatalf("live text that replies to a message the user cannot see: %#v", posted)
 	}
+	// One that had no home joins the home of its new tier, general included.
+	if err := policy.core.SetTier(ctx, c.userID, held, GuestTier()); err != nil {
+		t.Fatal(err)
+	}
+	c.drain(t)
+	if listed := listRooms(t, c, map[string]any{}); !slices.Contains(roomIDs(t, listed["joined"]), defaultRoomID) {
+		t.Fatalf("a user whose tier saw joined rooms alone is not in its new home: %#v", listed)
+	}
 
 	policy.invited = quiet
 	invited, token, err := app.member(ctx, InvitationOptions{}, "ada@example.com")
@@ -612,6 +627,10 @@ func TestVisitorThread(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if policy.host.Public(defaultRoomID) {
+		t.Error("newcomers, who see no room, are said to see general")
+	}
+
 	visitor, _ := dialRaw(t, httpServer)
 	before, result := visitor.request(t, "auth", "auth", map[string]any{"scheme": "guest"})
 	visitor.userID = result["you"].(map[string]any)["user_id"].(string)
@@ -759,5 +778,68 @@ func TestReadmitOnRoleChange(t *testing.T) {
 	defer app.mu.RUnlock()
 	if u := app.users.Get(guest.userID); u == nil || u.Account() {
 		t.Fatalf("a guest whose sign-up was refused is %+v", u)
+	}
+}
+
+// A refusal keeps someone out whatever its error is: a nil *Error, as a
+// policy's helper returns for no objection, included.
+func TestRefuseNilError(t *testing.T) {
+	policy := &decisionPolicy{}
+	d := Enter(GuestTier())
+	policy.decision.Store(&d)
+	config := DefaultConfig()
+	config.Access = policy
+	app, httpServer := newTestServer(t, config)
+	var none *Error
+	d = Refuse(none)
+	policy.decision.Store(&d)
+	c, _ := dialRaw(t, httpServer)
+	c.expectError(t, "auth", "guest", map[string]any{"scheme": "guest"}, CodeUnsupported)
+	app.mu.RLock()
+	defer app.mu.RUnlock()
+	if app.admitsNewLocked(authn.Identity{Scheme: "email", Subject: "ada@example.com"}) {
+		t.Error("a new account was let in")
+	}
+}
+
+// An account keeps the tier it was given when a later start of the server
+// declares another as its members', and a private room is nobody's home.
+func TestStoredTiersAndHomes(t *testing.T) {
+	newbie := NewTier("newbie", OnlyRooms(""), TierOptions{})
+	trusted := NewTier("trusted", EveryRoom(""), TierOptions{Capabilities: everyoneMay})
+	kept := store.NewMemory()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	app, httpServer, stop := startWith(t, kept, t.TempDir(), func(config *Config) {
+		config.Access = newTestPolicy(Tiers{Member: newbie, Others: []Tier{trusted}})
+	})
+	id, _, err := app.member(ctx, InvitationOptions{}, "ada@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, _ := saveRoom(t, dialTestClient(t, httpServer), "private", map[string]any{"title": "Secret", "private": true})
+	stop()
+	app, httpServer, stop = startWith(t, kept, t.TempDir(), func(config *Config) {
+		config.Access = newTestPolicy(Tiers{Guest: NewTier("guest", EveryRoom(private), TierOptions{}), Member: trusted, Others: []Tier{newbie}})
+	})
+	app.mu.RLock()
+	if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != newbie {
+		t.Errorf("the account came back as %q", tier)
+	}
+	app.mu.RUnlock()
+	if joined := roomIDs(t, listRooms(t, dialTestClient(t, httpServer), map[string]any{})["joined"]); !slices.Equal(joined, []string{defaultRoomID}) {
+		t.Errorf("a guest whose home is private joined %v", joined)
+	}
+	stop()
+	// One that no longer declares it makes the account a member, and says so.
+	var logged bytes.Buffer
+	app, _, _ = startWith(t, kept, t.TempDir(), func(config *Config) {
+		config.Access = newTestPolicy(Tiers{})
+		config.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	})
+	app.mu.RLock()
+	defer app.mu.RUnlock()
+	if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != MemberTier() || !strings.Contains(logged.String(), "tier=newbie accounts=1") {
+		t.Errorf("an account of a tier no longer declared is %q; logged %s", tier, &logged)
 	}
 }

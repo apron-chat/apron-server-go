@@ -411,6 +411,9 @@ func (s *Server) startSignIn() error {
 			}
 		}
 	}
+	if s.access.policy != nil {
+		s.warnUndeclaredLocked()
+	}
 	// Each account starts in its home room (View), as the extensions
 	// may have made it.
 	s.joinHomesLocked()

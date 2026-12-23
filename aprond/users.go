@@ -585,9 +585,9 @@ func (s *Server) profileChangedLocked(u *userState) {
 // (grantRolesLocked), which took again what it may do (readmitLocked), and
 // then joins u to the home room of a new tier (joinHomeLocked).
 func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
-	home := s.homeIDLocked(u)
+	from := s.tierOfLocked(u)
 	s.readmitLocked(u, except, before)
-	s.joinHomeLocked(u, home)
+	s.joinHomeLocked(u, from)
 }
 
 // readmitLocked follows a change to the roles of the account u, which

@@ -416,7 +416,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	if err != nil {
 		return err
 	}
-	before, home := account.views(), s.homeIDLocked(account)
+	before, from := account.views(), s.tierOfLocked(account)
 	if wasGuest {
 		// A guest's sign-up makes its account (newAccountLocked), as asked
 		// for: the user_id by the connection, never by the scheme, and the
@@ -443,7 +443,7 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 	}
 	// After the result, it joins the home room of a new tier, if that is
 	// another (joinHomeLocked).
-	defer s.joinHomeLocked(account, home)
+	defer s.joinHomeLocked(account, from)
 	if session {
 		now := time.Now()
 		err := s.signInAsLocked(c, reply, account, signInWith{issue: true, anyOrigin: anyOrigin}, false)

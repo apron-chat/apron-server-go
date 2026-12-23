@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -103,8 +104,9 @@ func (t Tier) String() string { return t.Name() }
 // A new user joins its home room (§3.2), a request without room_id
 // addresses it (§3.5.1), ext:command_list asks about it first, and its
 // description is the server frame's when no other is set (§3.1). A user
-// that a change of tier gives another home joins it, and so does an account
-// that is not in it when the server starts.
+// that a change of tier gives another home joins it, and so, for a home
+// other than general, does an account that is not in it when the server
+// starts.
 type View struct {
 	kind  viewKind
 	home  string
@@ -122,7 +124,8 @@ const (
 
 // EveryRoom is the view of every room, those made later included. Its users
 // start in the room home, "" for the server's default room, general, as
-// they do while no room home exists.
+// they do while no room home exists, or while it is private, unless they
+// are in it.
 func EveryRoom(home string) View { return View{kind: viewEvery, home: home} }
 
 // OnlyRooms is the view of the room home, where its users start, "" for
@@ -211,15 +214,16 @@ type Access interface {
 // Decision is an Access policy's answer to someone coming in
 // (Access.Admit): Enter, KeepTier, or Refuse. The zero Decision refuses.
 type Decision struct {
-	tier Tier
-	keep bool
-	err  error
+	enter bool
+	tier  Tier
+	keep  bool
+	err   error
 }
 
 // Enter lets someone in with the tier t, one the policy declared
 // (Access.Bind); any other refuses them, and is logged as the policy's
 // mistake.
-func Enter(t Tier) Decision { return Decision{tier: t} }
+func Enter(t Tier) Decision { return Decision{enter: true, tier: t} }
 
 // KeepTier lets an account that exists (Entrant.Account) in with the tier
 // it has. A newcomer has none: for one it refuses, and is logged as the
@@ -518,6 +522,21 @@ func (s *Server) tierOfLocked(u *userState) *tierState {
 	return s.defaultTierLocked(u)
 }
 
+// warnUndeclaredLocked logs the accounts whose stored tier the policy does
+// not declare, as after it renamed one: they are its members now
+// (tierOfLocked), who may see and do more than the tier let them.
+func (s *Server) warnUndeclaredLocked() {
+	missing := make(map[string]int)
+	for _, u := range s.users.All() {
+		if u.Tier != "" && u.Account() && s.access.tiers[u.Tier] == nil {
+			missing[u.Tier]++
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(missing)) {
+		s.logger.Warn("apron: accounts have a tier the access policy does not declare, and are its members", "tier", name, "accounts", missing[name])
+	}
+}
+
 // defaultTierLocked is the tier of u when it has none stored.
 func (s *Server) defaultTierLocked(u *userState) *tierState {
 	if u != nil && u.Account() {
@@ -600,12 +619,15 @@ func (s *Server) accessLocked(u *userState, t *tierState) {
 	u.view = s.viewOfLocked(u)
 }
 
-// storeTierLocked stores t as u's tier, as "" when it is u's default
-// (defaultTierLocked), and reports whether that changed u's.
+// storeTierLocked stores t as u's tier, and reports whether that changed
+// u's. The server's own tiers (GuestTier, MemberTier) are stored as "" when
+// they are u's default (defaultTierLocked), as without a policy; a policy's
+// by name, its default included, so that a policy that later declares
+// another default does not move those who were given this one.
 func (s *Server) storeTierLocked(u *userState, t *tierState) bool {
-	name := ""
-	if t != s.defaultTierLocked(u) {
-		name = t.Name()
+	name := t.Name()
+	if t == s.defaultTierLocked(u) && (t.Tier == guestTier || t.Tier == memberTier) {
+		name = ""
 	}
 	changed := u.Tier != name
 	u.Tier = name
@@ -617,8 +639,20 @@ func (s *Server) storeTierLocked(u *userState, t *tierState) bool {
 // Its methods take the server's lock, so they may be called from any
 // goroutine, such as a policy's timer, or an extension's command or
 // Host.Go, but never from Admit, which runs holding the lock, nor while
-// holding anything Admit waits for.
+// holding anything Admit waits for. While Bind runs, SetTier is an error,
+// and OfferChanged does nothing.
 type AccessCore struct{ s *Server }
+
+// lock takes the server's lock, and reports false, without it, while the
+// server has no store yet to take a change (Access.Bind).
+func (a *AccessCore) lock() bool {
+	a.s.mu.Lock()
+	if a.s.store == nil {
+		a.s.mu.Unlock()
+		return false
+	}
+	return true
+}
 
 // ErrNoSuchUser is the error of a call about a user that does not exist,
 // such as a guest that is gone (§3.2).
@@ -638,13 +672,16 @@ var ErrTierChanged = errors.New("apron: the user's tier changed")
 // as long as the guest.
 func (a *AccessCore) SetTier(ctx context.Context, userID string, from, to Tier) error {
 	s := a.s
-	s.mu.Lock()
+	if !a.lock() {
+		return errors.New("apron: SetTier before the server has the access policy's tiers")
+	}
 	next := s.declaredLocked(to)
-	u := s.users.Get(userID)
-	switch {
-	case next == nil || s.declaredLocked(from) == nil:
+	if next == nil || s.declaredLocked(from) == nil {
 		s.unlock()
 		return fmt.Errorf("apron: SetTier from %q to %q: the access policy did not declare both tiers", from, to)
+	}
+	u := s.users.Get(userID)
+	switch {
 	case u == nil:
 		s.unlock()
 		return ErrNoSuchUser
@@ -664,10 +701,10 @@ func (a *AccessCore) SetTier(ctx context.Context, userID string, from, to Tier) 
 // server frame if that changed (§3.1), and the server frame of a
 // connection that signs in follows.
 func (a *AccessCore) OfferChanged() {
-	s := a.s
-	s.mu.Lock()
-	defer s.unlock()
-	s.offerChangedLocked()
+	if a.lock() {
+		defer a.s.unlock()
+		a.s.offerChangedLocked()
+	}
 }
 
 // offerChangedLocked sends every connection a new server frame if what
@@ -696,9 +733,9 @@ func (s *Server) newcomerTierLocked() *tierState { return s.access.offered.newco
 // setTierLocked stores t as u's tier, and applies what changes with it
 // (retierLocked).
 func (s *Server) setTierLocked(u *userState, t *tierState) {
-	home := s.tierOfLocked(u).home
+	from := s.tierOfLocked(u)
 	if s.storeTierLocked(u, t) {
-		s.retierLocked(u, home)
+		s.retierLocked(u, from)
 	}
 }
 
@@ -708,13 +745,12 @@ func (s *Server) setTierLocked(u *userState, t *tierState) {
 // rooms that it sees now; its webhooks, which stop calling if it may no
 // longer have them; its writes, which end where it may no longer make them
 // (writeAllowedLocked); its server frame; and its home room, which it
-// joins when the home is not home, the room_id of its home before, and it
-// sees it and is not in it (joinHomeLocked).
-func (s *Server) retierLocked(u *userState, home string) {
+// joins when that of from, its tier before, was another (joinHomeLocked).
+func (s *Server) retierLocked(u *userState, from *tierState) {
 	before := u.views()
 	s.refreshCapsLocked(u)
 	s.applyAccessLocked(u, s.refreshShownLocked(u), nil, before)
-	s.joinHomeLocked(u, home)
+	s.joinHomeLocked(u, from)
 }
 
 // applyAccessLocked applies a change of what u may do and see, which
@@ -756,12 +792,15 @@ func (s *Server) homeIDLocked(u *userState) string {
 
 // homeLocked is u's home room (View), where it starts, and what
 // requests without room_id address: the server's default room unless its
-// tier names another that exists. u is nil for someone who has not signed
-// in.
+// tier names another that exists, and that is not private, unless u is in
+// it: a home adds nobody to a private room. u is nil for someone who has
+// not signed in.
 func (s *Server) homeLocked(u *userState) *roomState {
 	if id := s.homeIDLocked(u); id != "" {
 		if r := s.rooms.Get(id); r != nil {
-			return r
+			if everyone, _ := r.Audience(); everyone || u != nil && r.Member(u.id) != nil {
+				return r
+			}
 		}
 	}
 	return s.rooms.Get(defaultRoomID)
@@ -792,14 +831,15 @@ func (s *Server) roomFor(c *client, roomID string) string {
 	return defaultRoomID
 }
 
-// joinHomeLocked joins u to its home room when the home is not before, as
-// a change of tier made it (retierLocked) or a guest's sign-up did: when it
+// joinHomeLocked joins u to its home room when its tier before, from, had
+// another home or none (JoinedRooms), as after a change of tier
+// (retierLocked) or a guest's sign-up: when it
 // sees the room and is not in it, it joins, and a room_list with a
 // latest_log_id from before then, its join included, lists in full, with
 // the top-level rooms it sees now (§4.2.1). A tier that sees joined rooms
 // alone (JoinedRooms) joins it nowhere.
-func (s *Server) joinHomeLocked(u *userState, before string) {
-	if s.homeIDLocked(u) == before || s.tierOfLocked(u).joined {
+func (s *Server) joinHomeLocked(u *userState, from *tierState) {
+	if t := s.tierOfLocked(u); t.joined || t.home == from.home && !from.joined {
 		return
 	}
 	r := s.homeLocked(u)
@@ -914,22 +954,28 @@ func (s *Server) admitLockedBy(e Entrant, code int) (*tierState, *Error) {
 		if t := s.declaredLocked(d.tier); t != nil {
 			return t, nil
 		}
-		s.logger.Error("apron: refused someone the access policy lets in with a tier it did not declare", "tier", d.tier)
+		s.logger.Error("apron: refused someone the access policy lets in with a tier it did not declare", "tier", d.tier.Name())
 	case d.keep && e.Account != nil:
 		return nil, nil
+	case d.enter:
+		s.logger.Error("apron: refused someone the access policy lets in with no tier (the zero Tier)")
 	case d.keep:
 		s.logger.Error("apron: refused a newcomer the access policy lets in with the tier they have, as they have none")
-	case d.err != nil:
-		return nil, asError(d.err, code)
 	}
-	return nil, &Error{Code: code, Message: "You may not sign in to this server"}
+	return nil, asError(d.err, code, "You may not sign in to this server")
 }
 
-// asError is a policy's refusal as the server replies with it: as it is
-// if it is an *Error, else with code and its text.
-func asError(err error, code int) *Error {
-	if e, ok := errors.AsType[*Error](err); ok {
+// asError is a policy's refusal as the server replies with it: err as it is
+// if it is an *Error, else with code and its text, or fallback for nil. It
+// is never nil: a nil *Error, as a policy's helper may return it, refuses
+// as nil does.
+func asError(err error, code int, fallback string) *Error {
+	e, ok := errors.AsType[*Error](err)
+	switch {
+	case e != nil:
 		return e
+	case ok || err == nil:
+		return &Error{Code: code, Message: fallback}
 	}
 	return &Error{Code: code, Message: err.Error()}
 }
@@ -1094,7 +1140,7 @@ func (h *Host) SeedRoom(ctx context.Context, roomID, title string) (Room, error)
 // is gone, as any (§3.2), and what it was still writing, an upload or live
 // text, ends now, unlike that of a guest that leaves by itself. It reports whether any connection was closed.
 func (h *Host) Disconnect(userID string, err error) bool {
-	e := asError(err, CodeDenied)
+	e := asError(err, CodeDenied, "The server closed this connection")
 	s := h.s
 	s.mu.Lock()
 	defer s.unlock()

@@ -4424,8 +4424,9 @@ Lobby with its threads, where they start no thread either
 
 Who sees which rooms and may do what is data the server holds. Each user
 has a **tier**, a class of users that is never sent, stored by name with
-the account (`tier`, absent for the default) and with a guest for as long
-as it lasts. `NewTier(name, view, options)` makes one, a value that does
+the account (`tier`, absent for the server's own `GuestTier` and
+`MemberTier` when they are the default) and with a guest for as long as it
+lasts. `NewTier(name, view, options)` makes one, a value that does
 not change and is compared with `==`; it says which rooms its users see
 and where they start, what they may do, and which roles they are shown
 with:
@@ -4447,8 +4448,11 @@ with:
   home, `""` for `general`, is the room its users start in, and that a
   request without `room_id` addresses, and its description is the one the
   `server` frame carries for them when it differs from `general`'s. A user
-  that a change of tier gives another home joins it, and so does an
-  account not in its home as the server starts.
+  that a change of tier gives another home joins it, and so, for a home
+  other than `general`, does an account not in it as the server starts.
+  The home of an `EveryRoom` view that does not exist, or that is private
+  and the user is not in, is `general`: a home adds nobody to a private
+  room.
 - `Capabilities`: what its users may do (`Capability`: `write`,
   `create_room`, `create_thread`, `edit_room`, `add_members`, `avatar`,
   `push`, `emoji`), with what their roles add: `admin` and `moderator`
@@ -4486,9 +4490,10 @@ server, before it restores its state, and returns the policy's `Tiers`:
 other; `Member`, that of an account with none stored, or one stored that
 no declared tier has the name of, and of every bot and remote user; and
 `Others`. So a server that drops a tier keeps its users' tiers for when it
-declares it again. `Open` fails on a tier missing its name or view, two of
-one name, a `Capability` the server does not check, or no `Guest` or
-`Member`.
+declares it again; until then they are members, and with a policy the
+server logs at each start how many accounts that is. `Open` fails on a tier
+missing its name or view, two of one name, a `Capability` the server does
+not check, or no `Guest` or `Member`.
 
 `Admit(Entrant)` decides who comes in, and with which tier. It is asked of
 a new guest; of a new account, with the scheme and identity it came by,
