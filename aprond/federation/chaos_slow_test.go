@@ -3,6 +3,7 @@
 package federation
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"math/rand/v2"
@@ -277,10 +278,12 @@ func TestLostResultOwnerRestart(t *testing.T) {
 }
 
 // TestRandomWrites: Carol posts, edits, moves, and deletes messages, makes
-// threads, and takes the link out of some and into them again, at random,
-// while Dave connects rooms, and B's connection ends, and B restarts, now
-// and then. In the end each room and thread shared has the messages A's has,
-// from its start on, in A's order, and no other mirrors.
+// and renames threads, and takes the link out of some and into them again, at
+// random, while Dave connects rooms, A puts off or fails at some of the
+// mirror's lists and history, and leaves the members out of its lists in every
+// other run, and B's connection ends, and B restarts, now and then. In the end
+// each room and thread shared has the messages A's has, from its start on, in
+// A's order, and its title, and no other mirrors.
 func TestRandomWrites(t *testing.T) {
 	for range 5 {
 		seed := rand.Uint64()
@@ -290,21 +293,35 @@ func TestRandomWrites(t *testing.T) {
 
 func randomWrites(t *testing.T, seed uint64) {
 	c := setUpChaos(t)
+	refusing := rand.New(rand.NewPCG(seed, 3))
+	owner := &refusals{brief: seed%2 == 0}
+	c.dial = owner.proxy(t, c.relay.url())
+	c.restartMirror(nil)
 	c.mirror().pace.SetLimit(rate.Inf)
+	owner.set(func(method string, params jsontext.Value) *apron.Error {
+		k := refusing.IntN(20)
+		switch {
+		case k < 4 && (method == "room_list" || method == "history"):
+			return apron.RetryAfter("Slow down", time.Second)
+		case k < 8 && method == "room_list" && strings.Contains(string(params), `"members"`):
+			return apron.ErrInternalError
+		}
+		return nil
+	})
 	unshared, err := c.carol.CreateRoom("Not shared", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rooms := []string{c.ownerRoom}
+	var threads []string
 	for i := range 3 {
 		room, err := c.carol.CreateRoom(fmt.Sprintf("Room %d", i), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.thread(room, "Early")
+		threads = append(threads, c.thread(room, "Early"))
 		rooms = append(rooms, room)
 	}
-	var threads []string
 	left := make(map[string]bool)
 	moved := make(map[apron.LogID]bool)
 
@@ -350,7 +367,7 @@ func randomWrites(t *testing.T, seed uint64) {
 			if len(written) > 0 {
 				m = &written[rng.IntN(len(written))]
 			}
-			switch k := rng.IntN(20); {
+			switch k := rng.IntN(22); {
 			case k < 9 || m == nil:
 				posted := message{room: room, text: fmt.Sprintf("m%d", i)}
 				posted.id = save(posted, nil).MessageID
@@ -369,7 +386,10 @@ func randomWrites(t *testing.T, seed uint64) {
 				var made apron.RoomSetResult
 				call("room_set", map[string]any{"parent_room_id": rooms[rng.IntN(len(rooms))], "title": fmt.Sprintf("Thread %d", i), "private": false}, &made)
 				threads = append(threads, made.RoomID)
-			case len(threads) > 0:
+			case len(threads) == 0:
+			case k < 20:
+				call("room_set", map[string]any{"room_id": threads[rng.IntN(len(threads))], "title": fmt.Sprintf("Title %d", i)}, nil)
+			default:
 				thread := threads[rng.IntN(len(threads))]
 				method := "room_leave"
 				if left[thread] {
@@ -415,6 +435,7 @@ func randomWrites(t *testing.T, seed uint64) {
 	}
 	pause(500)
 	end()
+	owner.set(nil)
 
 	last := make(map[string]apron.LogID)
 	for _, room := range rooms {
@@ -429,7 +450,9 @@ func randomWrites(t *testing.T, seed uint64) {
 				return false
 			}
 		}
-		return m.position() >= last[rooms[len(rooms)-1]]
+		m.f.mu.Lock()
+		defer m.f.mu.Unlock()
+		return m.look == 0 && m.cursor >= last[rooms[len(rooms)-1]]
 	})
 	for _, room := range slices.Concat(rooms, threads) {
 		shared := hasMember(t, c.carol, room, "link-b.example")
@@ -440,15 +463,35 @@ func randomWrites(t *testing.T, seed uint64) {
 		if !mirrored {
 			continue
 		}
+		if want, got := roomOf(t, c.carol, room).Title, roomOf(t, c.dave, s.MirrorRoom).Title; s.Parent != "" && got != want {
+			t.Errorf("thread %s has the title %q, want %q", room, got, want)
+		}
+		// What the mirror copied to a thread that stopped, as the owner stopped
+		// sharing it for a while, is there.
+		before := make(map[apron.LogID]bool)
+		for _, old := range m.sharesList() {
+			if old.OwnerRoom != room || !old.stopped() {
+				continue
+			}
+			for _, m := range messages(t, c.dave, old.MirrorRoom) {
+				before[remoteOf(m.Ext).At] = m.RoomID == old.MirrorRoom && !m.Deleted
+			}
+		}
+		start := s.Start
+		if _, ever := left[room]; s.Parent != "" && !ever {
+			// Shared since it was made, it comes up with its room.
+			parent, _ := m.share(s.Parent)
+			start = parent.Start
+		}
 		var want, got []string
 		var order []apron.LogID
 		for _, m := range messages(t, c.carol, room) {
-			if m.RoomID == room && !m.Deleted && m.Body.Text != "" && m.MessageID > s.Start {
+			if m.RoomID == room && !m.Deleted && m.Body.Text != "" && m.MessageID > start && !before[m.MessageID] {
 				want = append(want, m.MessageID.String()+" "+m.Body.Text)
 			}
 		}
 		for _, m := range messages(t, c.dave, s.MirrorRoom) {
-			if at := remoteOf(m.Ext).At; m.RoomID == s.MirrorRoom && !m.Deleted && at > s.Start {
+			if at := remoteOf(m.Ext).At; m.RoomID == s.MirrorRoom && !m.Deleted && at > start {
 				got = append(got, at.String()+" "+m.Body.Text)
 				if !moved[at] {
 					order = append(order, at)

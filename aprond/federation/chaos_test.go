@@ -182,6 +182,8 @@ type chaos struct {
 	storeA     *store.Memory
 	relay      *relay
 	carolToken string
+	// dial is where the mirror dials A: the relay, unless a test changes it.
+	dial string
 	// configure, if set, changes A's config at each start, and tuneA its
 	// Federation.
 	configure func(*aprond.Config)
@@ -198,6 +200,7 @@ func setUpChaosWith(t *testing.T, configure func(*aprond.Config)) *chaos {
 	w := c.world
 	w.a, w.fa = serveWith(t, addressA, c.storeA, configure)
 	c.relay = newRelay(t, w.a.URL)
+	c.dial = c.relay.url()
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
 	c.carolToken = w.carol.Token
 	var err error
@@ -260,7 +263,7 @@ func (c *chaos) restartMirror(meanwhile func()) {
 	if meanwhile != nil {
 		meanwhile()
 	}
-	c.b, c.fb = serveTuned(c.t, addressB, c.storeB, nil, tuneMirror, addressA+"="+c.relay.url())
+	c.b, c.fb = serveTuned(c.t, addressB, c.storeB, nil, tuneMirror, addressA+"="+c.dial)
 	c.bob, c.dave = c.b.Dial(), c.b.Dial()
 	if err := c.bob.SignInWithToken(bobToken); err != nil {
 		c.t.Fatal(err)
