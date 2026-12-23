@@ -389,6 +389,17 @@ func memberIDs(t *testing.T, c *aprondtest.Client, roomID string) []string {
 	return ids
 }
 
+// hasMember reports whether the user, or the link's account, is a member of
+// the room, as c lists it.
+func hasMember(t *testing.T, c *aprondtest.Client, roomID, userID string) bool {
+	t.Helper()
+	var listed apron.RoomListResult
+	if err := c.Call("room_list", apron.RoomListParams{RoomID: roomID, Members: true, UserID: userID}, &listed); err != nil {
+		t.Fatal(err)
+	}
+	return len(append(listed.Joined, listed.NotJoined...)[0].Members) > 0
+}
+
 // The mirror room starts with the owner's members, as remote users, and
 // both servers show each other's joins and leaves, so that they list the
 // same people.
@@ -631,8 +642,8 @@ func TestUnshareOnMirror(t *testing.T) {
 	if _, err := w.bob.Post(w.mirrorRoom, "after"); err == nil {
 		t.Fatal("a stopped mirror room took a write")
 	}
-	if members := memberIDs(t, w.carol, w.ownerRoom); slices.ContainsFunc(members, func(id string) bool { return strings.HasPrefix(id, "link-") }) {
-		t.Fatalf("the link is still in the owner's room: %v", members)
+	if hasMember(t, w.carol, w.ownerRoom, "link-b.example") {
+		t.Fatal("the link is still in the owner's room")
 	}
 	if len(messages(t, w.bob, w.mirrorRoom)) == 0 {
 		t.Fatal("the copies went")
