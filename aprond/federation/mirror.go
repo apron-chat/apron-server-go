@@ -378,7 +378,8 @@ func (m *mirror) forgetToken() error {
 // room for the invite's room, which mirrors it from now on. The mirror's
 // session gives it the room's members and threads, from the owner's list
 // (applyList), as only it goes on when the connection ends, which connect
-// waits for, for a while.
+// waits for, for a while. A room that is mirrored already, by a mirror that
+// signs in no more, goes on with the invite's token.
 func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invite string) error {
 	server, ownerRoom, token, ok := parseInvite(invite)
 	if !ok {
@@ -394,7 +395,8 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		p.mirror = newMirror(f, p)
 	}
 	m := p.mirror
-	if s, ok := m.shares[ownerRoom]; ok {
+	mirrored, again := m.shares[ownerRoom]
+	if s := mirrored; again && m.token != "" && m.connState() != MirrorRefused {
 		f.mu.Unlock()
 		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is mirrored here already, in `%s`", ownerRoom, p.host, s.MirrorRoom))
 	}
@@ -441,6 +443,21 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		return aprond.InvalidParams("The invite names a thread: invite to its room")
 	}
 	title := cmp.Or(room.Title, "room `"+ownerRoom+"`")
+	f.mu.Lock()
+	if again = again && !mirrored.stopped(); again {
+		m.token = token
+		err = m.saveLocked()
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if again {
+		m.start()
+		m.wakeUp()
+		call.Notice(fmt.Sprintf("Connected: room `%s` mirrors %s of %s again, from where it stopped.", mirrored.MirrorRoom, title, p.host))
+		return nil
+	}
 	if err := f.bind(p); err != nil {
 		return err
 	}

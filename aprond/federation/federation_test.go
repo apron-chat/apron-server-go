@@ -1047,6 +1047,23 @@ func TestConnectTwice(t *testing.T) {
 	if _, err := w.dave.Command("general", "/remote connect https://link.apron.chat/#server=wss://a.example/ws&room="+w.ownerRoom+"&token=nope"); err == nil {
 		t.Fatal("a wrong token connected")
 	}
+
+	// After /remote revoke here, it takes the invite's token, and the mirror
+	// room goes on where it stopped.
+	if _, err := w.dave.Command("general", "/remote revoke "+addressA); err != nil {
+		t.Fatal(err)
+	}
+	w.disconnected()
+	if _, err := w.carol.Post(w.ownerRoom, "while revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "`"+w.mirrorRoom+"` mirrors Ops of a.example again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("while revoked"))
+	if _, err := w.bob.Post(w.mirrorRoom, "back"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // When the owner's history no longer holds the mirror's place, the
