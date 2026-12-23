@@ -130,14 +130,15 @@ func (m *mirror) send(ctx context.Context, userID, id, method string, params any
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		// A name that the owner refuses, such as one too long there, does not
-		// keep the user from writing, as the user there with the name before.
-		if err := m.sendProfile(ctx, conn, userID); err != nil && !refusal(err) {
-			if ended == nil && errors.Is(err, apron.ErrClosed) {
-				ended = conn
-				continue
+		// A name that the owner does not take now does not keep the user from
+		// writing, as the user there with the name before.
+		if err := m.sendProfile(ctx, conn, userID); errors.Is(err, apron.ErrClosed) && ended == nil {
+			ended = conn
+			continue
+		} else if err != nil {
+			if err := m.renamed(userID); err != nil {
+				return nil, nil, 0, err
 			}
-			return nil, nil, 0, err
 		}
 		call, cancel := context.WithTimeout(ctx, m.f.within)
 		raw, mark, err := m.call(call, conn, id, method, params, true)
@@ -290,8 +291,8 @@ func (m *mirror) ownerMessage(id apron.LogID) string {
 // ---- Users ----
 
 // ownRecord is the name the mirror last sent the owner for one of this
-// server's users, the ID of the request, and whether the owner answered it:
-// one not answered may be the user's name there, or not.
+// server's users, the ID of the request, and whether the owner answered it,
+// with a refusal too: one not answered may be the user's name there, or not.
 type ownRecord struct {
 	Name string `json:"name"`
 	ID   string `json:"id,omitempty"`
@@ -423,7 +424,8 @@ func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID str
 }
 
 // sendName sends the name of this server's user u to the owner, unless it
-// is the one it last sent.
+// is the one it last sent. One that the owner refuses, such as one too long
+// there, is not sent again until the user has another.
 func (m *mirror) sendName(ctx context.Context, conn *client.Conn, u aprond.User) error {
 	kv := m.f.host.Store()
 	key := m.key("own", u.ID)
@@ -453,7 +455,9 @@ func (m *mirror) sendName(ctx context.Context, conn *client.Conn, u aprond.User)
 	ctx, cancel := context.WithTimeout(ctx, m.f.within)
 	defer cancel()
 	raw, _, err := m.call(ctx, conn, requestID(u.ID, "me:"+own.ID), "me", params, false)
-	if err != nil {
+	if refusal(err) {
+		m.f.host.Logger().Info("the owner refused a user's name", "owner", m.p.address, "user", u.ID, "error", err)
+	} else if err != nil {
 		return err
 	}
 	var result struct {

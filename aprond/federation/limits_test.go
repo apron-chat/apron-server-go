@@ -130,6 +130,63 @@ func TestOwnerRefuses(t *testing.T) {
 	t.Parallel()
 	w, owner := setUpRefusing(t)
 
+	// A user whose name the owner refuses writes all the same, and the name is
+	// not sent again with each write, which the owner would put off in time.
+	t.Run("name", func(t *testing.T) {
+		names := 0
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method != "me" {
+				return nil
+			}
+			if names++; names > 1 {
+				return apron.RetryAfter("Slow down", time.Minute)
+			}
+			return apron.InvalidParams("That name is too long")
+		})
+		defer owner.set(nil)
+		gwen := w.b.Member("gwen")
+		if err := gwen.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			if _, err := gwen.Post(w.mirrorRoom, fmt.Sprintf("from someone with a long name %d", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		find(t, w.carol, w.ownerRoom, withText("from someone with a long name 2"))
+		owner.set(nil)
+		if names != 1 {
+			t.Fatalf("the name was sent %d times", names)
+		}
+	})
+
+	// A name that the owner puts off holds up neither the user's writes nor,
+	// for good, the name.
+	t.Run("name put off", func(t *testing.T) {
+		names := 0
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method != "me" {
+				return nil
+			}
+			if names++; names < 3 {
+				return apron.RetryAfter("Slow down", time.Second)
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		hal := w.b.Member("hal")
+		if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": "hal"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := hal.Call("me", map[string]any{"name": "Hal"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hal.Post(w.mirrorRoom, "from Hal"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "Hal's name on A", func() bool { return w.nameOnA("hal") == "Hal" })
+	})
+
 	// A join that the owner fails at each time holds up nobody else's, one
 	// that it puts off is sent again on the same connection, and a user whose
 	// join failed leaves all the same, in the end. None has the mirror read
