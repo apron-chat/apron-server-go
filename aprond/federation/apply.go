@@ -436,6 +436,12 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	if err != nil {
 		return err
 	}
+	if !shared && !msg.Deleted {
+		// Not seen: the room it moved to may be one whose mirror room is on
+		// its way, which reads this snapshot again (shareReading), and moves
+		// the copy there.
+		return nil
+	}
 	return kv.Put(seenKey, msg.LogID)
 }
 

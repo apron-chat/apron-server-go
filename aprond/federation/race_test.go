@@ -321,9 +321,15 @@ func TestConnectRaces(t *testing.T) {
 		find(t, c.dave, c.mirrorThread(room), withText(text))
 	}
 
-	// Logged before the mirror room is kept.
+	// Logged before the mirror room is kept: a message in each, and one moved
+	// there from a room mirrored already.
 	t.Run("room", func(t *testing.T) {
 		room, thread, invite := setUp(t)
+		moved, err := c.carol.Post(c.ownerRoom, "about to move")
+		if err != nil {
+			t.Fatal(err)
+		}
+		find(t, c.dave, c.mirrorRoom, withText("about to move"))
 		came, release := c.relay.hold(true, `"joined":[`, `"Second"`)
 		notice := c.connecting(invite)
 		wait(t, "the owner's record of the room", came)
@@ -333,9 +339,14 @@ func TestConnectRaces(t *testing.T) {
 			}
 			c.caughtUp(c.carol, id)
 		}
+		if err := c.carol.Call("message", map[string]any{"message_id": moved, "room_id": room, "body": map[string]string{"text": "about to move"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		c.caughtUp(c.carol, room)
 		release()
 		notice()
 		copied(t, room, "as it connected")
+		copied(t, room, "about to move")
 		copied(t, thread, "as it connected")
 	})
 
