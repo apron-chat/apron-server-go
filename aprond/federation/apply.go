@@ -175,7 +175,7 @@ func (m *mirror) apply(ctx context.Context, r record, live bool) error {
 	case r.reactions != nil:
 		err = m.applyReactions(ctx, *r.reactions)
 	case r.room != nil:
-		err = m.applyRoom(ctx, *r.room)
+		err = m.applyRoom(ctx, *r.room, live)
 	case r.membership != nil:
 		err = m.applyMembership(ctx, *r.membership)
 	}
@@ -740,10 +740,13 @@ func setReactions(ctx context.Context, actor *aprond.Actor, id apron.LogID, emoj
 // ---- Rooms and memberships ----
 
 // applyRoom applies a room record of the owner's: one of a mirror room's
-// thread sets its mirror thread's title and description, which a thread
-// it has not mirrored yet gets; the mirror room keeps its own, and stops
-// when it is public and the owner's room became private.
-func (m *mirror) applyRoom(ctx context.Context, room apron.Room) error {
+// thread sets its mirror thread's title and description; the mirror room
+// keeps its own, and stops when it is public and the owner's room became
+// private. A thread not mirrored yet is, from history, which has only what
+// the link has joined; a live record of one can be of a thread that the
+// owner took the link out of, and a new one's comes with the link's joining
+// it (joinedRoom).
+func (m *mirror) applyRoom(ctx context.Context, room apron.Room, live bool) error {
 	s, ok := m.share(room.RoomID)
 	switch {
 	case ok && s.Parent == "":
@@ -751,7 +754,7 @@ func (m *mirror) applyRoom(ctx context.Context, room apron.Room) error {
 		return nil
 	case ok:
 		return m.p.link.UpdateRoom(ctx, s.MirrorRoom, apron.To(room.Title), apron.To(room.Description))
-	case room.IsThread() && !room.Private:
+	case room.IsThread() && !room.Private && !live:
 		parent, ok := m.share(room.ParentRoomID)
 		if !ok {
 			return nil

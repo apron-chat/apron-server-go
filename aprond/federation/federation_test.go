@@ -679,8 +679,16 @@ func TestLinkRemovedOnOwner(t *testing.T) {
 	if _, err := w.bob.Post(thread, "in the stopped thread"); err == nil {
 		t.Fatal("a stopped thread took a write")
 	}
+	// The owner's record of the thread, renamed, does not mirror it again:
+	// the link is told of it as a member of the room.
+	if err := w.carol.Call("room_set", map[string]any{"room_id": made.RoomID, "title": "Deploys (ours)"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.bob.Post(w.mirrorRoom, "the room goes on"); err != nil {
 		t.Fatal(err)
+	}
+	if s, ok := w.mirror().share(made.RoomID); ok {
+		t.Fatalf("the thread the owner stopped sharing is mirrored again: %+v", s)
 	}
 	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": link}, nil); err != nil {
 		t.Fatal(err)
