@@ -633,7 +633,11 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	if s, ok := apply(true, true, left); ok {
 		t.Fatalf("a thread not shared since the list mirrors: %+v", s)
 	}
-	if s, ok := apply(false, true, joined); !ok || s.MirrorRoom == first {
+	// From then on, however long the mirror has wanted a list.
+	c.fb.mu.Lock()
+	m.look = 1
+	c.fb.mu.Unlock()
+	if s, ok := apply(false, true, joined); !ok || s.MirrorRoom == first || s.Start != view.LatestLogID {
 		t.Fatalf("a thread shared since the list: %+v, %v", s, ok)
 	}
 	if _, ok := apply(false, false); !ok {

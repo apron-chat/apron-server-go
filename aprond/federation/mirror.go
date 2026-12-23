@@ -105,8 +105,8 @@ type mirror struct {
 	// place in the owner's log, up to which it applied every record; and
 	// look, its place when it first wanted the owner's list of the link's rooms
 	// that it still waits for, as a connection began or a room was connected,
-	// or 0 once one is applied whole (applyList): a thread that the list or a
-	// joining shows may have been shared since then.
+	// or 0 once one is applied whole (applyList): a thread that the list shows
+	// may have been shared since then.
 	token      string
 	shares     map[string]*share
 	connecting map[string]bool

@@ -199,10 +199,13 @@ func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[
 	if !ok || view.Private {
 		return nil
 	}
+	// From its joining on, which the mirror's place may be past by now, as it
+	// read the log while the frame waited. What the mirror copied before, if the
+	// link was in it then, is in the mirror thread that stopped.
+	start := view.LatestLogID
 	m.f.mu.Lock()
-	start := m.look
-	if start == 0 {
-		start = max(m.cursor, view.LatestLogID)
+	if m.look == 0 || start == 0 {
+		start = max(start, m.sinceLocked())
 	}
 	m.f.mu.Unlock()
 	return m.makeThread(ctx, view, parent, start, users)
