@@ -246,7 +246,7 @@ func (s *Server) signupSchemesLocked(authSchemes []string) []string {
 		case scheme == "guest", s.access.policy == nil:
 			return false
 		}
-		_, err := s.admitLockedBy(Entrant{Scheme: scheme, Named: s.allowlist != nil}, CodeDenied)
+		_, err := s.admitNewLocked(Newcomer{Scheme: scheme, Named: s.allowlist != nil}, CodeDenied)
 		return err != nil
 	})
 }

@@ -592,7 +592,7 @@ func (s *Server) rolesChangedLocked(u *userState, except *client, before userVie
 
 // readmitLocked follows a change to the roles of the account u, which
 // took again what it may do (grantRolesLocked): it takes the tier the
-// access policy gives u with them (Entrant.Account), at once rather than
+// access policy gives u with them (Access.SignIn), at once rather than
 // at its next sign-in, as lobby mode's waiting account that becomes a
 // moderator is a member; and applies what changed (applyAccessLocked): the
 // change of its user objects since before goes out, but to except, whose

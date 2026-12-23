@@ -174,7 +174,7 @@ func (a *Allowlist) Allow(principals ...Principal) error {
 	}
 	if s.access.policy != nil {
 		// The access policy may let in, or in with another tier, an account
-		// the list names now (Entrant.Account).
+		// the list names now (Access.SignIn).
 		for _, u := range s.users.All() {
 			if u.Account() {
 				s.signInLocked(u)
@@ -235,7 +235,7 @@ func (s *Server) guestRefusalLocked() (*tierState, *Error) {
 	if !s.guestsOfferedLocked() {
 		return nil, &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
 	}
-	return s.admitLockedBy(Entrant{Guest: true}, CodeUnsupported)
+	return s.admitNewLocked(Newcomer{Guest: true}, CodeUnsupported)
 }
 
 // admittedLocked reports whether the account may sign in: always, unless
@@ -244,7 +244,7 @@ func (s *Server) guestRefusalLocked() (*tierState, *Error) {
 // as the operator added the extension, and a remote user is acted as only
 // by its link; a guest
 // never may on a restricted server. An account the list admits the access
-// policy may still refuse (Entrant.Account).
+// policy may still refuse (Access.SignIn).
 func (s *Server) admittedLocked(u *userState) bool {
 	if !s.listAdmitsLocked(u) {
 		return false
@@ -297,7 +297,7 @@ func (s *Server) listAdmitsWithLocked(u *userState, id authn.Identity) bool {
 // with the identity id makes, or the access policy's refusal of it
 // (Access.Admit).
 func (s *Server) guestSignUpLocked(guest *userState, id authn.Identity) (*tierState, *Error) {
-	return s.admitLockedBy(s.entrantLocked(id, guest), CodeDenied)
+	return s.admitNewLocked(s.newcomerLocked(id, guest), CodeDenied)
 }
 
 // listedLocked reports whether the list names an account, by its user_id or
@@ -326,7 +326,7 @@ func (s *Server) admitLocked(u *userState) *Error {
 }
 
 // signInLocked asks the access policy whether the account u may sign in
-// (Entrant.Account), and stores the tier it gives, if any (setTierLocked),
+// (Access.SignIn), and stores the tier it gives, if any (setTierLocked),
 // else returns its refusal.
 func (s *Server) signInLocked(u *userState) *Error {
 	if s.access.policy == nil {
@@ -351,7 +351,7 @@ func (s *Server) signInLocked(u *userState) *Error {
 // whose refusal says why not. Whether an identity that names someone may
 // make an account is newAccountLocked's.
 func (s *Server) signUpLocked() authn.SignUp {
-	if _, err := s.admitLockedBy(Entrant{Scheme: passkey.Name}, CodeDenied); err != nil {
+	if _, err := s.admitNewLocked(Newcomer{Scheme: passkey.Name}, CodeDenied); err != nil {
 		return authn.SignUp{Refusal: err.Message}
 	}
 	if !s.guestsOfferedLocked() {
@@ -371,7 +371,7 @@ func (s *Server) admitsNewLocked(id authn.Identity) bool {
 // that someone signs up with, or why it may not be made: the list does not
 // name the identity, or the access policy refuses it (Access.Admit).
 func (s *Server) newAccountRefusalLocked(id authn.Identity) (*tierState, *Error) {
-	tier, err := s.admitLockedBy(s.entrantLocked(id, nil), CodeDenied)
+	tier, err := s.admitNewLocked(s.newcomerLocked(id, nil), CodeDenied)
 	if err == nil && s.allowlist != nil && !s.allowlist.principals[principalOf(id)] {
 		err = notAdmitted()
 	}

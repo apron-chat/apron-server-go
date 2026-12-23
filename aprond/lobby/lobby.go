@@ -197,42 +197,41 @@ func inviteOnly() *aprond.Error {
 // members; while the Lobby is closed, newcomers are let in as in private
 // mode. In private mode there are no guests, and only an invitation, or
 // the operator's word, makes an account.
-//
-// An account that exists signs in as it is, but an admin or a moderator,
-// who is a member, and, in private mode, a waiting account, which signs in
-// as a member once the operator names it, and not before.
-func (a *Access) Admit(e aprond.Entrant) aprond.Decision {
-	if u := e.Account; u != nil {
-		switch {
-		case u.Tier != a.waiting:
-			return aprond.KeepTier()
-		case moderates(*u), a.mode == ModePrivate && e.Named:
-			return aprond.Enter(aprond.MemberTier())
-		case a.mode == ModePrivate:
-			return aprond.Refuse(inviteOnly())
-		}
-		return aprond.KeepTier()
-	}
+func (a *Access) Admit(n aprond.Newcomer) (aprond.Tier, error) {
 	if a.mode == ModePrivate {
 		switch {
-		case e.Guest:
-			return aprond.Refuse(&aprond.Error{Code: aprond.CodeUnsupported, Message: "This server has no guests; sign in with an account"})
-		case e.Invited, e.Named:
-			return aprond.Enter(aprond.MemberTier())
+		case n.Guest:
+			return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "This server has no guests; sign in with an account"}
+		case n.Invited, n.Named:
+			return aprond.MemberTier(), nil
 		}
-		return aprond.Refuse(inviteOnly())
+		return aprond.Tier{}, inviteOnly()
 	}
 	switch {
-	case a.closed.Load() && e.Guest:
-		return aprond.Refuse(&aprond.Error{Code: aprond.CodeUnsupported, Message: "The " + Title + " is closed; sign in with an account"})
-	case a.closed.Load() && !e.Invited && !e.Named:
-		return aprond.Refuse(aprond.Denied("The " + Title + " is closed; ask for an invite link"))
-	case e.Guest:
-		return aprond.Enter(a.guest)
-	case e.Invited, e.Named, e.From != nil && e.From.Tier == a.welcomed:
-		return aprond.Enter(aprond.MemberTier())
+	case a.closed.Load() && n.Guest:
+		return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "The " + Title + " is closed; sign in with an account"}
+	case a.closed.Load() && !n.Invited && !n.Named:
+		return aprond.Tier{}, aprond.Denied("The " + Title + " is closed; ask for an invite link")
+	case n.Guest:
+		return a.guest, nil
+	case n.Invited, n.Named, n.From != nil && n.From.Tier == a.welcomed:
+		return aprond.MemberTier(), nil
 	}
-	return aprond.Enter(a.waiting)
+	return a.waiting, nil
+}
+
+// SignIn lets an account in as it is, but an admin or a moderator, who is a
+// member, and, in private mode, a waiting account, which signs in as a
+// member once the operator names it, and not before.
+func (a *Access) SignIn(u aprond.User, named bool) (aprond.Tier, error) {
+	switch {
+	case u.Tier != a.waiting:
+	case moderates(u), a.mode == ModePrivate && named:
+		return aprond.MemberTier(), nil
+	case a.mode == ModePrivate:
+		return aprond.Tier{}, inviteOnly()
+	}
+	return u.Tier, nil
 }
 
 // Arrived keeps each guest, whom closing the Lobby lets go (setClosed)

@@ -113,7 +113,9 @@ type bindPolicy Tiers
 
 func (p bindPolicy) Bind(*AccessCore) Tiers { return Tiers(p) }
 
-func (p bindPolicy) Admit(Entrant) Decision { return Enter(p.Guest) }
+func (p bindPolicy) Admit(Newcomer) (Tier, error) { return p.Guest, nil }
+
+func (p bindPolicy) SignIn(u User, _ bool) (Tier, error) { return u.Tier, nil }
 
 // Open refuses tiers that do not say all they must, or that would start
 // their users in a room they cannot see, and names what is wrong.
@@ -163,39 +165,58 @@ func TestTiersAreChecked(t *testing.T) {
 	}
 }
 
-// decisionPolicy answers everyone with decision, which its tests set.
-type decisionPolicy struct{ decision atomic.Pointer[Decision] }
+// answer is what a policy answers (Access.Admit, Access.SignIn).
+type answer struct {
+	tier Tier
+	err  error
+}
 
-func (p *decisionPolicy) Bind(*AccessCore) Tiers {
+// answerPolicy answers everyone with answer, which its tests set.
+type answerPolicy struct{ answer atomic.Pointer[answer] }
+
+func (p *answerPolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: GuestTier(), Member: MemberTier()}
 }
 
-func (p *decisionPolicy) Admit(Entrant) Decision { return *p.decision.Load() }
+func (p *answerPolicy) Admit(Newcomer) (Tier, error) {
+	a := p.answer.Load()
+	return a.tier, a.err
+}
 
-// Whatever a policy leaves out or gets wrong in its answer keeps a newcomer
-// out: the zero Decision, no tier or one it did not declare, one of a
-// declared tier's name included, and a tier to keep, which a newcomer does
-// not have.
-func TestDecisionsRefuseByDefault(t *testing.T) {
-	policy := &decisionPolicy{}
-	decide := func(d Decision) { policy.decision.Store(&d) }
-	decide(Enter(GuestTier()))
+func (p *answerPolicy) SignIn(User, bool) (Tier, error) { return p.Admit(Newcomer{}) }
+
+// Whatever a policy leaves out or gets wrong in its answer keeps newcomers
+// and accounts out: no tier, or one it did not declare, one of a declared
+// tier's name included, and any error, whatever tier is beside it, a nil
+// *Error included, as a policy's helper may return it.
+func TestAnswersRefuseByDefault(t *testing.T) {
+	policy := &answerPolicy{}
+	policy.answer.Store(&answer{tier: MemberTier()})
 	config := DefaultConfig()
 	config.Access = policy
 	app, httpServer := newTestServer(t, config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, token, err := app.member(ctx, InvitationOptions{}, "ada@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedIn(t, httpServer, id, token)
+	policy.answer.Store(&answer{tier: GuestTier()})
 	dialTestClient(t, httpServer)
-	for name, d := range map[string]Decision{
-		"zero":         {},
-		"no tier":      Enter(Tier{}),
-		"undeclared":   Enter(NewTier("other", EveryRoom(""), TierOptions{})),
-		"same name":    Enter(NewTier("guest", EveryRoom(""), TierOptions{})),
-		"kept":         KeepTier(),
-		"refused":      Refuse(nil),
-		"with a cause": Refuse(errors.New("Not today")),
+	var none *Error
+	for name, a := range map[string]answer{
+		"zero":              {},
+		"undeclared":        {tier: NewTier("other", EveryRoom(""), TierOptions{})},
+		"same name":         {tier: NewTier("guest", EveryRoom(""), TierOptions{})},
+		"an error":          {err: errors.New("Not today")},
+		"a tier with one":   {MemberTier(), errors.New("Not today")},
+		"a tier with a nil": {MemberTier(), none},
 	} {
-		decide(d)
+		policy.answer.Store(&a)
 		c, _ := dialRaw(t, httpServer)
 		c.expectError(t, "auth", name, map[string]any{"scheme": "guest"}, CodeUnsupported)
+		c.expectError(t, "auth", name+", signing in", map[string]any{"scheme": "token", "token": token}, CodeDenied)
 		app.mu.RLock()
 		if app.admitsNewLocked(authn.Identity{Scheme: "email", Subject: "ada@example.com"}) {
 			t.Errorf("%s: a new account was let in", name)
@@ -216,7 +237,7 @@ type testPolicy struct {
 	refuseInvited error
 	// signIn is what an account that exists, by user_id, gets as it signs
 	// in, in place of keeping its tier.
-	signIn map[string]Decision
+	signIn map[string]answer
 }
 
 // newTestPolicy is a policy with the tiers, and the default guest and
@@ -228,7 +249,7 @@ func newTestPolicy(tiers Tiers) *testPolicy {
 	if tiers.Member == (Tier{}) {
 		tiers.Member = MemberTier()
 	}
-	return &testPolicy{tiers: tiers, invited: tiers.Member, signIn: make(map[string]Decision)}
+	return &testPolicy{tiers: tiers, invited: tiers.Member, signIn: make(map[string]answer)}
 }
 
 func (p *testPolicy) Bind(core *AccessCore) Tiers {
@@ -241,23 +262,25 @@ func (p *testPolicy) Bind(core *AccessCore) Tiers {
 	return p.tiers
 }
 
-func (p *testPolicy) Admit(e Entrant) Decision {
+func (p *testPolicy) Admit(n Newcomer) (Tier, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
-	case e.Account != nil:
-		if d, ok := p.signIn[e.Account.ID]; ok {
-			return d
-		}
-		return KeepTier()
-	case e.Guest:
-		return Enter(p.tiers.Guest)
-	case e.Invited && p.refuseInvited != nil:
-		return Refuse(p.refuseInvited)
-	case e.Invited:
-		return Enter(p.invited)
+	case n.Guest:
+		return p.tiers.Guest, nil
+	case n.Invited:
+		return p.invited, p.refuseInvited
 	}
-	return Enter(p.tiers.Member)
+	return p.tiers.Member, nil
+}
+
+func (p *testPolicy) SignIn(u User, _ bool) (Tier, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a, ok := p.signIn[u.ID]; ok {
+		return a.tier, a.err
+	}
+	return u.Tier, nil
 }
 
 // signedIn resumes the account id with its token on a new connection.
@@ -338,7 +361,7 @@ func TestOnlyRooms(t *testing.T) {
 // a capability refuses it, with the tier's Refusal, and the tier is kept
 // with the user; it takes only tiers the policy declared. A tier that Admit gives an
 // invited account, or SetTier an account, is stored with it, and outlives
-// a restart; and as the account signs in, Admit (Entrant.Account) may keep
+// a restart; and as the account signs in, SignIn may keep
 // it, refuse the account with a text, or give it another.
 func TestSetTier(t *testing.T) {
 	const hush = "Hush: you may not do that here"
@@ -494,7 +517,7 @@ func TestSetTier(t *testing.T) {
 	avatar := map[string]any{"avatar": "https://example.com/a.png"}
 	signedIn(t, httpServer, invited, token).expectError(t, "me", "kept", avatar, CodeDenied)
 	policy.mu.Lock()
-	policy.signIn[invited] = Refuse(errors.New("Not today"))
+	policy.signIn[invited] = answer{err: errors.New("Not today")}
 	policy.mu.Unlock()
 	refused, _ := dialRaw(t, httpServer)
 	frame := refused.call(t, "auth", "refused", map[string]any{"scheme": "token", "token": token})
@@ -502,7 +525,7 @@ func TestSetTier(t *testing.T) {
 		t.Fatalf("a refused sign-in: %#v", frame)
 	}
 	policy.mu.Lock()
-	policy.signIn[invited] = Enter(MemberTier())
+	policy.signIn[invited] = answer{tier: MemberTier()}
 	policy.mu.Unlock()
 	signedIn(t, httpServer, invited, token).result(t, "me", "given", avatar)
 	app.mu.RLock()
@@ -572,17 +595,16 @@ func (*visitorPolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: visitorTier, Member: MemberTier()}
 }
 
-func (p *visitorPolicy) Admit(e Entrant) Decision {
-	switch {
-	case e.Account != nil:
-		return KeepTier()
-	case e.Guest, e.From != nil && e.From.Tier == visitorTier:
+func (*visitorPolicy) Admit(n Newcomer) (Tier, error) {
+	if n.Guest || n.From != nil && n.From.Tier == visitorTier {
 		// A visitor's sign-up keeps it a visitor: the guest becomes the
 		// account in place, in its thread.
-		return Enter(visitorTier)
+		return visitorTier, nil
 	}
-	return Enter(MemberTier())
+	return MemberTier(), nil
 }
+
+func (*visitorPolicy) SignIn(u User, _ bool) (Tier, error) { return u.Tier, nil }
 
 func (p *visitorPolicy) Arrived(ctx context.Context, u User) {
 	if u.Account {
@@ -719,18 +741,21 @@ func (rolePolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: GuestTier(), Member: MemberTier(), Others: []Tier{quietTier}}
 }
 
-func (p rolePolicy) Admit(e Entrant) Decision {
+func (p rolePolicy) Admit(n Newcomer) (Tier, error) {
 	switch {
-	case e.Account != nil && e.Account.HasRole(RoleModerator):
-		return Enter(MemberTier())
-	case e.Account != nil:
-		return KeepTier()
-	case e.From != nil && p.shut.Load():
-		return Refuse(errors.New("Guests stay guests"))
-	case e.Guest:
-		return Enter(GuestTier())
+	case n.From != nil && p.shut.Load():
+		return Tier{}, errors.New("Guests stay guests")
+	case n.Guest:
+		return GuestTier(), nil
 	}
-	return Enter(quietTier)
+	return quietTier, nil
+}
+
+func (rolePolicy) SignIn(u User, _ bool) (Tier, error) {
+	if u.HasRole(RoleModerator) {
+		return MemberTier(), nil
+	}
+	return u.Tier, nil
 }
 
 // An account whose roles change while it is signed in, as by an identity
@@ -778,27 +803,6 @@ func TestReadmitOnRoleChange(t *testing.T) {
 	defer app.mu.RUnlock()
 	if u := app.users.Get(guest.userID); u == nil || u.Account() {
 		t.Fatalf("a guest whose sign-up was refused is %+v", u)
-	}
-}
-
-// A refusal keeps someone out whatever its error is: a nil *Error, as a
-// policy's helper returns for no objection, included.
-func TestRefuseNilError(t *testing.T) {
-	policy := &decisionPolicy{}
-	d := Enter(GuestTier())
-	policy.decision.Store(&d)
-	config := DefaultConfig()
-	config.Access = policy
-	app, httpServer := newTestServer(t, config)
-	var none *Error
-	d = Refuse(none)
-	policy.decision.Store(&d)
-	c, _ := dialRaw(t, httpServer)
-	c.expectError(t, "auth", "guest", map[string]any{"scheme": "guest"}, CodeUnsupported)
-	app.mu.RLock()
-	defer app.mu.RUnlock()
-	if app.admitsNewLocked(authn.Identity{Scheme: "email", Subject: "ada@example.com"}) {
-		t.Error("a new account was let in")
 	}
 }
 

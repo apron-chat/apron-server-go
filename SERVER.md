@@ -4469,6 +4469,10 @@ with:
 - `Refusal`: the text of the `denied` error its users get for what they
   may not do, in place of the server's own.
 
+The Go interface to all this (`Access` and what it takes and gives) is
+experimental, and may change in ways that break a policy. The access modes
+do not depend on that.
+
 Without a policy there are two tiers, `GuestTier()` and `MemberTier()`:
 each may do what everyone may above, and sees every room. A policy
 (`Config.Access`, an `Access`) declares its own when `Open` starts it, and
@@ -4495,23 +4499,28 @@ server logs at each start how many accounts that is. `Open` fails on a tier
 missing its name or view, two of one name, a `Capability` the server does
 not check, or no `Guest` or `Member`.
 
-`Admit(Entrant)` decides who comes in, and with which tier. It is asked of
-a new guest; of a new account, with the scheme and identity it came by,
-whether an invitation made it, whether the operator names it (`--role` or
-an allowlist), and the guest whose sign-up makes it an account in place
-(`From`), which takes the tier given; and of an account that exists
-signing in (`Account`), by any scheme, a session, device, or service
-token's resume, a webhook's call token, whether email sign-in mails it a
-code, and of every account at start and as an allowlist entry is added,
-signing out the ones it refuses. It returns a `Decision`: `Enter(tier)`;
-`KeepTier()`, for an account that exists; or `Refuse(err)`, `denied`
-unless `err` is an `*aprond.Error`. The zero `Decision` refuses, and so do
-a tier the policy did not declare and `KeepTier` for a newcomer, which the
-server logs as errors. The server also asks it about newcomers who are not
-there, to say in the `server` frame whether it offers guests, and which
-schemes `signup` lists. `Admit` runs holding the server's lock, and is the
-only policy code that does: it is quick, and calls nothing that takes the
-lock.
+Two methods decide who comes in, each with a tier the policy declared, or
+an error, whose text is the `denied` refusal's unless it is an
+`*aprond.Error`:
+
+- `Admit(Newcomer)` is asked of a new guest, and of a new account, with
+  the scheme and identity it came by, whether an invitation made it,
+  whether the operator names it (`--role` or an allowlist), and the guest
+  whose sign-up makes it an account in place (`From`), which takes the
+  tier given. The server also asks it about newcomers who are not there,
+  to say in the `server` frame whether it offers guests, and which schemes
+  `signup` lists.
+- `SignIn(User, named)` is asked of an account that exists, by any scheme,
+  a session, device, or service token's resume, a webhook's call token,
+  and whether email sign-in mails it a code; of every account at start and
+  as an allowlist entry is added, signing out the ones it refuses; and of
+  one whose roles changed. It returns the user's own `Tier` to let it in
+  as it is; another is stored.
+
+Any error refuses, whatever tier is beside it, and so do no tier and a
+tier the policy did not declare, which the server logs as errors. Both run
+holding the server's lock, and are the only policy code that does: they
+are quick, and call nothing that takes the lock.
 
 Through its `AccessCore` a policy changes its mind:
 

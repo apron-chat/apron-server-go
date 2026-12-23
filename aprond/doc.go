@@ -85,7 +85,8 @@
 // members, that says which rooms it sees and what it may do: [GuestTier]
 // and [MemberTier], unless [Config].Access, the access policy ([Access]),
 // declares others. The policy decides who comes in, and with which tier,
-// and changes who is in which through its [AccessCore]. Package lobby's
+// and changes who is in which through its [AccessCore]; this interface is
+// experimental, and may change. Package lobby's
 // is the lobby and private access modes: in lobby mode guests and accounts
 // that sign themselves up see only one room, the Lobby, until an admin or
 // moderator lets them in with /welcome; private mode has no guests and no

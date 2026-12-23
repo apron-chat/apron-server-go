@@ -28,8 +28,8 @@ import (
 // Which tiers there are, and who comes in with which, is an Access policy's
 // to decide (Config.Access). It declares its tiers once, as the server
 // starts (Access.Bind), and they stay as they are while it runs. The server
-// asks it once for each newcomer and sign-in (Access.Admit), and that is
-// the only policy code that runs holding the server's lock. A policy that
+// asks it once for each newcomer (Access.Admit) and sign-in (Access.SignIn),
+// and that is the only policy code that runs holding the server's lock. A policy that
 // changes its mind sets a user's tier through its AccessCore, which applies
 // the change as a scope change is applied (viewChangedLocked). With no
 // policy, every newcomer the server's own checks admit comes in, as a guest
@@ -37,8 +37,8 @@ import (
 //
 // A policy's mistake keeps people out, or the server from starting, and
 // lets nobody see more: a tier says what it sees, a view of rooms always
-// holds the home room, a Decision that says nothing refuses, and so does
-// one with a tier the policy did not declare.
+// holds the home room, and an answer with an error, no tier, or a tier the
+// policy did not declare refuses.
 //
 // Who a room's records reach is still the server's: its members, each of
 // whom sees it, and, for push, the users of its private rooms (§4.9.2),
@@ -185,59 +185,52 @@ type Tiers struct {
 }
 
 // Access decides who comes in, and with which tier (Config.Access).
+//
+// Experimental: this interface, and what it takes and gives, the tiers and
+// their views and capabilities, Newcomer, AccessCore, and Arriver, may
+// change in ways that break a policy, until servers have used policies of
+// their own.
+//
+// Admit and SignIn each return the tier someone comes in with, one the
+// policy declared (Bind), or an error, which keeps them out: denied, with
+// the error's text, unless it is an *Error. Any error refuses, a nil *Error
+// in one included. So do the zero Tier and a tier the policy did not
+// declare, which the server logs as the policy's mistake.
+//
+// Both run holding the server's lock, perhaps for reading, beside other
+// calls: they are quick, safe for concurrent use, change nothing, and call
+// no method of a Host, a Server, an AccessCore, or anything else that takes
+// the lock. They are the only policy code that runs holding it.
 type Access interface {
 	// Bind hands the policy the server's handle on it, once, as Open
 	// starts the server, before it restores its state, and returns the
 	// policy's tiers, which stay as they are while the server runs. A
 	// policy keeps the handle to set users' tiers later.
 	Bind(core *AccessCore) Tiers
-	// Admit decides whether someone may come in, after the server's own
-	// checks (Config.DisableGuests, the allowlist): a new guest, a new
-	// account, a guest's sign-up's included (Entrant.From), one an
-	// invitation makes (Entrant.Invited), or an account that exists
-	// signing in (Entrant.Account): by any scheme, a session's, device's,
-	// or service token's resume, a webhook's call token (§4.9.4), and
-	// whether email sign-in mails a code to its address; and every account
-	// as the server starts, and as Allowlist.Allow names someone new,
-	// which signs out those it refuses. The server stores the tier in the
-	// change that makes or signs in the user. It also asks about newcomers
-	// who are not there, to tell clients what it offers (the server frame's
-	// auth and signup), so Admit changes nothing.
-	//
-	// Admit runs holding the server's lock, perhaps for reading, beside
-	// other calls: it is quick, safe for concurrent use, and calls no
-	// method of a Host, a Server, an AccessCore, or anything else that
-	// takes the lock. It is the only policy code that runs holding it.
-	Admit(e Entrant) Decision
+	// Admit decides whether a newcomer may come in, after the server's own
+	// checks (Config.DisableGuests, the allowlist): a new guest, or a new
+	// account, a guest's sign-up's included (Newcomer.From), and one an
+	// invitation makes (Newcomer.Invited). The server stores the tier in
+	// the change that makes the user. It also asks about newcomers who are
+	// not there, to tell clients what it offers (the server frame's auth
+	// and signup).
+	Admit(n Newcomer) (Tier, error)
+	// SignIn decides whether an account that exists may sign in, by any
+	// scheme, a session's, device's, or service token's resume, or a
+	// webhook's call token (§4.9.4), and whether email sign-in mails a code
+	// to its address. It is asked of every account as the server starts,
+	// and as Allowlist.Allow names someone new, which signs out those it
+	// refuses; and of one whose roles changed, whose refusal waits for its
+	// next sign-in. Returning u.Tier lets the account in as it is; another
+	// tier is stored as the account's. named reports an account the
+	// operator names, as Newcomer.Named does.
+	SignIn(u User, named bool) (Tier, error)
 }
-
-// Decision is an Access policy's answer to someone coming in
-// (Access.Admit): Enter, KeepTier, or Refuse. The zero Decision refuses.
-type Decision struct {
-	enter bool
-	tier  Tier
-	keep  bool
-	err   error
-}
-
-// Enter lets someone in with the tier t, one the policy declared
-// (Access.Bind); any other refuses them, and is logged as the policy's
-// mistake.
-func Enter(t Tier) Decision { return Decision{enter: true, tier: t} }
-
-// KeepTier lets an account that exists (Entrant.Account) in with the tier
-// it has. A newcomer has none: for one it refuses, and is logged as the
-// policy's mistake.
-func KeepTier() Decision { return Decision{keep: true} }
-
-// Refuse keeps someone out, with err, denied unless it is an *Error; nil
-// says only that they may not come in.
-func Refuse(err error) Decision { return Decision{err: err} }
 
 // Arriver is an Access policy that is told of each newcomer it admitted
 // (Access.Admit) once it is in: a new guest, or a new account. A guest's
 // sign-up makes no newcomer: the guest, told of already, becomes the
-// account in place (Entrant.From). Arrived runs once for each, on a
+// account in place (Newcomer.From). Arrived runs once for each, on a
 // goroutine of its own, as extension work that Shutdown waits for, with a
 // context that Shutdown cancels, after the change that made the user is
 // stored and outside the server's lock: it may use a Host and the
@@ -249,16 +242,15 @@ type Arriver interface {
 	Arrived(ctx context.Context, u User)
 }
 
-// Entrant is someone coming in (Access.Admit): a newcomer the server has no
-// user for yet, a guest or someone signing up for an account, or an account
-// that exists signing in.
-type Entrant struct {
+// Newcomer is someone the server has no account for yet, coming in
+// (Access.Admit): a guest, or someone signing up for an account.
+type Newcomer struct {
 	// Guest reports a new guest (§3.2). The server asks about one that is
 	// not there to say whether it offers guests (the server frame's auth).
 	Guest bool
 	// Scheme is the sign-in scheme whose identity makes the account, such
 	// as "webauthn", "email", or "external", and Identity that identity;
-	// both empty for a guest and an account signing in. The server asks
+	// both empty for a guest. The server asks
 	// about a Scheme of "webauthn" with no Identity to say whether anyone
 	// may sign up with a passkey of their own (the server frame's signup),
 	// and passes the refusal's text to the passkey page.
@@ -267,16 +259,13 @@ type Entrant struct {
 	// Invited reports an invitation's admission (Server.Invite), which
 	// lets in whom the server's own checks do not.
 	Invited bool
-	// Named reports an identity, or an account, the operator names: on the
-	// allowlist (Registrar.RestrictSignIn), or granted a role by
-	// Config.Roles, by its user_id or an identity.
+	// Named reports an identity the operator names: on the allowlist
+	// (Registrar.RestrictSignIn), or granted a role by Config.Roles.
 	Named bool
 	// From is the guest whose sign-up makes it an account, in place: the
 	// account keeps the guest's user_id and rooms (§3.2.2), and takes the
 	// tier Admit gives it. It is nil for none.
 	From *User
-	// Account is the account that exists signing in, nil for a newcomer.
-	Account *User
 }
 
 // Capability is an action that a tier grants (TierOptions.Capabilities), or
@@ -635,12 +624,12 @@ func (s *Server) storeTierLocked(u *userState, t *tierState) bool {
 }
 
 // AccessCore is the server's handle on its access policy (Access.Bind),
-// through which the policy changes users' tiers.
-// Its methods take the server's lock, so they may be called from any
-// goroutine, such as a policy's timer, or an extension's command or
-// Host.Go, but never from Admit, which runs holding the lock, nor while
-// holding anything Admit waits for. While Bind runs, SetTier is an error,
-// and OfferChanged does nothing.
+// through which the policy changes users' tiers. Its methods take the
+// server's lock, so they may be called from any goroutine, such as a
+// policy's timer, or an extension's command or Host.Go, but never from
+// Admit or SignIn, which run holding the lock, nor while holding anything
+// they wait for. While Bind runs, SetTier is an error, and OfferChanged
+// does nothing.
 type AccessCore struct{ s *Server }
 
 // lock takes the server's lock, and reports false, without it, while the
@@ -933,42 +922,38 @@ func linkUser(u *userState) bool {
 	return u.Link != "" || u.IsRemote()
 }
 
-// admitLockedBy asks the policy whether e may come in, after the server's
-// own checks, and with which tier (Access.Admit): nil for an account that
-// keeps its own, and never nil for a newcomer. Its refusal is an *Error of
-// code, unless it is one already. With no policy, everyone comes in, a
-// newcomer with the default tier.
-func (s *Server) admitLockedBy(e Entrant, code int) (*tierState, *Error) {
+// admitNewLocked asks the policy whether the newcomer n may come in, after
+// the server's own checks, and with which tier (Access.Admit), never nil
+// without an error. Its refusal is an *Error of code, unless it is one
+// already. With no policy, everyone comes in, with the default tier.
+func (s *Server) admitNewLocked(n Newcomer, code int) (*tierState, *Error) {
 	if s.access.policy == nil {
-		switch {
-		case e.Account != nil:
-			return nil, nil
-		case e.Guest:
+		if n.Guest {
 			return s.access.guest, nil
 		}
 		return s.access.member, nil
 	}
-	d := s.access.policy.Admit(e)
-	switch {
-	case d.tier != (Tier{}):
-		if t := s.declaredLocked(d.tier); t != nil {
-			return t, nil
+	t, err := s.access.policy.Admit(n)
+	return s.answerLocked(t, err, code)
+}
+
+// answerLocked is what a policy answered (Access): the tier t as the server
+// keeps it, or a refusal, which every answer is but one of a tier the
+// policy declared, with no error.
+func (s *Server) answerLocked(t Tier, err error, code int) (*tierState, *Error) {
+	if err == nil {
+		if ts := s.declaredLocked(t); ts != nil {
+			return ts, nil
 		}
-		s.logger.Error("apron: refused someone the access policy lets in with a tier it did not declare", "tier", d.tier.Name())
-	case d.keep && e.Account != nil:
-		return nil, nil
-	case d.enter:
-		s.logger.Error("apron: refused someone the access policy lets in with no tier (the zero Tier)")
-	case d.keep:
-		s.logger.Error("apron: refused a newcomer the access policy lets in with the tier they have, as they have none")
+		s.logger.Error("apron: refused someone the access policy lets in with a tier it did not declare, or none", "tier", t.Name())
 	}
-	return nil, asError(d.err, code, "You may not sign in to this server")
+	return nil, asError(err, code, "You may not sign in to this server")
 }
 
 // asError is a policy's refusal as the server replies with it: err as it is
-// if it is an *Error, else with code and its text, or fallback for nil. It
-// is never nil: a nil *Error, as a policy's helper may return it, refuses
-// as nil does.
+// if it is an *Error, else with code and its text, or with fallback for nil
+// and for a nil *Error, as a policy's helper may return it. It is never
+// nil.
 func asError(err error, code int, fallback string) *Error {
 	e, ok := errors.AsType[*Error](err)
 	switch {
@@ -980,34 +965,40 @@ func asError(err error, code int, fallback string) *Error {
 	return &Error{Code: code, Message: err.Error()}
 }
 
-// entrantLocked is a newcomer of an identity a scheme proved, from a
+// newcomerLocked is a newcomer of an identity a scheme proved, from a
 // guest's sign-up when from is not nil, as the policy sees it.
-func (s *Server) entrantLocked(id authn.Identity, from *userState) Entrant {
-	e := Entrant{Scheme: id.Scheme, Named: s.namedLocked(id)}
+func (s *Server) newcomerLocked(id authn.Identity, from *userState) Newcomer {
+	n := Newcomer{Scheme: id.Scheme, Named: s.namedLocked(id)}
 	if id != (authn.Identity{}) {
-		e.Identity = principalOf(id)
+		n.Identity = principalOf(id)
 	}
 	if from != nil {
 		user := userViewOf(from)
-		e.From = &user
+		n.From = &user
 	}
-	return e
+	return n
 }
 
 // signInTierLocked asks the policy whether the account u may sign in
-// (Entrant.Account), and returns the tier it gives, nil to keep its own,
+// (Access.SignIn), and returns the tier it gives, nil to keep its own,
 // or its refusal. A user a principal owns is not asked about.
 func (s *Server) signInTierLocked(u *userState) (*tierState, *Error) {
 	if s.access.policy == nil || !u.Account() || u.Owned() {
 		return nil, nil
 	}
 	user := userViewOf(u)
-	return s.admitLockedBy(Entrant{Account: &user, Named: s.vouchedLocked(u)}, CodeDenied)
+	t, err := s.access.policy.SignIn(user, s.vouchedLocked(u))
+	if err == nil && t == user.Tier {
+		// Its own, which is the members' when the policy does not declare
+		// the one stored: that stays stored (tierOfLocked).
+		return nil, nil
+	}
+	return s.answerLocked(t, err, CodeDenied)
 }
 
 // vouchedLocked reports whether the operator names an account, by its
 // user_id or an identity: on the allowlist, or granted a role by
-// Config.Roles (Entrant.Named).
+// Config.Roles (Access.SignIn).
 func (s *Server) vouchedLocked(u *userState) bool {
 	if s.allowlist != nil && s.listedLocked(u) {
 		return true
