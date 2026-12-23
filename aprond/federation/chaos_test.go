@@ -312,6 +312,7 @@ func records(t *testing.T, c *aprondtest.Client, roomID string) apron.HistoryRes
 // not get: each answers as it did, and A records nothing new; the same id
 // with other params is refused.
 func TestOwnerRestartResent(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	conn := c.linkConn()
 	type sent struct {
@@ -531,6 +532,7 @@ func (w *world) caughtUp(carol *aprondtest.Client, ownerRoom string) {
 // again once A is back. Every message is on both sides once, B's index
 // maps each of Bob's, and B's later writes reach A.
 func TestOwnerRestart(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	bob := dialAs(t, c.b, c.bob)
 	for i := range 5 {
@@ -580,6 +582,7 @@ func TestOwnerRestart(t *testing.T) {
 // one while it is deaf too, once the mirror gives up on the owner's
 // result; the resend of each lands once, and both sides converge.
 func TestRelay(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	bob := dialAs(t, c.b, c.bob)
 	post := func(text string) map[string]any {
@@ -633,6 +636,7 @@ func TestRelay(t *testing.T) {
 // meanwhile gets retry_after, and a join Dave made in the mirror room is
 // kept, and reaches A once B is back; Bob's resend lands once.
 func TestMirrorRestartWhileOwnerAway(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	erin := c.b.Member("erin")
 	_ = erin
@@ -668,6 +672,7 @@ func TestMirrorRestartWhileOwnerAway(t *testing.T) {
 // told of it live; and the room, which it stopped sharing meanwhile, whose
 // mirror room goes on.
 func TestSharedAgainWhileAway(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	thread := c.thread(c.ownerRoom, "Deploys")
 	stopped := c.mirrorThread(thread)
@@ -701,6 +706,7 @@ func TestSharedAgainWhileAway(t *testing.T) {
 // (retry_after, internal_error), or by the connection's end, never as a
 // refusal of the write itself, which the mirror passes on to its user.
 func TestOwnerWritesDuringShutdown(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	conn := c.linkConn()
 	var (
@@ -811,6 +817,7 @@ func raceWrites(t *testing.T, c *chaos, n int) {
 // or after its result, and B writes each copy once, applies no stale
 // snapshot over a newer one, and sends nothing back.
 func TestRecordResultRace(t *testing.T) {
+	t.Parallel()
 	raceWrites(t, setUpChaos(t), 30)
 }
 
@@ -880,6 +887,7 @@ func (c *chaos) reactionsConverge() {
 // while Carol reacts to it; each edits theirs in a burst; both toggle
 // reactions on the same messages. Each side ends in the same state.
 func TestConflictingWrites(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	hers, err := c.carol.Post(c.ownerRoom, "hers")
 	if err != nil {
@@ -996,6 +1004,7 @@ func shareWith(t *testing.T, admin *aprondtest.Client, ownerRoom, address string
 // Each mirror writes only its own users' records as them; the other's
 // users are relayed users of its link to A.
 func TestTwoMirrors(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	cServer, _ := serveTuned(t, addressC, store.NewMemory(), nil, tuneMirror, addressA+"="+c.relay.url())
 	frank := cServer.Member("frank", aprond.RoleAdmin)
@@ -1056,6 +1065,7 @@ func TestTwoMirrors(t *testing.T) {
 // one link to the other's address. Writes on both sides in both rooms
 // reach the other once, and survive a restart of each.
 func TestBothRoles(t *testing.T) {
+	t.Parallel()
 	aStore, bStore := store.NewMemory(), store.NewMemory()
 	toA, toB := newRelay(t, ""), newRelay(t, "")
 	serveA := func() *aprondtest.Server {
@@ -1167,6 +1177,7 @@ func TestBothRoles(t *testing.T) {
 // catching up shows what A's history still holds: the message as edited,
 // once.
 func TestRetentionDropsBacklog(t *testing.T) {
+	t.Parallel()
 	c := setUpChaosWith(t, func(config *aprond.Config) { config.HistoryRecords = 20 })
 	if _, err := c.carol.Post(c.ownerRoom, "seen"); err != nil {
 		t.Fatal(err)
@@ -1211,6 +1222,7 @@ func TestRetentionDropsBacklog(t *testing.T) {
 // it may not use as a remote user. A refuses each, or keeps it within
 // the link's users, and its scope holds.
 func TestMisbehavingMirror(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	conn := c.linkConn()
 	n := 0
@@ -1322,6 +1334,7 @@ func TestMisbehavingMirror(t *testing.T) {
 // and as many new remote users, each with a limit of its own, to the
 // mirror's own limit (--remote.mirror-messages).
 func TestMirrorFlood(t *testing.T) {
+	t.Parallel()
 	c := setUpChaosWith(t, func(config *aprond.Config) { config.MessagesPerMinute = 20 })
 	c.restartOwnerTuned(func(f *Federation) { f.Settings.MirrorMessages = 50 })
 	conn := c.linkConn()

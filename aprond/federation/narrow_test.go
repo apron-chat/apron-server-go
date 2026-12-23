@@ -51,6 +51,7 @@ func reactionSets(t *testing.T, c interface {
 // nor edit, restore, move, or reformat Bob's copy as Bob, while Bob's own
 // writes, once each, and the owner's moderator's deletion, go on.
 func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	ctx := testContext(t)
 	hers, err := w.carol.Post(w.ownerRoom, "carol's")

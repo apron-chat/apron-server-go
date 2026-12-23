@@ -107,6 +107,7 @@ func setUpRefusing(t *testing.T) (*world, *refusals) {
 }
 
 func TestOwnerRefuses(t *testing.T) {
+	t.Parallel()
 	w, owner := setUpRefusing(t)
 
 	// A user whose name the owner refuses writes all the same.
@@ -194,6 +195,7 @@ func TestOwnerRefuses(t *testing.T) {
 // A record that this server can never take, such as a thread with a title
 // longer than it allows, does not hold back those after it.
 func TestRecordPastLimits(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	thread := apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: strings.Repeat("long ", 1000)}
 	if err := w.mirror().apply(testContext(t), record{room: &thread}, false); err != nil {

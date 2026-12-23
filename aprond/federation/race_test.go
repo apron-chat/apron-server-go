@@ -97,6 +97,7 @@ func (w *world) connecting(invite string) (notice func() string) {
 // that do, below, mostly have their own: a mirror waits longer each time
 // that it connects again, which would add up on a shared one.
 func TestMirrorRaces(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	m := w.mirror()
 
@@ -304,6 +305,7 @@ func TestMirrorRaces(t *testing.T) {
 // the mirror meanwhile leaves any out. Each case connects a room of its own,
 // with a thread.
 func TestConnectRaces(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	setUp := func(t *testing.T) (room, thread, invite string) {
 		t.Helper()
@@ -460,6 +462,7 @@ func (w *world) nameOnA(userID string) string {
 // before it was shared, is on its way to a mirror that connects again
 // goes on mirroring.
 func TestConnectWhileSharesAreChecked(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	room, _ := c.carol.CreateRoom("Second", false)
 	came, release := c.relay.hold(true, `"result"`, `"joined"`)
@@ -484,6 +487,7 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 // What a mirror's admin and users do while it signs in to the owner, and
 // sends what waited.
 func TestSessionRaces(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 
 	// A user who changes their name while the mirror sends the one before to
@@ -547,6 +551,7 @@ func TestSessionRaces(t *testing.T) {
 // keeps it, or finds none and wakes the mirror; and a write that waits for
 // the next connection from then on gets it.
 func TestSleepLetsGo(t *testing.T) {
+	t.Parallel()
 	m := newMirror(&Federation{}, &peer{address: addressA})
 	conn := new(client.Conn)
 	m.setConn(conn, newFrameQueue())
@@ -580,6 +585,7 @@ func TestSleepLetsGo(t *testing.T) {
 // before the registration's result here, waits for the result, rather
 // than being answered for the webhook that the owner removed.
 func TestVerificationBeforeResult(t *testing.T) {
+	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
