@@ -79,7 +79,7 @@ type mirrorState struct {
 	Token  string        `json:"token"`
 	Shares []storedShare `json:"shares"`
 	// Rewinds are what a version before shareState left to read again: the
-	// records after From of the owner's room Room.
+	// records after From of the owner's room Room, or of every one.
 	Rewinds []struct {
 		Room string      `json:"room"`
 		From apron.LogID `json:"from"`
@@ -253,7 +253,7 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 	}
 	for _, r := range state.Rewinds {
 		for _, s := range m.shares {
-			if r.Room == s.OwnerRoom {
+			if r.Room == "" || r.Room == s.OwnerRoom {
 				// The records between are applied: only those after From
 				// were read again.
 				s.State, s.Start = shareReading, max(s.Start, r.From)

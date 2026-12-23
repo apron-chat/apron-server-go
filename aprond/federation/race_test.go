@@ -474,6 +474,35 @@ func TestConnectRaces(t *testing.T) {
 		}
 		copied(t, thread, "after the restart")
 	})
+
+	// The mirror starts on what a version before shareState kept: the records
+	// after one, of every room, are to be read again.
+	t.Run("rewind", func(t *testing.T) {
+		thread := c.thread(c.ownerRoom, "Rewound")
+		c.mirrorThread(thread)
+		c.caughtUp(c.carol, c.ownerRoom)
+		c.relay.set(func(r *relay) { r.down = true })
+		c.relay.cut()
+		c.disconnected()
+		kv, from := c.fb.host.Store(), c.mirror().position()
+		last, err := c.carol.Post(thread, "passed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state map[string]any
+		if _, err := kv.Get(keyMirror+addressA, &state); err != nil {
+			t.Fatal(err)
+		}
+		state["rewinds"] = []any{map[string]any{"room": "", "from": from}}
+		if err := kv.Put(keyMirror+addressA, state); err != nil {
+			t.Fatal(err)
+		}
+		if err := kv.Put(c.mirror().key("cursor"), last); err != nil {
+			t.Fatal(err)
+		}
+		c.restartMirror(func() { c.relay.set(func(r *relay) { r.down = false }) })
+		copied(t, thread, "passed")
+	})
 }
 
 // nameOnA is the name A has of B's user userID, as a member of the shared
