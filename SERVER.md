@@ -4450,9 +4450,8 @@ with:
   `server` frame carries for them when it differs from `general`'s. A user
   that a change of tier gives another home joins it, and so, for a home
   other than `general`, does an account not in it as the server starts.
-  The home of an `EveryRoom` view that does not exist, or that is private
-  and the user is not in, is `general`: a home adds nobody to a private
-  room.
+  The home of an `EveryRoom` view that does not exist, or that is private,
+  is `general`: a home adds nobody to a private room.
 - `Capabilities`: what its users may do (`Capability`: `write`,
   `create_room`, `create_thread`, `edit_room`, `add_members`, `avatar`,
   `push`, `emoji`), with what their roles add: `admin` and `moderator`
@@ -4512,10 +4511,13 @@ an error, whose text is the `denied` refusal's unless it is an
   `signup` lists.
 - `SignIn(User, named)` is asked of an account that exists, by any scheme,
   a session, device, or service token's resume, a webhook's call token,
-  and whether email sign-in mails it a code; of every account at start and
-  as an allowlist entry is added, signing out the ones it refuses; and of
-  one whose roles changed. It returns the user's own `Tier` to let it in
-  as it is; another is stored.
+  and whether email sign-in mails it a code, and wherever else the server
+  checks that it may still sign in. A new account signs in right after
+  `Admit` made it, so what `Admit` lets in, `SignIn` must too. It is asked
+  of every account at start, signing out the ones it refuses; and as an
+  allowlist entry is added, and of an account whose roles changed, where a
+  refusal waits for the next sign-in. It returns the user's own `Tier` to
+  let it in as it is; another is stored.
 
 Any error refuses, whatever tier is beside it, and so do no tier and a
 tier the policy did not declare, which the server logs as errors. Both run
@@ -4555,7 +4557,7 @@ error without `id`, then WebSocket status 1008, and `Host.Schemes` lists
 the sign-in schemes. `User.Tier` is the user's tier. Package
 `aprond/lobby` is such a policy ([Access modes](#access-modes)): tiers for
 guests, welcomed guests, and waiting accounts, limited to the Lobby, and
-`Admit`.
+`Admit` and `SignIn`.
 
 ### Service accounts
 

@@ -29,16 +29,18 @@ import (
 // to decide (Config.Access). It declares its tiers once, as the server
 // starts (Access.Bind), and they stay as they are while it runs. The server
 // asks it once for each newcomer (Access.Admit) and sign-in (Access.SignIn),
-// and that is the only policy code that runs holding the server's lock. A policy that
-// changes its mind sets a user's tier through its AccessCore, which applies
-// the change as a scope change is applied (viewChangedLocked). With no
-// policy, every newcomer the server's own checks admit comes in, as a guest
+// and that is the only policy code that runs holding the server's lock. A
+// policy that changes its mind sets a user's tier through its AccessCore,
+// which applies the change as a scope change is applied
+// (viewChangedLocked). With no policy, every newcomer the server's own checks admit comes in, as a guest
 // (GuestTier) or a member (MemberTier).
 //
 // A policy's mistake keeps people out, or the server from starting, and
 // lets nobody see more: a tier says what it sees, a view of rooms always
 // holds the home room, and an answer with an error, no tier, or a tier the
-// policy did not declare refuses.
+// policy did not declare refuses. One mistake is the policy's to avoid: the
+// accounts of a tier it declares no more, as after a rename, are its
+// members (tierOfLocked), which the server warns of as it starts.
 //
 // Who a room's records reach is still the server's: its members, each of
 // whom sees it, and, for push, the users of its private rooms (§4.9.2),
@@ -124,8 +126,7 @@ const (
 
 // EveryRoom is the view of every room, those made later included. Its users
 // start in the room home, "" for the server's default room, general, as
-// they do while no room home exists, or while it is private, unless they
-// are in it.
+// they do while no room home exists, or while it is private.
 func EveryRoom(home string) View { return View{kind: viewEvery, home: home} }
 
 // OnlyRooms is the view of the room home, where its users start, "" for
@@ -218,12 +219,17 @@ type Access interface {
 	// SignIn decides whether an account that exists may sign in, by any
 	// scheme, a session's, device's, or service token's resume, or a
 	// webhook's call token (§4.9.4), and whether email sign-in mails a code
-	// to its address. It is asked of every account as the server starts,
-	// and as Allowlist.Allow names someone new, which signs out those it
-	// refuses; and of one whose roles changed, whose refusal waits for its
-	// next sign-in. Returning u.Tier lets the account in as it is; another
-	// tier is stored as the account's. named reports an account the
-	// operator names, as Newcomer.Named does.
+	// to its address; and wherever else the server checks that an account
+	// may still sign in, such as an upload or a webhook's call. A new
+	// account signs in right after Admit made it, so what Admit lets in,
+	// SignIn must too: a refusal then leaves the account made, and its
+	// invitation used. It is asked of every account as the server starts,
+	// which signs out those it refuses; and as Allowlist.Allow names
+	// someone new, and of an account whose roles changed, where a refusal
+	// waits for the next sign-in. It is not asked of a user a principal
+	// owns (User.Owner). Returning u.Tier lets the account in as it is;
+	// another tier is stored as the account's. named reports an account
+	// the operator names, as Newcomer.Named does.
 	SignIn(u User, named bool) (Tier, error)
 }
 
@@ -781,13 +787,14 @@ func (s *Server) homeIDLocked(u *userState) string {
 
 // homeLocked is u's home room (View), where it starts, and what
 // requests without room_id address: the server's default room unless its
-// tier names another that exists, and that is not private, unless u is in
-// it: a home adds nobody to a private room. u is nil for someone who has
-// not signed in.
+// tier names another that exists and is not private, whoever is in it: a
+// home adds nobody to a private room, and what a user sends without a
+// room_id goes where its server frame says, whether or not it is in one.
+// u is nil for someone who has not signed in.
 func (s *Server) homeLocked(u *userState) *roomState {
 	if id := s.homeIDLocked(u); id != "" {
 		if r := s.rooms.Get(id); r != nil {
-			if everyone, _ := r.Audience(); everyone || u != nil && r.Member(u.id) != nil {
+			if everyone, _ := r.Audience(); everyone {
 				return r
 			}
 		}
@@ -988,9 +995,10 @@ func (s *Server) signInTierLocked(u *userState) (*tierState, *Error) {
 	}
 	user := userViewOf(u)
 	t, err := s.access.policy.SignIn(user, s.vouchedLocked(u))
-	if err == nil && t == user.Tier {
+	if err == nil && t == user.Tier && t != (Tier{}) && u.Tier != "" {
 		// Its own, which is the members' when the policy does not declare
-		// the one stored: that stays stored (tierOfLocked).
+		// the one stored: that stays stored (tierOfLocked). An account with
+		// none stored is given the members' by name (storeTierLocked).
 		return nil, nil
 	}
 	return s.answerLocked(t, err, CodeDenied)

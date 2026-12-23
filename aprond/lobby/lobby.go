@@ -92,8 +92,8 @@ type Config struct {
 // Access is the policy of a server in lobby or private mode, and the
 // extension "lobby", which adds its commands: /welcome, and /lobby in
 // lobby mode. aprond.Open adds it to the server's extensions, first,
-// when it is Config.Access. Its Admit is the server's, which calls it
-// holding its lock.
+// when it is Config.Access. Its Admit and SignIn are the server's, which
+// calls them holding its lock.
 type Access struct {
 	mode Mode
 	room string

@@ -217,11 +217,20 @@ func TestAnswersRefuseByDefault(t *testing.T) {
 		c, _ := dialRaw(t, httpServer)
 		c.expectError(t, "auth", name, map[string]any{"scheme": "guest"}, CodeUnsupported)
 		c.expectError(t, "auth", name+", signing in", map[string]any{"scheme": "token", "token": token}, CodeDenied)
-		app.mu.RLock()
+		app.mu.Lock()
 		if app.admitsNewLocked(authn.Identity{Scheme: "email", Subject: "ada@example.com"}) {
 			t.Errorf("%s: a new account was let in", name)
 		}
-		app.mu.RUnlock()
+		// So it does while the server restores its state, before it has
+		// taken the account's tier.
+		u := app.users.Get(id)
+		kept := u.tier
+		u.tier = Tier{}
+		if app.admittedLocked(u) {
+			t.Errorf("%s: an account of no tier yet may sign in", name)
+		}
+		u.tier = kept
+		app.mu.Unlock()
 	}
 }
 
@@ -807,13 +816,20 @@ func TestReadmitOnRoleChange(t *testing.T) {
 }
 
 // An account keeps the tier it was given when a later start of the server
-// declares another as its members', and a private room is nobody's home.
+// declares another as its members', an account made before there was a
+// policy included, and a private room is nobody's home.
 func TestStoredTiersAndHomes(t *testing.T) {
 	newbie := NewTier("newbie", OnlyRooms(""), TierOptions{})
 	trusted := NewTier("trusted", EveryRoom(""), TierOptions{Capabilities: everyoneMay})
 	kept := store.NewMemory()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	app, _, stop := startWith(t, kept, t.TempDir(), func(*Config) {})
+	early, _, err := app.member(ctx, InvitationOptions{}, "eve@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
 	app, httpServer, stop := startWith(t, kept, t.TempDir(), func(config *Config) {
 		config.Access = newTestPolicy(Tiers{Member: newbie, Others: []Tier{trusted}})
 	})
@@ -827,8 +843,10 @@ func TestStoredTiersAndHomes(t *testing.T) {
 		config.Access = newTestPolicy(Tiers{Guest: NewTier("guest", EveryRoom(private), TierOptions{}), Member: trusted, Others: []Tier{newbie}})
 	})
 	app.mu.RLock()
-	if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != newbie {
-		t.Errorf("the account came back as %q", tier)
+	for _, id := range []string{id, early} {
+		if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != newbie {
+			t.Errorf("the account %s came back as %q", id, tier)
+		}
 	}
 	app.mu.RUnlock()
 	if joined := roomIDs(t, listRooms(t, dialTestClient(t, httpServer), map[string]any{})["joined"]); !slices.Equal(joined, []string{defaultRoomID}) {
@@ -843,7 +861,7 @@ func TestStoredTiersAndHomes(t *testing.T) {
 	})
 	app.mu.RLock()
 	defer app.mu.RUnlock()
-	if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != MemberTier() || !strings.Contains(logged.String(), "tier=newbie accounts=1") {
+	if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != MemberTier() || !strings.Contains(logged.String(), "tier=newbie accounts=2") {
 		t.Errorf("an account of a tier no longer declared is %q; logged %s", tier, &logged)
 	}
 }
