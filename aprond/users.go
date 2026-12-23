@@ -208,10 +208,6 @@ const (
 	completeUser
 )
 
-// publishedFields are the fields of a user object that this server
-// publishes, but seen, which a complete object carries even when empty.
-var publishedFields = []string{"name", "avatar", "roles", "status", "ext"}
-
 // object is u as a user object of the detail: as others see it, with its
 // published shown status and its seen when offline, or, with own, as its
 // own connections do (you), with its chosen status and never seen.
@@ -230,19 +226,15 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
 		object.Seen = apron.LogID(u.Presence.Seen)
 	}
+	if detail == completeUser {
+		// This server publishes every profile field (apron.ProfileFields).
+		return object.User.CompleteWith(apron.User{}, apron.ProfileFields()...)
+	}
 	if status == "" {
 		object.Cleared = append(object.Cleared, "status")
 	}
-	if len(object.Roles) == 0 && (u.Account() || detail == completeUser) {
+	if len(object.Roles) == 0 && u.Account() {
 		object.Cleared = append(object.Cleared, "roles")
-	}
-	if detail == completeUser {
-		for _, field := range publishedFields {
-			empty := field == "name" && u.Name == "" || field == "avatar" && u.Avatar == "" || field == "ext" && len(object.Ext) == 0
-			if empty && !slices.Contains(object.Cleared, field) {
-				object.Cleared = append(object.Cleared, field)
-			}
-		}
 	}
 	return object
 }

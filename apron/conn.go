@@ -43,11 +43,9 @@ type Conn interface {
 // connections again, such as a bot, then stops.
 //
 // On a server.Server in the same program, a Dialer opens a Local
-// connection:
+// connection, which server.Server.Dialer makes:
 //
-//	func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
-//		return srv.Local(server.LocalOptions{User: echo, OnFrame: onFrame})
-//	}
+//	srv.Dialer(server.LocalOptions{User: echo})
 //
 // On any Apron server over the network, it dials one with package
 // [github.com/apron-chat/apron-server-go/apron/client]:
