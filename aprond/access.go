@@ -39,8 +39,8 @@ import (
 //
 // A policy's mistake keeps people out, or the server from starting, and
 // lets nobody see more: a tier says what it sees, a view of rooms always
-// holds the home room, and an answer with an error, no tier, or a tier the
-// policy did not declare refuses. One mistake is the policy's to avoid: the
+// holds its default room, and an answer with an error, no tier, or a tier
+// the policy did not declare refuses. One mistake is the policy's to avoid: the
 // accounts of a tier it declares no more, as after a rename, are its
 // members (tierOfLocked), which the server warns of as it starts.
 //
@@ -54,7 +54,7 @@ import (
 // policy holds back: what its users may do, and which rooms they see. It is
 // a value that does not change, made by NewTier, and compared with ==: two
 // that NewTier made are different tiers, whatever they say. The zero Tier
-// is none. It is never sent: clients see roles, and the tier's Shows.
+// is none. It is never sent: clients see roles, and the tier's Roles.
 type Tier struct{ def *tierDef }
 
 // tierDef is what NewTier was given.
@@ -69,12 +69,13 @@ type TierOptions struct {
 	// Capabilities are what the tier's users may do; their roles add
 	// theirs, as RoleAdmin's do.
 	Capabilities []Capability
-	// Shows are roles the tier's users are shown with beside those they
-	// hold (§3.3.4), which grant nothing. Nothing else grants them: Open
-	// refuses Config.Roles with one, Server.Invite an invitation, and an
-	// identity's proof grants the others. Whatever its tier, a guest is
+	// Roles are roles the tier's users are shown with beside those they
+	// hold (§3.3.4). Unlike Config.Roles, they are only shown, and grant
+	// nothing. Nothing else grants them either: Open refuses Config.Roles
+	// with one, Server.Invite an invitation, and an identity's proof grants
+	// the others. Whatever its tier, a guest is
 	// shown with the role guest (RoleGuest) too, and an account never is.
-	Shows []string
+	Roles []string
 	// Refusal is the text of the denied error a tier's user gets for an
 	// action it may not take, "" for the server's own.
 	Refusal string
@@ -84,7 +85,7 @@ type TierOptions struct {
 // it. The store keeps an account's tier by its name: a policy that declares
 // a tier of the same name when the server next starts has the account in it.
 func NewTier(name string, sees View, options TierOptions) Tier {
-	options.Capabilities, options.Shows = slices.Clone(options.Capabilities), slices.Clone(options.Shows)
+	options.Capabilities, options.Roles = slices.Clone(options.Capabilities), slices.Clone(options.Roles)
 	return Tier{&tierDef{name, sees, options}}
 }
 
@@ -99,22 +100,22 @@ func (t Tier) Name() string {
 // String is Name.
 func (t Tier) String() string { return t.Name() }
 
-// View is which rooms a tier's users see, and which one they start in,
-// their home: EveryRoom, OnlyRooms, or JoinedRooms. The zero View is none
+// View is which rooms a tier's users see, and their default room, where
+// they start: EveryRoom, OnlyRooms, or JoinedRooms. The zero View is none
 // of them, which no tier may have. A user sees the rooms its tier's view
 // and its own scope (SetScope) both hold, on top of the private rooms it is
 // in (§4.2.4); a room it does not see is answered like an unknown room.
 //
-// A new user joins its home room (§3.2), a request without room_id
+// A new user joins its default room (§3.2), a request without room_id
 // addresses it (§3.5.1), ext:command_list asks about it first, and its
 // description is the server frame's when no other is set (§3.1). A user
-// that a change of tier gives another home joins it, and so, for a home
-// other than general, does an account that is not in it when the server
-// starts.
+// that a change of tier gives another default room joins it, and so, for
+// a default room other than general, does an account that is not in it
+// when the server starts.
 type View struct {
-	kind  viewKind
-	home  string
-	rooms []string
+	kind        viewKind
+	defaultRoom string
+	rooms       []string
 }
 
 type viewKind int
@@ -127,18 +128,19 @@ const (
 )
 
 // EveryRoom is the view of every room, those made later included. Its users
-// start in the room home, "" for the server's default room, general, as
-// they do while no room home exists, or while it is private.
-func EveryRoom(home string) View { return View{kind: viewEvery, home: home} }
+// start in the room defaultRoom, "" for the server's default room, general,
+// as they do while no room defaultRoom exists, or while it is private.
+func EveryRoom(defaultRoom string) View { return View{kind: viewEvery, defaultRoom: defaultRoom} }
 
-// OnlyRooms is the view of the room home, where its users start, "" for
-// general, the rooms others, and the threads of each, and no room besides.
-// Once the extensions have started (Extension.Init), home must be a room
-// newcomers can be in, neither private nor a thread, or Open fails. The
+// OnlyRooms is the view of the room defaultRoom, where its users start, ""
+// for general, the rooms others, and the threads of each, and no room
+// besides. Once the extensions have started (Extension.Init), defaultRoom
+// must be a room newcomers can be in, neither private nor a thread, or Open
+// fails. The
 // view's rooms are ones newcomers read: only those who may manage rooms
 // (CapManageRooms) edit their records, and links share none of them.
-func OnlyRooms(home string, others ...string) View {
-	return View{kind: viewOnly, home: home, rooms: append([]string{cmp.Or(home, defaultRoomID)}, others...)}
+func OnlyRooms(defaultRoom string, others ...string) View {
+	return View{kind: viewOnly, defaultRoom: defaultRoom, rooms: append([]string{cmp.Or(defaultRoom, defaultRoomID)}, others...)}
 }
 
 // JoinedRooms is the view of the rooms the user is a member of alone. Its
@@ -379,15 +381,15 @@ func capSetOf(capabilities []Capability) (capSet, error) {
 type tierState struct {
 	Tier
 	caps capSet
-	// home is the room_id of the view's home, "" for general; and joined
-	// reports a view of the rooms its users are in (JoinedRooms), who
-	// start in none.
-	home   string
-	joined bool
+	// defaultRoom is the room_id of the view's default room, "" for
+	// general; and joined reports a view of the rooms its users are in
+	// (JoinedRooms), who start in none.
+	defaultRoom string
+	joined      bool
 	// scope is the tier's part of its users' view (View), nil for no limit.
 	scope *rooms.Scope
-	// shows are Shows, normalized.
-	shows []string
+	// roles are TierOptions.Roles, normalized.
+	roles []string
 }
 
 func newTierState(t Tier) (*tierState, error) {
@@ -399,14 +401,14 @@ func newTierState(t Tier) (*tierState, error) {
 		return nil, fmt.Errorf("the tier %q: %w", t, err)
 	}
 	sees := t.def.sees
-	for _, id := range append(slices.Clone(sees.rooms), cmp.Or(sees.home, defaultRoomID)) {
+	for _, id := range append(slices.Clone(sees.rooms), cmp.Or(sees.defaultRoom, defaultRoomID)) {
 		if !validID(id) {
 			return nil, fmt.Errorf("the tier %q sees %q, which is no room_id", t, id)
 		}
 	}
-	ts := &tierState{Tier: t, caps: caps, home: sees.home, joined: sees.kind == viewJoined, shows: normalizeRoles(t.def.Shows)}
-	if ts.home == defaultRoomID {
-		ts.home = ""
+	ts := &tierState{Tier: t, caps: caps, defaultRoom: sees.defaultRoom, joined: sees.kind == viewJoined, roles: normalizeRoles(t.def.Roles)}
+	if ts.defaultRoom == defaultRoomID {
+		ts.defaultRoom = ""
 	}
 	switch sees.kind {
 	case viewEvery:
@@ -428,17 +430,17 @@ type accessState struct {
 	// guest and member are those of a user that has none stored.
 	tiers         map[string]*tierState
 	guest, member *tierState
-	// reserved are the roles the tiers show (TierOptions.Shows), and guest
+	// reserved are the roles the tiers show (TierOptions.Roles), and guest
 	// (RoleGuest), which nothing may grant.
 	reserved []string
-	// homes are the room_ids of the tiers' homes (View) but general,
-	// sorted, nil for none; limited are the tiers whose view limits what
+	// defaultRooms are the room_ids of the tiers' default rooms (View) but
+	// general, sorted, nil for none; limited are the tiers whose view limits what
 	// their users see (tierRevealsLocked); and unshared is the scope of the
 	// rooms that links' users see: every room but those a confined tier
 	// sees (confinedLocked), nil for every room.
-	homes    []string
-	limited  []*tierState
-	unshared *roomScope
+	defaultRooms []string
+	limited      []*tierState
+	unshared     *roomScope
 	// signUpSchemes are the schemes the policy lists to sign up with, as
 	// the server read them last (readSignUpSchemesLocked).
 	signUpSchemes map[string]bool
@@ -485,9 +487,9 @@ func (s *Server) setAccess(config Config) error {
 			return fmt.Errorf("Config.Access declares two tiers named %q", t)
 		}
 		a.tiers[t.Name()] = ts
-		a.reserved = append(a.reserved, ts.shows...)
-		if ts.home != "" {
-			a.homes = append(a.homes, ts.home)
+		a.reserved = append(a.reserved, ts.roles...)
+		if ts.defaultRoom != "" {
+			a.defaultRooms = append(a.defaultRooms, ts.defaultRoom)
 		}
 		if ts.scope != nil {
 			a.limited = append(a.limited, ts)
@@ -495,8 +497,8 @@ func (s *Server) setAccess(config Config) error {
 		confined = append(confined, t.def.sees.rooms...)
 	}
 	a.guest, a.member = a.tiers[tiers.Guest.Name()], a.tiers[tiers.Member.Name()]
-	slices.Sort(a.homes)
-	a.homes = slices.Compact(a.homes)
+	slices.Sort(a.defaultRooms)
+	a.defaultRooms = slices.Compact(a.defaultRooms)
 	a.unshared = rooms.ScopeWithout(confined)
 	// What newcomers are offered, which the extensions' Init may ask of
 	// (Host.Public), before sign-in starts and reads the policy's
@@ -517,15 +519,15 @@ func (s *Server) declaredLocked(t Tier) *tierState {
 	return nil
 }
 
-// checkHomesLocked checks, once the extensions have started, that each tier
+// checkDefaultRoomsLocked checks, once the extensions have started, that each tier
 // that sees some rooms alone (OnlyRooms) starts its users in a room they
 // see: one that exists, and is neither private nor a thread.
-func (s *Server) checkHomesLocked() error {
+func (s *Server) checkDefaultRoomsLocked() error {
 	for _, t := range s.access.limited {
 		if t.joined {
 			continue
 		}
-		id := cmp.Or(t.home, defaultRoomID)
+		id := cmp.Or(t.defaultRoom, defaultRoomID)
 		r := s.rooms.Get(id)
 		if r == nil {
 			return fmt.Errorf("the tier %q starts its users in the room %q, which does not exist (Host.SeedRoom makes one)", t, id)
@@ -620,19 +622,19 @@ func (s *Server) viewOfLocked(u *userState) *roomScope {
 }
 
 // refreshShownLocked takes again the roles u's user objects carry: those
-// it holds, and those its tier shows (TierOptions.Shows), with guest (RoleGuest)
+// it holds, and those its tier shows (TierOptions.Roles), with guest (RoleGuest)
 // for a guest, whatever its tier, and never for an account; and reports
 // whether they changed (shownRoles).
 func (s *Server) refreshShownLocked(u *userState) bool {
 	before := u.shownRoles()
-	shows := s.tierOfLocked(u).shows
+	tierRoles := s.tierOfLocked(u).roles
 	var display []string
 	switch {
 	case !u.Account():
 		// A guest holds no roles.
-		display = append([]string{RoleGuest}, shows...)
-	case len(shows) > 0:
-		display = slices.DeleteFunc(append(slices.Clone(u.roles), shows...), func(role string) bool { return role == RoleGuest })
+		display = append([]string{RoleGuest}, tierRoles...)
+	case len(tierRoles) > 0:
+		display = slices.DeleteFunc(append(slices.Clone(u.roles), tierRoles...), func(role string) bool { return role == RoleGuest })
 	}
 	slices.Sort(display)
 	u.displayRoles = slices.Compact(display)
@@ -808,13 +810,14 @@ func (s *Server) setTierLocked(u *userState, t *tierState) {
 // out of the rooms it no longer sees and tells it of the threads of its
 // rooms that it sees now; its webhooks, which stop calling if it may no
 // longer have them; its writes, which end where it may no longer make them
-// (writeAllowedLocked); its server frame; and its home room, which it
-// joins when that of from, its tier before, was another (joinHomeLocked).
+// (writeAllowedLocked); its server frame; and its default room, which it
+// joins when that of from, its tier before, was another
+// (joinNewDefaultRoomLocked).
 func (s *Server) retierLocked(u *userState, from *tierState) {
 	before := u.views()
 	s.refreshCapsLocked(u)
 	s.applyAccessLocked(u, s.refreshShownLocked(u), nil, before)
-	s.joinHomeLocked(u, from)
+	s.joinNewDefaultRoomLocked(u, from)
 }
 
 // applyAccessLocked applies a change of what u may do and see, which
@@ -822,8 +825,8 @@ func (s *Server) retierLocked(u *userState, from *tierState) {
 // its tier or roles (retierLocked, rolesChangedLocked), or a guest's
 // sign-up that made it an account (addProvenLocked): with notify, the
 // change of its user objects since before (§3.3.3), but to except, whose
-// result carries it; then the rest that retierLocked says but its home
-// room, which the caller joins it to (joinHomeLocked).
+// result carries it; then the rest that retierLocked says but its default
+// room, which the caller joins it to (joinNewDefaultRoomLocked).
 func (s *Server) applyAccessLocked(u *userState, notify bool, except *client, before userViews) {
 	if notify {
 		s.notifyProfileLocked(u, except, before)
@@ -838,30 +841,31 @@ func (s *Server) applyAccessLocked(u *userState, notify bool, except *client, be
 	s.webhookRolesChangedLocked(u)
 }
 
-// homeIDLocked is the room_id of u's home room (View), "" for
-// general; u is nil for someone who has not signed in, whose home is a
-// new guest's.
-func (s *Server) homeIDLocked(u *userState) string {
-	if len(s.access.homes) == 0 {
+// defaultRoomIDLocked is the room_id of u's default room (View), "" for
+// general; u is nil for someone who has not signed in, whose default room
+// is a new guest's.
+func (s *Server) defaultRoomIDLocked(u *userState) string {
+	if len(s.access.defaultRooms) == 0 {
 		return ""
 	}
 	if u == nil {
 		if t := s.newcomerTierLocked(); t != nil {
-			return t.home
+			return t.defaultRoom
 		}
 		return ""
 	}
-	return s.tierOfLocked(u).home
+	return s.tierOfLocked(u).defaultRoom
 }
 
-// homeLocked is u's home room (View), where it starts, and what
+// defaultRoomLocked is u's default room (View), where it starts, and what
 // requests without room_id address: the server's default room unless its
 // tier names another that exists and is not private, whoever is in it: a
-// home adds nobody to a private room, and what a user sends without a
-// room_id goes where its server frame says, whether or not it is in one.
+// tier's default room adds nobody to a private room, and what a user sends
+// without a room_id goes where its server frame says, whether or not it is
+// in one.
 // u is nil for someone who has not signed in.
-func (s *Server) homeLocked(u *userState) *roomState {
-	if id := s.homeIDLocked(u); id != "" {
+func (s *Server) defaultRoomLocked(u *userState) *roomState {
+	if id := s.defaultRoomIDLocked(u); id != "" {
 		if r := s.rooms.Get(id); r != nil {
 			if everyone, _ := r.Audience(); everyone {
 				return r
@@ -871,43 +875,43 @@ func (s *Server) homeLocked(u *userState) *roomState {
 	return s.rooms.Get(defaultRoomID)
 }
 
-// isHomeLocked reports whether r is some tier's home (View), whose
-// description is the server frame's for its users.
-func (s *Server) isHomeLocked(r *roomState) bool {
-	_, found := slices.BinarySearch(s.access.homes, r.ID())
+// isDefaultRoomLocked reports whether r is some tier's default room
+// (View), whose description is the server frame's for its users.
+func (s *Server) isDefaultRoomLocked(r *roomState) bool {
+	_, found := slices.BinarySearch(s.access.defaultRooms, r.ID())
 	return found
 }
 
 // roomFor is the room_id a request of c's addresses: roomID, or without
-// one (§3.5.1) its user's home room (homeLocked). The caller does not hold
-// s.mu.
+// one (§3.5.1) its user's default room (defaultRoomLocked). The caller
+// does not hold s.mu.
 func (s *Server) roomFor(c *client, roomID string) string {
 	if roomID != "" {
 		return roomID
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if len(s.access.homes) == 0 {
+	if len(s.access.defaultRooms) == 0 {
 		return defaultRoomID
 	}
-	if r := s.homeLocked(c.user); r != nil {
+	if r := s.defaultRoomLocked(c.user); r != nil {
 		return r.ID()
 	}
 	return defaultRoomID
 }
 
-// joinHomeLocked joins u to its home room when its tier before, from, had
-// another home or none (JoinedRooms), as after a change of tier
-// (retierLocked) or a guest's sign-up: when it
+// joinNewDefaultRoomLocked joins u to its default room when its tier
+// before, from, had another default room or none (JoinedRooms), as after a
+// change of tier (retierLocked) or a guest's sign-up: when it
 // sees the room and is not in it, it joins, and a room_list with a
 // latest_log_id from before then, its join included, lists in full, with
 // the top-level rooms it sees now (§4.2.1). A tier that sees joined rooms
 // alone (JoinedRooms) joins it nowhere.
-func (s *Server) joinHomeLocked(u *userState, from *tierState) {
-	if t := s.tierOfLocked(u); t.joined || t.home == from.home && !from.joined {
+func (s *Server) joinNewDefaultRoomLocked(u *userState, from *tierState) {
+	if t := s.tierOfLocked(u); t.joined || t.defaultRoom == from.defaultRoom && !from.joined {
 		return
 	}
-	r := s.homeLocked(u)
+	r := s.defaultRoomLocked(u)
 	if r == nil || u.joined[r.ID()] != nil || !r.AddableFor(u) {
 		return
 	}
@@ -916,20 +920,20 @@ func (s *Server) joinHomeLocked(u *userState, from *tierState) {
 	s.users.Touch(u.id)
 }
 
-// joinHomesLocked joins each account to its tier's home room (View),
-// when it is not in it, as the server starts: so an account is in its home
-// room, as when the home was made since it was last in, or it left it
-// while its tier had another.
-func (s *Server) joinHomesLocked() {
-	if len(s.access.homes) == 0 {
+// rejoinDefaultRoomsLocked joins each account to its tier's default room
+// (View), when it is not in it, as the server starts: so an account is in
+// its default room, as when the room was made since it was last in, or it
+// left it while its tier had another.
+func (s *Server) rejoinDefaultRoomsLocked() {
+	if len(s.access.defaultRooms) == 0 {
 		return
 	}
 	for _, u := range s.users.All() {
 		t := s.tierOfLocked(u)
-		if t.home == "" || !u.Account() {
+		if t.defaultRoom == "" || !u.Account() {
 			continue
 		}
-		if r := s.rooms.Get(t.home); r != nil && u.joined[r.ID()] == nil && r.AddableFor(u) {
+		if r := s.rooms.Get(t.defaultRoom); r != nil && u.joined[r.ID()] == nil && r.AddableFor(u) {
 			s.joinLocked(u, r)
 		}
 	}

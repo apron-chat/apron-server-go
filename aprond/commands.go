@@ -313,12 +313,12 @@ func (s *Server) seesARoomLocked(u *userState) bool {
 
 // visibleRoomsLocked lists the rooms u can see, as an extension's
 // Available sees them, in a stable order, so that it sees them the same
-// way on each listing: u's home room, where a command without room_id
-// runs (homeLocked), first.
+// way on each listing: u's default room, where a command without room_id
+// runs (defaultRoomLocked), first.
 func (s *Server) visibleRoomsLocked(u *userState) []Room {
-	home := defaultRoomID
-	if r := s.homeLocked(u); r != nil {
-		home = r.ID()
+	defaultRoom := defaultRoomID
+	if r := s.defaultRoomLocked(u); r != nil {
+		defaultRoom = r.ID()
 	}
 	var rooms []*roomState
 	for _, room := range s.rooms.All() {
@@ -327,7 +327,7 @@ func (s *Server) visibleRoomsLocked(u *userState) []Room {
 		}
 	}
 	rank := func(r *roomState) int {
-		if r.ID() == home {
+		if r.ID() == defaultRoom {
 			return 0
 		}
 		return 1

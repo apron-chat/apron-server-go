@@ -248,9 +248,9 @@ func (s *Server) addMemberLocked(u *userState, r *roomState) (apron.Membership, 
 	return membership, true
 }
 
-// joinDefaultRoomLocked joins a new identity to its home room, the default
-// room unless its tier names another (homeLocked), so its room list is not
-// empty; none for a tier that sees joined rooms alone (JoinedRooms), whose
+// joinDefaultRoomLocked joins a new identity to its default room, general
+// unless its tier names another (defaultRoomLocked), so its room list is
+// not empty; none for a tier that sees joined rooms alone (JoinedRooms), whose
 // users the server or others add to rooms. Like any join, its connections receive
 // room_update joined with the membership (§4.2.3), after the auth result
 // (§3.2).
@@ -258,7 +258,7 @@ func (s *Server) joinDefaultRoomLocked(u *userState) {
 	if s.tierOfLocked(u).joined {
 		return
 	}
-	if r := s.homeLocked(u); r != nil {
+	if r := s.defaultRoomLocked(u); r != nil {
 		s.joinLocked(u, r)
 	}
 }
@@ -497,8 +497,8 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		// A thread created without private takes its parent's (§4.2.4).
 		private = parent.Private()
 	}
-	// The server description may be the default room's, or, for some, the
-	// home room's the access policy gives them (frameView.home).
+	// The server description may be general's, or, for some, that of the
+	// default room the access policy gives them (frameView.defaultRoom).
 	serverDescription, _ := s.profileValueLocked("description")
 	// Room updates precede the result, so the room is known when it arrives.
 	if updating {
@@ -507,7 +507,7 @@ func (s *Server) setRoom(c *client, p apron.RoomSetParams, reply server.Reply[ap
 		s.rooms.Update(r, fields)
 		s.announceRoomLocked(r, u)
 		description, _ := s.profileValueLocked("description")
-		if description != serverDescription || r.Record().Description != roomDescription && s.isHomeLocked(r) {
+		if description != serverDescription || r.Record().Description != roomDescription && s.isDefaultRoomLocked(r) {
 			s.announceServerLocked()
 		}
 		_ = reply.Send(apron.RoomSetResult{RoomID: r.ID()})

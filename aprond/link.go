@@ -2180,7 +2180,7 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 		}
 		if id == "" && name == "room_id" && r.Method != "history" && r.Method != "room_set" {
 			// As the request runs (roomFor).
-			id = s.homeLocked(c.user).ID()
+			id = s.defaultRoomLocked(c.user).ID()
 		}
 		return id, nil
 	}

@@ -338,7 +338,7 @@ func (a *Actor) Typing(ctx context.Context, roomID string, d time.Duration) erro
 	s.mu.RLock()
 	u := s.users.Get(a.userID)
 	if roomID == "" {
-		roomID = s.homeLocked(u).ID()
+		roomID = s.defaultRoomLocked(u).ID()
 	}
 	act, err := s.mayActAsLocked(a.pool.principal, u)
 	if err == nil && act.link() != "" {

@@ -24,7 +24,7 @@ import (
 // The default tiers grant guests and members the actions everyone has, and
 // each role what it adds, as the server did before tiers; a user with no
 // tier stored, or one no tier defines, is a guest or a member; and with
-// them the server keeps no view, no home, and hides no room from links. A
+// them the server keeps no view, no default room, and hides no room from links. A
 // policy's tiers replace them; and every guest shows the role guest, which
 // nothing grants, whatever its tier.
 func TestDefaultTiers(t *testing.T) {
@@ -41,7 +41,7 @@ func TestDefaultTiers(t *testing.T) {
 	if app.tierOfLocked(guest).Tier != GuestTier() || app.tierOfLocked(member).Tier != MemberTier() || app.tierOfLocked(nil).Tier != GuestTier() {
 		t.Error("the default tiers are wrong")
 	}
-	if len(app.access.limited) > 0 || len(app.access.homes) > 0 || app.access.unshared != nil {
+	if len(app.access.limited) > 0 || len(app.access.defaultRooms) > 0 || app.access.unshared != nil {
 		t.Error("the default tiers limit a view")
 	}
 	everyone := []Capability{CapWrite, CapCreateRoom, CapCreateThread, CapEditRoom, CapAddMembers, CapAvatar, CapPush, CapEmoji}
@@ -82,10 +82,10 @@ func TestDefaultTiers(t *testing.T) {
 	app.unlock()
 
 	config := DefaultConfig()
-	// A guest tier without Shows: its guests show guest all the same.
+	// A guest tier without Roles: its guests show guest all the same.
 	config.Access = newTestPolicy(Tiers{
 		Guest:  NewTier("guest", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}}),
-		Others: []Tier{NewTier("odd", EveryRoom(""), TierOptions{Shows: []string{RoleGuest, "odd"}})},
+		Others: []Tier{NewTier("odd", EveryRoom(""), TierOptions{Roles: []string{RoleGuest, "odd"}})},
 	})
 	app, _ = newTestServer(t, config)
 	app.mu.Lock()
@@ -137,18 +137,18 @@ func TestTiersAreChecked(t *testing.T) {
 		tiers Tiers
 		want  string
 	}{
-		"no guest tier":      {Tiers{Member: MemberTier()}, "Tiers.Guest"},
-		"no member tier":     {Tiers{Guest: GuestTier()}, "Tiers.Member"},
-		"a zero tier":        {declared(Tier{}), "has no name"},
-		"no name":            {declared(NewTier("", EveryRoom(""), TierOptions{})), "has no name"},
-		"one name twice":     {declared(NewTier("member", EveryRoom(""), TierOptions{})), `two tiers named "member"`},
-		"no view":            {declared(NewTier("lost", View{}, TierOptions{})), "does not say which rooms it sees"},
-		"a home of no id":    {declared(NewTier("lost", EveryRoom("not a room_id"), TierOptions{})), "no room_id"},
-		"a room of no id":    {declared(NewTier("lost", OnlyRooms("", ""), TierOptions{})), "no room_id"},
-		"unknown capability": {declared(NewTier("sings", EveryRoom(""), TierOptions{Capabilities: []Capability{"sing"}})), `"sing"`},
-		"a home not there":   {declared(NewTier("lost", OnlyRooms("nowhere"), TierOptions{})), "does not exist"},
-		"a private home":     {declared(NewTier("lost", OnlyRooms(private), TierOptions{})), "private or a thread"},
-		"a thread as home":   {declared(NewTier("lost", OnlyRooms(thread), TierOptions{})), "private or a thread"},
+		"no guest tier":       {Tiers{Member: MemberTier()}, "Tiers.Guest"},
+		"no member tier":      {Tiers{Guest: GuestTier()}, "Tiers.Member"},
+		"a zero tier":         {declared(Tier{}), "has no name"},
+		"no name":             {declared(NewTier("", EveryRoom(""), TierOptions{})), "has no name"},
+		"one name twice":      {declared(NewTier("member", EveryRoom(""), TierOptions{})), `two tiers named "member"`},
+		"no view":             {declared(NewTier("lost", View{}, TierOptions{})), "does not say which rooms it sees"},
+		"a default of no id":  {declared(NewTier("lost", EveryRoom("not a room_id"), TierOptions{})), "no room_id"},
+		"a room of no id":     {declared(NewTier("lost", OnlyRooms("", ""), TierOptions{})), "no room_id"},
+		"unknown capability":  {declared(NewTier("sings", EveryRoom(""), TierOptions{Capabilities: []Capability{"sing"}})), `"sing"`},
+		"a default not there": {declared(NewTier("lost", OnlyRooms("nowhere"), TierOptions{})), "does not exist"},
+		"a private default":   {declared(NewTier("lost", OnlyRooms(private), TierOptions{})), "private or a thread"},
+		"a thread as default": {declared(NewTier("lost", OnlyRooms(thread), TierOptions{})), "private or a thread"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := DefaultConfig()
@@ -360,7 +360,7 @@ func TestOnlyRooms(t *testing.T) {
 		t.Fatalf("listed since %v once the room was out of view: %#v", since, listed)
 	}
 
-	// The view's other room is as its home is: joined, posted in, and with
+	// The view's other room is as its default room is: joined, posted in, and with
 	// its record left to those who manage rooms.
 	joinRoom(t, ada, "faq")
 	save(t, ada, "in-faq", map[string]any{"room_id": "faq", "body": map[string]any{"text": "why?"}})
@@ -485,7 +485,7 @@ func TestSetTier(t *testing.T) {
 		t.Fatalf("SetTier of no user: %v", err)
 	}
 
-	// A tier's new user joins its home, but one that sees joined rooms alone
+	// A tier's new user joins its default room, but one that sees joined rooms alone
 	// joins it nowhere, not even in the server's default room. Live text
 	// asked for as a reply before then, which starts after, names no message
 	// the user cannot see.
@@ -510,13 +510,14 @@ func TestSetTier(t *testing.T) {
 	if posted := c.notification(t, "message"); posted["room_id"] != "away" || posted["reply_to"] != nil {
 		t.Fatalf("live text that replies to a message the user cannot see: %#v", posted)
 	}
-	// One that had no home joins the home of its new tier, general included.
+	// One that had no default room joins that of its new tier, general
+	// included.
 	if err := policy.core.SetTier(ctx, c.userID, held, GuestTier()); err != nil {
 		t.Fatal(err)
 	}
 	c.drain(t)
 	if listed := listRooms(t, c, map[string]any{}); !slices.Contains(roomIDs(t, listed["joined"]), defaultRoomID) {
-		t.Fatalf("a user whose tier saw joined rooms alone is not in its new home: %#v", listed)
+		t.Fatalf("a user whose tier saw joined rooms alone is not in its new default room: %#v", listed)
 	}
 
 	policy.invited = quiet
@@ -878,7 +879,7 @@ func TestSignUpSchemes(t *testing.T) {
 // and refuses a guest's sign-up once shut.
 type rolePolicy struct{ shut *atomic.Bool }
 
-var quietTier = NewTier("quiet", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}, Shows: []string{"quiet"}})
+var quietTier = NewTier("quiet", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}, Roles: []string{"quiet"}})
 
 func (rolePolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: GuestTier(), Member: MemberTier(), Others: []Tier{quietTier}}
@@ -953,8 +954,8 @@ func TestReadmitOnRoleChange(t *testing.T) {
 
 // An account keeps the tier it was given when a later start of the server
 // declares another as its members', an account made before there was a
-// policy included, and a private room is nobody's home.
-func TestStoredTiersAndHomes(t *testing.T) {
+// policy included, and a private room is nobody's default room.
+func TestStoredTiersAndDefaultRooms(t *testing.T) {
 	newbie := NewTier("newbie", OnlyRooms(""), TierOptions{})
 	trusted := NewTier("trusted", EveryRoom(""), TierOptions{Capabilities: everyoneMay})
 	kept := store.NewMemory()
@@ -986,7 +987,7 @@ func TestStoredTiersAndHomes(t *testing.T) {
 	}
 	app.mu.RUnlock()
 	if joined := roomIDs(t, listRooms(t, dialTestClient(t, httpServer), map[string]any{})["joined"]); !slices.Equal(joined, []string{defaultRoomID}) {
-		t.Errorf("a guest whose home is private joined %v", joined)
+		t.Errorf("a guest whose default room is private joined %v", joined)
 	}
 	stop()
 	// One that no longer declares it makes the account a member, and says so.

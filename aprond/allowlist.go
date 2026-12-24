@@ -405,7 +405,7 @@ func (s *Server) startSignIn() error {
 	if err := s.restoreSchemesLocked(); err != nil {
 		return fmt.Errorf("restoring the stored state: %w", err)
 	}
-	if err := s.checkHomesLocked(); err != nil {
+	if err := s.checkDefaultRoomsLocked(); err != nil {
 		return err
 	}
 	if err := s.readSignUpSchemesLocked(); err != nil {
@@ -433,9 +433,9 @@ func (s *Server) startSignIn() error {
 	if s.access.policy != nil {
 		s.warnUndeclaredLocked()
 	}
-	// Each account starts in its home room (View), as the extensions
+	// Each account starts in its default room (View), as the extensions
 	// may have made it.
-	s.joinHomesLocked()
+	s.rejoinDefaultRoomsLocked()
 	return nil
 }
 

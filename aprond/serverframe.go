@@ -27,24 +27,24 @@ type frameView struct {
 	// signing in needs: not the default room's description, the custom
 	// emoji, or what extensions advertise.
 	revealed bool
-	// home is the room_id of the home room of the connection's user's
-	// tier, or a new guest's for someone who has not signed in
+	// defaultRoom is the room_id of the default room of the connection's
+	// user's tier, or a new guest's for someone who has not signed in
 	// (View), whose description is the frame's where it would be
 	// general's, when the two differ; "" otherwise, and always while no
-	// tier has a home.
-	home string
+	// tier has a default room.
+	defaultRoom string
 }
 
 // frameViewLocked is the view of a connection whose URLs start with
 // baseURL, signed in as u, nil before it signs in.
 func (s *Server) frameViewLocked(baseURL string, u *userState) frameView {
 	view := frameView{baseURL: baseURL, revealed: u != nil || s.guestsAllowedLocked()}
-	if len(s.access.homes) > 0 {
-		if home := s.homeLocked(u); home != nil && home.ID() != defaultRoomID {
-			theirs, _ := s.profileValueForLocked("description", home.ID())
+	if len(s.access.defaultRooms) > 0 {
+		if defaultRoom := s.defaultRoomLocked(u); defaultRoom != nil && defaultRoom.ID() != defaultRoomID {
+			theirs, _ := s.profileValueForLocked("description", defaultRoom.ID())
 			general, _ := s.profileValueLocked("description")
 			if theirs != general {
-				view.home = home.ID()
+				view.defaultRoom = defaultRoom.ID()
 			}
 		}
 	}
@@ -167,7 +167,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Welcome = s.config.Welcome
 	}
 	for _, field := range profileFields {
-		if value, source := s.profileValueForLocked(field, view.home); value != "" && (revealed || source != fromRoom) {
+		if value, source := s.profileValueForLocked(field, view.defaultRoom); value != "" && (revealed || source != fromRoom) {
 			switch field {
 			case "title":
 				info.Title = value

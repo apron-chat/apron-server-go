@@ -314,7 +314,7 @@ type Form struct {
 	// Available reports whether u may use the form in r. The server asks
 	// it about the room a command runs in, to refuse the command as denied
 	// where it is not, and to list the form in /help; and
-	// ext:command_list about each room the user can see, the user's home
+	// ext:command_list about each room the user can see, the user's default room
 	// room (View) first, until it reports one. So it may be called
 	// once for each room the user can see on every listing: keep it cheap
 	// and free of side effects. A user who can see no room may use no command; nil makes
@@ -354,7 +354,7 @@ const (
 // with what.
 type CommandCall struct {
 	// User ran the command in Room: the room the request names, or the
-	// user's home room (View) for one without room_id, which the user can
+	// user's default room (View) for one without room_id, which the user can
 	// see.
 	User User
 	Room Room

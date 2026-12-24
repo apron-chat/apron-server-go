@@ -43,10 +43,11 @@ func (s *Server) profileValueLocked(field string) (string, int) {
 	return s.profileValueForLocked(field, "")
 }
 
-// profileValueForLocked is profileValueLocked as a connection of a frame
-// view of home sees it (frameView.home): a description taken from a room
-// is the room home's, the default room's when home is "".
-func (s *Server) profileValueForLocked(field, home string) (string, int) {
+// profileValueForLocked is profileValueLocked as a connection whose
+// default room is defaultRoom sees it (frameView.defaultRoom): a
+// description taken from a room is that room's, general's when
+// defaultRoom is "".
+func (s *Server) profileValueForLocked(field, defaultRoom string) (string, int) {
 	var set, configured string
 	switch field {
 	case "title":
@@ -67,7 +68,7 @@ func (s *Server) profileValueForLocked(field, home string) (string, int) {
 	case field == "description":
 		// A room description longer than a server description is left
 		// out rather than cut, which could break its markup.
-		if room := s.rooms.Get(cmp.Or(home, defaultRoomID)); room != nil {
+		if room := s.rooms.Get(cmp.Or(defaultRoom, defaultRoomID)); room != nil {
 			if description := room.Record().Description; description != "" && len(description) <= maxServerDescriptionBytes {
 				return description, fromRoom
 			}

@@ -548,7 +548,7 @@ func TestLobbyCloseEndsWrites(t *testing.T) {
 
 // What extensions see and do in lobby mode: only the Lobby and its
 // threads are public, while it is open; a write without a room_id is in the
-// writer's home room, the Lobby for a guest; and bots and links' users are
+// writer's default room, the Lobby for a guest; and bots and links' users are
 // members, who wait for nobody.
 func TestLobbyExtensions(t *testing.T) {
 	const remote, bob = "wss://b.example/ws", "bob@b.example"

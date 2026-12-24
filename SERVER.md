@@ -857,7 +857,7 @@ guest tier to the one the [access policy](#access-policy) admits it with,
 by default the member tier, which is told as a change of its roles: the
 role `guest` goes, and its user objects reach others with `user` `new`
 (its own connection's `auth` result carries `you`), and it joins its new
-tier's home room after the result if that is another, as a welcomed guest
+tier's default room after the result if that is another, as a welcomed guest
 of lobby mode joins `general` ([Access modes](#access-modes)).
 
 ## Rooms, threads, and membership
@@ -1084,7 +1084,7 @@ theirs:
   `room_set`, `message`, a move, `reply_to`, `reactions`, `command`,
   `activity`, `read_message_id`), and `room_list` never lists it. A
   request without `room_id` addresses the Lobby, and a new restricted user
-  joins the Lobby in place of `general`: the Lobby is its home room
+  joins the Lobby in place of `general`: the Lobby is its default room
   (`OnlyRooms`). The policy's tiers limit what a restricted user sees to
   the Lobby and its threads, met with any scope of its own
   ([Room scopes](#room-scopes)), and a newcomer, who has not signed in,
@@ -1092,7 +1092,7 @@ theirs:
   that joined other rooms while the server was public leaves them, logged,
   when the server starts in lobby mode, and a waiting account that is not
   in the Lobby, as when `--access.lobby-room` changed or it left the Lobby
-  while the server was public, joins it then, its tier's home, so it is
+  while the server was public, joins it then, its tier's default room, so it is
   never in no room.
 - They may post, edit and delete their own messages, react, and type in
   the Lobby and its threads, within the same limits as everyone
@@ -1177,7 +1177,7 @@ account is a member, and so is an account whose roles make it an admin or
 moderator, or that `--role` or an allowlist names.
 
 User objects carry a role the policy's tiers show of where a user stands
-(`TierOptions.Shows`), which grants nothing, and which the store does not keep:
+(`TierOptions.Roles`), which grants nothing, and which the store does not keep:
 `waiting` on a waiting account, in lobby and in private mode, and
 `guest` and `welcomed` on a welcomed guest; a guest that is not welcomed
 shows `guest`, as in public mode. `waiting` and `welcomed` are reserved
@@ -1232,7 +1232,7 @@ A welcome changes the user's tier only from the one it was planned from
 a welcome that crosses a sign-up, never leave an account in `welcomed`:
 the later one finds the new tier and answers for it.
 
-A restricted user that becomes a member joins `general`, its home room
+A restricted user that becomes a member joins `general`, its default room
 now, and keeps the Lobby. What it sees widens as a scope's widening does
 ([Room scopes](#room-scopes)): its connections get `room_update`
 `updated` with the threads of its rooms that it sees now, if any, and
@@ -4430,11 +4430,11 @@ and where they start, what they may do, and which roles they are shown
 with:
 
 - Its view (`View`), one of three, which a tier cannot leave out:
-  - `EveryRoom(home)`: every room.
-  - `OnlyRooms(home, others...)`: the rooms listed, home first, with their
-    threads, as a [scope](#room-scopes) limits an account. `Open` fails
-    unless, once the extensions have started, the home is a room that is
-    neither private nor a thread.
+  - `EveryRoom(defaultRoom)`: every room.
+  - `OnlyRooms(defaultRoom, others...)`: the rooms listed, the default room
+    first, with their threads, as a [scope](#room-scopes) limits an
+    account. `Open` fails unless, once the extensions have started, the
+    default room is a room that is neither private nor a thread.
   - `JoinedRooms()`: the rooms its users are members of. They start in
     none and join none themselves (`room_join` of another room is
     `invalid_params`, as for an unknown room); the server (`Host.Join`) or
@@ -4443,13 +4443,14 @@ with:
 
   A tier's view is met with the user's own scope, and sits on the server's
   own rules: private rooms, the allowlist, and `--disable-guests`. The
-  home, `""` for `general`, is the room its users start in, and that a
-  request without `room_id` addresses, and its description is the one the
-  `server` frame carries for them when it differs from `general`'s. A user
-  that a change of tier gives another home joins it, and so, for a home
-  other than `general`, does an account not in it as the server starts.
-  The home of an `EveryRoom` view that does not exist, or that is private,
-  is `general`: a home adds nobody to a private room.
+  default room, `""` for `general`, is the room its users start in, and
+  that a request without `room_id` addresses (§3.5.1), and its
+  description is the one the `server` frame carries for them when it
+  differs from `general`'s. A user that a change of tier gives another
+  default room joins it, and so, for a default room other than `general`,
+  does an account not in it as the server starts. The default room of an
+  `EveryRoom` view that does not exist, or that is private, is `general`:
+  a tier's default room adds nobody to a private room.
 - `Capabilities`: what its users may do (`Capability`: `write`,
   `create_room`, `create_thread`, `edit_room`, `add_members`, `avatar`,
   `push`, `emoji`), with what their roles add: `admin` and `moderator`
@@ -4459,8 +4460,9 @@ with:
   place of `edit_room`, as lobby mode's Lobby does), `admin` sets the
   server's profile, manages custom emoji and others' webhooks, and `bot`
   has webhooks.
-- `Shows`: roles its users are shown with beside those they hold, which
-  grant nothing, and which no `--role`, invitation, or identity grants.
+- `Roles`: roles its users are shown with beside those they hold
+  (§3.3.4). Unlike `--role`, they are only shown and grant
+  nothing, and no `--role`, invitation, or identity grants them.
   Whatever the tiers say, the server shows `guest` on every guest and on
   no account, and keeps it reserved.
 - `Refusal`: the text of the `denied` error its users get for what they
@@ -4545,8 +4547,8 @@ Through its `AccessCore` a policy changes its mind:
   now come in `room_update` `updated`. If the user's tier is another, it
   changes nothing and returns `ErrTierChanged`, so that a policy that
   decided on an old copy of the user tries again on a new one, and
-  `ErrNoSuchUser` for a user that is gone. A user whose home changed joins
-  its new home.
+  `ErrNoSuchUser` for a user that is gone. A user whose default room
+  changed joins its new one.
 - `SignUpSchemesChanged()` has the server read `SignUpSchemes` again, and
   sends every connection a new `server` frame if that changed what it
   offers, as `/lobby` does.

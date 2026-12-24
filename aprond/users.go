@@ -48,7 +48,7 @@ type userState struct {
 	// grant it what they permit (hasRole); guests have none. They are
 	// derived from Config.Roles, Granted, and Bot (grantRolesLocked), and
 	// not stored themselves. Its user objects show shownRoles: displayRoles,
-	// when its tier shows roles besides (TierOptions.Shows), else roles.
+	// when its tier shows roles besides (TierOptions.Roles), else roles.
 	roles, displayRoles []string
 	// tier is the user's tier (User.Tier), and caps what the user may do,
 	// from its tier and roles (refreshCapsLocked): the zero Tier for a user
@@ -273,7 +273,7 @@ func (u *userState) hasRole(role string) bool {
 }
 
 // shownRoles are the roles u's user objects carry (§3.3.4), labels for
-// display: those it holds, and those its tier shows besides (TierOptions.Shows),
+// display: those it holds, and those its tier shows besides (TierOptions.Roles),
 // which say where it stands and grant nothing, as refreshShownLocked last
 // took them. Nothing may grant one of those
 // (Server.reservedLocked). The caller does not modify them.
@@ -291,7 +291,7 @@ func normalizeRole(role string) string {
 }
 
 // reservedLocked reports a role nothing may grant, nor a store hold: one
-// a tier shows (TierOptions.Shows), guest under the default tiers. Open refuses Config.Roles and Invite
+// a tier shows (TierOptions.Roles), guest under the default tiers. Open refuses Config.Roles and Invite
 // InvitationOptions.Roles with one; an identity's proof, such as an
 // external Identity's Roles, and a grant stored before the role was
 // reserved, grant the others (grantableRoles, grantRolesLocked). role is
@@ -358,11 +358,11 @@ func (s *Server) assignUserIDLocked(requested string) string {
 
 // roomNamedLocked reports whether id names a room, ignoring case, so a
 // user_id never passes for a room_id to a reader that folds case. Rooms
-// created by clients have numeric IDs; only general, and the home rooms of
+// created by clients have numeric IDs; only general, and the default rooms of
 // tiers (View), have letters.
 func (s *Server) roomNamedLocked(id string) bool {
 	return s.rooms.Get(id) != nil || strings.EqualFold(id, defaultRoomID) ||
-		slices.ContainsFunc(s.access.homes, func(home string) bool { return strings.EqualFold(id, home) })
+		slices.ContainsFunc(s.access.defaultRooms, func(defaultRoom string) bool { return strings.EqualFold(id, defaultRoom) })
 }
 
 // switchUserLocked replies with user as `you`, and the token that resumes
@@ -583,11 +583,11 @@ func (s *Server) profileChangedLocked(u *userState) {
 
 // rolesChangedLocked follows a change to the roles u holds
 // (grantRolesLocked), which took again what it may do (readmitLocked), and
-// then joins u to the home room of a new tier (joinHomeLocked).
+// then joins u to the default room of a new tier (joinNewDefaultRoomLocked).
 func (s *Server) rolesChangedLocked(u *userState, except *client, before userViews) {
 	from := s.tierOfLocked(u)
 	s.readmitLocked(u, except, before)
-	s.joinHomeLocked(u, from)
+	s.joinNewDefaultRoomLocked(u, from)
 }
 
 // readmitLocked follows a change to the roles of the account u, which
@@ -597,8 +597,8 @@ func (s *Server) rolesChangedLocked(u *userState, except *client, before userVie
 // moderator is a member; and applies what changed (applyAccessLocked): the
 // change of its user objects since before goes out, but to except, whose
 // result carries it; and without a role that lets it have webhooks, its
-// webhooks' call tokens no longer sign in. The caller joins u to the home
-// room of a new tier (joinHomeLocked).
+// webhooks' call tokens no longer sign in. The caller joins u to the
+// default room of a new tier (joinNewDefaultRoomLocked).
 func (s *Server) readmitLocked(u *userState, except *client, before userViews) {
 	if tier, err := s.signInTierLocked(u); err == nil && tier != nil && s.storeTierLocked(u, tier) {
 		s.refreshCapsLocked(u)

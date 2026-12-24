@@ -96,7 +96,7 @@ func (b backend) serve(ctx context.Context, wc *server.Conn, r *server.Request, 
 }
 
 // serveIn is serve for a method that acts in rooms, each of rooms, "" for
-// the user's home room (homeLocked), and the room of the message
+// the user's default room (defaultRoomLocked), and the room of the message
 // messageID names, if any: on a connection a call's
 // token signed in, only in the rooms the account joined and those the
 // call listed (§4.9.4, grantRoomRefusal).

@@ -20,7 +20,7 @@
 // server that starts in lobby mode can grant its first admin with
 // aprond.Config.Roles. Where a user stands shows as a role beside its name
 // (§3.3.4), waiting or welcomed, which nothing may grant
-// (aprond.TierOptions.Shows). Whether the Lobby is closed to newcomers
+// (aprond.TierOptions.Roles). Whether the Lobby is closed to newcomers
 // (/lobby) is kept in the extension's store.
 package lobby
 
@@ -54,8 +54,8 @@ const (
 	ModePrivate Mode = "private"
 )
 
-// DefaultRoom is the Lobby's room_id unless Config.Room names another.
-const DefaultRoom = "lobby"
+// DefaultLobbyRoom is the Lobby's room_id unless Config.Room names another.
+const DefaultLobbyRoom = "lobby"
 
 // membersRoom is the room_id of the room members start in, which newcomers
 // join once they are welcomed in, so it cannot be the Lobby.
@@ -66,7 +66,7 @@ const Title = "Public Lobby"
 
 // Where a user stands: the names of its tier (aprond.User.Tier), under
 // which the store keeps an account's, and of the role it shows beside its
-// name (aprond.TierOptions.Shows).
+// name (aprond.TierOptions.Roles).
 const (
 	// waiting is an account that signed itself up in lobby mode, until
 	// someone welcomes it in. A guest waits in a tier of its own, and shows
@@ -81,7 +81,7 @@ const (
 type Config struct {
 	// Mode is lobby or private.
 	Mode Mode
-	// Room is the Lobby's room_id, DefaultRoom when empty. In lobby mode
+	// Room is the Lobby's room_id, DefaultLobbyRoom when empty. In lobby mode
 	// the policy creates it, titled Title, unless a room with that room_id
 	// exists, which then becomes the Lobby as it is, though not general,
 	// where members start. In private mode it
@@ -121,7 +121,7 @@ func New(config Config) (*Access, error) {
 		return nil, fmt.Errorf("unknown access mode %q: use lobby or private, or no policy for public", config.Mode)
 	}
 	if config.Room == "" {
-		config.Room = DefaultRoom
+		config.Room = DefaultLobbyRoom
 	}
 	if strings.IndexFunc(config.Room, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return nil, fmt.Errorf("the lobby room %q is no room_id: it may not be empty, or contain whitespace or control characters", config.Room)
@@ -149,8 +149,8 @@ func (*Access) Name() string { return "lobby" }
 // too; waiting and welcomed ones show where they stand, beside the role
 // guest every guest shows (aprond.RoleGuest). In private mode a waiting
 // account left from lobby mode, which may not sign in, shows that it waits,
-// and its home is the Lobby, so the change of tier that lets it in, by a
-// welcome or as it signs in once it is an admin or a moderator, joins it to
+// and its default room is the Lobby, so the change of tier that lets it in,
+// by a welcome or as it signs in once it is an admin or a moderator, joins it to
 // general (aprond.EveryRoom); welcomed stays a role nothing grants, and there
 // are no guests.
 func (a *Access) Bind(core *aprond.AccessCore) aprond.Tiers {
@@ -166,12 +166,12 @@ const refusal = "You may not do that until an admin or moderator welcomes you in
 func (a *Access) makeTiers() {
 	if a.mode == ModePrivate {
 		a.guest = aprond.GuestTier()
-		a.waiting = aprond.NewTier(waiting, aprond.EveryRoom(a.room), aprond.TierOptions{Shows: []string{waiting}})
-		a.welcomed = aprond.NewTier(welcomed, aprond.EveryRoom(""), aprond.TierOptions{Shows: []string{welcomed}})
+		a.waiting = aprond.NewTier(waiting, aprond.EveryRoom(a.room), aprond.TierOptions{Roles: []string{waiting}})
+		a.welcomed = aprond.NewTier(welcomed, aprond.EveryRoom(""), aprond.TierOptions{Roles: []string{welcomed}})
 		return
 	}
 	limited := func(name string, shows []string, capabilities ...aprond.Capability) aprond.Tier {
-		return aprond.NewTier(name, aprond.OnlyRooms(a.room), aprond.TierOptions{Capabilities: capabilities, Shows: shows, Refusal: refusal})
+		return aprond.NewTier(name, aprond.OnlyRooms(a.room), aprond.TierOptions{Capabilities: capabilities, Roles: shows, Refusal: refusal})
 	}
 	a.guest = limited("guest", nil, aprond.CapWrite)
 	a.welcomed = limited(welcomed, []string{welcomed}, aprond.CapWrite)
@@ -286,8 +286,8 @@ func (a *Access) letGo(id string) {
 
 // Init adds the policy's commands, and in lobby mode creates the Lobby, or
 // adopts the room with its room_id. The server joins each waiting account
-// that is not in it there as it starts, the home of its tier, so that one
-// is never in no room, as when the Lobby's room_id changed between
+// that is not in it there as it starts, the default room of its tier, so
+// that one is never in no room, as when the Lobby's room_id changed between
 // restarts, or it left the Lobby while the server was public.
 func (a *Access) Init(r *aprond.Registrar) error {
 	host := r.Host
@@ -446,8 +446,8 @@ func (a *Access) welcome(ctx context.Context, target aprond.User, by string) (st
 			return "", err
 		}
 		// A waiting account's change of tier joined it to general, its new
-		// home; in private mode, which has no Lobby, it signs in as a member
-		// from now on.
+		// default room; in private mode, which has no Lobby, it signs in as a
+		// member from now on.
 		switch {
 		case a.mode == ModePrivate:
 		case to == a.welcomed:

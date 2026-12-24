@@ -306,7 +306,7 @@ func (s *Server) authenticateGuestLocked(c *client, reply server.Reply[apron.Aut
 	s.accessLocked(user, tier)
 	s.users.Add(user)
 	s.arrivedLocked(user)
-	// A new guest joins its home room, so their room list is not empty.
+	// A new guest joins its default room, so their room list is not empty.
 	return s.signInAsLocked(c, reply, user, signInWith{}, true)
 }
 
@@ -425,8 +425,8 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 		// the tier the access policy admits it with: what it may do, sees,
 		// and is shown with follow (applyAccessLocked), as when its tier
 		// changes, so the role its guest tier shows goes; and after the
-		// result it joins the home room of its new tier, if that is
-		// another (joinHomeLocked).
+		// result it joins the default room of its new tier, if that is
+		// another (joinNewDefaultRoomLocked).
 		name, shown := account.Name, account.shownRoles()
 		account = s.newAccountLocked(newAccount{userID: requested, name: proof.Name, id: id, record: record, roles: proof.Roles, guest: account, tier: tier})
 		// The result carries the account as `you`, so its own connection
@@ -442,9 +442,9 @@ func (s *Server) addProvenLocked(c *client, reply server.Reply[apron.AuthResult]
 			s.readmitLocked(account, c, before)
 		}
 	}
-	// After the result, it joins the home room of a new tier, if that is
-	// another (joinHomeLocked).
-	defer s.joinHomeLocked(account, from)
+	// After the result, it joins the default room of a new tier, if that is
+	// another (joinNewDefaultRoomLocked).
+	defer s.joinNewDefaultRoomLocked(account, from)
 	if session {
 		now := time.Now()
 		err := s.signInAsLocked(c, reply, account, signInWith{issue: true, anyOrigin: anyOrigin}, false)

@@ -276,7 +276,7 @@ type Config struct {
 	// email:ada@example.com or external:github:583231, or by a bare user_id
 	// or email address, which names the account with that user_id, and with
 	// that address when it is one. Open refuses a holder that is none of
-	// these, and a role only a tier shows (TierOptions.Shows), which nothing
+	// these, and a role only a tier shows (TierOptions.Roles), which nothing
 	// grants, such as guest, and lobby mode's waiting and welcomed. Roles are
 	// shown beside names; "admin" and "moderator" may also remove others
 	// from rooms (§4.2.2), and "admin" may replace and remove any custom
