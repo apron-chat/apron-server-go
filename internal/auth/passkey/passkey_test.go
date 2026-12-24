@@ -215,10 +215,16 @@ func TestSignUpPolicy(t *testing.T) {
 	if err := begin(authn.SignUp{Open: true}); err != nil {
 		t.Fatalf("open sign-up: %v", err)
 	}
-	for policy, want := range map[authn.SignUp]string{
-		{}:                                      "Sign in as a guest, or present an invitation, before adding a passkey",
-		{Refusal: "This server is invite-only"}: "This server is invite-only",
+	invitesOnly := func() string { return "This server is invite-only" }
+	for _, test := range []struct {
+		policy authn.SignUp
+		want   string
+	}{
+		{authn.SignUp{}, "Sign in as a guest, or present an invitation, before adding a passkey"},
+		{authn.SignUp{Refusal: func() string { return "" }}, "Sign in as a guest, or present an invitation, before adding a passkey"},
+		{authn.SignUp{Refusal: invitesOnly}, "This server is invite-only"},
 	} {
+		policy, want := test.policy, test.want
 		if e, ok := errors.AsType[*authn.Error](begin(policy)); !ok || e.Code != authn.CodeDenied || e.Message != want {
 			t.Errorf("sign-up %+v: %v, want denied %q", policy, e, want)
 		}

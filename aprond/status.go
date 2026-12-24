@@ -430,9 +430,15 @@ func statusFrame(u *userState) jsontext.Value {
 // carries only a recorded user object; a change still held back reaches
 // them with the user's other sharers. Like the snapshot after auth, it
 // leaves out offline and "", which would tell who is invisible or opted
-// out.
+// out. A user whose tier shows roles (TierOptions.Roles), such as lobby
+// mode's guests, reaches them with its current object instead
+// (joinedObject), so that they see where it stands from its first
+// message, whatever name it took.
 func (s *Server) announceJoinStatusLocked(u *userState, r *roomState) {
-	if status := u.Presence.Status; status == statusOffline || status == statusNone {
+	status := u.Presence.Status
+	hidden := status == statusOffline || status == statusNone
+	marked := len(u.displayRoles) > 0
+	if hidden && !marked {
 		return
 	}
 	users := make([]*userState, 0, r.MemberCount())
@@ -441,5 +447,22 @@ func (s *Server) announceJoinStatusLocked(u *userState, r *roomState) {
 			users = append(users, other)
 		}
 	}
+	if marked {
+		frame := notification("user", apron.UserUpdate{New: u.joinedObject()})
+		s.srv.BroadcastTo(apron.Frame(frame), usersConns(slices.Values(users)))
+		return
+	}
 	s.sendStatusLocked(u, users)
+}
+
+// joinedObject is u's current object as those in a room it joins are told
+// of it (announceJoinStatusLocked): its profile, roles and all, with its
+// published shown status but offline and "", which it leaves out.
+func (u *userState) joinedObject() apron.CurrentUser {
+	object := u.profile()
+	if status := u.Presence.Status; status == statusOffline || status == statusNone {
+		object.Status, object.Seen = "", 0
+		object.Cleared = slices.DeleteFunc(object.Cleared, func(field string) bool { return field == "status" })
+	}
+	return object
 }

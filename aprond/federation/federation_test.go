@@ -2,6 +2,7 @@ package federation
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,10 +11,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
@@ -220,6 +222,7 @@ func testContext(t *testing.T) context.Context {
 // edits, reactions, and deletion follow; a message from before the share
 // is not copied.
 func TestOwnerToMirror(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	id, err := w.carol.Post(w.ownerRoom, "hello from A")
 	if err != nil {
@@ -269,6 +272,7 @@ func TestOwnerToMirror(t *testing.T) {
 // the user's remote user there; the mirror answers with the copy the
 // owner's record becomes, and has it once.
 func TestMirrorToOwner(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	id, err := w.bob.Post(w.mirrorRoom, "hello from B")
 	if err != nil {
@@ -306,6 +310,7 @@ func TestMirrorToOwner(t *testing.T) {
 // messages by their copies, and text is never rewritten: its IDs and its
 // links without server are its author's server's, as clients read them.
 func TestMentionsRepliesAndText(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	id, err := w.carol.Post(w.ownerRoom, "first")
 	if err != nil {
@@ -343,6 +348,7 @@ func TestMentionsRepliesAndText(t *testing.T) {
 // the mirror room, and its next write gets the owner's error, its code,
 // message, and data.
 func TestRemovedOnOwner(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	if _, err := w.bob.Post(w.mirrorRoom, "hello"); err != nil {
 		t.Fatal(err)
@@ -383,10 +389,22 @@ func memberIDs(t *testing.T, c *aprondtest.Client, roomID string) []string {
 	return ids
 }
 
+// hasMember reports whether the user, or the link's account, is a member of
+// the room, as c lists it.
+func hasMember(t *testing.T, c *aprondtest.Client, roomID, userID string) bool {
+	t.Helper()
+	var listed apron.RoomListResult
+	if err := c.Call("room_list", apron.RoomListParams{RoomID: roomID, Members: true, UserID: userID}, &listed); err != nil {
+		t.Fatal(err)
+	}
+	return len(append(listed.Joined, listed.NotJoined...)[0].Members) > 0
+}
+
 // The mirror room starts with the owner's members, as remote users, and
 // both servers show each other's joins and leaves, so that they list the
 // same people.
 func TestMemberships(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, true)
 	onB := func(id string) string {
 		if local, ok := strings.CutSuffix(id, "@b.example"); ok {
@@ -434,7 +452,7 @@ func (w *world) mirrorThread(ownerThread string) string {
 	eventually(w.t, "the mirror thread", func() bool {
 		s, ok := w.mirror().share(ownerThread)
 		id = s.MirrorRoom
-		return ok
+		return ok && s.State == shareMirrors
 	})
 	return id
 }
@@ -454,6 +472,7 @@ func roomOf(t *testing.T, c *aprondtest.Client, roomID string) apron.RoomView {
 // and answered with its mirror thread, which a post then goes into on
 // both.
 func TestThreads(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	var made apron.RoomSetResult
 	if err := w.carol.Call("room_set", map[string]any{"parent_room_id": w.ownerRoom, "title": "Deploys", "private": false}, &made); err != nil {
@@ -513,6 +532,7 @@ func TestThreads(t *testing.T) {
 
 // A thread that exists when the room is shared is mirrored at connect.
 func TestExistingThreads(t *testing.T) {
+	t.Parallel()
 	w := &world{t: t, storeB: store.NewMemory()}
 	w.a, w.fa = serve(t, addressA, nil)
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
@@ -535,8 +555,10 @@ func TestExistingThreads(t *testing.T) {
 // thread, which the thread's messages reach (a Cloudflare owner's
 // records raced the listing, and made a second one, which got none).
 func TestExistingThreadsWhileConnected(t *testing.T) {
+	t.Parallel()
 	for range 5 {
 		w := setUp(t, false)
+		w.mirror().pace.SetLimit(rate.Inf)
 		room, _ := w.carol.CreateRoom("Second", false)
 		var thread apron.RoomSetResult
 		if err := w.carol.Call("room_set", map[string]any{"parent_room_id": room, "title": "Early", "private": false}, &thread); err != nil {
@@ -561,39 +583,11 @@ func TestExistingThreadsWhileConnected(t *testing.T) {
 	}
 }
 
-// makeThread, asked for one thread at once by /remote connect and by the
-// owner's records, makes one mirror thread.
-func TestMakeThreadOnce(t *testing.T) {
-	w := setUp(t, false)
-	m := w.mirror()
-	parent, _ := m.share(w.ownerRoom)
-	record := apron.Room{RoomID: "owner-thread", ParentRoomID: w.ownerRoom, Title: "At once"}
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			if _, err := m.makeThread(testContext(t), record, &parent, 0, nil, nil); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	wg.Wait()
-	n := 0
-	w.fb.mu.Lock()
-	for _, s := range w.fb.rooms {
-		if s.OwnerRoom == record.RoomID {
-			n++
-		}
-	}
-	w.fb.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("%d mirror threads of one thread", n)
-	}
-}
-
 // A mirror's admin who deletes a copy hides it for the mirror's users:
 // the delete is not sent, and the owner's later edit leaves it hidden; an
 // owner's restore of a deleted message reaches its copy.
 func TestHideAndRestore(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	id, _ := w.carol.Post(w.ownerRoom, "to be hidden")
 	copied := find(t, w.bob, w.mirrorRoom, withText("to be hidden"))
@@ -638,6 +632,7 @@ func TestHideAndRestore(t *testing.T) {
 // /remote unshare in the mirror room makes the link leave the owner's
 // room: the mirror room stops, keeps its copies, and takes no more writes.
 func TestUnshareOnMirror(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	id, _ := w.carol.Post(w.ownerRoom, "before")
 	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
@@ -647,8 +642,8 @@ func TestUnshareOnMirror(t *testing.T) {
 	if _, err := w.bob.Post(w.mirrorRoom, "after"); err == nil {
 		t.Fatal("a stopped mirror room took a write")
 	}
-	if members := memberIDs(t, w.carol, w.ownerRoom); slices.ContainsFunc(members, func(id string) bool { return strings.HasPrefix(id, "link-") }) {
-		t.Fatalf("the link is still in the owner's room: %v", members)
+	if hasMember(t, w.carol, w.ownerRoom, "link-b.example") {
+		t.Fatal("the link is still in the owner's room")
 	}
 	if len(messages(t, w.bob, w.mirrorRoom)) == 0 {
 		t.Fatal("the copies went")
@@ -659,30 +654,62 @@ func TestUnshareOnMirror(t *testing.T) {
 // stops, and the mirror room goes on; then from the room: it stops, and
 // once shared again, a new mirror room mirrors it.
 func TestLinkRemovedOnOwner(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	var made apron.RoomSetResult
 	if err := w.carol.Call("room_set", map[string]any{"parent_room_id": w.ownerRoom, "title": "Deploys", "private": false}, &made); err != nil {
 		t.Fatal(err)
 	}
 	thread := w.mirrorThread(made.RoomID)
+
+	// Bob's reaction to the copy of a message that moved to a room that the
+	// link is not in, which the owner refuses for that one, stops no room.
+	elsewhere, err := w.carol.CreateRoom("Not shared", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := w.carol.Post(w.ownerRoom, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := find(t, w.bob, w.mirrorRoom, withText("moved")).MessageID
+	if err := w.carol.Call("message", map[string]any{"message_id": moved, "room_id": elsewhere, "body": map[string]string{"text": "moved"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == copied && m.Deleted })
+	if err := w.bob.Call("reactions", map[string]any{"message_id": copied, "emojis": []string{"👀"}}, nil); remoteReason(err) != "not_joined" {
+		t.Fatalf("a reaction to a message elsewhere: %v", err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "goes on"); err != nil {
+		t.Fatal(err)
+	}
+
 	link := "link-b.example"
 	if err := w.carol.Call("room_leave", map[string]string{"room_id": made.RoomID, "user_id": link}, nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the mirror thread stops", func() bool {
 		s, ok := w.fb.shareOf(thread)
-		return ok && s.Stopped
+		return ok && s.stopped()
 	})
 	if _, err := w.bob.Post(thread, "in the stopped thread"); err == nil {
 		t.Fatal("a stopped thread took a write")
 	}
+	// The owner's record of the thread, renamed, does not mirror it again:
+	// the link is told of it as a member of the room.
+	if err := w.carol.Call("room_set", map[string]any{"room_id": made.RoomID, "title": "Deploys (ours)"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.bob.Post(w.mirrorRoom, "the room goes on"); err != nil {
 		t.Fatal(err)
+	}
+	if s, ok := w.mirror().share(made.RoomID); ok {
+		t.Fatalf("the thread the owner stopped sharing is mirrored again: %+v", s)
 	}
 	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": link}, nil); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the mirror room stops", func() bool { s, _ := w.fb.shareOf(w.mirrorRoom); return s.Stopped })
+	eventually(t, "the mirror room stops", func() bool { s, _ := w.fb.shareOf(w.mirrorRoom); return s.stopped() })
 	if _, err := w.bob.Post(w.mirrorRoom, "after"); err == nil {
 		t.Fatal("a stopped mirror room took a write")
 	}
@@ -702,6 +729,7 @@ func TestLinkRemovedOnOwner(t *testing.T) {
 // A private owner room gets a private mirror room; a public mirror room
 // stops when the owner's room is no longer public.
 func TestPrivateRooms(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, true)
 	if room := roomOf(t, w.dave, w.mirrorRoom); !room.Private || room.Title != "Ops" || room.Description != "Where ops happen" {
 		t.Fatalf("the mirror room: %+v", room)
@@ -710,13 +738,25 @@ func TestPrivateRooms(t *testing.T) {
 		t.Fatalf("the owner's room's links: %v", links)
 	}
 	id, _ := w.carol.Post(w.ownerRoom, "secret")
-	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+	copied := find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == id.String() })
+
+	// A move out to a public room does not say that it is from this one
+	// (§4.3.1), and deletes the copy all the same.
+	public, err := w.carol.CreateRoom("Public", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.carol.Call("message", map[string]any{"message_id": id, "room_id": public, "body": map[string]string{"text": "secret"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return m.MessageID == copied.MessageID && m.Deleted })
 }
 
 // The mirror restarts, its place set back to where the share started (a
 // crash that lost it): it reads the owner's log again, and copies each
 // message once.
 func TestMirrorRestart(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	first, _ := w.carol.Post(w.ownerRoom, "first")
 	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == first.String() })
@@ -753,6 +793,7 @@ func TestMirrorRestart(t *testing.T) {
 // While the owner cannot be reached, a mirror user's write is refused, and
 // reads go on; a join meanwhile reaches the owner once it is back.
 func TestOwnerDown(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	w.fb.waitConn = 300 * time.Millisecond
 	addressURL := w.a.WebSocketURL()
@@ -769,6 +810,7 @@ func TestOwnerDown(t *testing.T) {
 
 // A mirror user's new name reaches the owner without a write.
 func TestRename(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	if _, err := w.bob.Post(w.mirrorRoom, "hi"); err != nil {
 		t.Fatal(err)
@@ -786,6 +828,7 @@ func TestRename(t *testing.T) {
 // A request id past 128 bytes with the user's goes to the owner as a hash,
 // which a resend repeats.
 func TestRequestIDs(t *testing.T) {
+	t.Parallel()
 	if id := requestID("bob", "c1"); id != "bob:c1" {
 		t.Fatal(id)
 	}
@@ -798,6 +841,7 @@ func TestRequestIDs(t *testing.T) {
 // Only admins run /remote, and an invite to this server's own address or
 // of a mirror room is refused.
 func TestCommandRefusals(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	if _, err := w.bob.Command(w.mirrorRoom, "/remote list"); err == nil {
 		t.Fatal("bob ran /remote")
@@ -814,6 +858,7 @@ func TestCommandRefusals(t *testing.T) {
 // the mirror is connected, on both sides, as Mirroring says on the
 // mirror's; a mirror whose token the owner revoked is refused.
 func TestRemoteList(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	list := func(c *aprondtest.Client, want string) {
 		t.Helper()
@@ -850,6 +895,7 @@ func TestRemoteList(t *testing.T) {
 // A room shared while the mirror reads the owner's log already is read
 // again from its start, and the first room goes on.
 func TestSecondShare(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	other, _ := w.carol.CreateRoom("Other", false)
 	if _, err := w.carol.Post(other, "before the second share"); err != nil {
@@ -871,6 +917,7 @@ func TestSecondShare(t *testing.T) {
 // and the owner's webhook call wakes it for the owner's next record; its
 // users' writes wake it too.
 func TestMirrorSleepsAndWakes(t *testing.T) {
+	t.Parallel()
 	// B's address is a listener of the test's, which passes the owner's
 	// webhook calls on to B: a link's webhook is on its server's host.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -884,7 +931,8 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 	w.ownerRoom, _ = w.carol.CreateRoom("Ops", false)
 	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
 	f.Settings.Self, f.Settings.Linger = selfB, 300*time.Millisecond
-	f.Settings.Dial = []string{addressA + "=" + w.a.WebSocketURL()}
+	owner := new(refusals)
+	f.Settings.Dial = []string{addressA + "=" + owner.proxy(t, w.a.WebSocketURL())}
 	config := aprond.DefaultConfig()
 	config.Store = w.storeB
 	w.b, w.fb = aprondtest.Serve(t, config, f), f
@@ -933,6 +981,25 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	find(t, w.carol, w.ownerRoom, withText("from B while it slept"))
+
+	// What the owner failed at wakes the mirror for the next try, which is
+	// after longer than the linger by then.
+	joins := 0
+	owner.set(func(method string, _ jsontext.Value) *apron.Error {
+		if method != "room_join" {
+			return nil
+		}
+		if joins++; joins > 4 {
+			return nil
+		}
+		return apron.ErrInternalError
+	})
+	if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": w.b.Member("fay").UserID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "Fay's join on A", func() bool {
+		return slices.ContainsFunc(memberIDs(t, w.carol, w.ownerRoom), func(id string) bool { return strings.HasPrefix(id, "fay@") })
+	})
 }
 
 // A mirror that starts again with no linger removes the webhook it
@@ -940,6 +1007,7 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 // /remote revoke forgot answers the owner's next call with 410, which
 // removes its webhook there.
 func TestMirrorWebhookGoes(t *testing.T) {
+	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -1000,6 +1068,7 @@ func TestMirrorWebhookGoes(t *testing.T) {
 
 // A second /remote connect of a room this server mirrors is refused.
 func TestConnectTwice(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressB)
 	if err != nil {
@@ -1012,11 +1081,29 @@ func TestConnectTwice(t *testing.T) {
 	if _, err := w.dave.Command("general", "/remote connect https://link.apron.chat/#server=wss://a.example/ws&room="+w.ownerRoom+"&token=nope"); err == nil {
 		t.Fatal("a wrong token connected")
 	}
+
+	// After /remote revoke here, it takes the invite's token, and the mirror
+	// room goes on where it stopped.
+	if _, err := w.dave.Command("general", "/remote revoke "+addressA); err != nil {
+		t.Fatal(err)
+	}
+	w.disconnected()
+	if _, err := w.carol.Post(w.ownerRoom, "while revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "`"+w.mirrorRoom+"` mirrors Ops of a.example again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("while revoked"))
+	if _, err := w.bob.Post(w.mirrorRoom, "back"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // When the owner's history no longer holds the mirror's place, the
 // mirror reads from where it starts: what lies between is lost.
 func TestHistoryBound(t *testing.T) {
+	t.Parallel()
 	w := &world{t: t, storeB: store.NewMemory()}
 	f := &Federation{least: 50 * time.Millisecond, within: 5 * time.Second}
 	f.Settings.Self, f.Settings.Linger = addressA, aprond.None

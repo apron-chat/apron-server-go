@@ -86,6 +86,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -227,6 +228,10 @@ type Form struct {
 	// It may be called for every form on each /help and listing: keep it
 	// cheap, and free of side effects.
 	May func(ctx context.Context, c *server.Conn, roomID string) bool
+	// Refusal is the text of the denied error that refuses the form to
+	// someone May does not let use it, such as who may; "" for "You cannot
+	// use /<name> here".
+	Refusal string
 }
 
 // Synopsis is the form as /help shows it, such as "/kick @user [<reason>]".
@@ -601,7 +606,7 @@ func (r *Router) Command(ctx context.Context, c *server.Conn, p apron.CommandPar
 		}
 	}
 	if form != nil && checks&CheckMay != 0 && form.May != nil && !form.May(ctx, c, call.Params.RoomID) {
-		return apron.Denied(fmt.Sprintf("You cannot use /%s here", form.Name))
+		return apron.Denied(cmp.Or(form.Refusal, fmt.Sprintf("You cannot use /%s here", form.Name)))
 	}
 	switch {
 	case command.Run != nil:

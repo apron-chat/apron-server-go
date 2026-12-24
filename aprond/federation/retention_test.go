@@ -13,6 +13,7 @@ import (
 // retention lets go of the copy; those of the copies it keeps stay, and
 // an edit of a message whose copy went is copied anew.
 func TestRetentionForgetsCopies(t *testing.T) {
+	t.Parallel()
 	w := setUpWith(t, false, func(config *aprond.Config) { config.HistoryRecords = 20 })
 	m := w.mirror()
 	kv := w.fb.host.Store()

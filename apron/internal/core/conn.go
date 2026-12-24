@@ -22,6 +22,12 @@ type Writer interface {
 	Close() error
 }
 
+// StatusCloser is a transport that can close with a status code and a
+// reason, as a WebSocket's close frame carries them (SendLastClosing).
+type StatusCloser interface {
+	CloseStatus(code int, reason string) error
+}
+
 // Fence holds a connection's writer until Done is closed. If Err is then
 // not nil, the frames queued after the fence are never written: the
 // connection writes Options.FenceFailed instead, and closes.
@@ -125,8 +131,12 @@ type Conn struct {
 	// channel operation.
 	stopped atomic.Bool
 	// closing is set once the last batch is queued; nothing more is queued,
-	// and Serve's worker drops the frames still waiting.
-	closing atomic.Bool
+	// and Serve's worker drops the frames still waiting. closeCode and
+	// closeReason are the status the transport closes with, if it can
+	// (StatusCloser), set before that batch is queued.
+	closing     atomic.Bool
+	closeCode   int
+	closeReason string
 	// pinged is set by the first liveness ping (§1); lastFrame is when the
 	// latest frame arrived, in Unix nanoseconds.
 	pinged    atomic.Bool
@@ -352,12 +362,24 @@ func (c *Conn) waitRoom() bool {
 // queue stops the connection at once. It reports whether the frame was
 // queued; only the first call queues one.
 func (c *Conn) SendLast(frame []byte) bool {
+	return c.SendLastClosing(frame, 0, "")
+}
+
+// SendLastClosing queues the connection's last frame, as SendLast does, and
+// has a transport that can (StatusCloser) close with the status code and
+// reason once it is written, unless code is 0.
+func (c *Conn) SendLastClosing(frame []byte, code int, reason string) bool {
 	if !c.closing.CompareAndSwap(false, true) {
 		return false
 	}
 	if c.stopped.Load() {
 		return false
 	}
+	// Only the call that queues the last frame sets the status, and before
+	// the writer can read it.
+	c.qmu.Lock()
+	c.closeCode, c.closeReason = code, reason
+	c.qmu.Unlock()
 	queued, wake := c.push(batch{one: frame, last: true}, nil)
 	if wake {
 		c.Wake()
@@ -499,7 +521,15 @@ func (c *Conn) writeLoop() {
 		}
 		if b.last {
 			// The last frame explains the close; a close handshake
-			// would wait on a peer that may not be reading.
+			// would wait on a peer that may not be reading, but for one
+			// with a status (SendLastClosing), which the transport bounds
+			// in time.
+			c.qmu.Lock()
+			code, reason := c.closeCode, c.closeReason
+			c.qmu.Unlock()
+			if closer, ok := c.t.(StatusCloser); ok && code != 0 {
+				_ = closer.CloseStatus(code, reason)
+			}
 			c.Stop()
 			return
 		}
@@ -630,6 +660,12 @@ func (t WebSocket) Ping(ctx context.Context) error { return t.Conn.Ping(ctx) }
 
 // Close closes the WebSocket without a handshake.
 func (t WebSocket) Close() error { return t.Conn.CloseNow() }
+
+// CloseStatus closes the WebSocket with a close frame of the status code
+// and reason, and the handshake, which the library bounds in time.
+func (t WebSocket) CloseStatus(code int, reason string) error {
+	return t.Conn.Close(websocket.StatusCode(code), reason)
+}
 
 // readBuffers are the buffers ReadMessage reads into.
 var readBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}

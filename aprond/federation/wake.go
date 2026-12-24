@@ -70,8 +70,11 @@ func (m *mirror) registerWake(ctx context.Context, conn *client.Conn) bool {
 	if len(keys) == 0 {
 		return false
 	}
+	// The endpoint ID of a registration before, which the owner may have
+	// removed since, is not this one's: its verification, which may come
+	// first, waits for the result (webhookKeys).
 	m.mu.Lock()
-	m.keys = keys
+	m.keys, m.endpointID = keys, ""
 	m.mu.Unlock()
 	result, _, err := m.call(ctx, conn, "", "push_register", map[string]any{
 		"kind": "webhook", "url": m.f.wakeBase + wakePath + m.wakeKey(), "triggers": []string{"records"}, "mode": "thin",

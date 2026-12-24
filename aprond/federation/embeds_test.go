@@ -74,6 +74,7 @@ func post(t *testing.T, c *aprondtest.Client, room string, body map[string]any) 
 // with embed_ids of its own, and never as text; a save of the owner's
 // keeps and removes the same embeds; live text waits until it ends.
 func TestEmbedsAreCopied(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	result := post(t, w.carol, w.ownerRoom, map[string]any{"text": "Before the fix:", "embeds": []any{
 		map[string]any{"kind": "upload", "title": "dots.png"},

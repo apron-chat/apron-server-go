@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -31,7 +32,8 @@ import (
 
 // relay forwards TCP connections to target, the owner's test server: it
 // can cut every connection, refuse new ones (down), and swallow what the
-// owner sends (deaf), as a connection whose results were lost.
+// owner sends (deaf), as a connection whose results were lost, or hold
+// back one thing it sends (hold).
 type relay struct {
 	t  *testing.T
 	ln net.Listener
@@ -41,6 +43,10 @@ type relay struct {
 	down   bool
 	deaf   bool
 	conns  map[net.Conn]struct{}
+	// held, if set, matches what the owner sends that hold holds back, on
+	// the connection made as the made-th.
+	held func(made int, sent []byte) (wait <-chan struct{})
+	made int
 }
 
 func newRelay(t *testing.T, target string) *relay {
@@ -81,7 +87,17 @@ func (r *relay) serve() {
 			continue
 		}
 		r.mu.Lock()
+		if r.target != target {
+			// The owner restarted, and cut missed this connection, on which
+			// its old server would answer 503 for good.
+			r.mu.Unlock()
+			_ = upstream.Close()
+			_ = downstream.Close()
+			continue
+		}
 		r.conns[downstream], r.conns[upstream] = struct{}{}, struct{}{}
+		r.made++
+		made := r.made
 		r.mu.Unlock()
 		go func() {
 			_, _ = io.Copy(upstream, downstream)
@@ -93,8 +109,13 @@ func (r *relay) serve() {
 			for {
 				n, err := upstream.Read(buf)
 				r.mu.Lock()
-				deaf := r.deaf
+				deaf, held := r.deaf, r.held
 				r.mu.Unlock()
+				if held != nil {
+					if wait := held(made, buf[:n]); wait != nil {
+						<-wait
+					}
+				}
 				if n > 0 && !deaf {
 					if _, err := downstream.Write(buf[:n]); err != nil {
 						break
@@ -120,6 +141,34 @@ func (r *relay) cut() {
 	clear(r.conns)
 }
 
+// hold holds back the first thing the owner sends from now on that holds
+// each of texts, such as the result of one request, and what follows it on
+// its connection, one made from now on if next is set: came is closed once
+// it came, and release, which the test's end calls too, lets it go.
+func (r *relay) hold(next bool, texts ...string) (came <-chan struct{}, release func()) {
+	arrived, released := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.set(func(r *relay) {
+		before := r.made
+		r.held = func(made int, sent []byte) <-chan struct{} {
+			if next && made <= before {
+				return nil
+			}
+			for _, text := range texts {
+				if !bytes.Contains(sent, []byte(text)) {
+					return nil
+				}
+			}
+			var wait <-chan struct{}
+			once.Do(func() { close(arrived); wait = released })
+			return wait
+		}
+	})
+	release = sync.OnceFunc(func() { close(released) })
+	r.t.Cleanup(release)
+	return arrived, release
+}
+
 func (r *relay) set(f func(r *relay)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -133,6 +182,8 @@ type chaos struct {
 	storeA     *store.Memory
 	relay      *relay
 	carolToken string
+	// dial is where the mirror dials A: the relay, unless a test changes it.
+	dial string
 	// configure, if set, changes A's config at each start, and tuneA its
 	// Federation.
 	configure func(*aprond.Config)
@@ -149,6 +200,7 @@ func setUpChaosWith(t *testing.T, configure func(*aprond.Config)) *chaos {
 	w := c.world
 	w.a, w.fa = serveWith(t, addressA, c.storeA, configure)
 	c.relay = newRelay(t, w.a.URL)
+	c.dial = c.relay.url()
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
 	c.carolToken = w.carol.Token
 	var err error
@@ -211,7 +263,7 @@ func (c *chaos) restartMirror(meanwhile func()) {
 	if meanwhile != nil {
 		meanwhile()
 	}
-	c.b, c.fb = serveTuned(c.t, addressB, c.storeB, nil, tuneMirror, addressA+"="+c.relay.url())
+	c.b, c.fb = serveTuned(c.t, addressB, c.storeB, nil, tuneMirror, addressA+"="+c.dial)
 	c.bob, c.dave = c.b.Dial(), c.b.Dial()
 	if err := c.bob.SignInWithToken(bobToken); err != nil {
 		c.t.Fatal(err)
@@ -263,6 +315,7 @@ func records(t *testing.T, c *aprondtest.Client, roomID string) apron.HistoryRes
 // not get: each answers as it did, and A records nothing new; the same id
 // with other params is refused.
 func TestOwnerRestartResent(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	conn := c.linkConn()
 	type sent struct {
@@ -482,6 +535,7 @@ func (w *world) caughtUp(carol *aprondtest.Client, ownerRoom string) {
 // again once A is back. Every message is on both sides once, B's index
 // maps each of Bob's, and B's later writes reach A.
 func TestOwnerRestart(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	bob := dialAs(t, c.b, c.bob)
 	for i := range 5 {
@@ -531,6 +585,7 @@ func TestOwnerRestart(t *testing.T) {
 // one while it is deaf too, once the mirror gives up on the owner's
 // result; the resend of each lands once, and both sides converge.
 func TestRelay(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	bob := dialAs(t, c.b, c.bob)
 	post := func(text string) map[string]any {
@@ -584,6 +639,7 @@ func TestRelay(t *testing.T) {
 // meanwhile gets retry_after, and a join Dave made in the mirror room is
 // kept, and reaches A once B is back; Bob's resend lands once.
 func TestMirrorRestartWhileOwnerAway(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	erin := c.b.Member("erin")
 	_ = erin
@@ -613,11 +669,91 @@ func TestMirrorRestartWhileOwnerAway(t *testing.T) {
 	}
 }
 
+// TestSharedAgainWhileAway: the owner invites the mirror again while it is
+// away, and so shares a thread again that it had stopped sharing, which the
+// mirror mirrors, in a new mirror thread, from then on, as it does when it is
+// told of it live; and the room, which it stopped sharing meanwhile, whose
+// mirror room goes on.
+func TestSharedAgainWhileAway(t *testing.T) {
+	t.Parallel()
+	c := setUpChaos(t)
+	thread := c.thread(c.ownerRoom, "Deploys")
+	stopped := c.mirrorThread(thread)
+	if err := c.carol.Call("room_leave", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the thread stops", func() bool { _, ok := c.mirror().share(thread); return !ok })
+	c.relay.set(func(r *relay) { r.down = true })
+	c.relay.cut()
+	c.disconnected()
+	if err := c.carol.Call("room_leave", map[string]string{"room_id": c.ownerRoom, "user_id": "link-b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.inviteTo(c.ownerRoom)
+	for _, room := range []string{c.ownerRoom, thread} {
+		if _, err := c.carol.Post(room, "shared again"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.relay.set(func(r *relay) { r.down = false })
+	find(t, c.dave, c.mirrorRoom, withText("shared again"))
+	again := c.mirrorThread(thread)
+	find(t, c.dave, again, withText("shared again"))
+	if again == stopped {
+		t.Fatal("the thread that stopped mirrors again")
+	}
+
+	// And as the mirror that comes back reads the log, before it has a list
+	// of what is shared: both go on, with what they got meanwhile.
+	c.relay.set(func(r *relay) { r.down = true })
+	c.relay.cut()
+	c.disconnected()
+	if _, err := c.carol.Post(c.ownerRoom, "while away"); err != nil {
+		t.Fatal(err)
+	}
+	came, release := c.relay.hold(true, `"result"`, "while away")
+	c.relay.set(func(r *relay) { r.down = false })
+	wait(t, "the owner's log", came)
+	for _, room := range []string{c.ownerRoom, thread} {
+		for _, method := range []string{"room_leave", "room_join"} {
+			if err := c.carol.Call(method, map[string]string{"room_id": room, "user_id": "link-b.example"}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := c.carol.Post(room, "shared at once"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The mirror stops a room that it reads the link left, unless the joining
+	// is there too: it applies the log once both rooms' are.
+	m := c.mirror()
+	func() {
+		c.fb.mu.Lock()
+		defer c.fb.mu.Unlock()
+		release()
+		eventually(t, "the link's joinings", func() bool {
+			m.mu.Lock()
+			q := m.queue
+			m.mu.Unlock()
+			if q == nil {
+				return false
+			}
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			return joinsAgain(c.ownerRoom, q.queued) && joinsAgain(thread, q.queued)
+		})
+	}()
+	for _, room := range []string{c.mirrorRoom, again} {
+		find(t, c.dave, room, withText("shared at once"))
+	}
+}
+
 // TestOwnerWritesDuringShutdown: the link's writes that A answers as it
 // shuts down are answered with an error that a mirror sends again
 // (retry_after, internal_error), or by the connection's end, never as a
 // refusal of the write itself, which the mirror passes on to its user.
 func TestOwnerWritesDuringShutdown(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	conn := c.linkConn()
 	var (
@@ -728,6 +864,7 @@ func raceWrites(t *testing.T, c *chaos, n int) {
 // or after its result, and B writes each copy once, applies no stale
 // snapshot over a newer one, and sends nothing back.
 func TestRecordResultRace(t *testing.T) {
+	t.Parallel()
 	raceWrites(t, setUpChaos(t), 30)
 }
 
@@ -797,6 +934,7 @@ func (c *chaos) reactionsConverge() {
 // while Carol reacts to it; each edits theirs in a burst; both toggle
 // reactions on the same messages. Each side ends in the same state.
 func TestConflictingWrites(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	hers, err := c.carol.Post(c.ownerRoom, "hers")
 	if err != nil {
@@ -913,6 +1051,7 @@ func shareWith(t *testing.T, admin *aprondtest.Client, ownerRoom, address string
 // Each mirror writes only its own users' records as them; the other's
 // users are relayed users of its link to A.
 func TestTwoMirrors(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	cServer, _ := serveTuned(t, addressC, store.NewMemory(), nil, tuneMirror, addressA+"="+c.relay.url())
 	frank := cServer.Member("frank", aprond.RoleAdmin)
@@ -973,6 +1112,7 @@ func TestTwoMirrors(t *testing.T) {
 // one link to the other's address. Writes on both sides in both rooms
 // reach the other once, and survive a restart of each.
 func TestBothRoles(t *testing.T) {
+	t.Parallel()
 	aStore, bStore := store.NewMemory(), store.NewMemory()
 	toA, toB := newRelay(t, ""), newRelay(t, "")
 	serveA := func() *aprondtest.Server {
@@ -1050,6 +1190,10 @@ func TestBothRoles(t *testing.T) {
 
 	// B restarts, then A; each writes again.
 	carolToken, bobToken := carol.Token, bob.Token
+	members := memberIDs(t, bob, m1)
+	if !slices.Contains(members, "carol@a.example") {
+		t.Fatalf("the mirror room's members: %v", members)
+	}
 	if err := b.Shutdown(testContext(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -1065,6 +1209,11 @@ func TestBothRoles(t *testing.T) {
 	if err := bob.SignInWithToken(bobToken); err != nil {
 		t.Fatal(err)
 	}
+	// A's users are in B's mirror room still, though B's link to A is also
+	// its mirror's.
+	if after := memberIDs(t, bob, m1); !slices.Equal(after, members) {
+		t.Fatalf("the mirror room's members were %v, and are %v after the restart", members, after)
+	}
 	write(a, b, carol, bob, " again")
 	check("after the restarts", carol, bob)
 }
@@ -1075,6 +1224,7 @@ func TestBothRoles(t *testing.T) {
 // catching up shows what A's history still holds: the message as edited,
 // once.
 func TestRetentionDropsBacklog(t *testing.T) {
+	t.Parallel()
 	c := setUpChaosWith(t, func(config *aprond.Config) { config.HistoryRecords = 20 })
 	if _, err := c.carol.Post(c.ownerRoom, "seen"); err != nil {
 		t.Fatal(err)
@@ -1119,6 +1269,7 @@ func TestRetentionDropsBacklog(t *testing.T) {
 // it may not use as a remote user. A refuses each, or keeps it within
 // the link's users, and its scope holds.
 func TestMisbehavingMirror(t *testing.T) {
+	t.Parallel()
 	c := setUpChaos(t)
 	conn := c.linkConn()
 	n := 0
@@ -1230,6 +1381,7 @@ func TestMisbehavingMirror(t *testing.T) {
 // and as many new remote users, each with a limit of its own, to the
 // mirror's own limit (--remote.mirror-messages).
 func TestMirrorFlood(t *testing.T) {
+	t.Parallel()
 	c := setUpChaosWith(t, func(config *aprond.Config) { config.MessagesPerMinute = 20 })
 	c.restartOwnerTuned(func(f *Federation) { f.Settings.MirrorMessages = 50 })
 	conn := c.linkConn()
