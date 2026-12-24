@@ -117,7 +117,8 @@ func TestAccessConfiguration(t *testing.T) {
 }
 
 // An account keeps where it stands as the server restarts in another mode:
-// one of a public server is a member in lobby mode, and one that waits
+// one of a public server, whose guests show no role, is a member in lobby
+// mode, and one that waits
 // there is a member of a public server, may not sign in to a private one,
 // and waits again in lobby mode, with none of what it was in between.
 func TestAccessModeSwitches(t *testing.T) {
@@ -139,6 +140,8 @@ func TestAccessModeSwitches(t *testing.T) {
 
 	s := at(public)
 	bob := s.account(t, "bob")
+	// A guest shows no role here, as it does with no access modes at all.
+	shows(t, s, s.Guest("Gus"))
 	s.stop(t)
 
 	s = at(lobby.ModeLobby)

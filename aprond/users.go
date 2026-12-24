@@ -291,7 +291,7 @@ func normalizeRole(role string) string {
 }
 
 // reservedLocked reports a role nothing may grant, nor a store hold: one
-// a tier shows (TierOptions.Roles), guest under the default tiers. Open refuses Config.Roles and Invite
+// a tier shows (TierOptions.Roles), and guest (RoleGuest), always. Open refuses Config.Roles and Invite
 // InvitationOptions.Roles with one; an identity's proof, such as an
 // external Identity's Roles, and a grant stored before the role was
 // reserved, grant the others (grantableRoles, grantRolesLocked). role is

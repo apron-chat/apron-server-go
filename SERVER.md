@@ -781,15 +781,16 @@ rooms and delete any message they can see, and `admin` may replace and remove an
 avatar with [`/server`](#commands). Role names are lowercased, so `--role Admin=ada` grants `admin`.
 A role a user holds grants what it permits; the server's access policy
 may also show roles beside a user's, labels that grant nothing, which no
-`--role`, invitation, or external sign-in may grant: `guest` on every
-guest, so that a guest that takes a member's name, or a `user_id` like
-one, does not pass for the member, `waiting` on a waiting account and `welcomed` on a welcomed guest
-of lobby mode ([Access modes](#access-modes)). They are reserved while a
-policy shows them ([Access policy](#access-policy)), `guest` always:
+`--role`, invitation, or external sign-in may grant: in lobby mode
+([Access modes](#access-modes)) `guest` on every guest, so that a guest
+that takes a member's name, or a `user_id` like one, does not pass for the
+member, `guest` and `welcomed` on a welcomed guest, and `waiting` on a
+waiting account. They are reserved while a policy shows them
+([Access policy](#access-policy)), `guest` always:
 `--role` naming one stops the server from starting, `Server.Invite`
 refuses an invitation that names one, and an identity's proof, such as an
 external sign-in's, grants the others it names.
-Guests hold no roles but show `guest`. A `user_id` granted a role but never used is reserved:
+Guests hold no roles, and in public mode show none. A `user_id` granted a role but never used is reserved:
 no guest or new account is given it, so nobody can claim it and then add a
 passkey or address to inherit the role. So a grant by `user_id` applies to
 accounts that already exist; grant a new admin by email address. Roles
@@ -854,9 +855,9 @@ its `user_id`, with a passkey registration, an email addition, or an
 external sign-in, so this server never sends `user` with `old`: what it
 posted and the rooms it is in stay its own. Its tier changes from the
 guest tier to the one the [access policy](#access-policy) admits it with,
-by default the member tier, which is told as a change of its roles: the
-role `guest` goes, and its user objects reach others with `user` `new`
-(its own connection's `auth` result carries `you`), and it joins its new
+by default the member tier. A change of the roles it shows, as in lobby
+mode, where the role `guest` goes, reaches others with `user` `new` (its
+own connection's `auth` result carries `you`), and it joins its new
 tier's default room after the result if that is another, as a welcomed guest
 of lobby mode joins `general` ([Access modes](#access-modes)).
 
@@ -1073,10 +1074,9 @@ threads are otherwise rooms like any other. Members are not joined to it: they j
 public room, as admins and moderators who want to see introductions do.
 
 Guests and **waiting accounts**, the **restricted users**, see only the
-Lobby and its threads. Every guest shows the role `guest`, in this mode
-as in the others ([Identity and profiles](#identity-and-profiles)), so
-nobody in the Lobby can pass as a member by the name or `user_id` beside
-theirs:
+Lobby and its threads. Every guest shows the role `guest` in this mode
+([Identity and profiles](#identity-and-profiles)), so nobody in the Lobby
+can pass as a member by the name or `user_id` beside theirs:
 
 - Every other room, and every message, reaction, and thread in one,
   answers as one that does not exist (`invalid_params`), in every request
@@ -2333,7 +2333,7 @@ with the records that match its triggers. The server's policies:
   complete current objects of the users the call refers to but the
   account (`you`, complete too): every field the server publishes, `name`,
   `avatar`, `roles`, `status`, and `ext`, those empty as their empty
-  values, `"roles": ["guest"]` for a guest, so a bot reads the roles from
+  values, `"roles": []` for a guest too (`["guest"]` in lobby mode), so a bot reads the roles from
   `users`. A call stays within 256 KiB: to fit, `reply_to` goes bare, then
   `rooms` and `users` go, then the records are split over several calls; a
   record too large for any call is left out.
@@ -4463,8 +4463,9 @@ with:
 - `Roles`: roles its users are shown with beside those they hold
   (§3.3.4). Unlike `--role`, they are only shown and grant
   nothing, and no `--role`, invitation, or identity grants them.
-  Whatever the tiers say, the server shows `guest` on every guest and on
-  no account, and keeps it reserved.
+  Whatever the tiers say, the server keeps `guest` reserved, and shows it
+  on no account: a guest tier that shows it marks guests, as lobby mode's
+  does, and without a policy no guest shows it.
 - `Refusal`: the text of the `denied` error its users get for what they
   may not do, in place of the server's own.
 

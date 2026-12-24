@@ -25,8 +25,8 @@ import (
 // each role what it adds; a user with no tier stored, or one no tier
 // defines, is a guest or a member; and with them the server keeps no view,
 // no default room, and hides no room from links. A policy's tiers replace
-// them; and every guest shows the role guest, which nothing grants,
-// whatever its tier.
+// them; and the role guest, which nothing grants, shows on a guest only
+// where its tier shows it, and never on an account.
 func TestDefaultTiers(t *testing.T) {
 	app, _ := newTestServer(t, DefaultConfig())
 	guest, member := newUserState("guest_1", "Ada"), newUserState("ada", "Ada")
@@ -82,10 +82,13 @@ func TestDefaultTiers(t *testing.T) {
 	app.unlock()
 
 	config := DefaultConfig()
-	// A guest tier without Roles: its guests show guest all the same.
+	// A guest tier without Roles: its guests show none, as without a policy.
 	config.Access = newTestPolicy(Tiers{
-		Guest:  NewTier("guest", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}}),
-		Others: []Tier{NewTier("odd", EveryRoom(""), TierOptions{Roles: []string{RoleGuest, "odd"}})},
+		Guest: NewTier("guest", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}}),
+		Others: []Tier{
+			NewTier("odd", EveryRoom(""), TierOptions{Roles: []string{RoleGuest, "odd"}}),
+			NewTier("marked", EveryRoom(""), TierOptions{Roles: []string{RoleGuest}}),
+		},
 	})
 	app, _ = newTestServer(t, config)
 	app.mu.Lock()
@@ -98,14 +101,16 @@ func TestDefaultTiers(t *testing.T) {
 	if !app.permitsLocked(guest, CapWrite) || app.permitsLocked(guest, CapAvatar) || !app.permitsLocked(member, CapAvatar) {
 		t.Error("the policy did not replace the guest tier alone")
 	}
-	if !app.reservedLocked(RoleGuest) || !slices.Equal(guest.shownRoles(), []string{RoleGuest}) || len(member.shownRoles()) != 0 {
+	if !app.reservedLocked(RoleGuest) || len(guest.shownRoles()) != 0 || len(member.shownRoles()) != 0 {
 		t.Errorf("guest is grantable %v, or shown as %v of a guest and %v of a member", !app.reservedLocked(RoleGuest), guest.shownRoles(), member.shownRoles())
 	}
-	// An account in a tier that shows guest is not shown with it.
-	member.Tier = "odd"
+	// A guest in a tier that shows guest is shown with it, and an account
+	// is not.
+	guest.Tier, member.Tier = "marked", "odd"
+	app.refreshShownLocked(guest)
 	app.refreshShownLocked(member)
-	if !slices.Equal(member.shownRoles(), []string{"odd"}) {
-		t.Errorf("an account in a tier that shows guest shows %v", member.shownRoles())
+	if !slices.Equal(guest.shownRoles(), []string{RoleGuest}) || !slices.Equal(member.shownRoles(), []string{"odd"}) {
+		t.Errorf("in tiers that show guest, a guest shows %v and an account %v", guest.shownRoles(), member.shownRoles())
 	}
 }
 

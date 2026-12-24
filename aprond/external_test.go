@@ -728,9 +728,9 @@ func TestExternalRemembersConsent(t *testing.T) {
 // A guest that signs up, by any scheme, becomes the account in place
 // (§3.3.3): it keeps its user_id, whichever one its connection or the
 // scheme asks for, its name, and its rooms, and what it posted is the
-// account's. Its tier becomes the member tier, so the role guest its tier
-// showed goes, and those who share a room with it are told just that: it
-// leaves and joins nothing, and no `user` carries `old`.
+// account's. Its tier becomes the member tier, and those who share a room
+// with it are told nothing: it leaves and joins nothing, no `user` carries
+// `old`, and with no access policy a guest shows no role to lose.
 func TestGuestSignUpBecomesTheAccount(t *testing.T) {
 	identity := &Identity{Subject: "idp:1", Name: "Ext", UserID: "extuser"}
 	config := extensionConfig(ssoExtension(identity))
@@ -775,21 +775,13 @@ func TestGuestSignUpBecomesTheAccount(t *testing.T) {
 		if you["user_id"] != c.userID || you["name"] != "Gus" || len(asList(you["roles"])) != 0 {
 			t.Fatalf("%s: the guest %s became %#v", scheme, c.userID, you)
 		}
-		// The watcher is told that the role guest went, and nothing else.
-		var told bool
+		// The watcher is told of no change of roles, nor anything else.
 		for _, frame := range watcher.drain(t) {
 			params, _ := frame["params"].(map[string]any)
-			if _, has := params["old"]; has || params["memberships"] != nil {
+			user, _ := params["new"].(map[string]any)
+			if _, has := params["old"]; has || params["memberships"] != nil || user["roles"] != nil {
 				t.Fatalf("%s: %#v", scheme, frame)
 			}
-			if user, _ := params["new"].(map[string]any); frame["method"] == "user" && user["user_id"] == c.userID {
-				if roles, has := user["roles"]; has && len(asList(roles)) == 0 {
-					told = true
-				}
-			}
-		}
-		if !told {
-			t.Fatalf("%s: the watcher was not told that the role guest went", scheme)
 		}
 		// The account is in the guest's rooms, and may edit what it posted.
 		c.drain(t)

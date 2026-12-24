@@ -86,8 +86,10 @@ const (
 	RoleModerator = "moderator"
 	// RoleBot marks an extension's bot (Registrar.Bot).
 	RoleBot = "bot"
-	// RoleGuest marks a guest (§3.2), whatever its tier. Nothing may
-	// grant it.
+	// RoleGuest marks a guest (§3.2) where its tier shows it
+	// (TierOptions.Roles), as lobby mode's guests are marked; no guest
+	// shows it without a policy. Nothing may grant it, and no account
+	// shows it.
 	RoleGuest = "guest"
 )
 

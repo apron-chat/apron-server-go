@@ -19,7 +19,7 @@
 // users a principal owns, such as an extension's bots, are members, so a
 // server that starts in lobby mode can grant its first admin with
 // aprond.Config.Roles. Where a user stands shows as a role beside its name
-// (§3.3.4), waiting or welcomed, which nothing may grant
+// (§3.3.4), guest, welcomed, or waiting, which nothing may grant
 // (aprond.TierOptions.Roles). Whether the Lobby is closed to newcomers
 // (/lobby) is kept in the extension's store.
 package lobby
@@ -70,10 +70,10 @@ const Title = "Public Lobby"
 const (
 	// waiting is an account that signed itself up in lobby mode, until
 	// someone welcomes it in. A guest waits in a tier of its own, and shows
-	// guest, as every guest.
+	// guest (aprond.RoleGuest).
 	waiting = "waiting"
 	// welcomed is a guest that was welcomed, which becomes a member once it
-	// signs up.
+	// signs up, and shows guest too.
 	welcomed = "welcomed"
 )
 
@@ -146,8 +146,9 @@ func (*Access) Name() string { return "lobby" }
 // Bind declares the policy's tiers. In lobby mode guests, welcomed guests,
 // and waiting accounts see the Lobby and its threads alone, start there,
 // and may write, and waiting accounts keep an avatar and push registrations
-// too; waiting and welcomed ones show where they stand, beside the role
-// guest every guest shows (aprond.RoleGuest). In private mode a waiting
+// too; each shows where it stands: guests the role guest
+// (aprond.RoleGuest), welcomed ones guest and welcomed, and waiting
+// accounts waiting. In private mode a waiting
 // account left from lobby mode, which may not sign in, shows that it waits,
 // and its default room is the Lobby, so the change of tier that lets it in,
 // by a welcome or as it signs in once it is an admin or a moderator, joins it to
@@ -173,8 +174,8 @@ func (a *Access) makeTiers() {
 	limited := func(name string, shows []string, capabilities ...aprond.Capability) aprond.Tier {
 		return aprond.NewTier(name, aprond.OnlyRooms(a.room), aprond.TierOptions{Capabilities: capabilities, Roles: shows, Refusal: refusal})
 	}
-	a.guest = limited("guest", nil, aprond.CapWrite)
-	a.welcomed = limited(welcomed, []string{welcomed}, aprond.CapWrite)
+	a.guest = limited("guest", []string{aprond.RoleGuest}, aprond.CapWrite)
+	a.welcomed = limited(welcomed, []string{aprond.RoleGuest, welcomed}, aprond.CapWrite)
 	a.waiting = limited(waiting, []string{waiting}, aprond.CapWrite, aprond.CapAvatar, aprond.CapPush)
 }
 

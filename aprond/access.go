@@ -73,8 +73,9 @@ type TierOptions struct {
 	// hold (§3.3.4). Unlike Config.Roles, they are only shown, and grant
 	// nothing. Nothing else grants them either: Open refuses Config.Roles
 	// with one, Server.Invite an invitation, and an identity's proof grants
-	// the others. Whatever its tier, a guest is
-	// shown with the role guest (RoleGuest) too, and an account never is.
+	// the others. The role guest (RoleGuest) is reserved too, whatever the
+	// tiers show: a guest tier that shows it marks guests, as lobby mode's
+	// does, and an account is never shown with it.
 	Roles []string
 	// Refusal is the text of the denied error a tier's user gets for an
 	// action it may not take, "" for the server's own.
@@ -622,18 +623,19 @@ func (s *Server) viewOfLocked(u *userState) *roomScope {
 }
 
 // refreshShownLocked takes again the roles u's user objects carry: those
-// it holds, and those its tier shows (TierOptions.Roles), with guest (RoleGuest)
-// for a guest, whatever its tier, and never for an account; and reports
-// whether they changed (shownRoles).
+// it holds, and those its tier shows (TierOptions.Roles), but guest
+// (RoleGuest) for an account; and reports whether they changed
+// (shownRoles).
 func (s *Server) refreshShownLocked(u *userState) bool {
 	before := u.shownRoles()
 	tierRoles := s.tierOfLocked(u).roles
 	var display []string
 	switch {
+	case len(tierRoles) == 0:
 	case !u.Account():
 		// A guest holds no roles.
-		display = append([]string{RoleGuest}, tierRoles...)
-	case len(tierRoles) > 0:
+		display = slices.Clone(tierRoles)
+	default:
 		display = slices.DeleteFunc(append(slices.Clone(u.roles), tierRoles...), func(role string) bool { return role == RoleGuest })
 	}
 	slices.Sort(display)

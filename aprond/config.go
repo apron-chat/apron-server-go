@@ -277,7 +277,8 @@ type Config struct {
 	// or email address, which names the account with that user_id, and with
 	// that address when it is one. Open refuses a holder that is none of
 	// these, and a role only a tier shows (TierOptions.Roles), which nothing
-	// grants, such as guest, and lobby mode's waiting and welcomed. Roles are
+	// grants, such as lobby mode's waiting and welcomed, and guest, whatever
+	// the tiers show (RoleGuest). Roles are
 	// shown beside names; "admin" and "moderator" may also remove others
 	// from rooms (§4.2.2), and "admin" may replace and remove any custom
 	// emoji (ext:emoji) and set the server's title, description, and avatar
