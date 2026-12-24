@@ -225,12 +225,13 @@ type Access interface {
 	// account. The server's frames list those of them it offers. It reads
 	// them as it starts, once the extensions have, and again after each
 	// AccessCore.SignUpSchemesChanged; any other name stops it from
-	// starting. A guest, and a passkey of someone's own, names nobody for
-	// SignUp to judge, so the server lets in one only by a scheme listed;
-	// an email address or an external identity names someone, and SignUp
-	// decides of it, listed or not. Listing none offers no way to sign up,
-	// and still lets in the invited, and those the allowlist or
-	// Config.Roles names.
+	// starting. The server lets in a newcomer only by a scheme listed, and
+	// as SignUp lets it in: a guest, a passkey of someone's own, an email
+	// address, or an external identity that is not listed it refuses
+	// whatever SignUp answers, unless it is invited or the operator named
+	// it (Newcomer.Invited, Newcomer.Preapproved), which SignUp decides of,
+	// listed or not. Listing none offers no way to sign up, and still lets
+	// in the invited, and those the allowlist or Config.Roles names.
 	SignUpSchemes() []string
 	// SignUp decides whether a newcomer may come in, after the server's own
 	// checks (Config.DisableGuests, the allowlist, SignUpSchemes): a new
@@ -238,9 +239,12 @@ type Access interface {
 	// (Newcomer.From), and one an invitation makes (Newcomer.Invited). The
 	// server stores the tier in the change that makes the user; a guest's
 	// is Tiers.Guest. Someone who comes in as a guest, or signs up with a
-	// passkey of their own, a guest's included, by a scheme SignUpSchemes
-	// leaves out is refused, in the words of SignUp's refusal if it
-	// refuses them, as a closed lobby says why.
+	// passkey of their own, an email address, or an external identity, a
+	// guest's included, by a scheme SignUpSchemes leaves out is refused, in
+	// the words of SignUp's refusal if it refuses them, as a closed lobby
+	// says why; but for an address or identity the invited and the
+	// operator's (Newcomer.Invited, Newcomer.Preapproved), which SignUp
+	// decides of alone.
 	SignUp(n Newcomer) (Tier, error)
 	// SignIn decides whether an account that exists may sign in, by any
 	// scheme, a session's, device's, or service token's resume, or a
@@ -304,7 +308,8 @@ type Newcomer struct {
 	// SchemeEmail, and Identity that identity. Identity is empty for a
 	// guest, and for a passkey's sign-up that SignUpSchemes leaves out,
 	// which the server refuses whatever SignUp answers, in the words of
-	// its refusal.
+	// its refusal; so it does an email or external sign-up SignUpSchemes
+	// leaves out, unless Invited or Preapproved.
 	Scheme   string
 	Identity Principal
 	// Invited reports an invitation's admission (Server.Invite), which
@@ -1029,7 +1034,11 @@ func linkUser(u *userState) bool {
 // admitNewLocked asks the policy whether the newcomer n may come in, after
 // the server's own checks, and with which tier (Access.SignUp), never nil
 // without an error. Its refusal is an *Error of code, unless it is one
-// already. With no policy, everyone comes in, with the default tier.
+// already. With no policy, everyone comes in, with the default tier. An
+// email address or external identity makes an account only by a scheme
+// the policy lists (Access.SignUpSchemes), as the server frames offer it,
+// unless an invitation or the operator lets it in: the policy's own
+// refusal comes first.
 func (s *Server) admitNewLocked(n Newcomer, code int) (*tierState, *Error) {
 	if s.access.policy == nil {
 		if n.Scheme == SchemeGuest {
@@ -1038,7 +1047,11 @@ func (s *Server) admitNewLocked(n Newcomer, code int) (*tierState, *Error) {
 		return s.access.member, nil
 	}
 	t, err := s.access.policy.SignUp(n)
-	return s.answerLocked(t, err, code)
+	tier, refusal := s.answerLocked(t, err, code)
+	if refusal == nil && (n.Scheme == SchemeEmail || n.Scheme == SchemeExternal) && !s.listsLocked(n.Scheme) && !n.Invited && !n.Preapproved {
+		return nil, &Error{Code: code, Message: "This server takes no sign-ups this way; ask an admin for an invite link"}
+	}
+	return tier, refusal
 }
 
 // answerLocked is what a policy answered (Access): the tier t as the server

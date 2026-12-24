@@ -795,11 +795,11 @@ func (p *schemesPolicy) SignUp(n Newcomer) (Tier, error) {
 // The schemes a policy lists to sign up with are those the server frame
 // offers, read as the server starts and at each change the policy tells
 // it of, not for each connection. A guest it does not list is refused in
-// its words; an address it does not list is SignUp's to decide, which
-// lets it in here. A name of no scheme stops the server from starting,
-// and is left out of a change. A guest comes in with the policy's guest
-// tier or not at all, and its passkey makes an account only where the
-// policy lists passkeys.
+// its words; an address it does not list makes no account, by itself or a
+// guest's, though SignUp would let it in, unless the operator names it. A
+// name of no scheme stops the server from starting, and is left out of a
+// change. A guest comes in with the policy's guest tier or not at all, and
+// its passkey makes an account only where the policy lists passkeys.
 func TestSignUpSchemes(t *testing.T) {
 	bad := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
 	bad.listed.Store(&[]string{SchemeEmail, "e-mail"})
@@ -812,7 +812,23 @@ func TestSignUpSchemes(t *testing.T) {
 
 	policy := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
 	policy.listed.Store(&[]string{SchemeEmail})
-	_, mailbox, httpServer := emailTestServer(t, func(config *Config) { config.Access = policy })
+	_, mailbox, httpServer := emailTestServer(t, func(config *Config) {
+		config.Access = policy
+		config.Roles = map[string][]string{"staff": {"ann@example.com"}}
+	})
+	mailed := func(want string) {
+		t.Helper()
+		select {
+		case message := <-mailbox:
+			if message.To != want {
+				t.Fatalf("mailed %s, want %q", message.To, want)
+			}
+		case <-time.After(100 * time.Millisecond):
+			if want != "" {
+				t.Fatalf("mailed nothing, want %s", want)
+			}
+		}
+	}
 	offers := func(auth, signup []any) {
 		t.Helper()
 		_, frame := dialRaw(t, httpServer)
@@ -838,16 +854,30 @@ func TestSignUpSchemes(t *testing.T) {
 	offers([]any{"email", "token"}, []any{})
 	ada, _ := dialRaw(t, httpServer)
 	propose(t, ada, "ada@example.com")
-	approve(t, ada, mailbox.receive(t).Code, nil)
+	mailed("")
+	ann, _ := dialRaw(t, httpServer)
+	propose(t, ann, "ann@example.com")
+	code := mailbox.receive(t).Code
+	if _, result := approve(t, ann, code, nil); result["you"] == nil {
+		t.Fatalf("the sign-up of an address the operator names: %#v", result)
+	}
 
-	listed(SchemeGuest, SchemeEmail)
-	offers([]any{"email", "token", "guest"}, []any{"email", "guest"})
+	listed(SchemeGuest)
+	offers([]any{"email", "token", "guest"}, []any{"guest"})
 	// Each change sent the open connection a new server frame.
 	guest.drain(t)
 	guest.result(t, "auth", "guest-again", map[string]any{"scheme": "guest"})
+	guest.drain(t)
+	propose(t, guest, "gus@example.com")
+	mailed("")
 	if reads := policy.reads.Load() - startReads; reads != 2 {
 		t.Errorf("the server read the schemes %d times for 2 changes", reads)
 	}
+	listed(SchemeGuest, SchemeEmail)
+	offers([]any{"email", "token", "guest"}, []any{"email", "guest"})
+	guest.drain(t)
+	propose(t, guest, "gwen@example.com")
+	mailed("gwen@example.com")
 
 	listed(SchemeEmail, "e-mail")
 	offers([]any{"email", "token"}, []any{"email"})

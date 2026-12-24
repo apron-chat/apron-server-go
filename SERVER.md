@@ -4542,12 +4542,17 @@ refusal's unless it is an `*aprond.Error`:
   those the server offers, and `auth` lists `guest` only if it is listed.
   The server reads the list as it starts and after each
   `SignUpSchemesChanged`, not for each connection, and fails to start on
-  a name of no scheme. A guest, or a passkey of someone's own, names
-  nobody, so it comes in only by a scheme listed; an email address or an
-  external identity names someone, and `SignUp` decides of it, listed or
-  not. An empty list offers no sign-up, and still lets in the invited,
-  and those an allowlist or `--role` names: with an allowlist, `signup`
-  lists email and external sign-in for them anyway.
+  a name of no scheme. A newcomer comes in only by a scheme listed, as
+  `signup` offers it, whatever `SignUp` answers: a guest, a passkey of
+  someone's own, an email address, or an external identity, a guest's
+  sign-up's included (`denied`, "This server takes no sign-ups this way;
+  ask an admin for an invite link", where `SignUp` does not refuse in
+  words of its own; email sign-in mails no code). Only an invitation's
+  account, and an address or identity an allowlist or `--role` names,
+  come in by a scheme not listed, as `SignUp` decides. An empty list
+  offers no sign-up, and still lets in the invited, and those an
+  allowlist or `--role` names: with an allowlist, `signup` lists email
+  and external sign-in for them anyway.
 - `SignUp(Newcomer)` is asked of a new guest, and of a new account, with
   the scheme it came by (`guest` for a guest) and its identity, whether an
   invitation made it, whether the operator let it in ahead (`Preapproved`:
