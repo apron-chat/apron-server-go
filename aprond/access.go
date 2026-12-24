@@ -75,7 +75,10 @@ type TierOptions struct {
 	// with one, Server.Invite an invitation, and an identity's proof grants
 	// the others. The role guest (RoleGuest) is reserved too, whatever the
 	// tiers show: a guest tier that shows it marks guests, as lobby mode's
-	// does, and an account is never shown with it.
+	// does, and an account is never shown with it. When a user that shows
+	// some joins a room, the room's other members get its current object,
+	// with them, after the membership (§3.3.3), as recorded objects, such
+	// as a membership's, carry no roles.
 	Roles []string
 	// Refusal is the text of the denied error a tier's user gets for an
 	// action it may not take, "" for the server's own.

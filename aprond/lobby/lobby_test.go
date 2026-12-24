@@ -247,10 +247,18 @@ func TestLobbyWelcome(t *testing.T) {
 	}
 
 	t.Run("guest", func(t *testing.T) {
-		guest := s.Guest("Gus")
+		// A guest that takes a member's name reaches those in the Lobby as
+		// its membership, then its current object with the role guest
+		// (§3.3.3), which a name cannot hide. Its rename tells the name.
+		told(t, ada)
+		guest := s.Guest("Ada")
 		id := guest.UserID
 		told(t, guest)
-		told(t, ada)
+		arrived(t, ada, id, `{"new":{"user_id":"`+id+`","name":"Ada","roles":["guest"],"status":"online"}}`)
+		do(t, guest, "me", object{"name": "Gus"})
+		if frames := raw(t, ada); !slices.Equal(frames, []string{`{"method":"user","params":{"new":{"user_id":"` + id + `","name":"Gus"}}}`}) {
+			t.Fatalf("the rename: %s", frames)
+		}
 		do(t, ada, "command", object{"room_id": "general", "body": object{"text": "/welcome @" + id}})
 		expect(t, ada, "user "+id+" [guest welcomed]", "notice @"+id+" is welcomed: they become a member once they sign up, unless they leave first.")
 		expect(t, guest, "you [guest welcomed]", "notice @ada welcomed you. Add a way to sign in to finish joining; until you do, closing this page ends your visit.")
@@ -278,6 +286,14 @@ func TestLobbyWelcome(t *testing.T) {
 			t.Fatalf("%s signed up as %s", id, otto.UserID)
 		}
 		shows(t, s, otto, "waiting")
+		// Invisible, it joins a thread of the Lobby: those in it are told
+		// where it stands, and not that it is there.
+		do(t, otto, "me", object{"status": "invisible"})
+		thread := makeRoom(t, ada, object{"parent_room_id": "lobby", "title": "Intros"})
+		told(t, ada)
+		do(t, otto, "room_join", object{"room_id": thread})
+		arrived(t, ada, id, `{"new":{"user_id":"`+id+`","name":"Otto","roles":["waiting"]}}`)
+		do(t, otto, "room_leave", object{"room_id": thread})
 		told(t, otto)
 		says(t, ada, "general", "/welcome "+id, "@"+id+" is in: they are a member now.")
 		expect(t, otto, "you []", "joined general", "notice @ada welcomed you in.")

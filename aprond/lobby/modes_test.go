@@ -140,8 +140,12 @@ func TestAccessModeSwitches(t *testing.T) {
 
 	s := at(public)
 	bob := s.account(t, "bob")
-	// A guest shows no role here, as it does with no access modes at all.
-	shows(t, s, s.Guest("Gus"))
+	told(t, bob)
+	// A guest shows no role here, as it does with no access modes at all,
+	// and its arrival tells others its status alone.
+	gus := s.Guest("Gus")
+	shows(t, s, gus)
+	arrived(t, bob, gus.UserID, `{"new":{"user_id":"`+gus.UserID+`","status":"online"}}`)
 	s.stop(t)
 
 	s = at(lobby.ModeLobby)

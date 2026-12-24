@@ -141,22 +141,70 @@ func (s *server) noCodes(t *testing.T, addresses ...string) {
 // (describe).
 func told(t *testing.T, c *aprondtest.Client) []string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
-	defer cancel()
-	if err := c.Conn.Sync(ctx); err != nil {
-		t.Fatalf("%s: %v", c.UserID, err)
-	}
 	var frames []string
-	for range c.Conn.Pending() {
-		f, err := c.Conn.Next(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, f := range taken(t, c) {
 		if text := describe(t, f); text != "" {
 			frames = append(frames, text)
 		}
 	}
 	return frames
+}
+
+// raw takes the frames c got and has not taken, as they came.
+func raw(t *testing.T, c *aprondtest.Client) []string {
+	t.Helper()
+	var frames []string
+	for _, f := range taken(t, c) {
+		frames = append(frames, string(f.Raw))
+	}
+	return frames
+}
+
+// taken takes the frames c got and has not taken.
+func taken(t *testing.T, c *aprondtest.Client) []aprontest.Frame {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	if err := c.Conn.Sync(ctx); err != nil {
+		t.Fatalf("%s: %v", c.UserID, err)
+	}
+	var frames []aprontest.Frame
+	for range c.Conn.Pending() {
+		f, err := c.Conn.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, f)
+	}
+	return frames
+}
+
+// arrived checks what c is told as userID joins a room c is in: the
+// membership, a recorded object without roles, then the user notification
+// user, as JSON, if it is not "".
+func arrived(t *testing.T, c *aprondtest.Client, userID, user string) {
+	t.Helper()
+	frames := taken(t, c)
+	if len(frames) == 0 || frames[0].Method != "room_update" {
+		t.Fatalf("%s was told %d frames, not first a room_update", c.UserID, len(frames))
+	}
+	var update apron.RoomUpdate
+	if err := frames[0].Decode(&update); err != nil || len(update.Memberships) != 1 || len(update.Memberships[0].Members) != 1 {
+		t.Fatalf("%s: %s", c.UserID, frames[0].Raw)
+	}
+	if member := update.Memberships[0].Members[0]; !member.Joined || member.User.UserID != userID || member.User.Roles != nil {
+		t.Fatalf("%s was told the membership %s", c.UserID, frames[0].Raw)
+	}
+	var got []string
+	for _, f := range frames[1:] {
+		if f.Method != "user" {
+			t.Fatalf("%s was told %s", c.UserID, f.Raw)
+		}
+		got = append(got, string(f.Params))
+	}
+	if want := []string{user}; user == "" && len(got) > 0 || user != "" && !slices.Equal(got, want) {
+		t.Fatalf("%s was told\n\t%s\nwant\n\t%s", c.UserID, strings.Join(got, "\n\t"), user)
+	}
 }
 
 // describe is a frame in a few words, such as "notice Welcome", "you

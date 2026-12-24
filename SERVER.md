@@ -1110,7 +1110,15 @@ can pass as a member by the name or `user_id` beside theirs:
   them only from the Lobby. `ext:command_list` and `/help` list them no
   form they would be refused.
 - Their user objects reach only those who share a room with them, as
-  anyone's do.
+  anyone's do. When one joins a room that others are in, the Lobby or one
+  of its threads, those others get its membership, then a `user` `new`
+  with its current object, its roles included, such as
+  `{"user_id": "guest_7", "name": "Ada", "roles": ["guest"], "status": "online"}`,
+  in place of the bare status others get of anyone's join; the status is
+  left out when it is offline or none. So they see who is a guest from its
+  first message, whatever name it took. Memberships and messages' `from`
+  are recorded objects, which carry no roles, so that the role of a guest
+  who signs up does not come back with its records.
 - The Lobby's edge is decided by the tiers, not by who is in the Lobby
   now: nothing logged in the Lobby or its threads since it became one names
   a room outside them, which restricted users cannot see, those who come later included.
@@ -4462,7 +4470,9 @@ with:
   has webhooks.
 - `Roles`: roles its users are shown with beside those they hold
   (§3.3.4). Unlike `--role`, they are only shown and grant
-  nothing, and no `--role`, invitation, or identity grants them.
+  nothing, and no `--role`, invitation, or identity grants them. When a
+  user that shows some joins a room, the room's other members get its
+  current object with them, after the membership.
   Whatever the tiers say, the server keeps `guest` reserved, and shows it
   on no account: a guest tier that shows it marks guests, as lobby mode's
   does, and without a policy no guest shows it.
