@@ -258,7 +258,8 @@ type Access interface {
 	// account signs in right after SignUp made it, so what SignUp lets in,
 	// SignIn must too: a refusal then leaves the account made, and its
 	// invitation used. It is asked of every account as the server starts,
-	// which signs out those it refuses; and of an account whose roles
+	// which signs out those it refuses, but keeps their session and device
+	// tokens, refused in its words until it lets them in; and of an account whose roles
 	// changed, where a refusal waits for the next sign-in. It is not asked
 	// of a user a principal owns (User.Owner). Returning u.Tier lets the
 	// account in as it is; another tier is stored as the account's. An

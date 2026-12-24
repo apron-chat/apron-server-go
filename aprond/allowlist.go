@@ -421,12 +421,17 @@ func (s *Server) startSignIn() error {
 		s.logger.Warn("apron: nobody can sign in until the access policy lists guests: the server has no sign-in scheme, such as passkeys, email sign-in, or an extension's external sign-in")
 	}
 	if s.allowlist != nil || s.access.policy != nil {
-		// Each account the list or the policy refuses now is signed out,
-		// and each other takes the tier the policy gives it now, as when
-		// the policy changed while the server was down (admitLocked).
+		// Each account the list refuses now is signed out, and each the
+		// policy refuses held out (holdOutLocked); each other takes the
+		// tier the policy gives it now, as when the policy changed while
+		// the server was down (admitLocked).
 		for _, u := range s.users.All() {
-			if u.Account() && s.admitLocked(u) != nil {
+			switch {
+			case !u.Account():
+			case !s.listAdmitsLocked(u):
 				s.signOutLocked(u)
+			case s.signInLocked(u) != nil:
+				s.holdOutLocked(u)
 			}
 		}
 	}
@@ -455,13 +460,7 @@ func connectionClosing() *Error {
 // allowed (consents.go), and its writes that have not finished end
 // (endWritesLocked).
 func (s *Server) signOutLocked(u *userState) {
-	s.mustHoldLock()
-	s.endWritesLocked(u, nil)
-	s.forgetConsentsLocked(u)
-	s.revokeServicesOfLocked(u)
-	for c := range u.clients {
-		c.closeWithError(&Error{Code: CodeDenied, Message: "This account may no longer sign in to this server"})
-	}
+	s.holdOutLocked(u)
 	for key, session := range s.sessions.All() {
 		if session.User == u {
 			s.sessions.Delete(key)
@@ -471,6 +470,22 @@ func (s *Server) signOutLocked(u *userState) {
 		if device.User == u {
 			s.devices.Delete(key)
 		}
+	}
+}
+
+// holdOutLocked signs out an account the access policy refuses as the
+// server starts (Access.SignIn) but for its session and device tokens:
+// its connections close, its service tokens, push registrations, and the
+// apps it allowed are forgotten, and its writes end, while a token it
+// kept is refused in the policy's words, such as that it waits to be let
+// in, and signs it in again once the policy lets it.
+func (s *Server) holdOutLocked(u *userState) {
+	s.mustHoldLock()
+	s.endWritesLocked(u, nil)
+	s.forgetConsentsLocked(u)
+	s.revokeServicesOfLocked(u)
+	for c := range u.clients {
+		c.closeWithError(&Error{Code: CodeDenied, Message: "This account may no longer sign in to this server"})
 	}
 	for _, registration := range s.pushes.Of(u.id) {
 		s.removePushLocked(registration)

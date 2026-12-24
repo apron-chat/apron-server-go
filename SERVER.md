@@ -1371,7 +1371,7 @@ admin." ([The Lobby](#the-lobby)).
 moderators, only to let in the waiting accounts an earlier lobby mode left:
 it clears the tier, and from then on the account signs in as a member,
 and joins `general`; it was signed out at start, so it has no connection
-to tell. Guests do not exist there, and nothing makes new waiting accounts.
+to tell, but a session or device token it kept signs it in again. Guests do not exist there, and nothing makes new waiting accounts.
 Its target rules are lobby mode's: a member is left as it is, and an
 unknown user is `invalid_params`. `Waiting` reports such an account, and
 `Welcome` lets it in. An allowlist entry does not, nor does a `--role`
@@ -1393,10 +1393,12 @@ tiers and whether the Lobby is closed:
   mode the tiers apply again, and those accounts leave any other rooms
   they joined.
 - **lobby to private**: waiting accounts may not sign in (`denied`, "Your
-  account is waiting for an admin or moderator to welcome you in"), and are signed out at
-  start: their session, device, and service tokens and push registrations
-  are forgotten, while what they posted, their profiles, and their tiers
-  stay, until `/welcome` lets one in. An admin or moderator by `--role` is
+  account is waiting for an admin or moderator to welcome you in", which
+  their session and device tokens are answered with too), and are signed
+  out at start: their service tokens, push registrations, and the apps
+  they allowed are forgotten, while their session and device tokens, what
+  they posted, their profiles, and their tiers stay, until `/welcome` lets
+  one in, when those tokens sign it in again. An admin or moderator by `--role` is
   never waiting.
 - **private to either**: nothing to migrate.
 - **to a version from before access modes**: that version drops the tier of
@@ -4640,7 +4642,9 @@ refusal's unless it is an `*aprond.Error`:
   whether email sign-in mails it a code, and wherever else the server
   checks that it may still sign in. A new account signs in right after
   `SignUp` made it, so what `SignUp` lets in, `SignIn` must too. It is asked
-  of every account at start, signing out the ones it refuses; and of an
+  of every account at start, signing out the ones it refuses but for
+  their session and device tokens, which it answers in its refusal's
+  words, and which sign them in again once it lets them; and of an
   account whose roles changed, where a refusal waits for the next sign-in.
   It returns the user's own `Tier` to let it in as it is; another is
   stored. An account of a tier the policy does not declare comes with the

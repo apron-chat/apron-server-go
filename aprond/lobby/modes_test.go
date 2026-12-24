@@ -156,6 +156,7 @@ func TestAccessModeSwitches(t *testing.T) {
 	shows(t, s, bob)
 	do(t, bob, "history", object{"room_id": "general"})
 	wes := s.account(t, "wes")
+	session := wes.Token
 	notices, err := wes.Command("lobby", "/invite-device phone")
 	device := regexp.MustCompile(`apron_device_[\w-]{43}`).FindString(strings.Join(notices, " "))
 	if err != nil || device == "" {
@@ -170,7 +171,7 @@ func TestAccessModeSwitches(t *testing.T) {
 	s.stop(t)
 
 	s = at(public)
-	wes = resume(s, wes.Token)
+	wes = resume(s, session)
 	shows(t, s, wes)
 	do(t, wes, "room_join", object{"room_id": "general"})
 	mine := makeRoom(t, wes, object{"title": "Wes's"})
@@ -182,7 +183,7 @@ func TestAccessModeSwitches(t *testing.T) {
 	// either of its tokens; and the link acts for it in no room, not by
 	// leaving the room out either.
 	s = at(lobby.ModeLobby)
-	for _, token := range []string{wes.Token, device} {
+	for _, token := range []string{session, device} {
 		wes = resume(s, token)
 		shows(t, s, wes, "waiting")
 		inRooms(t, wes, "lobby")
@@ -205,20 +206,13 @@ func TestAccessModeSwitches(t *testing.T) {
 	}
 	s.stop(t)
 
-	var host *aprond.Host
-	s = at(lobby.ModePrivate, with("peek", func(r *aprond.Registrar) error {
-		host = r.Host
-		return nil
-	}))
-	if err := s.Dial().SignInWithToken(device); apron.CodeOf(err) != aprond.CodeDenied {
-		t.Fatalf("wes in private mode: %v", err)
-	}
-	// The policy tells it, as one that signs in with a passkey, that it
-	// waits, not that the server is invite-only.
-	if user, ok := host.User("wes"); !ok {
-		t.Fatal("no wes")
-	} else if _, err := s.access.SignIn(user); apron.CodeOf(err) != aprond.CodeDenied || !strings.Contains(err.Error(), "Your account is waiting for an admin or moderator to welcome you in") {
-		t.Fatalf("wes's sign-in in private mode: %v", err)
+	// Its tokens are refused, saying that it waits, not that the server
+	// is invite-only or that its session expired.
+	s = at(lobby.ModePrivate)
+	for _, token := range []string{session, device} {
+		if err := s.Dial().SignInWithToken(token); apron.CodeOf(err) != aprond.CodeDenied || !strings.Contains(err.Error(), "Your account is waiting for an admin or moderator to welcome you in") {
+			t.Fatalf("wes's token in private mode: %v", err)
+		}
 	}
 	s.noCodes(t, "wes@example.com")
 	resume(s, bob.Token)
@@ -279,7 +273,8 @@ func TestPrivateMode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"wes", "val", "sam"} {
+	waiting := s.account(t, "wes").Token
+	for _, id := range []string{"val", "sam"} {
 		s.account(t, id)
 	}
 	s.stop(t)
@@ -341,7 +336,8 @@ func TestPrivateMode(t *testing.T) {
 		if !s.access.Waiting("val") {
 			t.Fatal("val does not wait")
 		}
-		wes := s.account(t, "wes")
+		// The session it had in lobby mode signs it in now.
+		wes := s.SignIn(apron.AuthParams{Scheme: "token", Token: waiting})
 		shows(t, s, wes)
 		inRooms(t, wes, "general", "lobby")
 	})
