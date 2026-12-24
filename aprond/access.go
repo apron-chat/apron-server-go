@@ -884,16 +884,17 @@ func (s *Server) isDefaultRoomLocked(r *roomState) bool {
 
 // roomFor is the room_id a request of c's addresses: roomID, or without
 // one (§3.5.1) its user's default room (defaultRoomLocked). The caller
-// does not hold s.mu.
+// does not hold s.mu, which it takes only while some tier has a default
+// room of its own: the tiers do not change while the server runs.
 func (s *Server) roomFor(c *client, roomID string) string {
 	if roomID != "" {
 		return roomID
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if len(s.access.defaultRooms) == 0 {
 		return defaultRoomID
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if r := s.defaultRoomLocked(c.user); r != nil {
 		return r.ID()
 	}
