@@ -29,13 +29,13 @@ import (
 // to decide (Config.Access). It declares its tiers once, as the server
 // starts (Access.Bind), and they stay as they are while it runs. The server
 // reads which schemes anyone may sign up with (Access.SignUpSchemes), and
-// asks it once for each newcomer (Access.SignUp) and sign-in
-// (Access.SignIn): that is the only policy code that runs holding the
-// server's lock. A
-// policy that changes its mind sets a user's tier through its AccessCore,
-// which applies the change as a scope change is applied
-// (viewChangedLocked). With no policy, every newcomer the server's own checks admit comes in, as a guest
-// (GuestTier) or a member (MemberTier).
+// asks it about newcomers (Access.SignUp) and sign-ins (Access.SignIn),
+// each time it checks one, which may be more than once for the same
+// person: that is the only policy code that runs holding the server's
+// lock. A policy that changes its mind sets a user's tier through its
+// AccessCore, which applies the change as a scope change is applied
+// (viewChangedLocked). With no policy, every newcomer the server's own
+// checks admit comes in, as a guest (GuestTier) or a member (MemberTier).
 //
 // A policy's mistake keeps people out, or the server from starting, and
 // lets nobody see more: a tier says what it sees, a view of rooms always

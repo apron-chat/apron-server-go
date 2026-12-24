@@ -22,11 +22,11 @@ import (
 )
 
 // The default tiers grant guests and members the actions everyone has, and
-// each role what it adds, as the server did before tiers; a user with no
-// tier stored, or one no tier defines, is a guest or a member; and with
-// them the server keeps no view, no default room, and hides no room from links. A
-// policy's tiers replace them; and every guest shows the role guest, which
-// nothing grants, whatever its tier.
+// each role what it adds; a user with no tier stored, or one no tier
+// defines, is a guest or a member; and with them the server keeps no view,
+// no default room, and hides no room from links. A policy's tiers replace
+// them; and every guest shows the role guest, which nothing grants,
+// whatever its tier.
 func TestDefaultTiers(t *testing.T) {
 	app, _ := newTestServer(t, DefaultConfig())
 	guest, member := newUserState("guest_1", "Ada"), newUserState("ada", "Ada")
