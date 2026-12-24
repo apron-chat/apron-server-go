@@ -1197,7 +1197,8 @@ any account.
 
 ### Welcoming
 
-`/welcome <user_id>`, in any room, for admins and moderators (`denied`
+`/welcome <user_id>`, in any room, for admins and moderators, bots that
+`--role` makes one included, such as `--admin-token-file`'s admin (`denied`
 otherwise, and not listed in their `/help`), takes its user from, in
 order: the one user in `body.mentions`, whatever the command's text says
 (a client's mention text may be a display name); else a `user_id` typed as

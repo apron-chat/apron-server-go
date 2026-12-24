@@ -564,8 +564,8 @@ func TestLobbyCloseEndsWrites(t *testing.T) {
 
 // What extensions see and do in lobby mode: only the Lobby and its
 // threads are public, while it is open; a write without a room_id is in the
-// writer's default room, the Lobby for a guest; and bots and links' users are
-// members, who wait for nobody.
+// writer's default room, the Lobby for a guest; bots and links' users are
+// members, who wait for nobody; and a bot with a role welcomes people in.
 func TestLobbyExtensions(t *testing.T) {
 	const remote, bob = "wss://b.example/ws", "bob@b.example"
 	var host *aprond.Host
@@ -602,10 +602,14 @@ func TestLobbyExtensions(t *testing.T) {
 	if _, err := bot.Post(t.Context(), "general", "hi"); err != nil || s.access.Waiting("helper") {
 		t.Fatalf("the bot waits, or does not post in general: %v", err)
 	}
-	// A moderator that is a bot welcomes nobody in: people do.
+	// A bot the operator made a moderator, as --admin-token-file's admin
+	// is an admin, lets people in, and opens and closes the Lobby.
 	s.account(t, "wes")
-	if _, err := bot.Call(t.Context(), "command", object{"room_id": "general", "body": object{"text": "/welcome wes"}}); apron.CodeOf(err) != aprond.CodeDenied || !s.access.Waiting("wes") {
+	if _, err := bot.Call(t.Context(), "command", object{"room_id": "general", "body": object{"text": "/welcome wes"}}); err != nil || s.access.Waiting("wes") {
 		t.Fatalf("a bot's /welcome: %v", err)
+	}
+	if _, err := bot.Call(t.Context(), "command", object{"room_id": "general", "body": object{"text": "/lobby"}}); err != nil {
+		t.Fatalf("a bot's /lobby: %v", err)
 	}
 
 	// A link's rooms bound where its users act (Link.Share), and no link has

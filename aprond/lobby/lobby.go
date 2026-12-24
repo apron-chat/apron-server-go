@@ -179,11 +179,14 @@ func (a *Access) makeTiers() {
 	a.waiting = limited(waiting, []string{waiting}, aprond.CapWrite, aprond.CapAvatar, aprond.CapPush)
 }
 
-// moderates reports an admin or a moderator that is a person, not a user a
-// principal owns: who may welcome others in and open and close the Lobby,
-// and who is a member whatever its tier was.
+// moderates reports an admin or a moderator: who may welcome others in and
+// open and close the Lobby, and who is a member whatever its tier was. A
+// user a principal owns, such as an extension's bot, holds a role only as
+// the operator grants it (aprond.Config.Roles), as --admin-token-file's
+// admin does, so one with either role moderates too, as it removes
+// people from rooms.
 func moderates(u aprond.User) bool {
-	return u.Owner == "" && (u.HasRole(aprond.RoleAdmin) || u.HasRole(aprond.RoleModerator))
+	return u.HasRole(aprond.RoleAdmin) || u.HasRole(aprond.RoleModerator)
 }
 
 // inviteOnly refuses, in private mode, someone an invitation, or the
@@ -328,8 +331,8 @@ type state struct {
 	Closed bool `json:"closed,omitzero"`
 }
 
-// mayWelcome lets admins and moderators use /welcome and /lobby, but not
-// the users a principal owns (moderates).
+// mayWelcome lets admins and moderators use /welcome and /lobby
+// (moderates).
 func mayWelcome(u aprond.User, _ aprond.Room) bool { return moderates(u) }
 
 // welcomeCommand is /welcome, with the description of the mode it is in.
