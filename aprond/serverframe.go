@@ -163,20 +163,27 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 			info.Push = kinds
 		}
 	}
-	if s.config.Welcome != "" {
-		info.Welcome = s.config.Welcome
-	}
+	roomDescribes := false
 	for _, field := range profileFields {
 		if value, source := s.profileValueForLocked(field, view.defaultRoom); value != "" && (revealed || source != fromRoom) {
 			switch field {
 			case "title":
 				info.Title = value
 			case "description":
-				info.Description = value
+				info.Description, roomDescribes = value, source == fromRoom
 			case "avatar":
 				info.Avatar = value
 			}
 		}
+	}
+	// The operator's welcome, else the access policy's (Greeter), unless
+	// the default room's description, which admins write for those it
+	// greets, is the frame's.
+	switch {
+	case s.config.Welcome != "":
+		info.Welcome = s.config.Welcome
+	case !roomDescribes:
+		info.Welcome = s.access.offered.welcome
 	}
 	if s.config.MaxPrivateRooms > 0 {
 		// ext:settings (apron's EXTENSIONS.md): read_cursors is absent,

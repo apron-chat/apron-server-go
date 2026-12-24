@@ -272,6 +272,21 @@ type Arriver interface {
 	Arrived(ctx context.Context, u User)
 }
 
+// Greeter is an Access policy that tells newcomers how its server takes
+// them in: the server frame's welcome (§3.1), which clients show on their
+// sign-in screen, where the operator set none (Config.Welcome) and the
+// frame's description is not that of the newcomer's default room, whose
+// words, which admins edit, greet newcomers then. Greeting is that text,
+// in CommonMark, given the schemes the server frames list to sign up with
+// (§3.2), or "" for none. The server asks it with SignUpSchemes, as it
+// starts and after each AccessCore.SignUpSchemesChanged, and holds its
+// lock as it does: it is quick, changes nothing, and calls nothing that
+// takes the lock. Every connection gets a new server frame when the text
+// changes.
+type Greeter interface {
+	Greeting(signup []string) string
+}
+
 // The schemes a policy names (§3.2), in Access.SignUpSchemes and
 // Newcomer.Scheme.
 const (
@@ -463,6 +478,8 @@ type offered struct {
 	signup string
 	// newcomer is the tier a new guest gets, nil when there are none.
 	newcomer *tierState
+	// welcome is the policy's words for newcomers (Greeter), or "".
+	welcome string
 }
 
 // setAccess binds the server's access policy, and takes the tiers it
@@ -787,12 +804,13 @@ func (s *Server) offerChangedLocked() {
 
 // offeredLocked is what the server frames offer newcomers now.
 func (s *Server) offeredLocked() offered {
-	o := offered{
-		open:   s.signUpLocked().Open,
-		signup: strings.Join(s.signupSchemesLocked(s.authSchemesLocked()), " "),
-	}
+	signup := s.signupSchemesLocked(s.authSchemesLocked())
+	o := offered{open: s.signUpLocked().Open, signup: strings.Join(signup, " ")}
 	if s.guestsAllowedLocked() {
 		o.newcomer = s.access.guest
+	}
+	if greeter, ok := s.access.policy.(Greeter); ok {
+		o.welcome = greeter.Greeting(signup)
 	}
 	return o
 }

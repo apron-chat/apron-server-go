@@ -35,13 +35,24 @@ func TestLobbyConformance(t *testing.T) {
 	conformance.Run(t, conformance.Config{URL: serve(t, lobby.ModeLobby).WebSocketURL(), Skip: skip})
 }
 
+// welcomeOpen is the server frame's welcome while the Lobby is open, and
+// the server has a scheme to sign up with.
+const welcomeOpen = "**Welcome to the Public Lobby.** Introduce yourself there as a guest; an admin or moderator can welcome you in. Register to keep your place, or sign in if you have an account."
+
 // Newcomers are offered guests and sign-up, and the server frame's
 // description is the Lobby's for them, and general's for a member, which a
-// sign-in sends. An edit of the Lobby's reaches those it is for; an edit
-// of another room's sends nobody a server frame.
+// sign-in sends. Without one, its welcome tells newcomers what to do. An
+// edit of the Lobby's reaches those it is for; an edit of another room's
+// sends nobody a server frame. The operator's welcome comes first.
 func TestLobbyServerFrame(t *testing.T) {
 	s := serve(t, lobby.ModeLobby)
 	ada := s.account(t, "ada")
+	if info := s.Dial().ServerInfo(); info.Welcome != welcomeOpen || info.Description != "" {
+		t.Fatalf("a newcomer's server frame before any description: %+v", info)
+	}
+	if info := s.Guest("Gus").ServerInfo(); info.Welcome != welcomeOpen {
+		t.Fatalf("a guest's server frame: %+v", info)
+	}
 	other := makeRoom(t, ada, object{"title": "Other"})
 	describe := func(roomID, description string) {
 		t.Helper()
@@ -51,7 +62,7 @@ func TestLobbyServerFrame(t *testing.T) {
 	describe("lobby", "Say hello")
 	newcomer := s.Dial()
 	info := newcomer.ServerInfo()
-	if !slices.Equal(info.Auth, []string{"email", "token", "guest"}) || !slices.Equal(info.Signup, []string{"email", "guest"}) || info.Description != "Say hello" {
+	if !slices.Equal(info.Auth, []string{"email", "token", "guest"}) || !slices.Equal(info.Signup, []string{"email", "guest"}) || info.Description != "Say hello" || info.Welcome != "" {
 		t.Fatalf("a newcomer's server frame %+v", info)
 	}
 	if err := newcomer.SignInWithToken(ada.Token); err != nil {
@@ -74,6 +85,11 @@ func TestLobbyServerFrame(t *testing.T) {
 	}
 	if info := s.Dial().ServerInfo(); info.Description != "Say hi" {
 		t.Fatalf("a newcomer's description after an edit: %q", info.Description)
+	}
+
+	s = serve(t, lobby.ModeLobby, func(config *aprond.Config) { config.Welcome = "Read the rules first." })
+	if info := s.Dial().ServerInfo(); info.Welcome != "Read the rules first." {
+		t.Fatalf("the operator's welcome: %+v", info)
 	}
 }
 
@@ -492,7 +508,8 @@ func TestLobbyOpenAndClose(t *testing.T) {
 
 	s = serve(t, lobby.ModeLobby, keptIn(memory), passkeys)
 	newcomer := s.Dial()
-	if info := newcomer.ServerInfo(); slices.Contains(info.Auth, "guest") || len(info.Signup) != 0 || s.access.Open() {
+	if info := newcomer.ServerInfo(); slices.Contains(info.Auth, "guest") || len(info.Signup) != 0 || s.access.Open() ||
+		info.Welcome != "**The Public Lobby is closed.** Sign in, or join with an invite link from an admin." {
 		t.Fatalf("a newcomer's server frame while closed: %+v", info)
 	}
 	if err := newcomer.SignInAsGuest("Gus"); apron.CodeOf(err) != aprond.CodeUnsupported || !strings.Contains(err.Error(), "The Public Lobby is closed; sign in with an account") {

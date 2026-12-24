@@ -145,6 +145,9 @@ func TestAccessModeSwitches(t *testing.T) {
 	// and its arrival tells others its status alone.
 	gus := s.Guest("Gus")
 	shows(t, s, gus)
+	if info := gus.ServerInfo(); info.Welcome != "" {
+		t.Fatalf("a public server's welcome: %q", info.Welcome)
+	}
 	arrived(t, bob, gus.UserID, `{"new":{"user_id":"`+gus.UserID+`","status":"online"}}`)
 	s.stop(t)
 
@@ -285,7 +288,8 @@ func TestPrivateMode(t *testing.T) {
 	t.Run("newcomers", func(t *testing.T) {
 		c := s.Dial()
 		// signup lists nothing: only an invitation makes an account.
-		if info := c.ServerInfo(); slices.Contains(info.Auth, "guest") || !slices.Contains(info.Auth, "email") || len(info.Signup) != 0 || info.Description != "" {
+		if info := c.ServerInfo(); slices.Contains(info.Auth, "guest") || !slices.Contains(info.Auth, "email") || len(info.Signup) != 0 || info.Description != "" ||
+			info.Welcome != "**This server is invite-only.** Sign in, or join with an invite link from an admin." {
 			t.Fatalf("the server frame %+v", info)
 		}
 		if err := c.SignInAsGuest("Gus"); apron.CodeOf(err) != aprond.CodeUnsupported || !strings.Contains(err.Error(), "This server has no guests; sign in with an account") {

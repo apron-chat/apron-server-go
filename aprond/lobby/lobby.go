@@ -207,6 +207,32 @@ func roleRefusal(name string) string {
 	return "/" + name + " needs one of the roles " + aprond.RoleAdmin + ", " + aprond.RoleModerator
 }
 
+// Greeting tells newcomers how the server takes them in, where neither the
+// operator (--welcome) nor the description of the Lobby, or of the room
+// they come to, does (aprond.Greeter): in lobby mode, that guests
+// introduce themselves in the Lobby and an admin or moderator welcomes
+// them in, and, with a scheme to sign up with, that signing up keeps
+// their place; while the Lobby is closed, and in private mode, how one
+// comes in then.
+func (a *Access) Greeting(signup []string) string {
+	switch {
+	case a.mode == ModePrivate:
+		return "**This server is invite-only.** Sign in, or join with an invite link from an admin."
+	case a.closed.Load():
+		return "**The " + Title + " is closed.** Sign in, or join with an invite link from an admin."
+	}
+	text := "**Welcome to the " + Title + ".** "
+	if slices.Contains(signup, aprond.SchemeGuest) {
+		text += "Introduce yourself there as a guest; an admin or moderator can welcome you in."
+	} else {
+		text += "Sign up and introduce yourself there; an admin or moderator can welcome you in."
+	}
+	if slices.ContainsFunc(signup, func(scheme string) bool { return scheme != aprond.SchemeGuest }) {
+		text += " Register to keep your place, or sign in if you have an account."
+	}
+	return text
+}
+
 // SignUpSchemes lists every scheme in lobby mode while the Lobby is open,
 // and none while it is closed, or in private mode, where only an
 // invitation, or the operator's word, makes an account.

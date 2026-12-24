@@ -160,7 +160,9 @@ Flags (`aprond --help` lists them all):
   [Rooms](#rooms-threads-and-membership).
 - `--welcome <commonmark>` sets `server.welcome`, which clients show on their
   sign-in screen, such as "Chat as a guest, or sign in with email to keep
-  your name. Codes expire after 10 minutes."
+  your name. Codes expire after 10 minutes." Without it, lobby and private
+  mode say how they take newcomers in ([Access modes](#access-modes)); a
+  public server sends none.
 - `--title <name>`, `--description <commonmark>`, and `--avatar <url>` set
   `server.title`, `server.description`, and `server.avatar`, which show
   people which server this is, such as in a list of servers: a plain name,
@@ -1159,12 +1161,27 @@ The `server` frame of a connection that is not signed in, or is signed in
 as a restricted user, takes its `description`, when no `--description` or
 `/server description` sets one, from the Lobby's description rather than
 `general`'s; a sign-in that changes which one applies is followed by a new
-`server` frame, and so is an edit of the Lobby's description. Lobby mode
-adds nothing to the protocol: no capability or `ext` key says that a user
-is restricted, or that the Lobby is open. Restricted users learn where they
-stand from the Lobby's description, which clients show as the server's,
-and from `~private` notices; clients learn which rooms they see from
-`room_list` and `room_update` as always.
+`server` frame, and so is an edit of the Lobby's description. Its
+`welcome`, for the sign-in screen, is `--welcome`'s, else, while no room's
+description is the frame's `description`, the mode's own (the frames of
+members, whose description is `general`'s, alike):
+
+- an open Lobby: "**Welcome to the Public Lobby.** Introduce yourself
+  there as a guest; an admin or moderator can welcome you in. Register to
+  keep your place, or sign in if you have an account." (the last sentence
+  only where there is a scheme to sign up with besides guests);
+- a closed Lobby: "**The Public Lobby is closed.** Sign in, or join with
+  an invite link from an admin.";
+- private mode: "**This server is invite-only.** Sign in, or join with an
+  invite link from an admin."
+
+A change of it, as `/lobby` opens or closes the Lobby, sends every
+connection a new `server` frame. Lobby mode adds nothing to the protocol:
+no capability or `ext` key says that a user is restricted, or that the
+Lobby is open. Restricted users learn where they stand from the Lobby's
+description, which clients show as the server's, from the `welcome`
+before it has one, and from `~private` notices; clients learn which rooms
+they see from `room_list` and `room_update` as always.
 
 ### Waiting accounts
 
@@ -1337,7 +1354,10 @@ mode. A program embedding the server can instead make an invitation with
 allowlist, since an invitation is a secret one person was given (it uses
 `webauthn`, which stays in `server.auth`); with an allowlist, the schemes an
 allowlisted identity may sign up with, such as `email`, as on any server
-whose sign-in an extension restricts, and never `webauthn`.
+whose sign-in an extension restricts, and never `webauthn`. Its
+`server.welcome`, without `--welcome`, is "**This server is invite-only.**
+Sign in, or join with an invite link from an admin." ([The
+Lobby](#the-lobby)).
 
 `/welcome <user_id>` exists in private mode too, for admins and
 moderators, only to let in the waiting accounts an earlier lobby mode left:
@@ -4567,7 +4587,11 @@ Through its `AccessCore` a policy changes its mind:
   sends every connection a new `server` frame if that changed what it
   offers, as `/lobby` does.
 
-A policy that is an `Arriver` hears of each newcomer it admitted once it
+A policy that is a `Greeter` gives the `server` frame's `welcome` where
+`--welcome` gives none and the newcomer's default room's description is not
+the frame's (`Greeting`, asked with `SignUpSchemes`, given the schemes the
+frames list in `signup`), as lobby and private mode do. A policy that is
+an `Arriver` hears of each newcomer it admitted once it
 is stored (`Arrived`), outside the lock, so it may make a room for it with
 a bot and `Host.Join` it there; a guest's sign-up is no newcomer. Users a
 principal owns, extensions' bots and links' remote users (ext:remote
