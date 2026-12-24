@@ -891,7 +891,8 @@ type User struct {
 	// Account is false for a guest.
 	Account bool
 	// Tier is the user's tier (Access.SignUp, AccessCore.SetTier): without
-	// an access policy, GuestTier or MemberTier.
+	// an access policy, GuestTier or MemberTier. It is the zero Tier for an
+	// account stored with a tier the policy does not declare (Access.SignIn).
 	Tier Tier
 	// Owner is the ID of the principal that manages the user, "" for a
 	// person or a guest: ~ext:<name> for an extension's bot

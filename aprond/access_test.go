@@ -475,11 +475,17 @@ func TestSetTier(t *testing.T) {
 	if err := policy.core.SetTier(ctx, c.userID, GuestTier(), MemberTier()); !errors.Is(err, ErrTierChanged) {
 		t.Fatalf("SetTier from a tier the user does not have: %v", err)
 	}
-	// Nor does one of a tier the policy did not declare, whatever its name.
-	for _, tiers := range [][2]Tier{{quiet, {}}, {quiet, NewTier("mute", EveryRoom(""), TierOptions{})}, {{}, mute}} {
+	// Nor does one of a tier the policy did not declare, whatever its name;
+	// from the zero Tier, which only an account of a tier the policy no
+	// longer declares has (TestStoredTiersAndDefaultRooms), the user's tier
+	// changed.
+	for _, tiers := range [][2]Tier{{quiet, {}}, {quiet, NewTier("mute", EveryRoom(""), TierOptions{})}, {NewTier("quiet", EveryRoom(""), TierOptions{}), mute}} {
 		if err := policy.core.SetTier(ctx, c.userID, tiers[0], tiers[1]); err == nil || errors.Is(err, ErrTierChanged) {
-			t.Errorf("SetTier from %q to an undeclared %q: %v", tiers[0], tiers[1], err)
+			t.Errorf("SetTier from %q to %q, one of them undeclared: %v", tiers[0], tiers[1], err)
 		}
+	}
+	if err := policy.core.SetTier(ctx, c.userID, Tier{}, mute); !errors.Is(err, ErrTierChanged) {
+		t.Errorf("SetTier from the zero Tier: %v", err)
 	}
 	if err := policy.core.SetTier(ctx, c.userID, quiet, GuestTier()); err != nil {
 		t.Fatal(err)
@@ -989,7 +995,8 @@ func TestReadmitOnRoleChange(t *testing.T) {
 
 // An account keeps the tier it was given when a later start of the server
 // declares another as its members', an account made before there was a
-// policy included, and a private room is nobody's default room.
+// policy included, and a private room is nobody's default room. One whose
+// tier the policy declares no more stays out until the policy places it.
 func TestStoredTiersAndDefaultRooms(t *testing.T) {
 	newbie := NewTier("newbie", OnlyRooms(""), TierOptions{})
 	trusted := NewTier("trusted", EveryRoom(""), TierOptions{Capabilities: everyoneMay})
@@ -1025,15 +1032,36 @@ func TestStoredTiersAndDefaultRooms(t *testing.T) {
 		t.Errorf("a guest whose default room is private joined %v", joined)
 	}
 	stop()
-	// One that no longer declares it makes the account a member, and says so.
+	// One that no longer declares it keeps the account out, with no tier
+	// and nothing it may do, until its SignIn gives it one it declares, as
+	// it does one of them here; and it says so.
 	var logged bytes.Buffer
+	policy := newTestPolicy(Tiers{})
+	policy.signIn[early] = answer{tier: MemberTier()}
 	app, _, _ = startWith(t, kept, t.TempDir(), func(config *Config) {
-		config.Access = newTestPolicy(Tiers{})
+		config.Access = policy
 		config.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 	})
 	app.mu.RLock()
+	u := app.users.Get(id)
+	if tier := app.tierOfLocked(u).Tier; tier != (Tier{}) || userViewOf(u).Tier != (Tier{}) || app.admittedLocked(u) || app.permitsLocked(u, CapWrite) ||
+		!strings.Contains(logged.String(), "tier=newbie accounts=1") {
+		t.Errorf("an account of a tier no longer declared is %q, admitted %t; logged %s", tier, app.admittedLocked(u), &logged)
+	}
+	if u := app.users.Get(early); u.Tier != "" || app.tierOfLocked(u).Tier != MemberTier() || !app.admittedLocked(u) {
+		t.Errorf("an account the policy places is %q (%q)", app.tierOfLocked(u).Tier, u.Tier)
+	}
+	app.mu.RUnlock()
+	// SetTier places it too, from the zero Tier.
+	if err := policy.core.SetTier(ctx, id, MemberTier(), MemberTier()); !errors.Is(err, ErrTierChanged) {
+		t.Errorf("SetTier from the members' tier: %v", err)
+	}
+	if err := policy.core.SetTier(ctx, id, Tier{}, MemberTier()); err != nil {
+		t.Fatal(err)
+	}
+	app.mu.RLock()
 	defer app.mu.RUnlock()
-	if tier := app.tierOfLocked(app.users.Get(id)).Tier; tier != MemberTier() || !strings.Contains(logged.String(), "tier=newbie accounts=2") {
-		t.Errorf("an account of a tier no longer declared is %q; logged %s", tier, &logged)
+	if u := app.users.Get(id); app.tierOfLocked(u).Tier != MemberTier() || !app.admittedLocked(u) {
+		t.Errorf("an account SetTier places is %q", app.tierOfLocked(u).Tier)
 	}
 }

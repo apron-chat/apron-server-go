@@ -275,16 +275,26 @@ func (a *Access) SignUp(n aprond.Newcomer) (aprond.Tier, error) {
 
 // SignIn lets an account in as it is, but a waiting account that is an
 // admin or a moderator, which is a member, and any other in private mode,
-// which may not sign in until /welcome lets it in.
+// which may not sign in until /welcome lets it in. An account of a tier
+// the policy does not declare, as another policy left it (the zero Tier),
+// waits as a waiting account does.
 func (a *Access) SignIn(u aprond.User) (aprond.Tier, error) {
 	switch {
-	case u.Tier != a.waiting:
+	case !a.waits(u):
 	case moderates(u):
 		return aprond.MemberTier(), nil
 	case a.mode == ModePrivate:
 		return aprond.Tier{}, stillWaiting()
+	default:
+		return a.waiting, nil
 	}
 	return u.Tier, nil
+}
+
+// waits reports a waiting account, or one of a tier the policy does not
+// declare (Access.SignIn), which waits too.
+func (a *Access) waits(u aprond.User) bool {
+	return u.Tier == a.waiting || u.Account && u.Tier == (aprond.Tier{})
 }
 
 // Arrived keeps each guest, whom closing the Lobby lets go (setClosed)
@@ -459,14 +469,14 @@ func (a *Access) welcome(ctx context.Context, target aprond.User, by string) (st
 		var done string
 		switch {
 		case moderates(target), target.Owner != "":
-		case a.mode == ModePrivate && target.Tier == a.waiting:
+		case a.mode == ModePrivate && a.waits(target):
 			to, done = aprond.MemberTier(), fmt.Sprintf("@%s is in: they may sign in as a member now.", target.ID)
 		case a.mode == ModePrivate:
 		case target.Tier == a.guest:
 			to, done = a.welcomed, fmt.Sprintf("@%s is welcomed: they become a member once they sign up, unless they leave first.", target.ID)
 		case target.Tier == a.welcomed:
 			return fmt.Sprintf("@%s is welcomed already; they become a member once they sign up, unless they leave first.", target.ID), nil
-		case target.Tier == a.waiting:
+		case a.waits(target):
 			to, done = aprond.MemberTier(), fmt.Sprintf("@%s is in: they are a member now.", target.ID)
 		}
 		if to == (aprond.Tier{}) {
@@ -544,7 +554,7 @@ func (a *Access) Waiting(userID string) bool {
 		return false
 	}
 	u, ok := host.User(userID)
-	return ok && (u.Tier == a.waiting || u.Tier == a.guest && a.mode == ModeLobby)
+	return ok && (a.waits(u) || u.Tier == a.guest && a.mode == ModeLobby)
 }
 
 // Open reports whether the Lobby is open to newcomers, in lobby mode.

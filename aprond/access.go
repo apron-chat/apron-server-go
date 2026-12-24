@@ -40,9 +40,10 @@ import (
 // A policy's mistake keeps people out, or the server from starting, and
 // lets nobody see more: a tier says what it sees, a view of rooms always
 // holds its default room, and an answer with an error, no tier, or a tier
-// the policy did not declare refuses. One mistake is the policy's to avoid: the
-// accounts of a tier it declares no more, as after a rename, are its
-// members (tierOfLocked), which the server warns of as it starts.
+// the policy did not declare refuses. The accounts of a tier it declares no
+// more, as after a rename, have no tier (the zero Tier), and may neither
+// sign in nor do anything until its SignIn, or SetTier, gives them one it
+// declares (tierOfLocked), which the server warns of as it starts.
 //
 // Who a room's records reach is still the server's: its members, each of
 // whom sees it, and, for push, the users of its private rooms (§4.9.2),
@@ -187,9 +188,10 @@ type Tiers struct {
 	// sees what a guest would. SignUp decides only whether a guest comes
 	// in: another tier for one refuses it, as the policy's mistake.
 	Guest Tier
-	// Member is the tier of an account that has none stored, or one stored
-	// whose name no tier declared has, such as MemberTier: every account
-	// from before the policy, and every bot and remote user.
+	// Member is the tier of an account that has none stored, such as
+	// MemberTier: every account from before the policy, and every bot and
+	// remote user. An account stored with a tier whose name no tier
+	// declared has, as after a rename, has none (Access.SignIn).
 	Member Tier
 	// Others are the policy's other tiers.
 	Others []Tier
@@ -257,7 +259,11 @@ type Access interface {
 	// which signs out those it refuses; and of an account whose roles
 	// changed, where a refusal waits for the next sign-in. It is not asked
 	// of a user a principal owns (User.Owner). Returning u.Tier lets the
-	// account in as it is; another tier is stored as the account's.
+	// account in as it is; another tier is stored as the account's. An
+	// account stored with a tier the policy does not declare, as after it
+	// renamed one, comes with the zero Tier, and may do nothing: SignIn
+	// places it with a tier it declares, and leaves it out with the zero
+	// Tier, quietly, as the server warns of such accounts as it starts.
 	SignIn(u User) (Tier, error)
 }
 
@@ -454,6 +460,11 @@ type accessState struct {
 	// guest and member are those of a user that has none stored.
 	tiers         map[string]*tierState
 	guest, member *tierState
+	// unplaced is the tier of an account whose stored tier the policy does
+	// not declare (tierOfLocked), nil without a policy: the zero Tier,
+	// which grants nothing and sees the rooms the account is in, until the
+	// policy's SignIn places it.
+	unplaced *tierState
 	// reserved are the roles the tiers show (TierOptions.Roles), and guest
 	// (RoleGuest), which nothing may grant.
 	reserved []string
@@ -523,6 +534,9 @@ func (s *Server) setAccess(config Config) error {
 		confined = append(confined, t.def.sees.rooms...)
 	}
 	a.guest, a.member = a.tiers[tiers.Guest.Name()], a.tiers[tiers.Member.Name()]
+	if a.policy != nil {
+		a.unplaced = &tierState{joined: true, scope: rooms.JoinedScope()}
+	}
 	slices.Sort(a.defaultRooms)
 	a.defaultRooms = slices.Compact(a.defaultRooms)
 	a.unshared = rooms.ScopeWithout(confined)
@@ -567,21 +581,28 @@ func (s *Server) checkDefaultRoomsLocked() error {
 
 // tierOfLocked is u's tier: the one stored with it if a tier of that name
 // is declared, else the policy's for guests, for a guest or someone who has
-// not signed in (nil), and for members, for an account. So a server that
-// drops a tier, as one that drops a policy does, lets its users do what
+// not signed in (nil), and for members, for an account. An account whose
+// stored tier the policy does not declare, as after it renamed one, has
+// none (unplaced), and may not sign in until the policy's SignIn places
+// it (signInTierLocked). Without a policy every tier stored is undeclared,
+// and its accounts are members: so a server that
+// drops a policy lets its users do what
 // everyone does, and keeps their tiers for when it declares them again.
 func (s *Server) tierOfLocked(u *userState) *tierState {
 	if u != nil && u.Tier != "" {
 		if t := s.access.tiers[u.Tier]; t != nil {
 			return t
 		}
+		if s.access.unplaced != nil && u.Account() && !u.Owned() {
+			return s.access.unplaced
+		}
 	}
 	return s.defaultTierLocked(u)
 }
 
 // warnUndeclaredLocked logs the accounts whose stored tier the policy does
-// not declare, as after it renamed one: they are its members now
-// (tierOfLocked), who may see and do more than the tier let them.
+// not declare, as after it renamed one, and that its SignIn did not place
+// as the server started: they may not sign in (tierOfLocked).
 func (s *Server) warnUndeclaredLocked() {
 	missing := make(map[string]int)
 	for _, u := range s.users.All() {
@@ -590,7 +611,7 @@ func (s *Server) warnUndeclaredLocked() {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(missing)) {
-		s.logger.Warn("apron: accounts have a tier the access policy does not declare, and are its members", "tier", name, "accounts", missing[name])
+		s.logger.Warn("apron: accounts have a tier the access policy does not declare, and may not sign in until its SignIn gives them one", "tier", name, "accounts", missing[name])
 	}
 }
 
@@ -631,8 +652,8 @@ func (s *Server) permitsLocked(u *userState, c Capability) bool {
 // refusedLocked is the error that refuses u an action it may not take:
 // its tier's Refusal, else fallback.
 func (s *Server) refusedLocked(u *userState, fallback *Error) *Error {
-	if refusal := s.tierOfLocked(u).def.Refusal; refusal != "" {
-		return Denied(refusal)
+	if t := s.tierOfLocked(u); t.def != nil && t.def.Refusal != "" {
+		return Denied(t.def.Refusal)
 	}
 	return fallback
 }
@@ -726,15 +747,16 @@ var ErrTierChanged = errors.New("apron: the user's tier changed")
 // nothing and returns ErrTierChanged, so that a policy that decided from
 // what it read of the user decides again. It returns once the tier is
 // stored, ErrNoSuchUser for a user that does not exist, and another error
-// for a tier the policy did not declare (Access.Bind). A guest's tier lasts
-// as long as the guest.
+// for a tier the policy did not declare (Access.Bind), but from may be the
+// zero Tier of an account stored with a tier it does not declare
+// (Access.SignIn). A guest's tier lasts as long as the guest.
 func (a *AccessCore) SetTier(ctx context.Context, userID string, from, to Tier) error {
 	s := a.s
 	if !a.lock() {
 		return errors.New("apron: SetTier before the server has the access policy's tiers")
 	}
 	next := s.declaredLocked(to)
-	if next == nil || s.declaredLocked(from) == nil {
+	if next == nil || from != (Tier{}) && s.declaredLocked(from) == nil {
 		s.unlock()
 		return fmt.Errorf("apron: SetTier from %q to %q: the access policy did not declare both tiers", from, to)
 	}
@@ -1105,11 +1127,16 @@ func (s *Server) signInTierLocked(u *userState) (*tierState, *Error) {
 	}
 	user := userViewOf(u)
 	t, err := s.access.policy.SignIn(user)
-	if err == nil && t == user.Tier && t != (Tier{}) && u.Tier != "" {
-		// Its own, which is the members' when the policy does not declare
-		// the one stored: that stays stored (tierOfLocked). An account with
-		// none stored is given the members' by name (storeTierLocked).
+	switch {
+	case err == nil && t == user.Tier && t != (Tier{}) && u.Tier != "":
+		// Its own. An account with none stored is given the members' by
+		// name (storeTierLocked).
 		return nil, nil
+	case err == nil && t == (Tier{}) && s.tierOfLocked(u) == s.access.unplaced:
+		// One whose stored tier the policy does not declare, left where it
+		// stands: out, as the server logged as it started
+		// (warnUndeclaredLocked).
+		return nil, notAdmitted()
 	}
 	return s.answerLocked(t, err, CodeDenied)
 }

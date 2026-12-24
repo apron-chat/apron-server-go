@@ -4524,11 +4524,17 @@ rooms.
 `Bind(*AccessCore)` hands the policy its handle, as `Open` starts the
 server, before it restores its state, and returns the policy's `Tiers`:
 `Guest`, the tier of every guest, and of someone not signed in where the
-policy lists guests (another tier from `SignUp` for a guest refuses it); `Member`, that of an account with none stored, or one stored that
-no declared tier has the name of, and of every bot and remote user; and
-`Others`. So a server that drops a tier keeps its users' tiers for when it
-declares it again; until then they are members, and with a policy the
-server logs at each start how many accounts that is. `Open` fails on a tier
+policy lists guests (another tier from `SignUp` for a guest refuses it); `Member`, that of an account with none stored, and of every bot and
+remote user; and `Others`. So a server that drops a tier keeps its users'
+tiers for when it declares it again. Until then, or until the policy
+places them, its accounts have no tier (`User.Tier` is the zero `Tier`),
+and may neither sign in nor do anything: `SignIn` is asked of each as the
+server starts, and a tier it declares places the account, while the zero
+`Tier` leaves it out, as does `AccessCore.SetTier` from the zero `Tier`;
+the server logs at each start how many accounts are left out. Lobby and
+private mode take such accounts as waiting accounts. Without a policy,
+a stored tier is a member's (lobby to public, under
+[Switching modes](#switching-modes)). `Open` fails on a tier
 missing its name or view, two of one name, a `Capability` the server does
 not check, or no `Guest` or `Member`.
 
@@ -4569,7 +4575,8 @@ refusal's unless it is an `*aprond.Error`:
   of every account at start, signing out the ones it refuses; and of an
   account whose roles changed, where a refusal waits for the next sign-in.
   It returns the user's own `Tier` to let it in as it is; another is
-  stored.
+  stored. An account of a tier the policy does not declare comes with the
+  zero `Tier`, which, returned, keeps it out without an error logged.
 
 Any error refuses, whatever tier is beside it, and so do no tier and a
 tier the policy did not declare, which the server logs as errors. All

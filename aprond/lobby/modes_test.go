@@ -337,6 +337,62 @@ func TestPrivateMode(t *testing.T) {
 	})
 }
 
+// trustedPolicy is another policy than lobby mode's, which gives every
+// account it makes a tier of its own.
+type trustedPolicy struct{ trusted aprond.Tier }
+
+func (p *trustedPolicy) Bind(*aprond.AccessCore) aprond.Tiers {
+	p.trusted = aprond.NewTier("trusted", aprond.EveryRoom(""), aprond.TierOptions{Capabilities: []aprond.Capability{aprond.CapWrite}})
+	return aprond.Tiers{Guest: aprond.GuestTier(), Member: aprond.MemberTier(), Others: []aprond.Tier{p.trusted}}
+}
+
+func (*trustedPolicy) SignUpSchemes() []string {
+	return []string{aprond.SchemeGuest, aprond.SchemeEmail}
+}
+
+func (p *trustedPolicy) SignUp(n aprond.Newcomer) (aprond.Tier, error) {
+	if n.Scheme == aprond.SchemeGuest {
+		return aprond.GuestTier(), nil
+	}
+	return p.trusted, nil
+}
+
+func (*trustedPolicy) SignIn(u aprond.User) (aprond.Tier, error) { return u.Tier, nil }
+
+// An account of a tier that lobby and private mode do not declare, as
+// another policy left it, waits as a waiting account does: in the Lobby,
+// in lobby mode, and out in private mode until /welcome lets it in; an
+// admin or moderator is a member.
+func TestUndeclaredTiers(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []lobby.Mode{lobby.ModeLobby, lobby.ModePrivate} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			memory := store.NewMemory()
+			s := serve(t, public, keptIn(memory), func(config *aprond.Config) { config.Access = &trustedPolicy{} })
+			for _, id := range []string{"tess", "tom", "mo"} {
+				s.account(t, id)
+			}
+			s.stop(t)
+
+			s = serve(t, mode, keptIn(memory))
+			shows(t, s, s.account(t, "mo"), "moderator")
+			if !s.access.Waiting("tess") {
+				t.Fatal("tess does not wait")
+			}
+			if mode == lobby.ModeLobby {
+				tess := s.account(t, "tess")
+				shows(t, s, tess, "waiting")
+				inRooms(t, tess, "lobby")
+				return
+			}
+			s.noCodes(t, "tom@example.com")
+			says(t, s.account(t, "ada"), "general", "/welcome tess", "@tess is in: they may sign in as a member now.")
+			shows(t, s, s.account(t, "tess"))
+		})
+	}
+}
+
 // An allowlist is the operator's own word in private mode: an address it
 // names may make its account. An account that waits is let in by /welcome,
 // not by the list, which it must be on as well.
