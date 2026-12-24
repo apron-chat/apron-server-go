@@ -176,9 +176,10 @@ var roleCapabilities = map[string][]Capability{
 // Tiers are the tiers a policy declares (Access.Bind), each with a name of
 // its own. Open fails without Guest or Member.
 type Tiers struct {
-	// Guest is the tier of someone who has not signed in, who sees what a
-	// new guest would where SignUpSchemes lists SchemeGuest, such as
-	// GuestTier; SignUp gives each guest its tier, this one or another.
+	// Guest is the tier of every guest, such as GuestTier, and of someone
+	// who has not signed in where SignUpSchemes lists SchemeGuest, who
+	// sees what a guest would. SignUp decides only whether a guest comes
+	// in: another tier for one refuses it, as the policy's mistake.
 	Guest Tier
 	// Member is the tier of an account that has none stored, or one stored
 	// whose name no tier declared has, such as MemberTier: every account
@@ -229,10 +230,11 @@ type Access interface {
 	// checks (Config.DisableGuests, the allowlist, SignUpSchemes): a new
 	// guest, or a new account, a guest's sign-up's included
 	// (Newcomer.From), and one an invitation makes (Newcomer.Invited). The
-	// server stores the tier in the change that makes the user. Someone who
-	// comes in as a guest, or signs up with a passkey of their own, by a
-	// scheme SignUpSchemes leaves out is refused in the words of SignUp's
-	// refusal, if it refuses them, as a closed lobby says why.
+	// server stores the tier in the change that makes the user; a guest's
+	// is Tiers.Guest. Someone who comes in as a guest, or signs up with a
+	// passkey of their own, a guest's included, by a scheme SignUpSchemes
+	// leaves out is refused, in the words of SignUp's refusal if it
+	// refuses them, as a closed lobby says why.
 	SignUp(n Newcomer) (Tier, error)
 	// SignIn decides whether an account that exists may sign in, by any
 	// scheme, a session's, device's, or service token's resume, or a
@@ -497,7 +499,11 @@ func (s *Server) setAccess(config Config) error {
 	a.homes = slices.Compact(a.homes)
 	a.unshared = rooms.ScopeWithout(confined)
 	// What newcomers are offered, which the extensions' Init may ask of
-	// (Host.Public), before sign-in starts and takes it again.
+	// (Host.Public), before sign-in starts and reads the policy's
+	// schemes, and takes it, again.
+	if err := s.readSignUpSchemesLocked(); err != nil {
+		return err
+	}
 	a.offered = s.offeredLocked()
 	return nil
 }

@@ -791,7 +791,9 @@ func (p *schemesPolicy) SignUp(n Newcomer) (Tier, error) {
 // it of, not for each connection. A guest it does not list is refused in
 // its words; an address it does not list is SignUp's to decide, which
 // lets it in here. A name of no scheme stops the server from starting,
-// and is left out of a change.
+// and is left out of a change. A guest comes in with the policy's guest
+// tier or not at all, and its passkey makes an account only where the
+// policy lists passkeys.
 func TestSignUpSchemes(t *testing.T) {
 	bad := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
 	bad.listed.Store(&[]string{SchemeEmail, "e-mail"})
@@ -818,6 +820,7 @@ func TestSignUpSchemes(t *testing.T) {
 		policy.core.SignUpSchemesChanged()
 	}
 
+	startReads := policy.reads.Load()
 	offers([]any{"email", "token"}, []any{"email"})
 	guest, _ := dialRaw(t, httpServer)
 	frame := guest.call(t, "auth", "guest", map[string]any{"scheme": "guest"})
@@ -836,12 +839,38 @@ func TestSignUpSchemes(t *testing.T) {
 	// Each change sent the open connection a new server frame.
 	guest.drain(t)
 	guest.result(t, "auth", "guest-again", map[string]any{"scheme": "guest"})
-	if reads := policy.reads.Load(); reads != 3 {
-		t.Errorf("the server read the schemes %d times, want 3", reads)
+	if reads := policy.reads.Load() - startReads; reads != 2 {
+		t.Errorf("the server read the schemes %d times for 2 changes", reads)
 	}
 
 	listed(SchemeEmail, "e-mail")
 	offers([]any{"email", "token"}, []any{"email"})
+
+	// A guest comes in with the guest tier alone: another refuses it.
+	answers := &answerPolicy{}
+	answers.answer.Store(&answer{tier: MemberTier()})
+	config = DefaultConfig()
+	config.Access = answers
+	_, answerServer := newTestServer(t, config)
+	member, _ := dialRaw(t, answerServer)
+	member.expectError(t, "auth", "guest", map[string]any{"scheme": "guest"}, CodeUnsupported)
+
+	// A guest's passkey makes no account where the policy lists guests but
+	// no passkeys.
+	passkeys := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
+	passkeys.listed.Store(&[]string{SchemeGuest})
+	config = DefaultConfig()
+	config.Access = passkeys
+	config.WebAuthn = testWebAuthn(t)
+	_, passkeyServer := newTestServer(t, config)
+	visitor, _ := dialOrigin(t, passkeyServer, testPasskeyOrigin)
+	guestAuth(t, visitor)
+	authenticator := newTestAuthenticator(t)
+	options := passkeyResult(t, passkeyCall(t, visitor, "begin", "register", "begin", nil))
+	frame = passkeyCall(t, visitor, "finish", "register", "finish", map[string]any{"credential": authenticator.registration(t, options, testPasskeyOrigin)})
+	if failure, _ := frame["error"].(map[string]any); failure["code"] != float64(CodeDenied) {
+		t.Errorf("a guest's passkey where the policy lists none: %#v", frame)
+	}
 }
 
 // rolePolicy holds back new accounts in a tier of their own, quiet, and

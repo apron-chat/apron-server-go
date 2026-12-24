@@ -4487,8 +4487,8 @@ rooms.
 
 `Bind(*AccessCore)` hands the policy its handle, as `Open` starts the
 server, before it restores its state, and returns the policy's `Tiers`:
-`Guest`, the tier of a guest or someone not signed in that was given no
-other; `Member`, that of an account with none stored, or one stored that
+`Guest`, the tier of every guest, and of someone not signed in where the
+policy lists guests (another tier from `SignUp` for a guest refuses it); `Member`, that of an account with none stored, or one stored that
 no declared tier has the name of, and of every bot and remote user; and
 `Others`. So a server that drops a tier keeps its users' tiers for when it
 declares it again; until then they are members, and with a policy the
@@ -4517,9 +4517,9 @@ refusal's unless it is an `*aprond.Error`:
   invitation made it, whether the operator let it in ahead (`Preapproved`:
   by `--role` or an allowlist), and the guest whose sign-up makes it an
   account in place (`From`), which takes the tier given. Someone who
-  comes in as a guest, or with a passkey of their own, by a scheme the
-  list leaves out is refused in the words of `SignUp`'s refusal, if it
-  refuses them, as a closed Lobby says why.
+  comes in as a guest, or with a passkey of their own, a guest's
+  included, by a scheme the list leaves out is refused, in the words of
+  `SignUp`'s refusal if it refuses them, as a closed Lobby says why.
 - `SignIn(User)` is asked of an account that exists, by any scheme, a
   session, device, or service token's resume, a webhook's call token, and
   whether email sign-in mails it a code, and wherever else the server

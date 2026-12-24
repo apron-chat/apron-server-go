@@ -227,8 +227,12 @@ func (s *Server) guestRefusalLocked() (*tierState, *Error) {
 		return nil, none
 	}
 	tier, err := s.admitNewLocked(Newcomer{Scheme: SchemeGuest}, CodeUnsupported)
-	if !s.listsLocked(SchemeGuest) {
+	switch {
+	case !s.listsLocked(SchemeGuest):
 		return nil, cmp.Or(err, none)
+	case err == nil && tier != s.access.guest:
+		s.logger.Error("apron: refused a guest the access policy gave another tier than its guest tier", "tier", tier.Tier.Name())
+		return nil, &Error{Code: CodeUnsupported, Message: "You may not sign in to this server"}
 	}
 	return tier, err
 }
@@ -292,7 +296,13 @@ func (s *Server) listAdmitsWithLocked(u *userState, id authn.Identity) bool {
 // with the identity id makes, or the access policy's refusal of it
 // (Access.SignUp).
 func (s *Server) guestSignUpLocked(guest *userState, id authn.Identity) (*tierState, *Error) {
-	return s.admitNewLocked(s.newcomerLocked(id, guest), CodeDenied)
+	tier, err := s.admitNewLocked(s.newcomerLocked(id, guest), CodeDenied)
+	if err == nil && id.Scheme == SchemeWebAuthn && !s.listsLocked(SchemeWebAuthn) {
+		// A passkey names nobody for the policy to judge: it makes an
+		// account only where the policy lists passkeys.
+		return nil, &Error{Code: CodeDenied, Message: "Present an invitation to make an account with this passkey"}
+	}
+	return tier, err
 }
 
 // listedLocked reports whether the list names an account, by its user_id or
