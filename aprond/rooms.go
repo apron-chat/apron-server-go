@@ -726,7 +726,7 @@ func (s *Server) joinRoom(c *client, p apron.RoomJoinParams, reply server.Reply[
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("Add %s to the private room %s is in first", targetID, r.Title())}
 		}
 		if !r.InScope(target.MemberScope()) {
-			return &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is limited to other rooms", targetID)}
+			return s.outsideRefusalLocked(target, r)
 		}
 		if r.Private() && r.Parent() == nil && r.Member(target.id) == nil && s.privateRoomsFullLocked(target) {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("%s is in as many private rooms as anyone may be, so cannot be added to another", targetID)}

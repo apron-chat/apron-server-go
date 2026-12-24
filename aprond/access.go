@@ -84,6 +84,11 @@ type TierOptions struct {
 	// Refusal is the text of the denied error a tier's user gets for an
 	// action it may not take, "" for the server's own.
 	Refusal string
+	// Confined ends the text of the denied error that refuses to add a
+	// tier's user to a room its view leaves out (room_join with user_id),
+	// after the user's user_id, such as "is waiting in the Public Lobby;
+	// /welcome them first"; "" for "is limited to other rooms".
+	Confined string
 }
 
 // NewTier makes a tier, for a policy to declare (Access.Bind), which checks
@@ -663,6 +668,16 @@ func (s *Server) refusedLocked(u *userState, fallback *Error) *Error {
 		return Denied(t.def.Refusal)
 	}
 	return fallback
+}
+
+// outsideRefusalLocked refuses to add u to r, which it may not see: in the words
+// of u's tier (TierOptions.Confined) when its view leaves r out.
+func (s *Server) outsideRefusalLocked(u *userState, r *roomState) *Error {
+	text := "is limited to other rooms"
+	if t := s.tierOfLocked(u); t.def != nil && t.def.Confined != "" && !r.InScope(t.scope) {
+		text = t.def.Confined
+	}
+	return Denied(u.id + " " + text)
 }
 
 // viewOfLocked is what u may see as scopes go: its own scope met with its

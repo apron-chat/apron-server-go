@@ -202,9 +202,10 @@ func TestLobbyVisibility(t *testing.T) {
 		}
 	})
 
-	// Nor does a member bring them elsewhere, or edit the Lobby, whose
-	// description newcomers see (aprond.CapManageRooms), as an admin may. A
-	// user_id that reads as the Lobby's room_id is nobody's.
+	// Nor does a member bring them elsewhere, told what lets them out, or
+	// edit the Lobby, whose description newcomers see
+	// (aprond.CapManageRooms), as an admin may. A user_id that reads as the
+	// Lobby's room_id is nobody's.
 	t.Run("members", func(t *testing.T) {
 		mel := s.Dial()
 		s.prove(t, mel, "mel@example.com", "LOBBY")
@@ -216,8 +217,8 @@ func TestLobbyVisibility(t *testing.T) {
 		}
 		intros := makeRoom(t, mel, object{"parent_room_id": "lobby", "title": "Intros"})
 		refused(t, mel, map[string]request{
-			"add a guest":     {"room_join", object{"room_id": "general", "user_id": guest.UserID}, denied, ""},
-			"add an account":  {"room_join", object{"room_id": "general", "user_id": "wes"}, denied, ""},
+			"add a guest":     {"room_join", object{"room_id": "general", "user_id": guest.UserID}, denied, guest.UserID + " is a guest in the Public Lobby; /welcome them, and add them once they sign up"},
+			"add an account":  {"room_join", object{"room_id": "general", "user_id": "wes"}, denied, "wes is waiting in the Public Lobby; /welcome them first"},
 			"edit the Lobby":  {"room_set", object{"room_id": "lobby", "description": "Mine"}, denied, ""},
 			"edit its thread": {"room_set", object{"room_id": intros, "description": "Mine"}, denied, ""},
 		})

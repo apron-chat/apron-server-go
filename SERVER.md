@@ -1113,7 +1113,11 @@ can pass as a member by the name or `user_id` beside theirs:
   guest also sets no avatar, with `/avatar` or `me`, and registers no
   push; a waiting account may, and manages its sign-in like any account
   (`/invite-device`, `ext:account`). Nobody may add a restricted user to
-  another room (`room_join` with its `user_id` is `denied`). Push wakes
+  another room (`room_join` with its `user_id` is `denied`, "wes is
+  waiting in the Public Lobby; /welcome them first", or for a guest
+  "guest_7 is a guest in the Public Lobby; /welcome them, and add them
+  once they sign up", and for a welcomed one "… is a welcomed guest; add
+  them once they sign up"). Push wakes
   them only from the Lobby. `ext:command_list` and `/help` list them no
   form they would be refused.
 - Their user objects reach only those who share a room with them, as
@@ -4568,6 +4572,9 @@ with:
   does, and without a policy no guest shows it.
 - `Refusal`: the text of the `denied` error its users get for what they
   may not do, in place of the server's own.
+- `Confined`: what the `denied` error that refuses to add one of its users
+  to a room its view leaves out (`room_join` with `user_id`) says after
+  the user's `user_id`, in place of "is limited to other rooms".
 
 The Go interface to all this (`Access` and what it takes and gives) is
 experimental, and may change in ways that break a policy. The access modes

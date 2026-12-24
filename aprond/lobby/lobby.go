@@ -171,12 +171,12 @@ func (a *Access) makeTiers() {
 		a.welcomed = aprond.NewTier(welcomed, aprond.EveryRoom(""), aprond.TierOptions{Roles: []string{welcomed}})
 		return
 	}
-	limited := func(name string, shows []string, capabilities ...aprond.Capability) aprond.Tier {
-		return aprond.NewTier(name, aprond.OnlyRooms(a.room), aprond.TierOptions{Capabilities: capabilities, Roles: shows, Refusal: refusal})
+	limited := func(name string, shows []string, confined string, capabilities ...aprond.Capability) aprond.Tier {
+		return aprond.NewTier(name, aprond.OnlyRooms(a.room), aprond.TierOptions{Capabilities: capabilities, Roles: shows, Refusal: refusal, Confined: confined})
 	}
-	a.guest = limited("guest", []string{aprond.RoleGuest}, aprond.CapWrite)
-	a.welcomed = limited(welcomed, []string{aprond.RoleGuest, welcomed}, aprond.CapWrite)
-	a.waiting = limited(waiting, []string{waiting}, aprond.CapWrite, aprond.CapAvatar, aprond.CapPush)
+	a.guest = limited("guest", []string{aprond.RoleGuest}, "is a guest in the "+Title+"; /welcome them, and add them once they sign up", aprond.CapWrite)
+	a.welcomed = limited(welcomed, []string{aprond.RoleGuest, welcomed}, "is a welcomed guest; add them once they sign up", aprond.CapWrite)
+	a.waiting = limited(waiting, []string{waiting}, "is waiting in the "+Title+"; /welcome them first", aprond.CapWrite, aprond.CapAvatar, aprond.CapPush)
 }
 
 // moderates reports an admin or a moderator: who may welcome others in and

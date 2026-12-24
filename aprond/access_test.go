@@ -359,6 +359,9 @@ func TestOnlyRooms(t *testing.T) {
 	ada.expectQuiet(t)
 	ada.expectError(t, "history", "history", map[string]any{"room_id": other}, CodeInvalidParams)
 	ada.expectError(t, "room_join", "join", map[string]any{"room_id": other}, CodeInvalidParams)
+	// Nor may anyone add it there, as its tier says no more of why.
+	guest.drain(t)
+	expectFailure(t, guest.call(t, "room_join", "add", map[string]any{"room_id": other, "user_id": id})["error"].(map[string]any), CodeDenied, id+" is limited to other rooms")
 	ada.expectError(t, "message", "quote", reply, CodeInvalidParams)
 	listed := listRooms(t, ada, map[string]any{"latest_log_id": since})
 	if _, ok := listed["left"]; ok || !slices.Equal(roomIDs(t, listed["not_joined"]), []string{"faq"}) || !slices.Equal(roomIDs(t, listed["joined"]), []string{defaultRoomID}) {
