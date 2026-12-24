@@ -218,7 +218,9 @@ type Access interface {
 	// SignUpSchemes lists the schemes with which anyone may sign up, as
 	// the server frame's signup does (§3.2): SchemeGuest to come in as a
 	// guest, and SchemeWebAuthn, SchemeEmail, and SchemeExternal to make an
-	// account. The server's frames list those of them it offers. It reads
+	// account. The server's frames list those of them it offers, and
+	// SchemeToken, which only an invitation signs up with, so that no
+	// policy lists it (PROTOCOL.md Appendix B.3). It reads
 	// them as it starts, once the extensions have, and again after each
 	// AccessCore.SignUpSchemesChanged; any other name stops it from
 	// starting. A guest, and a passkey of someone's own, names nobody for

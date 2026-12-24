@@ -73,8 +73,10 @@ Defaults:
   authorization server, bearer-token resume, and `guest`
   unless `--disable-guests`, or the [access mode](#access-modes) is
   `private`, or `lobby` with the Lobby closed; `server.signup` lists every one but `token`,
-  which only resumes an account: a passkey registration on a connection
-  that is not signed in creates one, as does an email or external sign-in
+  which in public mode only resumes an account, or makes one with an
+  [invitation](#invitations), a secret rather than what any client can
+  do (lobby and private mode list it, below): a passkey registration on
+  a connection that is not signed in creates one, as does an email or external sign-in
   with a new address or identity, and a guest who registers a passkey or
   adds an address becomes an account. Without guests (`--disable-guests`,
   private mode, or sign-in an extension restricts), `signup` leaves out
@@ -83,8 +85,11 @@ Defaults:
   does `--webauthn.guest-first`, with which a registration makes an
   account only of a signed-in guest, or with an invitation. In private
   mode without an allowlist, and in lobby mode with the Lobby closed,
-  `signup` is `[]` whatever the schemes, since none makes an account by
-  itself there ([Access modes](#access-modes))
+  `signup` is `["token"]` whatever the schemes, since none makes an
+  account by itself there, and only an invitation's token does, as on
+  apron-server-cloudflare ([Access modes](#access-modes)); with the Lobby
+  open it lists `token` beside the rest, so it is absent when that is all
+  of `auth`
 - passkey RP ID: `localhost`; frontend origins: `http://localhost:5173` and
   `http://localhost:8080`
 - no `server.welcome`, `title`, or `avatar`, `description` the `general`
@@ -1261,7 +1266,7 @@ closed is kept in the `lobby` extension's store across restarts. While it
 is closed:
 
 - A connection that is not signed in gets the frame private mode sends:
-  no `guest` in `auth`, `signup` `[]`, no description taken from a room,
+  no `guest` in `auth`, `signup` `["token"]`, no description taken from a room,
   as in private mode. A guest `auth` is `unsupported` ("The
   Public Lobby is closed; sign in with an account"), and nobody may make
   an account by themselves: a code is mailed to no new address, and
@@ -1325,11 +1330,13 @@ with `--role admin=<user_id>`, and restart in private mode. A program
 embedding the server can instead make an invitation with
 `Server.Invite`.
 
-`server.signup` lists only what any client could use: `[]` without an
-allowlist, since an invitation is a secret one person was given (it uses
-`webauthn`, which stays in `server.auth`); with an allowlist, the schemes an
+`server.signup` lists `token`, the scheme an invite link signs up with,
+as apron-server-cloudflare does: `["token"]` without an allowlist, and
+never `webauthn`, though an invitation's passkey registration uses it,
+which stays in `server.auth`; with an allowlist, also the schemes an
 allowlisted identity may sign up with, such as `email`, as on any server
-whose sign-in an extension restricts, and never `webauthn`.
+whose sign-in an extension restricts, so it is absent when that is all of
+`server.auth`.
 
 `/welcome <user_id>` exists in private mode too, for admins and
 moderators, only to let in the waiting accounts an earlier lobby mode left:
@@ -4564,7 +4571,9 @@ refusal's unless it is an `*aprond.Error`:
 - `SignUpSchemes()` lists the schemes anyone may sign up with, by their
   names in the protocol (`aprond.SchemeGuest`, `SchemeWebAuthn`,
   `SchemeEmail`, `SchemeExternal`). The `server` frame's `signup` lists
-  those the server offers, and `auth` lists `guest` only if it is listed.
+  those the server offers, and `token`, which only an invitation signs up
+  with, so never anyone and not a name the list may hold, and `auth` lists
+  `guest` only if it is listed.
   The server reads the list as it starts and after each
   `SignUpSchemesChanged`, not for each connection, and fails to start on
   a name of no scheme. A guest, or a passkey of someone's own, names
@@ -4574,7 +4583,8 @@ refusal's unless it is an `*aprond.Error`:
   and those an allowlist or `--role` names: with an allowlist, `signup`
   lists email and external sign-in for them anyway.
 - `SignUp(Newcomer)` is asked of a new guest, and of a new account, with
-  the scheme it came by (`guest` for a guest) and its identity, whether an
+  the scheme it came by (`guest` for a guest, `token` for an invitation's
+  token alone, `SchemeToken`) and its identity, if any, whether an
   invitation made it, whether the operator let it in ahead (`Preapproved`:
   by `--role` or an allowlist), and the guest whose sign-up makes it an
   account in place (`From`), which takes the tier given. Someone who

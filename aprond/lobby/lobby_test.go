@@ -51,7 +51,9 @@ func TestLobbyServerFrame(t *testing.T) {
 	describe("lobby", "Say hello")
 	newcomer := s.Dial()
 	info := newcomer.ServerInfo()
-	if !slices.Equal(info.Auth, []string{"email", "token", "guest"}) || !slices.Equal(info.Signup, []string{"email", "guest"}) || info.Description != "Say hello" {
+	// signup is absent, the same as auth: an invitation signs up with
+	// token too.
+	if !slices.Equal(info.Auth, []string{"email", "token", "guest"}) || info.Signup != nil || info.Description != "Say hello" {
 		t.Fatalf("a newcomer's server frame %+v", info)
 	}
 	if err := newcomer.SignInWithToken(ada.Token); err != nil {
@@ -473,7 +475,7 @@ func TestLobbyOpenAndClose(t *testing.T) {
 
 	s = serve(t, lobby.ModeLobby, keptIn(memory), passkeys)
 	newcomer := s.Dial()
-	if info := newcomer.ServerInfo(); slices.Contains(info.Auth, "guest") || len(info.Signup) != 0 || s.access.Open() {
+	if info := newcomer.ServerInfo(); slices.Contains(info.Auth, "guest") || !slices.Equal(info.Signup, []string{"token"}) || s.access.Open() {
 		t.Fatalf("a newcomer's server frame while closed: %+v", info)
 	}
 	if err := newcomer.SignInAsGuest("Gus"); apron.CodeOf(err) != aprond.CodeUnsupported || !strings.Contains(err.Error(), "The Public Lobby is closed; sign in with an account") {

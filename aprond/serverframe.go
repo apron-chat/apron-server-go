@@ -222,8 +222,13 @@ func (s *Server) authSchemesLocked() []string {
 }
 
 // signupSchemesLocked is the server frame's signup (§3.2), which lists the
-// schemes of authSchemes that can create an account: every one but token,
-// which only resumes one. Email, external sign-in, and guest start one,
+// schemes of authSchemes that can create an account. Token makes one only
+// with an invitation (PROTOCOL.md Appendix B.3), which it is listed for
+// where an access policy decides on newcomers, as lobby and private mode
+// do, which send them for an invite link, and as apron-server-cloudflare
+// lists it, so that a closed Lobby, or a private server, lists the way in
+// it has; elsewhere, as in public mode, it only resumes an account here.
+// Email, external sign-in, and guest start one,
 // and so does a passkey registration where sign-up is open
 // (signUpLocked), on a connection that is not signed in (§4.10).
 // Elsewhere a registration makes an account only with an invitation, so
@@ -240,7 +245,9 @@ func (s *Server) signupSchemesLocked(authSchemes []string) []string {
 	signUp := s.signUpLocked()
 	return slices.DeleteFunc(slices.Clone(authSchemes), func(scheme string) bool {
 		switch {
-		case scheme == "token", scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys):
+		case scheme == "token":
+			return s.access.policy == nil
+		case scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys):
 			return true
 		case scheme == "guest", s.access.policy == nil:
 			return false
