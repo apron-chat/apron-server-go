@@ -64,9 +64,10 @@ func TestTable(t *testing.T) {
 	}
 
 	// An invitation of several uses stays, stored with the uses it has
-	// left, until its last.
-	several := NewToken()
+	// left, until its last; the invite code goes as the next is made.
+	several, code := NewToken(), NewToken()
 	table.Add(several, &Invitation{ID: "inv_several", Expires: now.Add(time.Hour), Uses: 2}, now)
+	table.Add(code, &Invitation{ID: "inv_code", Expires: now.Add(time.Hour), Code: true}, now)
 	table.Entries()
 	table.Use(several)
 	if inv := table.Presented(several, now); inv == nil || inv.Left() != 1 {
@@ -78,6 +79,9 @@ func TestTable(t *testing.T) {
 	table.Use(several)
 	if table.Presented(several, now) != nil {
 		t.Fatal("an invitation outlived its last use")
+	}
+	if !table.RevokeCode() || table.RevokeCode() || table.Presented(code, now) != nil {
+		t.Fatal("RevokeCode")
 	}
 	table.Prune(now.Add(time.Hour))
 	if len(table.List(now)) != 0 {

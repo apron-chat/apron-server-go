@@ -308,7 +308,7 @@ func TestPrivateMode(t *testing.T) {
 	})
 	t.Run("welcome", func(t *testing.T) {
 		ada := s.account(t, "ada")
-		if offered := commands(t, ada); !slices.Contains(offered, "welcome") || slices.Contains(offered, "lobby") {
+		if offered := commands(t, ada); !slices.Contains(offered, "welcome") || !slices.Contains(offered, "invite-code") || slices.Contains(offered, "lobby") {
 			t.Fatalf("an admin is offered %v", offered)
 		}
 		if !s.access.Waiting("wes") {

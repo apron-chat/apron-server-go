@@ -1302,8 +1302,9 @@ In private mode an account is made only on someone else's word:
   one is `denied` with the same message as a passkey's. Email and external
   sign-in carry no invitation, so they make no new account here.
 - **Allowed**: an [invitation](#invitations) presented with the token
-  scheme or a passkey registration (`Server.Invite`, `Host.Invite`, or the
-  private example's `/invite`); an identity the operator names, which is not
+  scheme or a passkey registration (an admin's or moderator's
+  `/invite-code`, `Server.Invite`, `Host.Invite`, or the private example's
+  `/invite`); an identity the operator names, which is not
   self-directed: one an extension's allowlist (`RestrictSignIn`) names, as
   in the [private example](examples/private)'s `/allow`, and one
   `--role` (`Config.Roles`) grants a role, by address or `scheme:subject`;
@@ -1316,11 +1317,12 @@ In private mode an account is made only on someone else's word:
 
 A new server gets its first admin by granting the role to an address, or
 an external identity, with `--role`, which then signs in by email or
-external sign-in. A server with passkeys alone has no such way, since a
-passkey registration needs an invitation and aprond mints none: start it
-in public or lobby mode, register the passkey, grant its account's
-`user_id` the role with `--role admin=<user_id>`, and restart in private
-mode. A program embedding the server can instead make an invitation with
+external sign-in, and invites the rest with `/invite-code`. A server with
+passkeys alone has no such way, since a passkey registration needs an
+invitation, which only an admin or moderator makes: start it in public or
+lobby mode, register the passkey, grant its account's `user_id` the role
+with `--role admin=<user_id>`, and restart in private mode. A program
+embedding the server can instead make an invitation with
 `Server.Invite`.
 
 `server.signup` lists only what any client could use: `[]` without an
@@ -1824,6 +1826,24 @@ effects and `~private` replies arrive before its result. Commands:
   private mode only `/welcome` exists, to let in waiting accounts left
   from lobby mode. Package `aprond/lobby`'s policy registers both. See
   [Access modes](#access-modes).
+- `/invite-code <uses>`, as on apron-server-cloudflare, gives an admin or
+  a moderator (on their own connection, not one acting for them) the
+  server's invite code: an [invitation](#invitations) that signs up to
+  `<uses>` new accounts, at most 50, for seven days, each with the token
+  scheme (PROTOCOL.md Appendix B.3) or a passkey registration, as a member
+  in lobby and private mode. Making one revokes the one before, and
+  `/invite-code 0` only revokes it ("The sign-up invite is revoked.").
+  `<uses>` is one to three digits (`invalid_params` otherwise, "Usage:
+  /invite-code <uses>, 0 to 50"), and more than 50 is `denied`. The
+  sender's connection gets a `~private` notice, once the invitation is
+  stored, with how many it signs up and until when, the token in a code
+  block, the link that signs each of them up with any Apron app,
+  `https://link.apron.chat/#server=<WebSocket URL>&token=<token>` (as
+  `/invite-device`'s below), in code rather than as a live link, since
+  opening it would make an account, and the `auth` request that uses it.
+  Anyone else is `denied` ("Only an admin or moderator can use
+  /invite-code"). `Invitations` lists it, and `RevokeInvitation` revokes it,
+  as any other.
 - `/invite-device <name>`, as on apron-server-cloudflare, gives an account
   (a passkey or email user; a guest is `denied`) a bearer token that signs
   it in on another device. The name is 1 to 32 letters, digits, `_`, `.`
@@ -1867,15 +1887,16 @@ without one rather than run in `general`, and `body.mentions` for
 `/kick` and `/avatar override`. It and `/help` share one check of what the connection may run:
 `/invite-device` for an account (not over a restricted service token),
 `/emoji add` on a connection offered `ext:emoji`, `/avatar override`, `/emoji remove`, and
-`/server` for admins, and `/kick` for admins, moderators, and a room's
-creator, in that room for `/help` and in any room they can see for the
-list. `group`, for display only, is the narrowest group that holds
+`/server` for admins, `/invite-code` for admins and moderators, and
+`/kick` for admins, moderators, and a room's creator, in that room for
+`/help` and in any room they can see for the list. `group`, for display only, is the narrowest group that holds
 everyone that check lets use the form: `all` for `/help`, `/avatar`,
 `/embed-terminal`, `/embed-append`, and `/emoji add` (guests too; the
 connection check is not a group), `member` for `/invite-device`, `room`
 for `/kick` (a room's creator, a guest too, as well as admins and
-moderators), and `admin` for `/avatar override`, `/users online`,
-`/emoji remove`, and each form of `/server`.
+moderators), `role` for `/invite-code` (hint `<uses>`), and `admin` for
+`/avatar override`, `/users online`, `/emoji remove`, and each form of
+`/server`.
 In lobby mode `/welcome` and `/lobby`, and in private mode `/welcome`, are
 listed only to admins and moderators, in group `role`: `/welcome` with
 hint `[<user_id>|@user]`, using `reply_to` and `body.mentions` and
@@ -2826,9 +2847,11 @@ its first account and each one after, and as one with
 `--webauthn.guest-first` needs for an account that does not start as a
 guest. Where guests are allowed, a registration makes an account without
 one ([Passkeys](#passkeys)); presenting one there still makes the account
-with what the invitation gives. The program that embeds the server
-makes one with `Server.Invite`, and an extension with `Host.Invite`; the
-[private example](examples/private) offers it to admins as `/invite`. In
+with what the invitation gives. Admins and moderators make the server's invite code with
+`/invite-code <uses>` ([Commands](#commands)); the program that embeds the
+server makes any invitation with `Server.Invite`, and an extension with
+`Host.Invite`; the [private example](examples/private) offers it to
+admins as `/invite`. In
 [private mode](#private-mode) an invitation is the only way a person
 makes their own account, apart from an allowlist or a role naming them. It
 returns a token, `apron_invite_<random>`, once the invitation is stored, and

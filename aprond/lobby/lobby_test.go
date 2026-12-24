@@ -492,6 +492,15 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	do(t, wes, "history", object{"room_id": "lobby"})
 
 	ada = s.account(t, "ada")
+	// An admin's /invite-code makes members too.
+	notices, err := ada.Command("general", "/invite-code 1")
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("/invite-code: %q, %v", notices, err)
+	}
+	_, code, _ := strings.Cut(notices[0], "```\n")
+	code, _, _ = strings.Cut(code, "\n```")
+	inRooms(t, s.invited(t, code, "Ida"), "general")
+	s.usedUp(t, code)
 	says(t, ada, "general", "/lobby", "The Public Lobby is closed; `/lobby open` and `/lobby close` open and close it to newcomers.")
 	says(t, ada, "general", "/lobby close", "The Public Lobby is closed already.")
 	says(t, ada, "general", "/lobby open", "The Public Lobby is open again: anyone may come in as a guest or sign up, and see what it holds, what was posted while it was closed included.")

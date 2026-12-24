@@ -3,6 +3,7 @@ package aprond
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"maps"
 	"net/http/httptest"
 	"slices"
@@ -269,4 +270,78 @@ func TestAnInvitedAccountIsStoredBeforeItsReply(t *testing.T) {
 	if frame["id"] != nil || frame["error"] == nil {
 		t.Fatalf("frame after a failed store: %#v", frame)
 	}
+}
+
+// /invite-code, as on apron-server-cloudflare, gives an admin or a
+// moderator the server's invite code (PROTOCOL.md Appendix B.3): a token,
+// and a link that any Apron app opens, that sign up to its uses, each a
+// member. The next replaces it, 0 revokes it, and a replaced or revoked one
+// is denied. Nobody else may use it.
+func TestInviteCode(t *testing.T) {
+	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
+		config.Roles = map[string][]string{RoleAdmin: {"ada@example.com"}, RoleModerator: {"mo@example.com"}}
+	})
+	admin, _ := dialRaw(t, httpServer)
+	signInAdmin(t, admin, mailbox)
+	usage := "Usage: /invite-code <uses>, 0 to 50"
+	for _, line := range []string{"/invite-code", "/invite-code two", "/invite-code 1 2", "/invite-code -1", "/invite-code 0050"} {
+		expectFailure(t, commandError(t, admin, line), CodeInvalidParams, usage)
+	}
+	expectFailure(t, commandError(t, admin, "/invite-code 51"), CodeDenied, "Invites sign up at most 50 users")
+
+	// inviteCode runs /invite-code uses on c, checks the whole notice, and
+	// returns its token.
+	inviteCode := func(c *testClient, uses int, users string) string {
+		t.Helper()
+		c.drain(t)
+		text := privateReply(t, c, fmt.Sprintf("/invite-code %d", uses))
+		_, block, _ := strings.Cut(text, "```\n")
+		token, _, _ := strings.Cut(block, "\n```")
+		listed := app.Invitations()
+		if !strings.HasPrefix(token, invitations.TokenPrefix) || len(listed) != 1 || listed[0].Uses != uses {
+			t.Fatalf("token %q in %q, listed %#v", token, text, listed)
+		}
+		want := fmt.Sprintf("This invite signs up %d new %s until %s UTC, and replaces any earlier one. Each gets their own token to sign in again with, and can add another way to sign in after.\n\n```\n%s\n```\n\n"+
+			"Or send this link, which signs each of them up with any Apron app: `https://link.apron.chat/#server=%s&token=%s`\n\n"+
+			"To sign up, authenticate with the token scheme and a name: `{\"method\": \"auth\", \"params\": {\"scheme\": \"token\", \"token\": \"%s\", \"name\": \"Ada\"}}`",
+			uses, users, listed[0].Expires.UTC().Format("2006-01-02 15:04"), token, wsURL(httpServer), token, token)
+		if text != want || listed[0].Expires.Sub(listed[0].Created) != DefaultInvitationLifetime {
+			t.Fatalf("notice:\n%s\nwant:\n%s", text, want)
+		}
+		return token
+	}
+	replaced := inviteCode(admin, 2, "users")
+
+	guest := dialTestClient(t, httpServer)
+	expectFailure(t, commandError(t, guest, "/invite-code 1"), CodeDenied, "Only an admin or moderator can use /invite-code")
+	moderator, _ := dialRaw(t, httpServer)
+	propose(t, moderator, "mo@example.com")
+	signInByEmail(t, moderator, mailbox.receive(t).Code, nil)
+	moderator.drain(t)
+	code := inviteCode(moderator, 1, "user")
+
+	refused := func(token string) {
+		t.Helper()
+		c, _ := dialRaw(t, httpServer)
+		expectFailure(t, c.call(t, "auth", "refused", map[string]any{"scheme": "token", "token": token})["error"].(map[string]any),
+			CodeDenied, "This invite is used up, expired, or revoked; ask for a new one")
+	}
+	refused(replaced)
+	ivy, result := inviteTokenSignUp(t, httpServer, code, map[string]any{"name": "Ivy"})
+	if you := result["you"].(map[string]any); you["name"] != "Ivy" || len(asList(you["roles"])) != 0 {
+		t.Fatalf("the invited account: %#v", you)
+	}
+	// It is an account, which may mint its own device tokens, but no
+	// invite code.
+	if offered := commandNames(commandList(t, ivy)); !slices.Contains(offered, "invite-device") || slices.Contains(offered, "invite-code") {
+		t.Fatalf("an invited account is offered %q", offered)
+	}
+	refused(code)
+
+	revoked := inviteCode(admin, 3, "users")
+	admin.drain(t)
+	if text := privateReply(t, admin, "/invite-code 0"); text != "The sign-up invite is revoked." || len(app.Invitations()) != 0 {
+		t.Fatalf("/invite-code 0: %q, leaving %#v", text, app.Invitations())
+	}
+	refused(revoked)
 }

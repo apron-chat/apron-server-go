@@ -68,6 +68,9 @@ type Invitation struct {
 	// Uses is how many more accounts it makes; zero, as an invitation
 	// stored before it was kept has, is one (Left).
 	Uses int `json:"uses,omitzero,case:ignore"`
+	// Code marks the server's invite code, which /invite-code makes, and
+	// revokes as it makes the next.
+	Code bool `json:"code,omitzero,case:ignore"`
 }
 
 // Left is how many more accounts the invitation makes: Uses, and one for
@@ -153,6 +156,19 @@ func (t *Table) Revoke(id string) bool {
 	found := false
 	for key, inv := range t.byKey {
 		if inv.ID == id {
+			t.delete(key)
+			found = true
+		}
+	}
+	return found
+}
+
+// RevokeCode forgets the invite code (Invitation.Code), and reports
+// whether there was one.
+func (t *Table) RevokeCode() bool {
+	found := false
+	for key, inv := range t.byKey {
+		if inv.Code {
 			t.delete(key)
 			found = true
 		}

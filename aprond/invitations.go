@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -391,6 +393,74 @@ func (s *Server) authenticateInvitationLocked(c *client, reply server.Reply[apro
 	}
 	s.joinInvitedLocked(user, inv)
 	return nil
+}
+
+// `/invite-code <uses>` follows apron-server-cloudflare's command of that
+// name: an admin or a moderator makes the server's invite code, an
+// invitation that makes up to uses accounts within
+// DefaultInvitationLifetime, each with the token scheme (B.3) or a passkey
+// registration, and revokes the one before; `/invite-code 0` only revokes
+// it. The invitations.Table keeps it as it keeps every invitation, marked
+// as the code (invitations.Invitation.Code), so that the next finds it.
+
+// maxInviteCodeUses bounds the accounts the invite code makes, as on
+// apron-server-cloudflare.
+const maxInviteCodeUses = 50
+
+// mayInviteLocked reports whether c may use /invite-code: an admin's or a
+// moderator's own connection, not that of a link acting as them or of a
+// service token that may not manage its account, of an account no
+// principal owns (an extension's bot makes invitations with Host.Invite).
+func mayInviteLocked(c *client) bool {
+	u := c.user
+	return !u.Owned() && (u.hasRole(RoleAdmin) || u.hasRole(RoleModerator)) && c.delegation.manages() && !c.restrictedService()
+}
+
+// inviteCodeCommand makes the invite code of the uses in args, after
+// revoking the one before, or with 0 only revokes it. The token goes to
+// this connection only, in a ~private notice, once the change is stored,
+// before the result (§1).
+func (s *Server) inviteCodeCommand(c *client, r *roomState, _ *apron.Body, args, _ string) (apron.CommandResult, *Error) {
+	if !mayInviteLocked(c) {
+		return apron.CommandResult{}, Denied("Only an admin or moderator can use /invite-code")
+	}
+	// One to three digits, as on apron-server-cloudflare.
+	words := strings.Fields(args)
+	if len(words) != 1 || len(words[0]) > 3 || strings.Trim(words[0], "0123456789") != "" {
+		return apron.CommandResult{}, invalidParams("Usage: /invite-code <uses>, 0 to %d", maxInviteCodeUses)
+	}
+	uses, _ := strconv.Atoi(words[0])
+	if uses > maxInviteCodeUses {
+		return apron.CommandResult{}, Denied(fmt.Sprintf("Invites sign up at most %d users", maxInviteCodeUses))
+	}
+	// Revoke first: a refusal after leaves no invite code, never two.
+	s.invitations.RevokeCode()
+	text := "The sign-up invite is revoked."
+	if uses > 0 {
+		token, now := invitations.NewToken(), time.Now()
+		inv := &invitation{ID: invitations.NewID(), Created: now, Expires: now.Add(DefaultInvitationLifetime), Uses: uses, Code: true}
+		if !s.invitations.Add(token, inv, now) {
+			return apron.CommandResult{}, Denied(fmt.Sprintf("At most %d invitations may be outstanding", invitations.Max))
+		}
+		users := "users"
+		if uses == 1 {
+			users = "user"
+		}
+		lines := []string{
+			fmt.Sprintf("This invite signs up %d new %s until %s UTC, and replaces any earlier one. Each gets their own token to sign in again with, and can add another way to sign in after.", uses, users, inv.Expires.UTC().Format("2006-01-02 15:04")),
+			"```\n" + token + "\n```",
+		}
+		if server := webSocketURL(c.baseURL); server != "" {
+			// In code, not a live link: it is for sending on, and opening
+			// it here would make an account of it.
+			lines = append(lines, fmt.Sprintf("Or send this link, which signs each of them up with any Apron app: `%s`", apronLink(server, token)))
+		}
+		lines = append(lines, fmt.Sprintf("To sign up, authenticate with the token scheme and a name: `{\"method\": \"auth\", \"params\": {\"scheme\": \"token\", \"token\": \"%s\", \"name\": \"Ada\"}}`", token))
+		text = strings.Join(lines, "\n\n")
+	}
+	c.fenceLocked()
+	c.enqueue(privateNotice(r.ID(), text))
+	return apron.CommandResult{}, nil
 }
 
 // joinInvitedLocked joins an account to the rooms its invitation names, in

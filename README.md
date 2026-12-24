@@ -74,7 +74,10 @@ admin or moderator lets them in with `/welcome <user_id>`, and
 `--access.mode private` offers no guests, and lets nobody sign
 themselves up: an account comes from an invitation, an allowlist, or a
 `--role` grant; see
-[Access modes](SERVER.md#access-modes).
+[Access modes](SERVER.md#access-modes). In any mode an admin or moderator
+invites people with `/invite-code <uses>`, which gives them a link that
+signs up to that many new members with any Apron app, for a week; see
+[Invitations](SERVER.md#invitations).
 
 External sign-in, such as with GitHub or an OpenID Connect provider, is an
 extension's: aprond is the OAuth authorization server apps sign in with,
