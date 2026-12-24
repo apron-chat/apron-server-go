@@ -282,6 +282,16 @@ func TestPrivateMode(t *testing.T) {
 		}
 		*identity = known
 		inRooms(t, s.Member("ivy"), "general")
+		// An invitation's token alone makes a member, once (PROTOCOL.md
+		// Appendix B.3).
+		invitation, err := s.Invite(t.Context(), aprond.InvitationOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		invited := s.invited(t, invitation.Token, "Ina")
+		shows(t, s, invited)
+		inRooms(t, invited, "general")
+		s.usedUp(t, invitation.Token)
 	})
 	t.Run("accounts", func(t *testing.T) {
 		s.account(t, "eve")

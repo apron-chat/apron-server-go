@@ -1,15 +1,17 @@
 package aprond
 
 import (
+	"cmp"
 	"crypto/sha256"
-	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 	"strings"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/devices"
+	"github.com/apron-chat/apron-server-go/aprond/internal/invitations"
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
+	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
 )
 
 // session is a bearer token's sign-in (§3.2), which a sessions.Table
@@ -23,10 +25,12 @@ type session = sessions.Session[*userState]
 // session token, which resumes from its origin, or with anyOrigin from any;
 // token, a session token it resumes, whose key is session; or the key of a
 // device token, or of a service token, which with manage may manage its
-// account. A guest signs in with none.
+// account. minted is a device token just minted for a new account under
+// device, which the result carries (authenticateInvitationLocked). A guest
+// signs in with none.
 type signInWith struct {
 	issue, anyOrigin, manage bool
-	token                    string
+	token, minted            string
 	session, device, service [32]byte
 }
 
@@ -70,7 +74,7 @@ func (s *Server) signInAsLocked(c *client, reply server.Reply[apron.AuthResult],
 		c.token, c.device = [32]byte{}, with.device
 	}
 	c.setService(with.service, with.manage)
-	s.switchUserLocked(c, reply, user, with.token, c.user != user, joinDefault)
+	s.switchUserLocked(c, reply, user, cmp.Or(with.token, with.minted), c.user != user, joinDefault)
 	s.signedInLocked(c, user)
 	return nil
 }
@@ -102,8 +106,9 @@ func parseRequested(reply server.Reply[apron.AuthResult]) (name, requested strin
 }
 
 // authenticateToken resumes a sign-in through the protocol's token scheme
-// (§3.2), signs in with a device token (devices.go), or approves a
-// proposal with its temporary token (§4.11.2). Called holding s.mu.
+// (§3.2), signs in with a device token (devices.go), makes an account with
+// an invitation (Appendix B.3, invitations.go), or approves a proposal with
+// its temporary token (§4.11.2). Called holding s.mu.
 func (s *Server) authenticateToken(c *client, reply server.Reply[apron.AuthResult]) *Error {
 	// Any token auth ends the schemes' pending work on the connection, such
 	// as a passkey ceremony, whether or not it signs in.
@@ -119,6 +124,9 @@ func (s *Server) authenticateToken(c *client, reply server.Reply[apron.AuthResul
 	}
 	if strings.HasPrefix(token, devices.Prefix) {
 		return s.authenticateDeviceLocked(c, reply, token)
+	}
+	if strings.HasPrefix(token, invitations.TokenPrefix) {
+		return s.authenticateInvitationLocked(c, reply, token)
 	}
 	if strings.HasPrefix(token, serviceTokenPrefix) {
 		return s.authenticateServiceLocked(c, reply, token)

@@ -16,20 +16,24 @@ import (
 	"github.com/apron-chat/apron-server-go/internal/authn"
 )
 
-// Invitations. An invitation makes one account: a connection that is not
-// signed in presents its token with a sign-in that can make an account
-// without a guest to add to, such as a passkey registration
-// (`"invitation"` in the auth params), and the account is made, admitted,
-// given what the invitation grants, and the invitation used up, in one
-// change, which is stored before the reply (fenceLocked). A sign-in that
-// fails, or is abandoned, leaves the invitation until it expires. An
-// invitations.Table keeps the outstanding invitations; the server keeps
-// what using one makes, and what its enrollment admits.
+// Invitations. An invitation makes an account, or several
+// (InvitationOptions.Uses): a connection that is not signed in presents its
+// token with a sign-in that can make an account without a guest to add to,
+// such as a passkey registration (`"invitation"` in the auth params), and
+// the account is made, admitted, given what the invitation grants, and a
+// use of the invitation counted, in one change, which is stored before the
+// reply (fenceLocked). A sign-in that fails, or is abandoned, leaves the
+// invitation until it expires. An invitations.Table keeps the outstanding
+// invitations; the server keeps what using one makes, and what its
+// enrollment admits.
 
 const (
 	// DefaultInvitationLifetime is how long an invitation lasts unless
 	// InvitationOptions.Lifetime says otherwise.
 	DefaultInvitationLifetime = 7 * 24 * time.Hour
+	// MaxInvitationUses bounds the accounts one invitation makes
+	// (InvitationOptions.Uses).
+	MaxInvitationUses = invitations.MaxUses
 	// invitationGrant is the key of the roles an invitation grants in an
 	// account's grants, beside those its identities' schemes grant.
 	invitationGrant = "invitation"
@@ -39,14 +43,18 @@ const (
 // keeps by the SHA-256 of its token. Guarded by s.mu.
 type invitation = invitations.Invitation
 
-// InvitationOptions describe an invitation to make one account.
+// InvitationOptions describe an invitation to make accounts.
 type InvitationOptions struct {
 	// Lifetime is how long the invitation lasts; zero is
 	// DefaultInvitationLifetime.
 	Lifetime time.Duration
+	// Uses is how many accounts the invitation makes, each with a sign-in
+	// that presents it, at most MaxInvitationUses; zero is one.
+	Uses int
 	// Name is the account's display name, unless the sign-in asks for
 	// another; UserID the user_id it asks for, which it gets as a guest's
-	// requested one would (§3.3), or user_<n>.
+	// requested one would (§3.3), or user_<n>, as the accounts after the
+	// first of an invitation of several uses do.
 	Name, UserID string
 	// Rooms are rooms the account joins, after the default room, in order.
 	// It joins a private one as a member its creator added would, and
@@ -76,6 +84,8 @@ type Invitation struct {
 	Created, Expires time.Time
 	Name, UserID     string
 	Rooms, Roles     []string
+	// Uses is how many more accounts it makes.
+	Uses int
 }
 
 // Enrollment is what an invitation left with the account it made.
@@ -93,14 +103,16 @@ type Enrollment struct {
 	Admitted bool
 }
 
-// Invite makes an invitation to make one account, and returns it with its
+// Invite makes an invitation to make accounts, and returns it with its
 // token, once it is stored: a client presents the token with a sign-in
 // that makes an account, such as a passkey registration on a connection
 // that is not signed in, `{"scheme": "webauthn", "action": "register",
 // "step": "begin", "invitation": "<token>"}`, and the finish step with the
-// same token. The account is made, admitted, given what the invitation
-// grants, and the invitation used up, in one change that is stored before
-// the reply.
+// same token; or alone, with the token scheme, `{"scheme": "token",
+// "token": "<token>"}` (PROTOCOL.md Appendix B.3), which makes an account
+// that signs in with the token the result carries. The account is made,
+// admitted, given what the invitation grants, and a use of the invitation
+// counted, in one change that is stored before the reply.
 func (s *Server) Invite(ctx context.Context, options InvitationOptions) (Invitation, error) {
 	return s.invite(ctx, "", options)
 }
@@ -117,6 +129,9 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 	}
 	if options.UserID != "" && !requestable(options.UserID) {
 		return Invitation{}, fmt.Errorf("apron: %q is no user_id an account can ask for", options.UserID)
+	}
+	if options.Uses < 0 || options.Uses > MaxInvitationUses {
+		return Invitation{}, fmt.Errorf("apron: an invitation makes 1 to %d accounts", MaxInvitationUses)
 	}
 	if len(options.Rooms) > invitations.MaxRooms {
 		return Invitation{}, fmt.Errorf("apron: an invitation joins at most %d rooms", invitations.MaxRooms)
@@ -137,7 +152,7 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 	inv := &invitation{
 		ID: invitations.NewID(), By: by, Created: now, Expires: now.Add(lifetime),
 		Name: normalizeName(options.Name), UserID: options.UserID,
-		Rooms: slices.Clone(options.Rooms), Roles: normalizeRoles(options.Roles), Data: data,
+		Rooms: slices.Clone(options.Rooms), Roles: normalizeRoles(options.Roles), Data: data, Uses: options.Uses,
 	}
 	s.mu.Lock()
 	if s.store.Stopped() {
@@ -161,7 +176,7 @@ func (s *Server) invite(ctx context.Context, by string, options InvitationOption
 func describeInvitation(inv *invitation) Invitation {
 	return Invitation{
 		ID: inv.ID, By: inv.By, Created: inv.Created, Expires: inv.Expires,
-		Name: inv.Name, UserID: inv.UserID, Rooms: slices.Clone(inv.Rooms), Roles: slices.Clone(inv.Roles),
+		Name: inv.Name, UserID: inv.UserID, Rooms: slices.Clone(inv.Rooms), Roles: slices.Clone(inv.Roles), Uses: inv.Left(),
 	}
 }
 
@@ -248,7 +263,7 @@ func (s *Server) presentedInvitationLocked(c *client, reply server.Reply[apron.A
 		return nil, err
 	}
 	if c.user != nil {
-		return nil, &Error{Code: CodeDenied, Message: "An invitation makes a new account; sign out first"}
+		return nil, invitationSignedIn()
 	}
 	inv := s.invitations.Presented(token, time.Now())
 	if inv == nil {
@@ -257,8 +272,14 @@ func (s *Server) presentedInvitationLocked(c *client, reply server.Reply[apron.A
 	return inv, nil
 }
 
+// invitationSignedIn refuses an invitation presented on a connection that
+// is signed in, a guest's included: it makes a new account.
+func invitationSignedIn() *Error {
+	return &Error{Code: CodeDenied, Message: "An invitation makes a new account; sign out first"}
+}
+
 // enrollLocked makes a new account for an identity a scheme proved with an
-// invitation, which it uses up, then signs the connection in to it. The
+// invitation, which it counts a use of, then signs the connection in to it. The
 // invitation, the identity, and the allowlist are checked again first,
 // since the scheme ran outside s.mu, and nothing changes unless all pass.
 // The reply waits until the change is stored.
@@ -310,8 +331,9 @@ func (s *Server) invitedLocked(id authn.Identity) (*tierState, *Error) {
 // enrollAccountLocked makes the account that the invitation of token makes
 // for an identity, with the record its scheme keeps and the name, user_id,
 // and roles its proof asked for, else the invitation's name and user_id,
-// with the tier the access policy gave it (invitedLocked), and uses the
-// invitation up.
+// with the tier the access policy gave it (invitedLocked), and counts a use
+// of the invitation. The identity is zero for an invitation presented with
+// the token scheme, whose account none proves (authenticateInvitationLocked).
 func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Identity, record jsontext.Value, proof authn.Proof, tier *tierState, now time.Time) *userState {
 	user := s.newAccountLocked(newAccount{
 		userID: cmp.Or(proof.UserID, inv.UserID), name: cmp.Or(proof.Name, inv.Name),
@@ -319,6 +341,56 @@ func (s *Server) enrollAccountLocked(inv *invitation, token string, id authn.Ide
 	})
 	s.invitations.Use(token)
 	return user
+}
+
+// Invite tokens (PROTOCOL.md Appendix B.3). An invitation is presented with
+// the token scheme too, on a connection that is not signed in:
+// `{"scheme": "token", "token": "apron_invite_…", "name": "Ada"}`. That
+// makes an account that no identity proves, an account by its enrollment
+// (users.User.Account), with the name and user_id the request asks for,
+// else the invitation's, which the access policy admits as an invited
+// newcomer of the scheme token (Newcomer.Invited), as it does one that
+// presents the invitation with a passkey. The account signs in with a
+// device token minted for it, which the result carries: unlike a session
+// token, it does not expire, as the account has no other way back in until
+// it adds one, such as a passkey or an email address (§3.2.1).
+
+// invitedDevice names the device token of an account that an invitation
+// presented with the token scheme made, as /invite-device names the others.
+const invitedDevice = "invite"
+
+// authenticateInvitationLocked makes an account with the invitation that
+// token names, presented with the token scheme (B.3), and signs the
+// connection in to it once the change is stored: on a connection that is
+// not signed in, with an invitation that is not used up, expired, or
+// revoked, and unless the access policy refuses it (Access.SignUp).
+func (s *Server) authenticateInvitationLocked(c *client, reply server.Reply[apron.AuthResult], token string) *Error {
+	if c.user != nil {
+		return invitationSignedIn()
+	}
+	now := time.Now()
+	inv := s.invitations.Presented(token, now)
+	if inv == nil {
+		return &Error{Code: CodeDenied, Message: "This invite is used up, expired, or revoked; ask for a new one"}
+	}
+	name, requested, err := parseRequested(reply)
+	if err != nil {
+		return err
+	}
+	tier, err := s.admitNewLocked(Newcomer{Scheme: SchemeToken, Invited: true}, CodeDenied)
+	if err != nil {
+		return err
+	}
+	user := s.enrollAccountLocked(inv, token, authn.Identity{}, nil, authn.Proof{Name: name, UserID: requested}, tier, now)
+	own, key := s.devices.Mint(user, invitedDevice, now)
+	// Nothing the connection is sent from here on goes before the account,
+	// its token, and the invitation's use are stored.
+	c.fenceLocked()
+	if err := s.signInAsLocked(c, reply, user, signInWith{device: key, minted: own}, true); err != nil {
+		return err
+	}
+	s.joinInvitedLocked(user, inv)
+	return nil
 }
 
 // joinInvitedLocked joins an account to the rooms its invitation names, in

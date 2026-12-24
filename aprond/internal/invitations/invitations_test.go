@@ -62,6 +62,23 @@ func TestTable(t *testing.T) {
 	if !table.Revoke("inv_short") || table.Revoke("inv_short") {
 		t.Fatal("Revoke")
 	}
+
+	// An invitation of several uses stays, stored with the uses it has
+	// left, until its last.
+	several := NewToken()
+	table.Add(several, &Invitation{ID: "inv_several", Expires: now.Add(time.Hour), Uses: 2}, now)
+	table.Entries()
+	table.Use(several)
+	if inv := table.Presented(several, now); inv == nil || inv.Left() != 1 {
+		t.Fatalf("after one of two uses: %+v", inv)
+	}
+	if entries := table.Entries(); len(entries) != 1 || !bytes.Contains(entries[0].Value, []byte(`"uses":1`)) {
+		t.Fatalf("after one of two uses, stored %v", entries)
+	}
+	table.Use(several)
+	if table.Presented(several, now) != nil {
+		t.Fatal("an invitation outlived its last use")
+	}
 	table.Prune(now.Add(time.Hour))
 	if len(table.List(now)) != 0 {
 		t.Fatal("Prune kept an expired invitation")

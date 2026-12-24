@@ -269,23 +269,27 @@ type Arriver interface {
 }
 
 // The schemes a policy names (§3.2), in Access.SignUpSchemes and
-// Newcomer.Scheme.
+// Newcomer.Scheme. SchemeToken is only a Newcomer's: an invitation's,
+// presented with the token scheme (PROTOCOL.md Appendix B.3), which only
+// whoever holds one may use.
 const (
 	SchemeGuest    = "guest"
 	SchemeWebAuthn = "webauthn"
 	SchemeEmail    = "email"
 	SchemeExternal = "external"
+	SchemeToken    = "token"
 )
 
 // Newcomer is someone the server has no account for yet, coming in
 // (Access.SignUp): a guest, or someone signing up for an account.
 type Newcomer struct {
 	// Scheme is the scheme the newcomer signs up with (§3.2): SchemeGuest
-	// for a guest, or that of the identity that makes the account, such as
-	// SchemeEmail, and Identity that identity. Identity is empty for a
-	// guest, and for a passkey's sign-up that SignUpSchemes leaves out,
-	// which the server refuses whatever SignUp answers, in the words of
-	// its refusal.
+	// for a guest, SchemeToken for an invitation presented with the token
+	// scheme alone, or that of the identity that makes the account, such
+	// as SchemeEmail, and Identity that identity. Identity is empty for a
+	// guest, for an invitation's token, and for a passkey's sign-up that
+	// SignUpSchemes leaves out, which the server refuses whatever SignUp
+	// answers, in the words of its refusal.
 	Scheme   string
 	Identity Principal
 	// Invited reports an invitation's admission (Server.Invite), which

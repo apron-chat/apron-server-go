@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -53,16 +54,19 @@ func TestPrivate(t *testing.T) {
 	if _, err := ada.Command("general", "/disallow ada@example.com"); err == nil || !strings.Contains(err.Error(), "--private.allow") {
 		t.Fatalf("disallowing an entry from the flags: %v", err)
 	}
-	if notices, err := ada.Command("general", "/invite"); err != nil || len(notices) != 1 || !strings.Contains(notices[0], "apron_invite_") {
+	notices, err := ada.Command("general", "/invite")
+	if err != nil || len(notices) != 1 || !strings.Contains(notices[0], "apron_invite_") {
 		t.Fatalf("/invite = %q, %v", notices, err)
 	}
+	_, invited, _ := strings.Cut(notices[0], "`apron_invite_")
+	invited, _, _ = strings.Cut("apron_invite_"+invited, "`")
 	if invitations := server.Invitations(); len(invitations) != 1 || invitations[0].By != "private" {
 		t.Fatalf("invitations = %#v", invitations)
 	}
 	if _, err := bob.Command("general", "/invite"); err == nil {
 		t.Fatal("someone who is not an admin invited someone")
 	}
-	notices, err := ada.Command("general", "/allowed")
+	notices, err = ada.Command("general", "/allowed")
 	if err != nil || len(notices) != 1 || !strings.Contains(notices[0], "`email:bob@example.com`") {
 		t.Fatalf("/allowed = %q, %v", notices, err)
 	}
@@ -83,5 +87,22 @@ func TestPrivate(t *testing.T) {
 	}
 	if err := server.Dial().SignInWithToken(bob.Token); bob.Token == "" || err == nil {
 		t.Fatal("Bob's session token still signs in")
+	}
+
+	// The invitation, kept across the restart too, makes one account with
+	// its token alone, as an invite link has an app do, which the list
+	// admits until /disallow takes that back.
+	ivy := server.Dial()
+	if _, err := ivy.Auth(apron.AuthParams{Scheme: "token", Token: invited, Name: "Ivy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Dial().SignInWithToken(invited); err == nil {
+		t.Fatal("an invitation made two accounts")
+	}
+	if _, err := ada.Command("general", "/disallow user:"+ivy.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if !ivy.Closed() {
+		t.Fatal("Ivy's connection stayed open")
 	}
 }

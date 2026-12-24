@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,14 +123,103 @@ func TestAnInvitationMakesOneAccount(t *testing.T) {
 	passkeyDenied(t, passkeyCall(t, fresh, "login-end", "login", "finish", map[string]any{"credential": a.assertion(t, login, testPasskeyOrigin, "localhost", 0x05)}))
 }
 
-func TestInvitationsLastAndExpire(t *testing.T) {
+// inviteTokenSignUp presents an invitation's token with the token scheme
+// on a new connection that is not signed in, with params, and returns the
+// connection and the result, which carries the new account's own token.
+// The account joins general after the result (§3.2.2), and gets the whole
+// server frame first where one that is not signed in gets less (§3.1).
+func inviteTokenSignUp(t *testing.T, httpServer *httptest.Server, token string, params map[string]any) (*testClient, map[string]any) {
+	t.Helper()
+	c, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
+	auth := map[string]any{"scheme": "token", "token": token}
+	maps.Copy(auth, params)
+	before, result := c.request(t, "auth", c.nextID("invite"), auth)
+	own, _ := result["token"].(string)
+	if len(before) != 0 || !strings.HasPrefix(own, "apron_device_") {
+		t.Fatalf("an invite token's sign-up: %#v after %#v", result, before)
+	}
+	c.userID = result["you"].(map[string]any)["user_id"].(string)
+	frame := c.read(t)
+	if frame["method"] == "server" {
+		frame = c.read(t)
+	}
+	checkJoinedDefault(t, frame, c.userID)
+	return c, result
+}
+
+// An invitation presented with the token scheme alone makes an account on
+// each use, up to its uses (PROTOCOL.md Appendix B.3), named as the sign-in
+// asks, else as the invitation says. Each signs in again with the token its
+// result carries, from any origin, the allowlist naming nobody; a used-up
+// invitation is denied, and so is one presented on a signed-in connection.
+func TestAnInviteTokenMakesAccounts(t *testing.T) {
 	backing := store.NewMemory()
-	app, _, host, _ := invitedServer(t, backing)
+	app, httpServer, host, _ := invitedServer(t, backing)
 	ctx := context.Background()
-	kept, err := app.Invite(ctx, InvitationOptions{})
+	if _, err := host.Invite(ctx, InvitationOptions{Uses: MaxInvitationUses + 1}); err == nil {
+		t.Fatal("an invitation of too many uses")
+	}
+	invitation, err := host.Invite(ctx, InvitationOptions{Uses: 2, Name: "Member"})
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	bob, result := inviteTokenSignUp(t, httpServer, invitation.Token, map[string]any{"name": "Bob", "user_id": "bob"})
+	if you := result["you"].(map[string]any); you["user_id"] != "bob" || you["name"] != "Bob" || len(asList(you["roles"])) != 0 {
+		t.Fatalf("the first account: %#v", you)
+	}
+	bobToken := result["token"].(string)
+	// The reply came after the account, its token, and the use were stored.
+	var storedUser bool
+	var storedInvitation []byte
+	_ = backing.Load(func(e store.Entry) error {
+		storedUser = storedUser || (e.Kind == entryUser && e.ID == "bob")
+		if e.Kind == invitations.EntryKind {
+			storedInvitation = e.Value
+		}
+		return nil
+	})
+	if !storedUser || !strings.Contains(string(storedInvitation), `"uses":1`) {
+		t.Fatalf("stored user %v, invitation %s", storedUser, storedInvitation)
+	}
+	if listed := app.Invitations(); len(listed) != 1 || listed[0].Uses != 1 {
+		t.Fatalf("listed after a use: %#v", listed)
+	}
+	if enrollment, ok := host.Enrollment("bob"); !ok || !enrollment.Admitted || enrollment.Invitation != invitation.ID {
+		t.Fatalf("enrollment: %#v", enrollment)
+	}
+	bob.expectError(t, "auth", "again", map[string]any{"scheme": "token", "token": invitation.Token}, CodeDenied)
+
+	_, result = inviteTokenSignUp(t, httpServer, invitation.Token, nil)
+	if you := result["you"].(map[string]any); !strings.HasPrefix(you["user_id"].(string), accountIDPrefix) || you["name"] != "Member" {
+		t.Fatalf("the second account: %#v", you)
+	}
+	if len(app.Invitations()) != 0 {
+		t.Fatal("the invitation outlived its last use")
+	}
+	used, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
+	expectFailure(t, used.call(t, "auth", "used", map[string]any{"scheme": "token", "token": invitation.Token})["error"].(map[string]any),
+		CodeDenied, "This invite is used up, expired, or revoked; ask for a new one")
+
+	// Its own token signs bob in again, from anywhere.
+	_, again := deviceSignIn(t, httpServer, otherOrigin, bobToken)
+	if again["you"].(map[string]any)["user_id"] != "bob" {
+		t.Fatalf("bob again: %#v", again)
+	}
+}
+
+// Invitations, with the uses they have left, the accounts they made, and
+// those accounts' tokens, last across a restart, but for those that expired
+// or were revoked.
+func TestInvitationsLastAndExpire(t *testing.T) {
+	backing := store.NewMemory()
+	app, httpServer, host, _ := invitedServer(t, backing)
+	ctx := context.Background()
+	kept, err := app.Invite(ctx, InvitationOptions{Uses: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, made := inviteTokenSignUp(t, httpServer, kept.Token, nil)
 	short, err := host.Invite(ctx, InvitationOptions{Lifetime: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -145,12 +235,18 @@ func TestInvitationsLastAndExpire(t *testing.T) {
 
 	restarted, httpServer, _, _ := invitedServer(t, backing)
 	listed := restarted.Invitations()
-	if len(listed) != 1 || listed[0].ID != kept.ID || listed[0].By != "" {
+	if len(listed) != 1 || listed[0].ID != kept.ID || listed[0].By != "" || listed[0].Uses != 1 {
 		t.Fatalf("after a restart: %#v (short %s)", listed, short.ID)
+	}
+	if _, again := deviceSignIn(t, httpServer, "", made["token"].(string)); again["you"].(map[string]any)["user_id"] != made["you"].(map[string]any)["user_id"] {
+		t.Fatalf("the invited account after a restart: %#v", again)
 	}
 	c, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
 	passkeyDenied(t, passkeyCall(t, c, "expired", "register", "begin", map[string]any{"invitation": short.Token}))
 	passkeyResult(t, registerInvited(t, c, newTestAuthenticator(t), kept.Token, nil))
+	if len(restarted.Invitations()) != 0 {
+		t.Fatal("the invitation outlived its last use")
+	}
 }
 
 // A reply that makes an account waits for the store: if the store fails,

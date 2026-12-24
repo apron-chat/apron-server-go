@@ -184,7 +184,7 @@ Flags (`aprond --help` lists them all):
   starting. The config file's table is `[access]`.
 - `--disable-guests` (`Config.DisableGuests`) offers no guests, so only
   accounts sign in: email and external sign-in still make new accounts,
-  and a passkey registration with an [invitation](#invitations). It is
+  and so does an [invitation](#invitations). It is
   what it always was with `--access.mode public`, changes nothing with
   `private`, which has no guests and no sign-up, and stops the server from
   starting with `lobby`, which is for guests.
@@ -1301,9 +1301,9 @@ In private mode an account is made only on someone else's word:
   sign-in page ("You can't sign in … with this account"), and a code for
   one is `denied` with the same message as a passkey's. Email and external
   sign-in carry no invitation, so they make no new account here.
-- **Allowed**: an [invitation](#invitations) presented with a passkey
-  registration (`Server.Invite`, `Host.Invite`, or the private example's
-  `/invite`); an identity the operator names, which is not
+- **Allowed**: an [invitation](#invitations) presented with the token
+  scheme or a passkey registration (`Server.Invite`, `Host.Invite`, or the
+  private example's `/invite`); an identity the operator names, which is not
   self-directed: one an extension's allowlist (`RestrictSignIn`) names, as
   in the [private example](examples/private)'s `/allow`, and one
   `--role` (`Config.Roles`) grants a role, by address or `scheme:subject`;
@@ -2819,7 +2819,8 @@ included; each returns once its change is stored.
 
 ### Invitations
 
-An invitation makes one account without a guest to start from, as a
+An invitation makes an account, or as many as its `Uses` (at most 1,000),
+without a guest to start from, as a
 server without guests, or whose sign-in an extension restricts, needs for
 its first account and each one after, and as one with
 `--webauthn.guest-first` needs for an account that does not start as a
@@ -2833,10 +2834,40 @@ makes their own account, apart from an allowlist or a role naming them. It
 returns a token, `apron_invite_<random>`, once the invitation is stored, and
 the server keeps only the token's SHA-256. An invitation lasts seven days
 unless its `Lifetime` says otherwise; `Invitations` lists those
-outstanding, without tokens, and `RevokeInvitation` forgets one.
+outstanding, without tokens but with the uses each has left, and
+`RevokeInvitation` forgets one. Invitations are kept in the store, with
+the uses they have left, across restarts.
 
-A connection that is not signed in presents the token with a passkey
-registration, in both steps:
+A connection that is not signed in presents the token with the token
+scheme alone, with the `name` and `user_id` it asks for, if any, as a link
+`https://link.apron.chat/#server=…&token=apron_invite_…` has an Apron app
+do (PROTOCOL.md Appendix B.3):
+
+```json
+{"method": "auth", "id": "1", "params": {"scheme": "token", "token": "apron_invite_…", "name": "Ada"}}
+```
+
+That makes an account that no passkey, address, or external identity
+proves, which the access policy admits as an invited newcomer
+(`Newcomer{Scheme: "token", Invited: true}`), as it does one that
+presents the invitation with a passkey: a member in lobby and private
+mode, and in public mode an account as any other. The result, once the
+change below is stored, carries the account's own token, a device token
+named `invite` (see `/invite-device` in [Commands](#commands)) rather
+than a session token: it signs the account in again from anywhere, and
+does not expire, as the account has no other way in until it adds one,
+such as a passkey, an address, or an external identity, as any account
+may. `account.sign_out` on a connection signed in with it ends it, as it
+does any token, and so does signing out everywhere (`SignOut`), so an
+account that has added no other way in is then shut out. The
+next use of the same invitation makes another account; a used-up,
+revoked, or expired one is `denied` ("This invite is used up, expired, or
+revoked; ask for a new one"), and so is one presented on a signed-in
+connection, a guest's included ("An invitation makes a new account; sign
+out first").
+
+Or the connection presents the token with a passkey registration, in both
+steps:
 
 ```json
 {"method": "auth", "id": "1", "params": {"scheme": "webauthn", "action": "register", "step": "begin", "invitation": "apron_invite_…", "name": "Ada"}}
@@ -2856,9 +2887,13 @@ one change makes the account, with the name the request asked for or the
 invitation's, and the `user_id` the invitation asks for or `user_<n>`;
 gives it the roles the invitation grants and joins it to the default room,
 then the invitation's rooms (a private one as a member its creator added
-would be); keeps the invitation's `Data` with it; and uses the invitation
-up. The result, a sign-in's with a bearer token, is sent once that change is
-stored (see [Storage](#storage)). A registration that fails, or is
+would be); keeps the invitation's `Data` with it; and counts a use of the
+invitation, forgetting it at its last. The result, a sign-in's with a
+bearer token, is sent once that change is stored (see [Storage](#storage)).
+A sign-up with the token scheme makes its account the same way, in one
+change, with the name and `user_id` it asked for, else the invitation's;
+the accounts after the first of an invitation of several uses get
+`user_<n>` if they ask for none, since a `user_id` names one account. A registration that fails, or is
 abandoned, leaves the invitation for another try until it expires, and one
 presented on a signed-in connection, used, revoked, or expired is `denied`.
 
@@ -3047,9 +3082,10 @@ of the program's for the code or link token, and approves with it,
 returning the `you` and `token`; on a connection signed in, it adds the
 address instead.
 
-Invitation tokens that sign up several people
-([PROTOCOL.md Appendix B](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-b--valid-scenarios-informative))
-are not implemented: a token here always resumes one account.
+An invitation's token, `apron_invite_…`, signs people up with the token
+scheme as well, each use a new account
+([PROTOCOL.md Appendix B.3](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-b--valid-scenarios-informative));
+see [Invitations](#invitations).
 
 ## External sign-in
 

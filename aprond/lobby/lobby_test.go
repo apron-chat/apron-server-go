@@ -440,6 +440,15 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	}
 	told(t, ada)
 	told(t, otto)
+	// An invitation's token alone makes a member, not a guest or a waiting
+	// account (PROTOCOL.md Appendix B.3).
+	invitation, err := s.Invite(t.Context(), aprond.InvitationOptions{Uses: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shows(t, s, s.invited(t, invitation.Token, "Ina"))
+	told(t, ada)
+	told(t, otto)
 
 	do(t, ada, "command", object{"room_id": "general", "body": object{"text": "/lobby close"}})
 	expect(t, ada, "server", "notice The Public Lobby is closed: no new guests or sign-ups, and its guests were let go. Waiting accounts still see it, and can still be welcomed. Whatever is posted in it is public again once it opens.")
@@ -472,6 +481,10 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	}
 	passkeyRefused(t, s, "The Public Lobby is closed; ask for an invite link")
 	s.noCodes(t, "new@example.com")
+	// An invitation's token still makes a member, while it has uses left,
+	// and is kept across the restart.
+	inRooms(t, s.invited(t, invitation.Token, "Ivo"), "general")
+	s.usedUp(t, invitation.Token)
 	// A waiting account still signs in, to the Lobby.
 	wes = s.SignIn(apron.AuthParams{Scheme: "token", Token: wes.Token})
 	expect(t, wes, "server")
