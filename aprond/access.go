@@ -28,8 +28,10 @@ import (
 // Which tiers there are, and who comes in with which, is an Access policy's
 // to decide (Config.Access). It declares its tiers once, as the server
 // starts (Access.Bind), and they stay as they are while it runs. The server
-// asks it once for each newcomer (Access.Admit) and sign-in (Access.SignIn),
-// and that is the only policy code that runs holding the server's lock. A
+// reads which schemes anyone may sign up with (Access.SignUpSchemes), and
+// asks it once for each newcomer (Access.SignUp) and sign-in
+// (Access.SignIn): that is the only policy code that runs holding the
+// server's lock. A
 // policy that changes its mind sets a user's tier through its AccessCore,
 // which applies the change as a scope change is applied
 // (viewChangedLocked). With no policy, every newcomer the server's own checks admit comes in, as a guest
@@ -174,8 +176,9 @@ var roleCapabilities = map[string][]Capability{
 // Tiers are the tiers a policy declares (Access.Bind), each with a name of
 // its own. Open fails without Guest or Member.
 type Tiers struct {
-	// Guest is the tier of a guest, and of someone who has not signed in,
-	// that the policy gave no other, such as GuestTier.
+	// Guest is the tier of someone who has not signed in, who sees what a
+	// new guest would where SignUpSchemes lists SchemeGuest, such as
+	// GuestTier; SignUp gives each guest its tier, this one or another.
 	Guest Tier
 	// Member is the tier of an account that has none stored, or one stored
 	// whose name no tier declared has, such as MemberTier: every account
@@ -192,36 +195,51 @@ type Tiers struct {
 // change in ways that break a policy, until servers have used policies of
 // their own.
 //
-// Admit and SignIn each return the tier someone comes in with, one the
+// SignUp and SignIn each return the tier someone comes in with, one the
 // policy declared (Bind), or an error, which keeps them out: denied, with
 // the error's text, unless it is an *Error. Any error refuses, a nil *Error
 // in one included. So do the zero Tier and a tier the policy did not
 // declare, which the server logs as the policy's mistake.
 //
-// Both run holding the server's lock, perhaps for reading, beside other
-// calls: they are quick, safe for concurrent use, change nothing, and call
-// no method of a Host, a Server, an AccessCore, or anything else that takes
-// the lock. They are the only policy code that runs holding it.
+// SignUpSchemes, SignUp, and SignIn run holding the server's lock, perhaps
+// for reading, beside other calls: they are quick, safe for concurrent use,
+// change nothing, and call no method of a Host, a Server, an AccessCore, or
+// anything else that takes the lock. They are the only policy code that
+// runs holding it.
 type Access interface {
 	// Bind hands the policy the server's handle on it, once, as Open
 	// starts the server, before it restores its state, and returns the
 	// policy's tiers, which stay as they are while the server runs. A
 	// policy keeps the handle to set users' tiers later.
 	Bind(core *AccessCore) Tiers
-	// Admit decides whether a newcomer may come in, after the server's own
-	// checks (Config.DisableGuests, the allowlist): a new guest, or a new
-	// account, a guest's sign-up's included (Newcomer.From), and one an
-	// invitation makes (Newcomer.Invited). The server stores the tier in
-	// the change that makes the user. It also asks about newcomers who are
-	// not there, to tell clients what it offers (the server frame's auth
-	// and signup).
-	Admit(n Newcomer) (Tier, error)
+	// SignUpSchemes lists the schemes with which anyone may sign up, as
+	// the server frame's signup does (§3.2): SchemeGuest to come in as a
+	// guest, and SchemeWebAuthn, SchemeEmail, and SchemeExternal to make an
+	// account. The server's frames list those of them it offers. It reads
+	// them as it starts, once the extensions have, and again after each
+	// AccessCore.SignUpSchemesChanged; any other name stops it from
+	// starting. A guest, and a passkey of someone's own, names nobody for
+	// SignUp to judge, so the server lets in one only by a scheme listed;
+	// an email address or an external identity names someone, and SignUp
+	// decides of it, listed or not. Listing none offers no way to sign up,
+	// and still lets in the invited, and those the allowlist or
+	// Config.Roles names.
+	SignUpSchemes() []string
+	// SignUp decides whether a newcomer may come in, after the server's own
+	// checks (Config.DisableGuests, the allowlist, SignUpSchemes): a new
+	// guest, or a new account, a guest's sign-up's included
+	// (Newcomer.From), and one an invitation makes (Newcomer.Invited). The
+	// server stores the tier in the change that makes the user. Someone who
+	// comes in as a guest, or signs up with a passkey of their own, by a
+	// scheme SignUpSchemes leaves out is refused in the words of SignUp's
+	// refusal, if it refuses them, as a closed lobby says why.
+	SignUp(n Newcomer) (Tier, error)
 	// SignIn decides whether an account that exists may sign in, by any
 	// scheme, a session's, device's, or service token's resume, or a
 	// webhook's call token (§4.9.4), and whether email sign-in mails a code
 	// to its address; and wherever else the server checks that an account
 	// may still sign in, such as an upload or a webhook's call. A new
-	// account signs in right after Admit made it, so what Admit lets in,
+	// account signs in right after SignUp made it, so what SignUp lets in,
 	// SignIn must too: a refusal then leaves the account made, and its
 	// invitation used. It is asked of every account as the server starts,
 	// which signs out those it refuses; and of an account whose roles
@@ -232,7 +250,7 @@ type Access interface {
 }
 
 // Arriver is an Access policy that is told of each newcomer it admitted
-// (Access.Admit) once it is in: a new guest, or a new account. A guest's
+// (Access.SignUp) once it is in: a new guest, or a new account. A guest's
 // sign-up makes no newcomer: the guest, told of already, becomes the
 // account in place (Newcomer.From). Arrived runs once for each, on a
 // goroutine of its own, as extension work that Shutdown waits for, with a
@@ -246,18 +264,24 @@ type Arriver interface {
 	Arrived(ctx context.Context, u User)
 }
 
+// The schemes a policy names (§3.2), in Access.SignUpSchemes and
+// Newcomer.Scheme.
+const (
+	SchemeGuest    = "guest"
+	SchemeWebAuthn = "webauthn"
+	SchemeEmail    = "email"
+	SchemeExternal = "external"
+)
+
 // Newcomer is someone the server has no account for yet, coming in
-// (Access.Admit): a guest, or someone signing up for an account.
+// (Access.SignUp): a guest, or someone signing up for an account.
 type Newcomer struct {
-	// Guest reports a new guest (§3.2). The server asks about one that is
-	// not there to say whether it offers guests (the server frame's auth).
-	Guest bool
-	// Scheme is the sign-in scheme whose identity makes the account, such
-	// as "webauthn", "email", or "external", and Identity that identity;
-	// both empty for a guest. The server asks
-	// about a Scheme of "webauthn" with no Identity to say whether anyone
-	// may sign up with a passkey of their own (the server frame's signup),
-	// and passes the refusal's text to the passkey page.
+	// Scheme is the scheme the newcomer signs up with (§3.2): SchemeGuest
+	// for a guest, or that of the identity that makes the account, such as
+	// SchemeEmail, and Identity that identity. Identity is empty for a
+	// guest, and for a passkey's sign-up that SignUpSchemes leaves out,
+	// which the server refuses whatever SignUp answers, in the words of
+	// its refusal.
 	Scheme   string
 	Identity Principal
 	// Invited reports an invitation's admission (Server.Invite), which
@@ -269,7 +293,7 @@ type Newcomer struct {
 	Preapproved bool
 	// From is the guest whose sign-up makes it an account, in place: the
 	// account keeps the guest's user_id and rooms (§3.2.2), and takes the
-	// tier Admit gives it. It is nil for none.
+	// tier SignUp gives it. It is nil for none.
 	From *User
 }
 
@@ -413,6 +437,9 @@ type accessState struct {
 	homes    []string
 	limited  []*tierState
 	unshared *roomScope
+	// signUpSchemes are the schemes the policy lists to sign up with, as
+	// the server read them last (readSignUpSchemesLocked).
+	signUpSchemes map[string]bool
 	// offered is what the server frames offer newcomers as of the last
 	// frames sent to every connection (offeredLocked).
 	offered offered
@@ -421,7 +448,9 @@ type accessState struct {
 // offered is what the server frame offers whoever has not signed in, as
 // the access policy decides it: guests (§3.2), and sign-up.
 type offered struct {
-	signUp authn.SignUp
+	// open reports that a passkey of someone's own makes an account
+	// (signUpLocked).
+	open bool
 	// signup lists the schemes that make an account (serverParams).
 	signup string
 	// newcomer is the tier a new guest gets, nil when there are none.
@@ -632,9 +661,9 @@ func (s *Server) storeTierLocked(u *userState, t *tierState) bool {
 // through which the policy changes users' tiers. Its methods take the
 // server's lock, so they may be called from any goroutine, such as a
 // policy's timer, or an extension's command or Host.Go, but never from
-// Admit or SignIn, which run holding the lock, nor while holding anything
-// they wait for. While Bind runs, SetTier is an error, and OfferChanged
-// does nothing.
+// SignUpSchemes, SignUp, or SignIn, which run holding the lock, nor while
+// holding anything they wait for. While Bind runs, SetTier is an error,
+// and SignUpSchemesChanged does nothing.
 type AccessCore struct{ s *Server }
 
 // lock takes the server's lock, and reports false, without it, while the
@@ -689,16 +718,49 @@ func (a *AccessCore) SetTier(ctx context.Context, userID string, from, to Tier) 
 	return f.Wait(ctx)
 }
 
-// OfferChanged applies a change of what the policy offers newcomers, who
-// have not signed in, alone: whether it admits a guest, and an account
-// that someone signs up for (Access.Admit). Every connection gets a new
-// server frame if that changed (§3.1), and the server frame of a
-// connection that signs in follows.
-func (a *AccessCore) OfferChanged() {
+// SignUpSchemesChanged tells the server that the policy lists other
+// schemes to sign up with (Access.SignUpSchemes), which it reads again:
+// every connection gets a new server frame if that changed what the frames
+// offer (§3.1), and the server frame of a connection that signs in
+// follows. A name the server does not know it logs, and leaves out.
+func (a *AccessCore) SignUpSchemesChanged() {
 	if a.lock() {
 		defer a.s.unlock()
+		if err := a.s.readSignUpSchemesLocked(); err != nil {
+			a.s.logger.Error("apron: " + err.Error())
+		}
 		a.s.offerChangedLocked()
 	}
+}
+
+// readSignUpSchemesLocked reads the schemes the access policy lists to sign
+// up with (Access.SignUpSchemes), and keeps those the server knows; an
+// error names any other.
+func (s *Server) readSignUpSchemesLocked() error {
+	if s.access.policy == nil {
+		return nil
+	}
+	listed := make(map[string]bool)
+	var unknown []string
+	for _, scheme := range s.access.policy.SignUpSchemes() {
+		switch scheme {
+		case SchemeGuest, SchemeWebAuthn, SchemeEmail, SchemeExternal:
+			listed[scheme] = true
+		default:
+			unknown = append(unknown, scheme)
+		}
+	}
+	s.access.signUpSchemes = listed
+	if len(unknown) > 0 {
+		return fmt.Errorf("the access policy lists schemes to sign up with that there are not: %q", unknown)
+	}
+	return nil
+}
+
+// listsLocked reports whether anyone may sign up with scheme, as the access
+// policy lists it (Access.SignUpSchemes): every scheme without a policy.
+func (s *Server) listsLocked(scheme string) bool {
+	return s.access.policy == nil || s.access.signUpSchemes[scheme]
 }
 
 // offerChangedLocked sends every connection a new server frame if what
@@ -712,12 +774,14 @@ func (s *Server) offerChangedLocked() {
 
 // offeredLocked is what the server frames offer newcomers now.
 func (s *Server) offeredLocked() offered {
-	newcomer, _ := s.guestRefusalLocked()
-	return offered{
-		signUp:   s.signUpLocked(),
-		signup:   strings.Join(s.signupSchemesLocked(s.authSchemesLocked()), " "),
-		newcomer: newcomer,
+	o := offered{
+		open:   s.signUpLocked().Open,
+		signup: strings.Join(s.signupSchemesLocked(s.authSchemesLocked()), " "),
 	}
+	if s.guestsAllowedLocked() {
+		o.newcomer = s.access.guest
+	}
+	return o
 }
 
 // newcomerTierLocked is the tier of someone who has not signed in: the one
@@ -867,7 +931,7 @@ func (s *Server) joinHomesLocked() {
 
 // newcomerSeesLocked reports whether a newcomer sees r: someone who signs
 // in as a guest, which the server lets anyone do (Config.DisableGuests,
-// Registrar.RestrictSignIn, Access.Admit), and then sees a room that is
+// Registrar.RestrictSignIn, Access.SignUpSchemes), and then sees a room that is
 // not restricted, and that a new guest's tier takes in.
 func (s *Server) newcomerSeesLocked(r *roomState) bool {
 	t := s.newcomerTierLocked()
@@ -929,17 +993,17 @@ func linkUser(u *userState) bool {
 }
 
 // admitNewLocked asks the policy whether the newcomer n may come in, after
-// the server's own checks, and with which tier (Access.Admit), never nil
+// the server's own checks, and with which tier (Access.SignUp), never nil
 // without an error. Its refusal is an *Error of code, unless it is one
 // already. With no policy, everyone comes in, with the default tier.
 func (s *Server) admitNewLocked(n Newcomer, code int) (*tierState, *Error) {
 	if s.access.policy == nil {
-		if n.Guest {
+		if n.Scheme == SchemeGuest {
 			return s.access.guest, nil
 		}
 		return s.access.member, nil
 	}
-	t, err := s.access.policy.Admit(n)
+	t, err := s.access.policy.SignUp(n)
 	return s.answerLocked(t, err, code)
 }
 

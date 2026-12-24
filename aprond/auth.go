@@ -319,6 +319,7 @@ func (s *Server) authRequestLocked(c *client, reply server.Reply[apron.AuthResul
 		Conn:   &schemeConn{s: s, c: c, scheme: scheme, name: name, userID: requested, now: now},
 		SignUp: s.signUpLocked(),
 	}
+	r.SignUp.Refusal = s.passkeyRefusal
 	if c.user != nil {
 		r.Account = &authn.Account{
 			UserID: c.user.id, Name: c.user.Name, Guest: !c.user.Account(),
@@ -563,7 +564,7 @@ type newAccount struct {
 	owner string
 	bot   bool
 	// tier is the tier the access policy gave it when it admitted it
-	// (Access.Admit), nil for an account a principal owns, which no policy
+	// (Access.SignUp), nil for an account a principal owns, which no policy
 	// admits, and is a member.
 	tier *tierState
 }

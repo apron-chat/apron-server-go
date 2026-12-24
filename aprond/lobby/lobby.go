@@ -92,8 +92,8 @@ type Config struct {
 // Access is the policy of a server in lobby or private mode, and the
 // extension "lobby", which adds its commands: /welcome, and /lobby in
 // lobby mode. aprond.Open adds it to the server's extensions, first,
-// when it is Config.Access. Its Admit and SignIn are the server's, which
-// calls them holding its lock.
+// when it is Config.Access. Its SignUpSchemes, SignUp, and SignIn are the
+// server's, which calls them holding its lock.
 type Access struct {
 	mode Mode
 	room string
@@ -191,16 +191,27 @@ func inviteOnly() *aprond.Error {
 	return aprond.Denied("This server is invite-only; ask for an invite link")
 }
 
-// Admit takes newcomers in. In lobby mode a guest waits, in the guest
+// SignUpSchemes lists every scheme in lobby mode while the Lobby is open,
+// and none while it is closed, or in private mode, where only an
+// invitation, or the operator's word, makes an account.
+func (a *Access) SignUpSchemes() []string {
+	if !a.Open() {
+		return nil
+	}
+	return []string{aprond.SchemeGuest, aprond.SchemeWebAuthn, aprond.SchemeEmail, aprond.SchemeExternal}
+}
+
+// SignUp takes newcomers in. In lobby mode a guest waits, in the guest
 // tier, and so does an account someone signs up for themselves, but an
 // invitation's, one the operator names, and a welcomed guest's, which are
 // members; while the Lobby is closed, newcomers are let in as in private
 // mode. In private mode there are no guests, and only an invitation, or
 // the operator's word, makes an account.
-func (a *Access) Admit(n aprond.Newcomer) (aprond.Tier, error) {
+func (a *Access) SignUp(n aprond.Newcomer) (aprond.Tier, error) {
+	guest := n.Scheme == aprond.SchemeGuest
 	if a.mode == ModePrivate {
 		switch {
-		case n.Guest:
+		case guest:
 			return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "This server has no guests; sign in with an account"}
 		case n.Invited, n.Preapproved:
 			return aprond.MemberTier(), nil
@@ -208,11 +219,11 @@ func (a *Access) Admit(n aprond.Newcomer) (aprond.Tier, error) {
 		return aprond.Tier{}, inviteOnly()
 	}
 	switch {
-	case a.closed.Load() && n.Guest:
+	case a.closed.Load() && guest:
 		return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "The " + Title + " is closed; sign in with an account"}
 	case a.closed.Load() && !n.Invited && !n.Preapproved:
 		return aprond.Tier{}, aprond.Denied("The " + Title + " is closed; ask for an invite link")
-	case n.Guest:
+	case guest:
 		return a.guest, nil
 	case n.Invited, n.Preapproved, n.From != nil && n.From.Tier == a.welcomed:
 		return aprond.MemberTier(), nil
@@ -441,7 +452,7 @@ func (a *Access) welcome(ctx context.Context, target aprond.User, by string) (st
 		case a.mode == ModePrivate:
 		case to == a.welcomed:
 			// The guest stays in the Lobby, now welcomed; its sign-up makes
-			// it a member in place (Admit), which joins general.
+			// it a member in place (SignUp), which joins general.
 			host.Notice(target.ID, a.room, fmt.Sprintf("%s welcomed you. %s to finish joining; until you do, closing this page ends your visit.", welcomer, signUpHint(host.Schemes())))
 		default:
 			host.Notice(target.ID, a.room, welcomer+" welcomed you in.")
@@ -561,7 +572,7 @@ func (a *Access) setClosed(closed bool) error {
 			return true
 		})
 	}
-	a.core.OfferChanged()
+	a.core.SignUpSchemesChanged()
 	return nil
 }
 

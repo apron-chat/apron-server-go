@@ -510,7 +510,10 @@ func (s *Scheme) signsUp(r *authn.Request) bool { return r.SignUp.Open && !s.Gue
 // without an invitation, in the words of the server's policy
 // (authn.SignUp.Refusal), or else in words.
 func refuseSignUp(r *authn.Request, words string) error {
-	return authn.Denied(cmp.Or(r.SignUp.Refusal, words))
+	if r.SignUp.Refusal != nil {
+		words = cmp.Or(r.SignUp.Refusal(), words)
+	}
+	return authn.Denied(words)
 }
 
 // signUp signs in to a new account with a verified passkey, on a

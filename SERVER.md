@@ -1131,7 +1131,7 @@ granting the role to an email address or identity that then signs up, or
 to the `user_id` of an account made with a passkey: an account `--role`
 names is a member from the start, and a waiting account that holds
 either role becomes one at its next sign-in, and as the server starts
-(the policy's `Admit` of an existing account), or at once when it gains
+(the policy's `SignIn`), or at once when it gains
 the role while signed in, as by adding an identity that `--role` names:
 the server asks the policy again whenever an account's roles change. Bots, and every other user
 a principal owns, are members too: an extension's bot posts where it may
@@ -1170,7 +1170,7 @@ account ([Identity and profiles](#identity-and-profiles)): it keeps its
 `user_id` and stays in the Lobby, and shows `waiting` in place of
 `guest`, which those who share a room with it are told with `user`
 `new`. Its tier is `waiting`, stored
-with the account (the policy's `Admit` says so), and every sign-in finds
+with the account (the policy's `SignUp` says so), and every sign-in finds
 it so: a passkey, a session token's resume, a device or service token,
 email, external sign-in, and the passkey page's code. An invitation's
 account is a member, and so is an account whose roles make it an admin or
@@ -1282,7 +1282,7 @@ is closed:
 - Members still see the Lobby.
 
 Each change sends every connection a new `server` frame
-(`AccessCore.OfferChanged`), then the sender a `~private` notice. Opening
+(`AccessCore.SignUpSchemesChanged`), then the sender a `~private` notice. Opening
 the Lobby makes all of its history public again, what members posted
 while it was closed included.
 
@@ -4496,31 +4496,44 @@ server logs at each start how many accounts that is. `Open` fails on a tier
 missing its name or view, two of one name, a `Capability` the server does
 not check, or no `Guest` or `Member`.
 
-Two methods decide who comes in, each with a tier the policy declared, or
-an error, whose text is the `denied` refusal's unless it is an
-`*aprond.Error`:
+Three methods decide who comes in. `SignUp` and `SignIn` answer with a
+tier the policy declared, or an error, whose text is the `denied`
+refusal's unless it is an `*aprond.Error`:
 
-- `Admit(Newcomer)` is asked of a new guest, and of a new account, with
-  the scheme and identity it came by, whether an invitation made it,
-  whether the operator let it in ahead (`Preapproved`: by `--role` or an
-  allowlist), and the guest whose sign-up makes it an account in place
-  (`From`), which takes the tier given. The server also asks it about
-  newcomers who are not there, to say in the `server` frame whether it
-  offers guests, and which schemes `signup` lists.
+- `SignUpSchemes()` lists the schemes anyone may sign up with, by their
+  names in the protocol (`aprond.SchemeGuest`, `SchemeWebAuthn`,
+  `SchemeEmail`, `SchemeExternal`). The `server` frame's `signup` lists
+  those the server offers, and `auth` lists `guest` only if it is listed.
+  The server reads the list as it starts and after each
+  `SignUpSchemesChanged`, not for each connection, and fails to start on
+  a name of no scheme. A guest, or a passkey of someone's own, names
+  nobody, so it comes in only by a scheme listed; an email address or an
+  external identity names someone, and `SignUp` decides of it, listed or
+  not. An empty list offers no sign-up, and still lets in the invited,
+  and those an allowlist or `--role` names: with an allowlist, `signup`
+  lists email and external sign-in for them anyway.
+- `SignUp(Newcomer)` is asked of a new guest, and of a new account, with
+  the scheme it came by (`guest` for a guest) and its identity, whether an
+  invitation made it, whether the operator let it in ahead (`Preapproved`:
+  by `--role` or an allowlist), and the guest whose sign-up makes it an
+  account in place (`From`), which takes the tier given. Someone who
+  comes in as a guest, or with a passkey of their own, by a scheme the
+  list leaves out is refused in the words of `SignUp`'s refusal, if it
+  refuses them, as a closed Lobby says why.
 - `SignIn(User)` is asked of an account that exists, by any scheme, a
   session, device, or service token's resume, a webhook's call token, and
   whether email sign-in mails it a code, and wherever else the server
   checks that it may still sign in. A new account signs in right after
-  `Admit` made it, so what `Admit` lets in, `SignIn` must too. It is asked
+  `SignUp` made it, so what `SignUp` lets in, `SignIn` must too. It is asked
   of every account at start, signing out the ones it refuses; and of an
   account whose roles changed, where a refusal waits for the next sign-in.
   It returns the user's own `Tier` to let it in as it is; another is
   stored.
 
 Any error refuses, whatever tier is beside it, and so do no tier and a
-tier the policy did not declare, which the server logs as errors. Both run
-holding the server's lock, and are the only policy code that does: they
-are quick, and call nothing that takes the lock.
+tier the policy did not declare, which the server logs as errors. All
+three run holding the server's lock, and are the only policy code that
+does: they are quick, and call nothing that takes the lock.
 
 Through its `AccessCore` a policy changes its mind:
 
@@ -4534,8 +4547,9 @@ Through its `AccessCore` a policy changes its mind:
   decided on an old copy of the user tries again on a new one, and
   `ErrNoSuchUser` for a user that is gone. A user whose home changed joins
   its new home.
-- `OfferChanged()` sends every connection a new `server` frame when what
-  the policy offers newcomers changed, as `/lobby` does.
+- `SignUpSchemesChanged()` has the server read `SignUpSchemes` again, and
+  sends every connection a new `server` frame if that changed what it
+  offers, as `/lobby` does.
 
 A policy that is an `Arriver` hears of each newcomer it admitted once it
 is stored (`Arrived`), outside the lock, so it may make a room for it with
@@ -4555,7 +4569,7 @@ error without `id`, then WebSocket status 1008, and `Host.Schemes` lists
 the sign-in schemes. `User.Tier` is the user's tier. Package
 `aprond/lobby` is such a policy ([Access modes](#access-modes)): tiers for
 guests, welcomed guests, and waiting accounts, limited to the Lobby, and
-`Admit` and `SignIn`.
+`SignUpSchemes`, `SignUp`, and `SignIn`.
 
 ### Service accounts
 
@@ -4589,7 +4603,7 @@ embedding program's or extension's own policy must fit in:
 
 | Path | Who may | Checked |
 | --- | --- | --- |
-| Sign-in, every scheme, token resume, device and service tokens | the allowlist, if any, or an invitation's admission; the access policy's `Admit`: in private mode not a waiting account, and a new account only with an invitation, or for an identity the allowlist names or a role is granted; in lobby mode no new account while the Lobby is closed | at each sign-in and resume; removal from the list signs the account out |
+| Sign-in, every scheme, token resume, device and service tokens | the allowlist, if any, or an invitation's admission; the access policy's `SignUp` and `SignIn`: in private mode not a waiting account, and a new account only with an invitation, or for an identity the allowlist names or a role is granted; in lobby mode no new account while the Lobby is closed | at each sign-in and resume; removal from the list signs the account out |
 | `history`, `room_list`, thread cards, `room_update` | who can see the room: private membership, then scope, met with the user's tier's view (in lobby mode the Lobby, for guests and waiting accounts) | per request and per delivery |
 | `message`, `reactions`, `room_join`, `room_set`, commands | who can see the room; a scope makes no rooms; the capabilities of the user's tier and roles (in lobby mode guests and waiting accounts make none) | per request |
 | Upload and live text writes (HTTP `PUT`, `LiveWriter`) | the write's author, while they may sign in, see the room, and hold the capability the write needs (`write`, or `avatar`, `emoji`, `server_profile` for those uploads) | when the write starts, when an upload finishes, and at once when the author is signed out, leaves a private room, is scoped out, or changes tier |

@@ -233,10 +233,9 @@ func (s *Server) authSchemesLocked() []string {
 // stays in auth. With GuestFirstPasskeys a registration makes an account
 // only of a signed-in guest, so signup lists guest but not webauthn, which
 // tells clients to sign in as a guest first. A scheme the access policy
-// admits nobody new of (Access.Admit), as one that takes in only
-// the invited, is left out too: asked of someone the operator names when
-// an extension's allowlist names anyone, since a client of theirs may sign
-// up with it then.
+// does not list (Access.SignUpSchemes), as where it takes in only the
+// invited, is left out too, unless an extension's allowlist names anyone,
+// since a client of theirs may sign up with it then.
 func (s *Server) signupSchemesLocked(authSchemes []string) []string {
 	signUp := s.signUpLocked()
 	return slices.DeleteFunc(slices.Clone(authSchemes), func(scheme string) bool {
@@ -246,8 +245,7 @@ func (s *Server) signupSchemesLocked(authSchemes []string) []string {
 		case scheme == "guest", s.access.policy == nil:
 			return false
 		}
-		_, err := s.admitNewLocked(Newcomer{Scheme: scheme, Preapproved: s.allowlist != nil}, CodeDenied)
-		return err != nil
+		return !s.listsLocked(scheme) && s.allowlist == nil
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -108,12 +109,17 @@ func TestDefaultTiers(t *testing.T) {
 	}
 }
 
+// everyScheme lists every scheme to sign up with (Access.SignUpSchemes).
+var everyScheme = []string{SchemeGuest, SchemeWebAuthn, SchemeEmail, SchemeExternal}
+
 // bindPolicy is a policy that declares the tiers it is, as they are.
 type bindPolicy Tiers
 
 func (p bindPolicy) Bind(*AccessCore) Tiers { return Tiers(p) }
 
-func (p bindPolicy) Admit(Newcomer) (Tier, error) { return p.Guest, nil }
+func (bindPolicy) SignUpSchemes() []string { return everyScheme }
+
+func (p bindPolicy) SignUp(Newcomer) (Tier, error) { return p.Guest, nil }
 
 func (p bindPolicy) SignIn(u User) (Tier, error) { return u.Tier, nil }
 
@@ -165,7 +171,7 @@ func TestTiersAreChecked(t *testing.T) {
 	}
 }
 
-// answer is what a policy answers (Access.Admit, Access.SignIn).
+// answer is what a policy answers (Access.SignUp, Access.SignIn).
 type answer struct {
 	tier Tier
 	err  error
@@ -178,12 +184,14 @@ func (p *answerPolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: GuestTier(), Member: MemberTier()}
 }
 
-func (p *answerPolicy) Admit(Newcomer) (Tier, error) {
+func (*answerPolicy) SignUpSchemes() []string { return everyScheme }
+
+func (p *answerPolicy) SignUp(Newcomer) (Tier, error) {
 	a := p.answer.Load()
 	return a.tier, a.err
 }
 
-func (p *answerPolicy) SignIn(User) (Tier, error) { return p.Admit(Newcomer{}) }
+func (p *answerPolicy) SignIn(User) (Tier, error) { return p.SignUp(Newcomer{}) }
 
 // Whatever a policy leaves out or gets wrong in its answer keeps newcomers
 // and accounts out: no tier, or one it did not declare, one of a declared
@@ -264,18 +272,20 @@ func newTestPolicy(tiers Tiers) *testPolicy {
 func (p *testPolicy) Bind(core *AccessCore) Tiers {
 	p.core = core
 	// Until Bind returns there is nothing to change.
-	core.OfferChanged()
+	core.SignUpSchemesChanged()
 	if err := core.SetTier(context.Background(), "ada", GuestTier(), MemberTier()); err == nil {
 		panic("SetTier before the tiers are declared")
 	}
 	return p.tiers
 }
 
-func (p *testPolicy) Admit(n Newcomer) (Tier, error) {
+func (*testPolicy) SignUpSchemes() []string { return everyScheme }
+
+func (p *testPolicy) SignUp(n Newcomer) (Tier, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
-	case n.Guest:
+	case n.Scheme == SchemeGuest:
 		return p.tiers.Guest, nil
 	case n.Invited:
 		return p.invited, p.refuseInvited
@@ -382,7 +392,7 @@ func TestOnlyRooms(t *testing.T) {
 
 // SetTier changes what a user may do as soon as it returns: a tier without
 // a capability refuses it, with the tier's Refusal, and the tier is kept
-// with the user; it takes only tiers the policy declared. A tier that Admit gives an
+// with the user; it takes only tiers the policy declared. A tier that SignUp gives an
 // invited account, or SetTier an account, is stored with it, and outlives
 // a restart; and as the account signs in, SignIn may keep
 // it, refuse the account with a text, or give it another.
@@ -618,8 +628,10 @@ func (*visitorPolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: visitorTier, Member: MemberTier()}
 }
 
-func (*visitorPolicy) Admit(n Newcomer) (Tier, error) {
-	if n.Guest || n.From != nil && n.From.Tier == visitorTier {
+func (*visitorPolicy) SignUpSchemes() []string { return everyScheme }
+
+func (*visitorPolicy) SignUp(n Newcomer) (Tier, error) {
+	if n.Scheme == SchemeGuest || n.From != nil && n.From.Tier == visitorTier {
 		// A visitor's sign-up keeps it a visitor: the guest becomes the
 		// account in place, in its thread.
 		return visitorTier, nil
@@ -753,6 +765,85 @@ func TestVisitorThread(t *testing.T) {
 	}
 }
 
+// schemesPolicy lists the schemes its test sets to sign up with, counts
+// how often the server reads them, and refuses a guest it does not list in
+// words of its own.
+type schemesPolicy struct {
+	*testPolicy
+	listed atomic.Pointer[[]string]
+	reads  atomic.Int32
+}
+
+func (p *schemesPolicy) SignUpSchemes() []string {
+	p.reads.Add(1)
+	return *p.listed.Load()
+}
+
+func (p *schemesPolicy) SignUp(n Newcomer) (Tier, error) {
+	if n.Scheme == SchemeGuest && !slices.Contains(*p.listed.Load(), SchemeGuest) {
+		return Tier{}, &Error{Code: CodeUnsupported, Message: "No guests today"}
+	}
+	return p.testPolicy.SignUp(n)
+}
+
+// The schemes a policy lists to sign up with are those the server frame
+// offers, read as the server starts and at each change the policy tells
+// it of, not for each connection. A guest it does not list is refused in
+// its words; an address it does not list is SignUp's to decide, which
+// lets it in here. A name of no scheme stops the server from starting,
+// and is left out of a change.
+func TestSignUpSchemes(t *testing.T) {
+	bad := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
+	bad.listed.Store(&[]string{SchemeEmail, "e-mail"})
+	config := DefaultConfig()
+	config.Access = bad
+	if server, err := Open(config); err == nil {
+		_ = server.Shutdown(context.Background())
+		t.Error("Open took a scheme to sign up with that there is not")
+	}
+
+	policy := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
+	policy.listed.Store(&[]string{SchemeEmail})
+	_, mailbox, httpServer := emailTestServer(t, func(config *Config) { config.Access = policy })
+	offers := func(auth, signup []any) {
+		t.Helper()
+		_, frame := dialRaw(t, httpServer)
+		params := frame["params"].(map[string]any)
+		if !reflect.DeepEqual(params["auth"], auth) || !reflect.DeepEqual(params["signup"], signup) {
+			t.Fatalf("auth %#v and signup %#v, want %#v and %#v", params["auth"], params["signup"], auth, signup)
+		}
+	}
+	listed := func(schemes ...string) {
+		policy.listed.Store(&schemes)
+		policy.core.SignUpSchemesChanged()
+	}
+
+	offers([]any{"email", "token"}, []any{"email"})
+	guest, _ := dialRaw(t, httpServer)
+	frame := guest.call(t, "auth", "guest", map[string]any{"scheme": "guest"})
+	if failure, _ := frame["error"].(map[string]any); failure["code"] != float64(CodeUnsupported) || failure["message"] != "No guests today" {
+		t.Errorf("a guest the policy does not list: %#v", frame)
+	}
+
+	listed()
+	offers([]any{"email", "token"}, []any{})
+	ada, _ := dialRaw(t, httpServer)
+	propose(t, ada, "ada@example.com")
+	approve(t, ada, mailbox.receive(t).Code, nil)
+
+	listed(SchemeGuest, SchemeEmail)
+	offers([]any{"email", "token", "guest"}, []any{"email", "guest"})
+	// Each change sent the open connection a new server frame.
+	guest.drain(t)
+	guest.result(t, "auth", "guest-again", map[string]any{"scheme": "guest"})
+	if reads := policy.reads.Load(); reads != 3 {
+		t.Errorf("the server read the schemes %d times, want 3", reads)
+	}
+
+	listed(SchemeEmail, "e-mail")
+	offers([]any{"email", "token"}, []any{"email"})
+}
+
 // rolePolicy holds back new accounts in a tier of their own, quiet, and
 // lets in a moderator as a member, as lobby mode does a waiting account;
 // and refuses a guest's sign-up once shut.
@@ -764,11 +855,13 @@ func (rolePolicy) Bind(*AccessCore) Tiers {
 	return Tiers{Guest: GuestTier(), Member: MemberTier(), Others: []Tier{quietTier}}
 }
 
-func (p rolePolicy) Admit(n Newcomer) (Tier, error) {
+func (rolePolicy) SignUpSchemes() []string { return everyScheme }
+
+func (p rolePolicy) SignUp(n Newcomer) (Tier, error) {
 	switch {
 	case n.From != nil && p.shut.Load():
 		return Tier{}, errors.New("Guests stay guests")
-	case n.Guest:
+	case n.Scheme == SchemeGuest:
 		return GuestTier(), nil
 	}
 	return quietTier, nil

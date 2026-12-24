@@ -253,7 +253,7 @@ type Config struct {
 	DisableGuests bool
 	// Access decides who comes in, and with which tier, beyond
 	// DisableGuests and an extension's allowlist, which it may only narrow
-	// (Access.Admit), and which tiers there are: what their users may do,
+	// (Access.SignUpSchemes, Access.SignUp), and which tiers there are: what their users may do,
 	// which rooms they see, where they start, and which roles they are shown
 	// with (Tier). Nil lets in everyone they let in, a guest with GuestTier
 	// and an account with MemberTier. A policy that is also an

@@ -882,7 +882,7 @@ type User struct {
 	Roles []string
 	// Account is false for a guest.
 	Account bool
-	// Tier is the user's tier (Access.Admit, AccessCore.SetTier): without
+	// Tier is the user's tier (Access.SignUp, AccessCore.SetTier): without
 	// an access policy, GuestTier or MemberTier.
 	Tier Tier
 	// Owner is the ID of the principal that manages the user, "" for a
