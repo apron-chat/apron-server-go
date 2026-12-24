@@ -92,10 +92,12 @@
 // moderator lets them in with /welcome; private mode has no guests and no
 // sign-up.
 //
-// Invitations ([Host.Invite], [Server.Invite]) each let one person make an
-// account with a passkey, without a guest to start from: the account is
-// made, admitted, and given what the invitation grants in one stored
-// change, and [Host.Enrollment] returns the invitation's data with it.
+// Invitations ([Host.Invite], [Server.Invite]) each let one person, or as
+// many as their uses, make an account, with a passkey or with the token
+// alone (PROTOCOL.md Appendix B.3), without a guest to start from: the
+// account is made, admitted, and given what the invitation grants in one
+// stored change, and [Host.Enrollment] returns the invitation's data with
+// it.
 //
 // The Registrar's [Host] is the extension's handle on the server for as long
 // as it runs: its capability in the server frame ([Host.Advertise]), values

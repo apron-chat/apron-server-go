@@ -119,6 +119,27 @@ func (s *server) account(t *testing.T, userID string) *aprondtest.Client {
 	return c
 }
 
+// invited signs a new connection up with an invitation's token alone, as
+// name (PROTOCOL.md Appendix B.3), which makes the account.
+func (s *server) invited(t *testing.T, token, name string) *aprondtest.Client {
+	t.Helper()
+	c := s.Dial()
+	if _, err := c.Auth(apron.AuthParams{Scheme: "token", Token: token, Name: name}); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return c
+}
+
+// usedUp checks that an invitation's token is refused, as used up,
+// expired, or revoked.
+func (s *server) usedUp(t *testing.T, token string) {
+	t.Helper()
+	if _, err := s.Dial().Auth(apron.AuthParams{Scheme: "token", Token: token}); apron.CodeOf(err) != aprond.CodeDenied ||
+		!strings.Contains(err.Error(), "This invite is used up, expired, or revoked; ask for a new one") {
+		t.Fatalf("a used invitation: %v", err)
+	}
+}
+
 // noCodes checks that none of the addresses is mailed a code.
 func (s *server) noCodes(t *testing.T, addresses ...string) {
 	t.Helper()

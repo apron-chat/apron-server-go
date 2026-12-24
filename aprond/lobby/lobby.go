@@ -227,7 +227,8 @@ func (a *Access) Greeting(signup []string) string {
 	} else {
 		text += "Sign up and introduce yourself there; an admin or moderator can welcome you in."
 	}
-	if slices.ContainsFunc(signup, func(scheme string) bool { return scheme != aprond.SchemeGuest }) {
+	// Only an invitation signs up with token, so it is no way to register.
+	if slices.ContainsFunc(signup, func(scheme string) bool { return scheme != aprond.SchemeGuest && scheme != aprond.SchemeToken }) {
 		text += " Register to keep your place, or sign in if you have an account."
 	}
 	return text

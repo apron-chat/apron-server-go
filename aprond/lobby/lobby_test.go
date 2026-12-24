@@ -62,8 +62,17 @@ func TestLobbyServerFrame(t *testing.T) {
 	describe("lobby", "Say hello")
 	newcomer := s.Dial()
 	info := newcomer.ServerInfo()
-	if !slices.Equal(info.Auth, []string{"email", "token", "guest"}) || !slices.Equal(info.Signup, []string{"email", "guest"}) || info.Description != "Say hello" || info.Welcome != "" {
+	// signup is absent, the same as auth: an invitation signs up with
+	// token too.
+	if !slices.Equal(info.Auth, []string{"email", "token", "guest"}) || info.Signup != nil || info.Description != "Say hello" || info.Welcome != "" {
 		t.Fatalf("a newcomer's server frame %+v", info)
+	}
+	// Only an invitation signs up with token, so a Lobby that takes
+	// newcomers only as guests asks nobody to register.
+	if policy, err := lobby.New(lobby.Config{Mode: lobby.ModeLobby}); err != nil {
+		t.Fatal(err)
+	} else if greeting := policy.Greeting([]string{"token", "guest"}); strings.Contains(greeting, "Register") {
+		t.Errorf("the welcome where only guests sign up: %q", greeting)
 	}
 	if err := newcomer.SignInWithToken(ada.Token); err != nil {
 		t.Fatal(err)
@@ -484,6 +493,15 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	}
 	told(t, ada)
 	told(t, otto)
+	// An invitation's token alone makes a member, not a guest or a waiting
+	// account (PROTOCOL.md Appendix B.3).
+	invitation, err := s.Invite(t.Context(), aprond.InvitationOptions{Uses: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shows(t, s, s.invited(t, invitation.Token, "Ina"))
+	told(t, ada)
+	told(t, otto)
 
 	do(t, ada, "command", object{"room_id": "general", "body": object{"text": "/lobby close"}})
 	expect(t, ada, "server", "notice The Public Lobby is closed: no new guests or sign-ups, and its guests were let go. Waiting accounts still see it, and can still be welcomed. Whatever is posted in it is public again once it opens.")
@@ -508,7 +526,7 @@ func TestLobbyOpenAndClose(t *testing.T) {
 
 	s = serve(t, lobby.ModeLobby, keptIn(memory), passkeys)
 	newcomer := s.Dial()
-	if info := newcomer.ServerInfo(); slices.Contains(info.Auth, "guest") || len(info.Signup) != 0 || s.access.Open() ||
+	if info := newcomer.ServerInfo(); slices.Contains(info.Auth, "guest") || !slices.Equal(info.Signup, []string{"token"}) || s.access.Open() ||
 		info.Welcome != "**The Public Lobby is closed.** Sign in, or join with an invite link from an admin." {
 		t.Fatalf("a newcomer's server frame while closed: %+v", info)
 	}
@@ -517,6 +535,10 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	}
 	passkeyRefused(t, s, "The Public Lobby is closed. Ask for an invite link.")
 	s.noCodes(t, "new@example.com")
+	// An invitation's token still makes a member, while it has uses left,
+	// and is kept across the restart.
+	inRooms(t, s.invited(t, invitation.Token, "Ivo"), "general")
+	s.usedUp(t, invitation.Token)
 	// A waiting account still signs in, to the Lobby.
 	wes = s.SignIn(apron.AuthParams{Scheme: "token", Token: wes.Token})
 	expect(t, wes, "server")
@@ -524,6 +546,15 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	do(t, wes, "history", object{"room_id": "lobby"})
 
 	ada = s.account(t, "ada")
+	// An admin's /invite-code makes members too.
+	notices, err := ada.Command("general", "/invite-code 1")
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("/invite-code: %q, %v", notices, err)
+	}
+	_, code, _ := strings.Cut(notices[0], "```\n")
+	code, _, _ = strings.Cut(code, "\n```")
+	inRooms(t, s.invited(t, code, "Ida"), "general")
+	s.usedUp(t, code)
 	says(t, ada, "general", "/lobby", "The Public Lobby is closed; `/lobby open` and `/lobby close` open and close it to newcomers.")
 	says(t, ada, "general", "/lobby close", "The Public Lobby is closed already.")
 	says(t, ada, "general", "/lobby open", "The Public Lobby is open again: anyone may come in as a guest or sign up, and see what it holds, what was posted while it was closed included.")

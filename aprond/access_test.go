@@ -799,13 +799,16 @@ func (p *schemesPolicy) SignUp(n Newcomer) (Tier, error) {
 }
 
 // The schemes a policy lists to sign up with are those the server frame
-// offers, read as the server starts and at each change the policy tells
-// it of, not for each connection. A guest it does not list is refused in
-// its words; an address it does not list makes no account, by itself or a
-// guest's, though SignUp would let it in, unless the operator names it. A
-// name of no scheme stops the server from starting, and is left out of a
-// change. A guest comes in with the policy's guest tier or not at all, and
-// its passkey makes an account only where the policy lists passkeys.
+// offers, besides token, which an invitation signs up with wherever a
+// policy decides (PROTOCOL.md Appendix B.3), read as the server starts and
+// at each change the policy tells it of, not for each connection; signup
+// is absent where it is the same as auth. A guest it does not list is
+// refused in its words; an address it does not list makes no account, by
+// itself or a guest's, though SignUp would let it in, unless the operator
+// names it. A name of no scheme stops the server from starting, and is
+// left out of a change. A guest comes in with the policy's guest tier or
+// not at all, and its passkey makes an account only where the policy lists
+// passkeys.
 func TestSignUpSchemes(t *testing.T) {
 	bad := &schemesPolicy{testPolicy: newTestPolicy(Tiers{})}
 	bad.listed.Store(&[]string{SchemeEmail, "e-mail"})
@@ -835,7 +838,7 @@ func TestSignUpSchemes(t *testing.T) {
 			}
 		}
 	}
-	offers := func(auth, signup []any) {
+	offers := func(auth []any, signup any) {
 		t.Helper()
 		_, frame := dialRaw(t, httpServer)
 		params := frame["params"].(map[string]any)
@@ -849,7 +852,7 @@ func TestSignUpSchemes(t *testing.T) {
 	}
 
 	startReads := policy.reads.Load()
-	offers([]any{"email", "token"}, []any{"email"})
+	offers([]any{"email", "token"}, nil)
 	guest, _ := dialRaw(t, httpServer)
 	frame := guest.call(t, "auth", "guest", map[string]any{"scheme": "guest"})
 	if failure, _ := frame["error"].(map[string]any); failure["code"] != float64(CodeUnsupported) || failure["message"] != "No guests today" {
@@ -857,7 +860,7 @@ func TestSignUpSchemes(t *testing.T) {
 	}
 
 	listed()
-	offers([]any{"email", "token"}, []any{})
+	offers([]any{"email", "token"}, []any{"token"})
 	ada, _ := dialRaw(t, httpServer)
 	propose(t, ada, "ada@example.com")
 	mailed("")
@@ -869,7 +872,7 @@ func TestSignUpSchemes(t *testing.T) {
 	}
 
 	listed(SchemeGuest)
-	offers([]any{"email", "token", "guest"}, []any{"guest"})
+	offers([]any{"email", "token", "guest"}, []any{"token", "guest"})
 	// Each change sent the open connection a new server frame.
 	guest.drain(t)
 	guest.result(t, "auth", "guest-again", map[string]any{"scheme": "guest"})
@@ -880,13 +883,13 @@ func TestSignUpSchemes(t *testing.T) {
 		t.Errorf("the server read the schemes %d times for 2 changes", reads)
 	}
 	listed(SchemeGuest, SchemeEmail)
-	offers([]any{"email", "token", "guest"}, []any{"email", "guest"})
+	offers([]any{"email", "token", "guest"}, nil)
 	guest.drain(t)
 	propose(t, guest, "gwen@example.com")
 	mailed("gwen@example.com")
 
 	listed(SchemeEmail, "e-mail")
-	offers([]any{"email", "token"}, []any{"email"})
+	offers([]any{"email", "token"}, nil)
 
 	// A guest comes in with the guest tier alone: another refuses it.
 	answers := &answerPolicy{}

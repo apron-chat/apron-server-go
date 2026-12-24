@@ -191,7 +191,7 @@ func TestCommandList(t *testing.T) {
 	// /kick anywhere.
 	admin, _ := dialRaw(t, httpServer)
 	signInAdmin(t, admin, mailbox)
-	adminCommands := []string{"help", "avatar", "avatar override", "embed-terminal", "embed-append", "invite-device", "emoji add", "emoji remove",
+	adminCommands := []string{"help", "avatar", "avatar override", "embed-terminal", "embed-append", "invite-code", "invite-device", "emoji add", "emoji remove",
 		"server", "server title", "server description", "server avatar", "kick", "webhook", "webhook pause", "webhook resume", "webhook remove", "users online", "echo", "quiet"}
 	commands = expectCommands(t, admin, "an admin", adminCommands...)
 	expectHelp(t, admin, "general", "an admin", adminCommands...)
@@ -200,6 +200,7 @@ func TestCommandList(t *testing.T) {
 		"server title":    {"name": "server title", "group": "admin", "hint": "[<text>]", "description": "set the server's title, or without the text clear it back to its flag's"},
 		"server avatar":   {"name": "server avatar", "group": "admin", "description": "with one image attached, set the server's avatar, or without one clear it back to its flag's", "uses": []any{"body.embeds"}},
 		"emoji remove":    {"name": "emoji remove", "group": "admin", "hint": ":<name>:", "description": "remove a custom emoji"},
+		"invite-code":     {"name": "invite-code", "group": "role", "hint": "<uses>", "description": "get a token that signs up to <uses> new users (at most 50) for a week, replacing the last one; 0 revokes it"},
 		"avatar override": {"name": "avatar override", "group": "admin", "hint": "@user", "description": "with one image attached: set the avatar of the user mentioned", "uses": []any{"body.mentions", "body.embeds"}, "requires": []any{"body.mentions", "body.embeds"}},
 	} {
 		if got := commandNamed(t, commands, name); !reflect.DeepEqual(got, want) {
@@ -319,9 +320,9 @@ func TestCommandListAsksAvailable(t *testing.T) {
 	}
 }
 
-// A moderator may /kick in any room, without one of their own; a
-// connection on a service token that may not manage its account lists no
-// /invite-device, and one that may lists it.
+// A moderator may /kick in any room, without one of their own, and
+// /invite-code; a connection on a service token that may not manage its
+// account lists no /invite-device, and one that may lists it.
 func TestCommandListModeratorsAndServiceTokens(t *testing.T) {
 	_, mailbox, httpServer := emailTestServer(t, func(config *Config) {
 		config.Roles = map[string][]string{"moderator": {"bob@example.com"}}
@@ -330,7 +331,7 @@ func TestCommandListModeratorsAndServiceTokens(t *testing.T) {
 	propose(t, moderator, "bob@example.com")
 	signInByEmail(t, moderator, mailbox.receive(t).Code, nil)
 	moderator.drain(t)
-	commands := []string{"help", "avatar", "embed-terminal", "embed-append", "invite-device", "emoji add", "kick"}
+	commands := []string{"help", "avatar", "embed-terminal", "embed-append", "invite-code", "invite-device", "emoji add", "kick"}
 	expectCommands(t, moderator, "a moderator", commands...)
 	expectHelp(t, moderator, "general", "a moderator", commands...)
 

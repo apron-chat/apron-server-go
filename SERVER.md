@@ -73,8 +73,10 @@ Defaults:
   authorization server, bearer-token resume, and `guest`
   unless `--disable-guests`, or the [access mode](#access-modes) is
   `private`, or `lobby` with the Lobby closed; `server.signup` lists every one but `token`,
-  which only resumes an account: a passkey registration on a connection
-  that is not signed in creates one, as does an email or external sign-in
+  which in public mode only resumes an account, or makes one with an
+  [invitation](#invitations), a secret rather than what any client can
+  do (lobby and private mode list it, below): a passkey registration on
+  a connection that is not signed in creates one, as does an email or external sign-in
   with a new address or identity, and a guest who registers a passkey or
   adds an address becomes an account. Without guests (`--disable-guests`,
   private mode, or sign-in an extension restricts), `signup` leaves out
@@ -83,8 +85,11 @@ Defaults:
   does `--webauthn.guest-first`, with which a registration makes an
   account only of a signed-in guest, or with an invitation. In private
   mode without an allowlist, and in lobby mode with the Lobby closed,
-  `signup` is `[]` whatever the schemes, since none makes an account by
-  itself there ([Access modes](#access-modes))
+  `signup` is `["token"]` whatever the schemes, since none makes an
+  account by itself there, and only an invitation's token does, as on
+  apron-server-cloudflare ([Access modes](#access-modes)); with the Lobby
+  open it lists `token` beside the rest, so it is absent when that is all
+  of `auth`
 - passkey RP ID: `localhost`; frontend origins: `http://localhost:5173` and
   `http://localhost:8080`
 - no `server.welcome`, `title`, or `avatar`, `description` the `general`
@@ -186,7 +191,7 @@ Flags (`aprond --help` lists them all):
   starting. The config file's table is `[access]`.
 - `--disable-guests` (`Config.DisableGuests`) offers no guests, so only
   accounts sign in: email and external sign-in still make new accounts,
-  and a passkey registration with an [invitation](#invitations). It is
+  and so does an [invitation](#invitations). It is
   what it always was with `--access.mode public`, changes nothing with
   `private`, which has no guests and no sign-up, and stops the server from
   starting with `lobby`, which is for guests.
@@ -1288,7 +1293,7 @@ closed is kept in the `lobby` extension's store across restarts. While it
 is closed:
 
 - A connection that is not signed in gets the frame private mode sends:
-  no `guest` in `auth`, `signup` `[]`, no description taken from a room,
+  no `guest` in `auth`, `signup` `["token"]`, no description taken from a room,
   as in private mode. A guest `auth` is `unsupported` ("The
   Public Lobby is closed; sign in with an account"), and nobody may make
   an account by themselves: a code is mailed to no new address, and
@@ -1328,8 +1333,9 @@ In private mode an account is made only on someone else's word:
   sign-in page ("You can't sign in … with this account"), and a code for
   one is `denied` with the same message as a passkey's. Email and external
   sign-in carry no invitation, so they make no new account here.
-- **Allowed**: an [invitation](#invitations) presented with a passkey
-  registration (`Server.Invite`, `Host.Invite`, or the private example's
+- **Allowed**: an [invitation](#invitations) presented with the token
+  scheme or a passkey registration (an admin's or moderator's
+  `/invite-code`, `Server.Invite`, `Host.Invite`, or the private example's
   `/invite`); an identity the operator names, which is not
   self-directed: one an extension's allowlist (`RestrictSignIn`) names, as
   in the [private example](examples/private)'s `/allow`, and one
@@ -1343,21 +1349,23 @@ In private mode an account is made only on someone else's word:
 
 A new server gets its first admin by granting the role to an address, or
 an external identity, with `--role`, which then signs in by email or
-external sign-in. A server with passkeys alone has no such way, since a
-passkey registration needs an invitation and aprond mints none: start it
-in public or lobby mode, register the passkey, grant its account's
-`user_id` the role with `--role admin=<user_id>`, and restart in private
-mode. A program embedding the server can instead make an invitation with
+external sign-in, and invites the rest with `/invite-code`. A server with
+passkeys alone has no such way, since a passkey registration needs an
+invitation, which only an admin or moderator makes: start it in public or
+lobby mode, register the passkey, grant its account's `user_id` the role
+with `--role admin=<user_id>`, and restart in private mode. A program
+embedding the server can instead make an invitation with
 `Server.Invite`.
 
-`server.signup` lists only what any client could use: `[]` without an
-allowlist, since an invitation is a secret one person was given (it uses
-`webauthn`, which stays in `server.auth`); with an allowlist, the schemes an
+`server.signup` lists `token`, the scheme an invite link signs up with,
+as apron-server-cloudflare does: `["token"]` without an allowlist, and
+never `webauthn`, though an invitation's passkey registration uses it,
+which stays in `server.auth`; with an allowlist, also the schemes an
 allowlisted identity may sign up with, such as `email`, as on any server
-whose sign-in an extension restricts, and never `webauthn`. Its
-`server.welcome`, without `--welcome`, is "**This server is invite-only.**
-Sign in, or join with an invite link from an admin." ([The
-Lobby](#the-lobby)).
+whose sign-in an extension restricts, so it is absent when that is all of
+`server.auth`. Its `server.welcome`, without `--welcome`, is "**This
+server is invite-only.** Sign in, or join with an invite link from an
+admin." ([The Lobby](#the-lobby)).
 
 `/welcome <user_id>` exists in private mode too, for admins and
 moderators, only to let in the waiting accounts an earlier lobby mode left:
@@ -1854,6 +1862,24 @@ effects and `~private` replies arrive before its result. Commands:
   private mode only `/welcome` exists, to let in waiting accounts left
   from lobby mode. Package `aprond/lobby`'s policy registers both. See
   [Access modes](#access-modes).
+- `/invite-code <uses>`, as on apron-server-cloudflare, gives an admin or
+  a moderator (on their own connection, not one acting for them) the
+  server's invite code: an [invitation](#invitations) that signs up to
+  `<uses>` new accounts, at most 50, for seven days, each with the token
+  scheme (PROTOCOL.md Appendix B.3) or a passkey registration, as a member
+  in lobby and private mode. Making one revokes the one before, and
+  `/invite-code 0` only revokes it ("The sign-up invite is revoked.").
+  `<uses>` is one to three digits (`invalid_params` otherwise, "Usage:
+  /invite-code <uses>, 0 to 50"), and more than 50 is `denied`. The
+  sender's connection gets a `~private` notice, once the invitation is
+  stored, with how many it signs up and until when, the token in a code
+  block, the link that signs each of them up with any Apron app,
+  `https://link.apron.chat/#server=<WebSocket URL>&token=<token>` (as
+  `/invite-device`'s below), in code rather than as a live link, since
+  opening it would make an account, and the `auth` request that uses it.
+  Anyone else is `denied` ("Only an admin or moderator can use
+  /invite-code"). `Invitations` lists it, and `RevokeInvitation` revokes it,
+  as any other.
 - `/invite-device <name>`, as on apron-server-cloudflare, gives an account
   (a passkey or email user; a guest is `denied`) a bearer token that signs
   it in on another device. The name is 1 to 32 letters, digits, `_`, `.`
@@ -1897,15 +1923,16 @@ without one rather than run in `general`, and `body.mentions` for
 `/kick` and `/avatar override`. It and `/help` share one check of what the connection may run:
 `/invite-device` for an account (not over a restricted service token),
 `/emoji add` on a connection offered `ext:emoji`, `/avatar override`, `/emoji remove`, and
-`/server` for admins, and `/kick` for admins, moderators, and a room's
-creator, in that room for `/help` and in any room they can see for the
-list. `group`, for display only, is the narrowest group that holds
+`/server` for admins, `/invite-code` for admins and moderators, and
+`/kick` for admins, moderators, and a room's creator, in that room for
+`/help` and in any room they can see for the list. `group`, for display only, is the narrowest group that holds
 everyone that check lets use the form: `all` for `/help`, `/avatar`,
 `/embed-terminal`, `/embed-append`, and `/emoji add` (guests too; the
 connection check is not a group), `member` for `/invite-device`, `room`
 for `/kick` (a room's creator, a guest too, as well as admins and
-moderators), and `admin` for `/avatar override`, `/users online`,
-`/emoji remove`, and each form of `/server`.
+moderators), `role` for `/invite-code` (hint `<uses>`), and `admin` for
+`/avatar override`, `/users online`, `/emoji remove`, and each form of
+`/server`.
 In lobby mode `/welcome` and `/lobby`, and in private mode `/welcome`, are
 listed only to admins and moderators, in group `role`: `/welcome` with
 hint `[<user_id>|@user]`, using `reply_to` and `body.mentions` and
@@ -2849,24 +2876,57 @@ included; each returns once its change is stored.
 
 ### Invitations
 
-An invitation makes one account without a guest to start from, as a
+An invitation makes an account, or as many as its `Uses` (at most 1,000),
+without a guest to start from, as a
 server without guests, or whose sign-in an extension restricts, needs for
 its first account and each one after, and as one with
 `--webauthn.guest-first` needs for an account that does not start as a
 guest. Where guests are allowed, a registration makes an account without
 one ([Passkeys](#passkeys)); presenting one there still makes the account
-with what the invitation gives. The program that embeds the server
-makes one with `Server.Invite`, and an extension with `Host.Invite`; the
-[private example](examples/private) offers it to admins as `/invite`. In
+with what the invitation gives. Admins and moderators make the server's invite code with
+`/invite-code <uses>` ([Commands](#commands)); the program that embeds the
+server makes any invitation with `Server.Invite`, and an extension with
+`Host.Invite`; the [private example](examples/private) offers it to
+admins as `/invite`. In
 [private mode](#private-mode) an invitation is the only way a person
 makes their own account, apart from an allowlist or a role naming them. It
 returns a token, `apron_invite_<random>`, once the invitation is stored, and
 the server keeps only the token's SHA-256. An invitation lasts seven days
 unless its `Lifetime` says otherwise; `Invitations` lists those
-outstanding, without tokens, and `RevokeInvitation` forgets one.
+outstanding, without tokens but with the uses each has left, and
+`RevokeInvitation` forgets one. Invitations are kept in the store, with
+the uses they have left, across restarts.
 
-A connection that is not signed in presents the token with a passkey
-registration, in both steps:
+A connection that is not signed in presents the token with the token
+scheme alone, with the `name` and `user_id` it asks for, if any, as a link
+`https://link.apron.chat/#server=…&token=apron_invite_…` has an Apron app
+do (PROTOCOL.md Appendix B.3):
+
+```json
+{"method": "auth", "id": "1", "params": {"scheme": "token", "token": "apron_invite_…", "name": "Ada"}}
+```
+
+That makes an account that no passkey, address, or external identity
+proves, which the access policy admits as an invited newcomer
+(`Newcomer{Scheme: "token", Invited: true}`), as it does one that
+presents the invitation with a passkey: a member in lobby and private
+mode, and in public mode an account as any other. The result, once the
+change below is stored, carries the account's own token, a device token
+named `invite` (see `/invite-device` in [Commands](#commands)) rather
+than a session token: it signs the account in again from anywhere, and
+does not expire, as the account has no other way in until it adds one,
+such as a passkey, an address, or an external identity, as any account
+may. `account.sign_out` on a connection signed in with it ends it, as it
+does any token, and so does signing out everywhere (`SignOut`), so an
+account that has added no other way in is then shut out. The
+next use of the same invitation makes another account; a used-up,
+revoked, or expired one is `denied` ("This invite is used up, expired, or
+revoked; ask for a new one"), and so is one presented on a signed-in
+connection, a guest's included ("An invitation makes a new account; sign
+out first").
+
+Or the connection presents the token with a passkey registration, in both
+steps:
 
 ```json
 {"method": "auth", "id": "1", "params": {"scheme": "webauthn", "action": "register", "step": "begin", "invitation": "apron_invite_…", "name": "Ada"}}
@@ -2886,9 +2946,13 @@ one change makes the account, with the name the request asked for or the
 invitation's, and the `user_id` the invitation asks for or `user_<n>`;
 gives it the roles the invitation grants and joins it to the default room,
 then the invitation's rooms (a private one as a member its creator added
-would be); keeps the invitation's `Data` with it; and uses the invitation
-up. The result, a sign-in's with a bearer token, is sent once that change is
-stored (see [Storage](#storage)). A registration that fails, or is
+would be); keeps the invitation's `Data` with it; and counts a use of the
+invitation, forgetting it at its last. The result, a sign-in's with a
+bearer token, is sent once that change is stored (see [Storage](#storage)).
+A sign-up with the token scheme makes its account the same way, in one
+change, with the name and `user_id` it asked for, else the invitation's;
+the accounts after the first of an invitation of several uses get
+`user_<n>` if they ask for none, since a `user_id` names one account. A registration that fails, or is
 abandoned, leaves the invitation for another try until it expires, and one
 presented on a signed-in connection, used, revoked, or expired is `denied`.
 
@@ -3077,9 +3141,10 @@ of the program's for the code or link token, and approves with it,
 returning the `you` and `token`; on a connection signed in, it adds the
 address instead.
 
-Invitation tokens that sign up several people
-([PROTOCOL.md Appendix B](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-b--valid-scenarios-informative))
-are not implemented: a token here always resumes one account.
+An invitation's token, `apron_invite_…`, signs people up with the token
+scheme as well, each use a new account
+([PROTOCOL.md Appendix B.3](https://github.com/shazow/apron/blob/main/PROTOCOL.md#appendix-b--valid-scenarios-informative));
+see [Invitations](#invitations).
 
 ## External sign-in
 
@@ -4545,7 +4610,9 @@ refusal's unless it is an `*aprond.Error`:
 - `SignUpSchemes()` lists the schemes anyone may sign up with, by their
   names in the protocol (`aprond.SchemeGuest`, `SchemeWebAuthn`,
   `SchemeEmail`, `SchemeExternal`). The `server` frame's `signup` lists
-  those the server offers, and `auth` lists `guest` only if it is listed.
+  those the server offers, and `token`, which only an invitation signs up
+  with, so never anyone and not a name the list may hold, and `auth` lists
+  `guest` only if it is listed.
   The server reads the list as it starts and after each
   `SignUpSchemesChanged`, not for each connection, and fails to start on
   a name of no scheme. A newcomer comes in only by a scheme listed, as
@@ -4560,7 +4627,8 @@ refusal's unless it is an `*aprond.Error`:
   allowlist or `--role` names: with an allowlist, `signup` lists email
   and external sign-in for them anyway.
 - `SignUp(Newcomer)` is asked of a new guest, and of a new account, with
-  the scheme it came by (`guest` for a guest) and its identity, whether an
+  the scheme it came by (`guest` for a guest, `token` for an invitation's
+  token alone, `SchemeToken`) and its identity, if any, whether an
   invitation made it, whether the operator let it in ahead (`Preapproved`:
   by `--role` or an allowlist), and the guest whose sign-up makes it an
   account in place (`From`), which takes the tier given. Someone who

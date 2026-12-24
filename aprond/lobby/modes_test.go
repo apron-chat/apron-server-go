@@ -287,8 +287,8 @@ func TestPrivateMode(t *testing.T) {
 	s = serve(t, lobby.ModePrivate, configure...)
 	t.Run("newcomers", func(t *testing.T) {
 		c := s.Dial()
-		// signup lists nothing: only an invitation makes an account.
-		if info := c.ServerInfo(); slices.Contains(info.Auth, "guest") || !slices.Contains(info.Auth, "email") || len(info.Signup) != 0 || info.Description != "" ||
+		// signup lists token alone: only an invitation makes an account.
+		if info := c.ServerInfo(); slices.Contains(info.Auth, "guest") || !slices.Contains(info.Auth, "email") || !slices.Equal(info.Signup, []string{"token"}) || info.Description != "" ||
 			info.Welcome != "**This server is invite-only.** Sign in, or join with an invite link from an admin." {
 			t.Fatalf("the server frame %+v", info)
 		}
@@ -304,6 +304,16 @@ func TestPrivateMode(t *testing.T) {
 		}
 		*identity = known
 		inRooms(t, s.Member("ivy"), "general")
+		// An invitation's token alone makes a member, once (PROTOCOL.md
+		// Appendix B.3).
+		invitation, err := s.Invite(t.Context(), aprond.InvitationOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		invited := s.invited(t, invitation.Token, "Ina")
+		shows(t, s, invited)
+		inRooms(t, invited, "general")
+		s.usedUp(t, invitation.Token)
 	})
 	t.Run("accounts", func(t *testing.T) {
 		s.account(t, "eve")
@@ -320,7 +330,7 @@ func TestPrivateMode(t *testing.T) {
 	})
 	t.Run("welcome", func(t *testing.T) {
 		ada := s.account(t, "ada")
-		if offered := commands(t, ada); !slices.Contains(offered, "welcome") || slices.Contains(offered, "lobby") {
+		if offered := commands(t, ada); !slices.Contains(offered, "welcome") || !slices.Contains(offered, "invite-code") || slices.Contains(offered, "lobby") {
 			t.Fatalf("an admin is offered %v", offered)
 		}
 		if !s.access.Waiting("wes") {
@@ -413,8 +423,10 @@ func TestPrivateModeAllowlist(t *testing.T) {
 	s = serve(t, lobby.ModePrivate, keptIn(memory), with("private", func(r *aprond.Registrar) error {
 		return r.RestrictSignIn().Allow(address("ann@example.com"), address("wes@example.com"))
 	}))
-	if info := s.Dial().ServerInfo(); !slices.Equal(info.Signup, []string{"email"}) {
-		t.Fatalf("signup %v", info.Signup)
+	// signup is absent, the same as auth: an allowlisted address signs up
+	// by email, and an invitation with its token.
+	if info := s.Dial().ServerInfo(); !slices.Equal(info.Auth, []string{"email", "token"}) || info.Signup != nil {
+		t.Fatalf("auth %v, signup %v", info.Auth, info.Signup)
 	}
 	s.noCodes(t, "bob@example.com")
 	inRooms(t, s.account(t, "ann"), "general")

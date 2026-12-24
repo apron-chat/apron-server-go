@@ -157,6 +157,16 @@ func coreCommands() *serverCommands {
 		},
 		{
 			command: commands.Command{
+				Name: "invite-code",
+				Forms: []commands.Form{{
+					Group: commands.GroupRole, Hint: "<uses>", Help: fmt.Sprintf("get a token that signs up to <uses> new users (at most %d) for a week, replacing the last one; 0 revokes it", maxInviteCodeUses),
+					May: mayLocked(func(_ *Server, c *client, _ *roomState) bool { return mayInviteLocked(c) }),
+				}},
+			},
+			run: (*Server).inviteCodeCommand,
+		},
+		{
+			command: commands.Command{
 				Name: "invite-device",
 				Forms: []commands.Form{{
 					Group: commands.GroupMember, Hint: "<name>", Help: fmt.Sprintf("get a token that signs in as you on another device, named <name>; at most %d names, and a name again replaces its token", maxDeviceTokens),

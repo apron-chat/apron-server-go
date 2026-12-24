@@ -174,11 +174,12 @@ type Ask struct {
 }
 
 // Account reports whether the user signed in with a credential (a passkey,
-// an email address, or an external identity) or is owned by a principal,
-// so it persists across connections and restarts, rather than being a
-// guest.
+// an email address, or an external identity), an invitation made it, as
+// one presented with the token scheme alone makes it with none (Enrolled),
+// or it is owned by a principal, so it persists across connections and
+// restarts, rather than being a guest.
 func (u *User) Account() bool {
-	return len(u.Identities) > 0 || u.Owned()
+	return len(u.Identities) > 0 || u.Enrolled != nil || u.Owned()
 }
 
 // Owned reports whether a principal manages the user (Owner): an

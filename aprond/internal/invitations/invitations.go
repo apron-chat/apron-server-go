@@ -1,11 +1,12 @@
-// Package invitations keeps the outstanding invitations to make an account,
-// and what an invitation leaves with the account it made. A client
+// Package invitations keeps the outstanding invitations to make accounts,
+// and what an invitation leaves with each account it made. A client
 // presents an invitation's token with a sign-in that can make an account,
-// such as a passkey registration on a connection that is not signed in;
-// the server makes the account and uses the invitation up in one change. A
-// Table keeps each invitation until it is used, revoked, or expires, bounds
-// how many are outstanding, and keeps them in the store, by the SHA-256 of
-// the token, never the token itself.
+// such as a passkey registration on a connection that is not signed in,
+// or with the token scheme alone; the server makes the account and counts
+// one use of the invitation in one change. A Table keeps each invitation
+// until its uses are spent, it is revoked, or it expires, bounds how many
+// are outstanding, and keeps them in the store, by the SHA-256 of the
+// token, never the token itself.
 //
 // A Table is not safe for concurrent use: the server calls it holding its
 // lock.
@@ -32,6 +33,8 @@ const (
 	Max = 1000
 	// MaxRooms bounds the rooms one invitation joins.
 	MaxRooms = 32
+	// MaxUses bounds the accounts one invitation makes.
+	MaxUses = 1000
 	// TokenPrefix starts every invitation token, so that one is
 	// recognizable where it leaks.
 	TokenPrefix = "apron_invite_"
@@ -62,7 +65,17 @@ type Invitation struct {
 	Roles []string `json:"roles,omitzero,case:ignore"`
 	// Data is left with the account, as JSON.
 	Data jsontext.Value `json:"data,omitzero,case:ignore"`
+	// Uses is how many more accounts it makes; zero, as an invitation
+	// stored before it was kept has, is one (Left).
+	Uses int `json:"uses,omitzero,case:ignore"`
+	// Code marks the server's invite code, which /invite-code makes, and
+	// revokes as it makes the next.
+	Code bool `json:"code,omitzero,case:ignore"`
 }
+
+// Left is how many more accounts the invitation makes: Uses, and one for
+// zero.
+func (inv *Invitation) Left() int { return max(inv.Uses, 1) }
 
 // Enrollment is what an invitation left with the account it made, kept
 // with the account, so that it is stored in the same change. It encodes as
@@ -124,9 +137,17 @@ func (t *Table) Presented(token string, now time.Time) *Invitation {
 	return inv
 }
 
-// Use forgets the invitation token names, which made its account.
+// Use counts a use of the invitation token names, which made an account:
+// it forgets an invitation whose last use that was.
 func (t *Table) Use(token string) {
-	t.delete(sha256.Sum256([]byte(token)))
+	key := sha256.Sum256([]byte(token))
+	inv := t.byKey[key]
+	if inv == nil || inv.Left() <= 1 {
+		t.delete(key)
+		return
+	}
+	inv.Uses = inv.Left() - 1
+	t.dirty[key] = struct{}{}
 }
 
 // Revoke forgets the invitation named id, and reports whether there was
@@ -135,6 +156,19 @@ func (t *Table) Revoke(id string) bool {
 	found := false
 	for key, inv := range t.byKey {
 		if inv.ID == id {
+			t.delete(key)
+			found = true
+		}
+	}
+	return found
+}
+
+// RevokeCode forgets the invite code (Invitation.Code), and reports
+// whether there was one.
+func (t *Table) RevokeCode() bool {
+	found := false
+	for key, inv := range t.byKey {
+		if inv.Code {
 			t.delete(key)
 			found = true
 		}
