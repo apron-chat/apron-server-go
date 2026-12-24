@@ -192,7 +192,19 @@ func moderates(u aprond.User) bool {
 // inviteOnly refuses, in private mode, someone an invitation, or the
 // operator's word, would let in.
 func inviteOnly() *aprond.Error {
-	return aprond.Denied("This server is invite-only; ask for an invite link")
+	return aprond.Denied("This server is invite-only. Ask an admin for an invite link.")
+}
+
+// stillWaiting refuses, in private mode, a waiting account lobby mode
+// left, which /welcome lets in.
+func stillWaiting() *aprond.Error {
+	return aprond.Denied("Your account is waiting for an admin or moderator to welcome you in")
+}
+
+// roleRefusal refuses a command of the policy's to who may not run it
+// (mayWelcome).
+func roleRefusal(name string) string {
+	return "/" + name + " needs one of the roles " + aprond.RoleAdmin + ", " + aprond.RoleModerator
 }
 
 // SignUpSchemes lists every scheme in lobby mode while the Lobby is open,
@@ -226,7 +238,7 @@ func (a *Access) SignUp(n aprond.Newcomer) (aprond.Tier, error) {
 	case a.closed.Load() && guest:
 		return aprond.Tier{}, &aprond.Error{Code: aprond.CodeUnsupported, Message: "The " + Title + " is closed; sign in with an account"}
 	case a.closed.Load() && !n.Invited && !n.Preapproved:
-		return aprond.Tier{}, aprond.Denied("The " + Title + " is closed; ask for an invite link")
+		return aprond.Tier{}, aprond.Denied("The " + Title + " is closed. Ask for an invite link.")
 	case guest:
 		return a.guest, nil
 	case n.Invited, n.Preapproved, n.From != nil && n.From.Tier == a.welcomed:
@@ -244,7 +256,7 @@ func (a *Access) SignIn(u aprond.User) (aprond.Tier, error) {
 	case moderates(u):
 		return aprond.MemberTier(), nil
 	case a.mode == ModePrivate:
-		return aprond.Tier{}, inviteOnly()
+		return aprond.Tier{}, stillWaiting()
 	}
 	return u.Tier, nil
 }
@@ -317,8 +329,8 @@ func (a *Access) Init(r *aprond.Registrar) error {
 	r.Command(aprond.Command{
 		Name: "lobby", Group: aprond.GroupRole,
 		Usage: "/lobby [open|close]", Help: "show whether the " + Title + " is open, or open or close it to newcomers",
-		Available: mayWelcome,
-		Run:       a.lobbyCommand,
+		Available: mayWelcome, Refusal: roleRefusal("lobby"),
+		Run: a.lobbyCommand,
 	})
 	return nil
 }
@@ -345,8 +357,8 @@ func (a *Access) welcomeCommand(help string) aprond.Command {
 		Name: "welcome", Group: aprond.GroupRole,
 		Usage: "/welcome [<user_id>|@user]", Help: help,
 		Uses:      []string{aprond.FieldReplyTo, aprond.FieldMentions},
-		Available: mayWelcome,
-		Run:       a.runWelcome,
+		Available: mayWelcome, Refusal: roleRefusal("welcome"),
+		Run: a.runWelcome,
 	}
 }
 
@@ -355,7 +367,7 @@ func (a *Access) welcomeCommand(help string) aprond.Command {
 // notice before the result.
 func (a *Access) runWelcome(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
 	if !mayWelcome(call.User, call.Room) {
-		return nil, aprond.Denied("Only an admin or moderator can welcome people in")
+		return nil, aprond.Denied(roleRefusal("welcome"))
 	}
 	// Whom: the one user the command mentions, whatever its text says (a
 	// client's mention text may be a display name); else the user_id typed
@@ -517,7 +529,7 @@ func (a *Access) Open() bool { return a.mode == ModeLobby && !a.closed.Load() }
 // when it is that already.
 func (a *Access) lobbyCommand(ctx context.Context, call *aprond.CommandCall) (map[string]any, error) {
 	if !mayWelcome(call.User, call.Room) {
-		return nil, aprond.Denied("Only an admin or moderator can open and close the " + Title)
+		return nil, aprond.Denied(roleRefusal("lobby"))
 	}
 	state := func() string {
 		if a.closed.Load() {

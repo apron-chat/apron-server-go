@@ -388,7 +388,7 @@ func TestLobbyWelcome(t *testing.T) {
 	})
 
 	// ext:command_list lists /welcome and /lobby to admins and moderators,
-	// and nobody a command they would be refused.
+	// and nobody a command they would be refused, which says who may.
 	t.Run("commands", func(t *testing.T) {
 		mo, val := s.account(t, "mo"), s.account(t, "val")
 		check := func(c *aprondtest.Client, want ...string) {
@@ -405,10 +405,22 @@ func TestLobbyWelcome(t *testing.T) {
 		}
 		check(ada, "avatar", "emoji add", "lobby", "welcome")
 		check(mo, "avatar", "emoji add", "lobby", "welcome")
-		check(s.Guest("Gus"))
+		gus := s.Guest("Gus")
+		check(gus)
 		check(val, "avatar")
+		// Who is not offered them is told who may run them.
+		roles := func(c *aprondtest.Client) {
+			t.Helper()
+			refused(t, c, map[string]request{
+				"/welcome": command("lobby", "/welcome ada", aprond.CodeDenied, "/welcome needs one of the roles admin, moderator"),
+				"/lobby":   command("lobby", "/lobby close", aprond.CodeDenied, "/lobby needs one of the roles admin, moderator"),
+			})
+		}
+		roles(gus)
+		roles(val)
 		says(t, mo, "general", "/welcome val", "@val is in: they are a member now.")
 		check(val, "avatar", "emoji add")
+		roles(val)
 	})
 }
 
@@ -486,7 +498,7 @@ func TestLobbyOpenAndClose(t *testing.T) {
 	if err := newcomer.SignInAsGuest("Gus"); apron.CodeOf(err) != aprond.CodeUnsupported || !strings.Contains(err.Error(), "The Public Lobby is closed; sign in with an account") {
 		t.Fatalf("a guest while closed: %v", err)
 	}
-	passkeyRefused(t, s, "The Public Lobby is closed; ask for an invite link")
+	passkeyRefused(t, s, "The Public Lobby is closed. Ask for an invite link.")
 	s.noCodes(t, "new@example.com")
 	// A waiting account still signs in, to the Lobby.
 	wes = s.SignIn(apron.AuthParams{Scheme: "token", Token: wes.Token})

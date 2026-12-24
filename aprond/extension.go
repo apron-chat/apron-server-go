@@ -253,16 +253,17 @@ type Command struct {
 	// case-sensitive (ext:command_list): only /name exactly runs it, and
 	// /Name is an unknown command.
 	Name string
-	// Usage, Help, Uses, Requires, Group, Available, and Run describe
-	// the command's one form, as Form's do. A command with Forms leaves
-	// Usage, Help, and Run to its forms, and its Uses and Requires, Group,
-	// and Available are those of each form that sets none of its own:
-	// what all its forms share, such as that moderators may use them in
-	// the room they run in.
+	// Usage, Help, Uses, Requires, Group, Available, Refusal, and Run
+	// describe the command's one form, as Form's do. A command with Forms
+	// leaves Usage, Help, and Run to its forms, and its Uses and Requires,
+	// Group, Available, and Refusal are those of each form that sets none
+	// of its own: what all its forms share, such as that moderators may
+	// use them in the room they run in.
 	Usage, Help    string
 	Uses, Requires []string
 	Group          string
 	Available      func(u User, r Room) bool
+	Refusal        string
 	Run            func(ctx context.Context, call *CommandCall) (map[string]any, error)
 	// Forms are the command's forms, in the order /help shows them, for a
 	// command of more than one: one for each fixed word that may follow
@@ -322,6 +323,10 @@ type Form struct {
 	// and free of side effects. A user who can see no room may use no command; nil makes
 	// the form available to everyone else.
 	Available func(u User, r Room) bool
+	// Refusal is the text of the denied error that refuses the form where
+	// Available does not let the user use it, such as which roles may;
+	// "" for "You cannot use /<name> here".
+	Refusal string
 	// Run runs the form. Its replies are notices (CommandCall.Notice,
 	// Host.RoomNotice) and the effects of what it does; the result, {} for
 	// nil, with nil slices and maps in it as [] and {}, follows them. An
@@ -426,7 +431,7 @@ func (r *Registrar) Command(command Command) {
 			runs[name] = f.Run
 			listed[i] = commands.Form{
 				Name: f.Name, Usage: f.Usage, Help: f.Help, Group: f.Group,
-				Uses: slices.Clone(f.Uses), Requires: slices.Clone(f.Requires), May: available(f.Available),
+				Uses: slices.Clone(f.Uses), Requires: slices.Clone(f.Requires), May: available(f.Available), Refusal: f.Refusal,
 			}
 		}
 		h := r.Host
@@ -453,13 +458,13 @@ func (r *Registrar) Command(command Command) {
 }
 
 // forms are the command's forms: its Forms, each with the command's Uses
-// and Requires, Group, and Available where it sets none of its own, or the
+// and Requires, Group, Available, and Refusal where it sets none of its own, or the
 // one form that the command's own fields describe.
 func (c Command) forms() ([]Form, error) {
 	if len(c.Forms) == 0 {
 		return []Form{{
 			Usage: c.Usage, Help: c.Help, Uses: c.Uses, Requires: c.Requires,
-			Group: c.Group, Available: c.Available, Run: c.Run,
+			Group: c.Group, Available: c.Available, Refusal: c.Refusal, Run: c.Run,
 		}}, nil
 	}
 	if c.Usage != "" || c.Help != "" || c.Run != nil {
@@ -475,6 +480,7 @@ func (c Command) forms() ([]Form, error) {
 		if f.Available == nil {
 			f.Available = c.Available
 		}
+		f.Refusal = cmp.Or(f.Refusal, c.Refusal)
 	}
 	return forms, nil
 }

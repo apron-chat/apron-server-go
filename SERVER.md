@@ -1199,7 +1199,8 @@ any account.
 
 `/welcome <user_id>`, in any room, for admins and moderators, bots that
 `--role` makes one included, such as `--admin-token-file`'s admin (`denied`
-otherwise, and not listed in their `/help`), takes its user from, in
+otherwise, "/welcome needs one of the roles admin, moderator", and not
+listed in their `/help`; `/lobby` is refused alike), takes its user from, in
 order: the one user in `body.mentions`, whatever the command's text says
 (a client's mention text may be a display name); else a `user_id` typed as
 the one word after the command, with or without a leading `@`; else the
@@ -1274,8 +1275,8 @@ is closed:
   as in private mode. A guest `auth` is `unsupported` ("The
   Public Lobby is closed; sign in with an account"), and nobody may make
   an account by themselves: a code is mailed to no new address, and
-  neither a passkey registration ("The Public Lobby is closed; ask for an
-  invite link") nor external sign-in makes one. An
+  neither a passkey registration ("The Public Lobby is closed. Ask for an
+  invite link.") nor external sign-in makes one. An
   [invitation](#invitations) still makes an account, a member, and so does
   an address or identity the operator names, as in private mode: one
   `--role` grants a role, or an allowlist names. Accounts sign in as
@@ -1302,7 +1303,7 @@ In private mode an account is made only on someone else's word:
 - **Refused**: every way to sign oneself up. A passkey registration on a
   connection that is not signed in, in the client or on the
   [passkey page](#the-passkey-page), is `denied` ("This server is
-  invite-only; ask for an invite link"), without an invitation. An email
+  invite-only. Ask an admin for an invite link."), without an invitation. An email
   sign-in for an address no account has mails no code, and the proposal's
   answer reads the same as for an address an account has, as it does for an
   address an allowlist leaves out, so it tells nobody who has an account.
@@ -1363,8 +1364,8 @@ tiers and whether the Lobby is closed:
   included. The Lobby stays an ordinary public room. Back in lobby
   mode the tiers apply again, and those accounts leave any other rooms
   they joined.
-- **lobby to private**: waiting accounts may not sign in (`denied`, "This
-  server is invite-only; ask for an invite link"), and are signed out at
+- **lobby to private**: waiting accounts may not sign in (`denied`, "Your
+  account is waiting for an admin or moderator to welcome you in"), and are signed out at
   start: their session, device, and service tokens and push registrations
   are forgotten, while what they posted, their profiles, and their tiers
   stay, until `/welcome` lets one in. An admin or moderator by `--role` is
@@ -2639,9 +2640,9 @@ result.
 Without guests, or with `--webauthn.guest-first`, such a registration is
 `denied` unless it presents an [invitation](#invitations): "Sign in as a
 guest, or present an invitation, before adding a passkey", or in the
-access policy's words, "This server is invite-only; ask for an invite
-link" in private mode, and "The Public Lobby is closed; ask for an invite
-link" while the Lobby is closed ([Access modes](#access-modes)). The
+access policy's words, "This server is invite-only. Ask an admin for an
+invite link." in private mode, and "The Public Lobby is closed. Ask for an
+invite link." while the Lobby is closed ([Access modes](#access-modes)). The
 passkey page refuses its finish the same way.
 
 Successful registration or login, like an [email sign-in](#email-sign-in),
@@ -3299,7 +3300,8 @@ rest of the server does:
   and in `ext:command_list`, which lists one the extension says the sender
   may use in at least one room the sender can see, asking about each in
   turn, the default room first, until one says yes; one it refuses is
-  `denied`. Each is one entry, named after the command, whose `hint` is
+  `denied`, in its `Refusal` if it has one, such as who may use it, else
+  "You cannot use /name here". Each is one entry, named after the command, whose `hint` is
   its `Usage` after `/name` and whitespace, on one line (a `Usage` that
   does not start that way gives no hint, `/help` shows it as written, and
   `Open` logs a warning), whose `description`

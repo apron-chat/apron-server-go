@@ -202,9 +202,20 @@ func TestAccessModeSwitches(t *testing.T) {
 	}
 	s.stop(t)
 
-	s = at(lobby.ModePrivate)
+	var host *aprond.Host
+	s = at(lobby.ModePrivate, with("peek", func(r *aprond.Registrar) error {
+		host = r.Host
+		return nil
+	}))
 	if err := s.Dial().SignInWithToken(device); apron.CodeOf(err) != aprond.CodeDenied {
 		t.Fatalf("wes in private mode: %v", err)
+	}
+	// The policy tells it, as one that signs in with a passkey, that it
+	// waits, not that the server is invite-only.
+	if user, ok := host.User("wes"); !ok {
+		t.Fatal("no wes")
+	} else if _, err := s.access.SignIn(user); apron.CodeOf(err) != aprond.CodeDenied || !strings.Contains(err.Error(), "Your account is waiting for an admin or moderator to welcome you in") {
+		t.Fatalf("wes's sign-in in private mode: %v", err)
 	}
 	s.noCodes(t, "wes@example.com")
 	resume(s, bob.Token)
@@ -280,7 +291,7 @@ func TestPrivateMode(t *testing.T) {
 		if err := c.SignInAsGuest("Gus"); apron.CodeOf(err) != aprond.CodeUnsupported || !strings.Contains(err.Error(), "This server has no guests; sign in with an account") {
 			t.Fatalf("a guest: %v", err)
 		}
-		passkeyRefused(t, s, "This server is invite-only; ask for an invite link")
+		passkeyRefused(t, s, "This server is invite-only. Ask an admin for an invite link.")
 		s.noCodes(t, "new@example.com", "val@example.com")
 		known := *identity
 		identity.Subject, identity.UserID = "idp:2", "other"
