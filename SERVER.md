@@ -1868,8 +1868,13 @@ effects and `~private` replies arrive before its result. Commands:
   private mode only `/welcome` exists, to let in waiting accounts left
   from lobby mode. Package `aprond/lobby`'s policy registers both. See
   [Access modes](#access-modes).
-- `/invite-code <uses>`, as on apron-server-cloudflare, gives an admin or
-  a moderator (on their own connection, not one acting for them) the
+- `/invite-code <uses>`, as on apron-server-cloudflare, gives whoever
+  holds `admin` or `moderator`, as `/welcome` lets them in, a bot or a
+  link's remote user that `--role` makes one included, such as
+  `--admin-token-file`'s admin, on any of their connections, a service
+  token that may not manage its account too (an invite code makes others'
+  accounts, and gives nothing over their own), but not a link acting for
+  a person (`/delegate`), which the code would outlast, the
   server's invite code: an [invitation](#invitations) that signs up to
   `<uses>` new accounts, at most 50, for seven days, each with the token
   scheme (PROTOCOL.md Appendix B.3) or a passkey registration, as a member
@@ -1883,9 +1888,10 @@ effects and `~private` replies arrive before its result. Commands:
   `https://link.apron.chat/#server=<WebSocket URL>&token=<token>` (as
   `/invite-device`'s below), in code rather than as a live link, since
   opening it would make an account, and the `auth` request that uses it.
-  Anyone else is `denied` ("Only an admin or moderator can use
-  /invite-code"). `Invitations` lists it, and `RevokeInvitation` revokes it,
-  as any other.
+  Anyone else is `denied`, saying why: "/invite-code needs one of the
+  roles admin, moderator", or, for a link acting for a person, "An
+  extension acting as this account makes no invite codes". `Invitations`
+  lists it, and `RevokeInvitation` revokes it, as any other.
 - `/invite-device <name>`, as on apron-server-cloudflare, gives an account
   (a passkey or email user; a guest is `denied`) a bearer token that signs
   it in on another device. The name is 1 to 32 letters, digits, `_`, `.`

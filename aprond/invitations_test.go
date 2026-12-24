@@ -3,6 +3,7 @@ package aprond
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/invitations"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -276,10 +278,24 @@ func TestAnInvitedAccountIsStoredBeforeItsReply(t *testing.T) {
 // moderator the server's invite code (PROTOCOL.md Appendix B.3): a token,
 // and a link that any Apron app opens, that sign up to its uses, each a
 // member. The next replaces it, 0 revokes it, and a replaced or revoked one
-// is denied. Nobody else may use it.
+// is denied. Whoever holds either role may use it, as /welcome, a bot or a
+// link's remote user the operator makes one too, on any of its connections,
+// but a link acting for a person, which a code would outlast; a refusal
+// says why.
 func TestInviteCode(t *testing.T) {
+	const remoteAdmin = "ops@hooks.example"
+	var bot *Bot
+	var link *Link
 	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
-		config.Roles = map[string][]string{RoleAdmin: {"ada@example.com"}, RoleModerator: {"mo@example.com"}}
+		config.Extensions = append(config.Extensions, testExtension{"ops", func(r *Registrar) (err error) {
+			if bot, err = r.Bot("opsbot", BotOptions{Name: "Ops"}); err != nil {
+				return err
+			}
+			link, err = r.Remote(hooksAddress, generalLink)
+			return err
+		}})
+		config.Delegation = []string{"ops"}
+		config.Roles = map[string][]string{RoleAdmin: {"ada@example.com", "opsbot", remoteAdmin}, RoleModerator: {"mo@example.com"}}
 	})
 	admin, _ := dialRaw(t, httpServer)
 	signInAdmin(t, admin, mailbox)
@@ -313,7 +329,7 @@ func TestInviteCode(t *testing.T) {
 	replaced := inviteCode(admin, 2, "users")
 
 	guest := dialTestClient(t, httpServer)
-	expectFailure(t, commandError(t, guest, "/invite-code 1"), CodeDenied, "Only an admin or moderator can use /invite-code")
+	expectFailure(t, commandError(t, guest, "/invite-code 1"), CodeDenied, "/invite-code needs one of the roles admin, moderator")
 	moderator, _ := dialRaw(t, httpServer)
 	propose(t, moderator, "mo@example.com")
 	signInByEmail(t, moderator, mailbox.receive(t).Code, nil)
@@ -344,4 +360,50 @@ func TestInviteCode(t *testing.T) {
 		t.Fatalf("/invite-code 0: %q, leaving %#v", text, app.Invitations())
 	}
 	refused(revoked)
+
+	// A bot the operator makes an admin makes one too, on a token that may
+	// manage its account or one that may not, and so does a link's remote
+	// user it makes one.
+	for _, manage := range []bool{true, false} {
+		issued, err := bot.IssueToken(t.Context(), ServiceTokenOptions{Lifetime: time.Hour, ManageAccount: manage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent, _ := dialRaw(t, httpServer)
+		agent.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": issued.Token})
+		agent.drain(t)
+		if text := privateReply(t, agent, "/invite-code 1"); !strings.Contains(text, invitations.TokenPrefix) || len(app.Invitations()) != 1 {
+			t.Fatalf("a bot admin's /invite-code on a token that may manage its account (%v): %q", manage, text)
+		}
+	}
+	remote, err := link.User(t.Context(), RemoteUserKey{ID: "ops"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokeAll := func() {
+		t.Helper()
+		for _, invitation := range app.Invitations() {
+			if _, err := app.RevokeInvitation(t.Context(), invitation.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	revokeAll()
+	if _, err := remote.Call(t.Context(), "command", apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-code 1"}}); err != nil || remote.UserID() != remoteAdmin || len(app.Invitations()) != 1 {
+		t.Fatalf("a remote admin's /invite-code: %v, listing %#v", err, app.Invitations())
+	}
+	// A link acting for an admin who let it makes none: the code would go
+	// on signing people up once she no longer lets it.
+	revokeAll()
+	admin.drain(t)
+	privateReply(t, admin, "/delegate "+hooksAddress)
+	puppet, err := link.Actor(t.Context(), admin.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e *Error
+	if _, err := puppet.Call(t.Context(), "command", apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-code 1"}}); !errors.As(err, &e) ||
+		e.Code != CodeDenied || e.Message != "An extension acting as this account makes no invite codes" || len(app.Invitations()) != 0 {
+		t.Fatalf("a link's /invite-code as an admin: %v", err)
+	}
 }

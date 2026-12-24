@@ -118,6 +118,13 @@ func (d delegation) link() string {
 // not grant.
 func (d delegation) manages() bool { return !d.delegated() }
 
+// invites reports whether the act may make an invite code (/invite-code),
+// which goes on signing people up after it: a user's own act, a bot's, or
+// a link's as a remote user it owns, but not a link's by a person's grant,
+// which the code would outlast once they revoke it, as a push
+// registration would (manages).
+func (d delegation) invites() bool { return d.grant == grantSelf || d.grant == grantOwner }
+
 // present reports whether the act shows its user present (§4.5): a
 // delegate acts for someone who may well be away.
 func (d delegation) present() bool { return !d.delegated() }

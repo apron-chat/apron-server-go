@@ -407,13 +407,25 @@ func (s *Server) authenticateInvitationLocked(c *client, reply server.Reply[apro
 // apron-server-cloudflare.
 const maxInviteCodeUses = 50
 
-// mayInviteLocked reports whether c may use /invite-code: an admin's or a
-// moderator's own connection, not that of a link acting as them or of a
-// service token that may not manage its account, of an account no
-// principal owns (an extension's bot makes invitations with Host.Invite).
-func mayInviteLocked(c *client) bool {
-	u := c.user
-	return !u.Owned() && (u.hasRole(RoleAdmin) || u.hasRole(RoleModerator)) && c.delegation.manages() && !c.restrictedService()
+// mayInviteLocked reports whether c may use /invite-code
+// (inviteRefusalLocked).
+func mayInviteLocked(c *client) bool { return inviteRefusalLocked(c) == nil }
+
+// inviteRefusalLocked is why c may not use /invite-code, nil if it may:
+// whoever holds admin or moderator may, as they may /welcome, a bot or a
+// link's remote user the operator grants either role (Config.Roles)
+// included, such as --admin-token-file's admin, on any of its
+// connections, a service token's that may not manage its account too, as
+// an invite code makes others' accounts, and gives nothing over its own;
+// but not a link acting for a person (delegation.invites).
+func inviteRefusalLocked(c *client) *Error {
+	switch {
+	case !c.user.hasRole(RoleAdmin) && !c.user.hasRole(RoleModerator):
+		return Denied("/invite-code needs one of the roles " + RoleAdmin + ", " + RoleModerator)
+	case !c.delegation.invites():
+		return Denied("An extension acting as this account makes no invite codes")
+	}
+	return nil
 }
 
 // inviteCodeCommand makes the invite code of the uses in args, after
@@ -421,8 +433,8 @@ func mayInviteLocked(c *client) bool {
 // this connection only, in a ~private notice, once the change is stored,
 // before the result (§1).
 func (s *Server) inviteCodeCommand(c *client, r *roomState, _ *apron.Body, args, _ string) (apron.CommandResult, *Error) {
-	if !mayInviteLocked(c) {
-		return apron.CommandResult{}, Denied("Only an admin or moderator can use /invite-code")
+	if err := inviteRefusalLocked(c); err != nil {
+		return apron.CommandResult{}, err
 	}
 	// One to three digits, as on apron-server-cloudflare.
 	words := strings.Fields(args)
