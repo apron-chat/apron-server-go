@@ -49,8 +49,9 @@
 //     empty message, reply_to, and a save without edit (§3.5, §3.6);
 //   - live delivery: a burst, and a reader that falls behind (§3.5.3);
 //   - history: paging, every room at once, and bounds (§4.3);
-//   - edit, rooms and membership, reactions, activity, status, command,
-//     ext, and push_unregister (§4.1 to §4.7, §4.9.1, §4.13);
+//   - edit, rooms and membership, thread moves, reactions, activity,
+//     status, command, ext, and push_unregister (§4.1 to §4.7, §4.9.1,
+//     §4.13);
 //   - the rules checked on every frame, the schema's included.
 //
 // Three more checks are this package's own, of rules apron/server leaves

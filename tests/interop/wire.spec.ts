@@ -95,7 +95,7 @@ async function control(route: string, body?: ObjectValue): Promise<Response> {
 const byString = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
 
 /** The room projection of testdata/apron/tests/fixtures/wire/README.md, from the client's public snapshot. */
-function projectRoom(room: RoomSnapshot): ObjectValue {
+function projectRoom(client: ChatClient, room: RoomSnapshot): ObjectValue {
 	const record = room.record;
 	const has = (key: string) => record !== undefined && Object.hasOwn(record, key);
 	return {
@@ -108,7 +108,8 @@ function projectRoom(room: RoomSnapshot): ObjectValue {
 		messages: room.timeline.order.map((id) => {
 			const reactions = room.timeline.reactions[id];
 			return {
-				...room.timeline.events[id],
+				// The record as logged (README "Room projection"), not as a timeline shows its sender (`ChatClient.recorded`).
+				...client.recorded(room.timeline.events[id]),
 				...(reactions ? { reactions: reactions.map(({ emoji, user_ids }) => ({ emoji, user_ids })) } : {})
 			};
 		})
@@ -161,7 +162,7 @@ function logicalState(client: ChatClient, operations: Record<string, string>): O
 	return JSON.parse(JSON.stringify({
 		you: snapshot.you ?? null,
 		capabilities: [...(snapshot.server?.capabilities ?? [])].sort(byString),
-		rooms: [...rooms].sort((left, right) => byString(left.id, right.id)).map(projectRoom),
+		rooms: [...rooms].sort((left, right) => byString(left.id, right.id)).map((room) => projectRoom(client, room)),
 		typing: snapshot.typing
 			.map((entry) => ({ room_id: entry.room, from: entry.from }))
 			.sort((left, right) => byString(left.room_id, right.room_id) || byString(left.from.user_id, right.from.user_id)),

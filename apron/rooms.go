@@ -135,8 +135,10 @@ type RoomListResult struct {
 
 // RoomSetParams are the params of room_set (§4.2.4): a new room without
 // RoomID, else an edit that merges into that room's client fields, where an
-// omitted field keeps its value and "" clears it, but for Private, which is
-// fixed at creation, and Ext, which merges one level into its keys.
+// omitted field keeps its value and "" clears it, but for Private, which a
+// server may fix at creation, Ext, which merges one level into its keys,
+// and ParentRoomID, which a save leaves out or sets to another room to
+// move a thread there, and never clears.
 type RoomSetParams struct {
 	RoomID       string
 	ParentRoomID string
