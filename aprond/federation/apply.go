@@ -8,9 +8,9 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -41,10 +41,23 @@ type record struct {
 	membership *apron.Membership
 }
 
+// source is where a record came from, which says which shares take it
+// (mirror.takes), and whether its copy sends pushes.
+type source int
+
+const (
+	// live is a record that arrived as the owner logged it.
+	live source = iota
+	// missed is one from the history since the mirror's last connection.
+	missed
+	// again is one from history that the mirror passed already.
+	again
+)
+
 // applyPage applies a history page's records in log_id order across its
 // arrays, so that a thread exists before its messages, and a message
 // before its reactions.
-func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, live bool) error {
+func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, from source) error {
 	var records []record
 	for i := range page.Rooms {
 		records = append(records, record{logID: page.Rooms[i].LogID, room: &page.Rooms[i]})
@@ -60,17 +73,17 @@ func (m *mirror) applyPage(ctx context.Context, page apron.HistoryResult, live b
 	}
 	slices.SortStableFunc(records, func(a, b record) int { return cmp.Compare(a.logID, b.logID) })
 	for _, r := range records {
-		if err := m.apply(ctx, r, live); err != nil {
+		if err := m.apply(ctx, r, from); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// applyFrame applies a frame the owner sent live, past the mirror's place
-// but for room records, which keep their log_ids.
-func (m *mirror) applyFrame(ctx context.Context, conn *client.Conn, frame apron.Frame) error {
-	head, err := frame.Head()
+// applyFrame applies a frame the owner sent live, past the mirror's place.
+// later are those that arrived after it.
+func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, later []queued) error {
+	head, err := next.frame.Head()
 	if err != nil || head.Method == "" {
 		return nil
 	}
@@ -95,15 +108,32 @@ func (m *mirror) applyFrame(ctx context.Context, conn *client.Conn, frame apron.
 		}
 		users := usersByID(update.Users)
 		for _, left := range update.Left {
-			m.stop(ctx, left.RoomID, m.stoppedBy())
+			back := joinsAgain(left.RoomID, later)
+			q.moved[left.RoomID] = moved{seq: next.seq, joined: back}
+			s, ok := m.share(left.RoomID)
+			switch {
+			case !ok:
+			case back:
+				if err := m.lacks(s); err != nil {
+					return err
+				}
+			default:
+				m.stop(s, m.stoppedBy())
+			}
 		}
 		for i := range update.Joined {
+			q.moved[update.Joined[i].RoomID] = moved{seq: next.seq, joined: true}
 			if err := m.joinedRoom(ctx, update.Joined[i], users); err != nil {
 				return err
 			}
 		}
 		for i := range update.Updated {
-			if err := m.apply(ctx, record{logID: update.Updated[i].LogID, room: &update.Updated[i].Room}, true); err != nil {
+			// One that waited while the mirror read the log, which has a later
+			// one, would undo that.
+			if update.Updated[i].LogID <= through {
+				continue
+			}
+			if err := m.applyAndAdvance(ctx, record{logID: update.Updated[i].LogID, room: &update.Updated[i].Room}); err != nil {
 				return err
 			}
 		}
@@ -118,15 +148,35 @@ func (m *mirror) applyFrame(ctx context.Context, conn *client.Conn, frame apron.
 	case "user":
 		var update apron.UserUpdate
 		if json.Unmarshal(head.Params, &update) == nil && update.New.UserID != "" {
+			q.renamed[update.New.UserID] = renamed{next.seq, update.New.User}
 			m.rename(ctx, update.New.User)
 		}
 	}
 	return nil
 }
 
+// joinsAgain reports whether the link, which left the owner's room, joined
+// it again by one of the frames that arrived later: its mirror room then
+// goes on, as when both were before the mirror connected.
+func joinsAgain(room string, later []queued) bool {
+	for _, next := range later {
+		if next.list != nil {
+			continue
+		}
+		head, err := next.frame.Head()
+		var update struct {
+			Joined []apron.RoomRef `json:"joined"`
+		}
+		if err == nil && head.Method == "room_update" && json.Unmarshal(head.Params, &update) == nil && slices.Contains(update.Joined, apron.RoomRef{RoomID: room}) {
+			return true
+		}
+	}
+	return false
+}
+
 // applyAndAdvance applies a live record, and moves the mirror's place.
 func (m *mirror) applyAndAdvance(ctx context.Context, r record) error {
-	if err := m.apply(ctx, r, true); err != nil {
+	if err := m.apply(ctx, r, live); err != nil {
 		return err
 	}
 	return m.advance(r.logID)
@@ -134,49 +184,79 @@ func (m *mirror) applyAndAdvance(ctx context.Context, r record) error {
 
 // joinedRoom follows the link joining a room: a thread of a mirror room,
 // or of a mirror thread, gets its mirror thread, with the members the
-// room_update lists, which carry its creator, who joined before the link.
+// room_update lists, which carry its creator, who joined before the link;
+// and one that is mirrored already, as the link was out of it for a moment,
+// goes on, with what it missed.
 func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[string]apron.User) error {
-	if !view.IsThread() || view.Private {
-		return nil
+	if s, ok := m.share(view.RoomID); ok {
+		if s.State == shareListing {
+			// The list fills it.
+			m.wakeUp()
+			return nil
+		}
+		if _, err := m.seed(ctx, s, view.Members, users, time.Time{}); err != nil {
+			return err
+		}
+		return m.lacks(s)
 	}
 	parent, ok := m.share(view.ParentRoomID)
-	if !ok {
+	if !ok || view.Private {
 		return nil
 	}
-	_, err := m.makeThread(ctx, view.Room, &parent, 0, view.Members, users)
-	return m.skipRefusal(err, "a thread of the owner's")
+	// From its joining on, which the mirror's place may be past by now, as it
+	// read the log while the frame waited. What the mirror copied before, if the
+	// link was in it then, is in the mirror thread that stopped.
+	start := view.LatestLogID
+	m.f.mu.Lock()
+	look := m.look
+	if look == 0 || start == 0 {
+		start = max(start, m.sinceLocked())
+	}
+	m.f.mu.Unlock()
+	if look != 0 && start < parent.Start {
+		// Its room was connected since, and comes up from later on than this
+		// record, which may lack what changed in the thread before that. The
+		// list to come has it as it is then.
+		return nil
+	}
+	return m.makeThread(ctx, view, parent, start, users)
 }
 
 // apply applies one record of the owner's. A write this server refuses,
 // such as a copy in a mirror room the link no longer acts in, is logged
-// and skipped; any other error ends the session, which reads the record
-// again.
-func (m *mirror) apply(ctx context.Context, r record, live bool) error {
+// and skipped (skipRefusal).
+func (m *mirror) apply(ctx context.Context, r record, from source) error {
 	var err error
 	switch {
 	case r.message != nil:
-		err = m.applyMessage(ctx, *r.message, live)
+		err = m.applyMessage(ctx, *r.message, from)
 	case r.reactions != nil:
-		err = m.applyReactions(ctx, *r.reactions)
+		err = m.applyReactions(ctx, *r.reactions, from)
 	case r.room != nil:
-		err = m.applyRoom(ctx, *r.room)
+		err = m.applyRoom(ctx, *r.room, from)
 	case r.membership != nil:
-		err = m.applyMembership(ctx, *r.membership)
+		err = m.applyMembership(ctx, *r.membership, from)
 	}
 	return m.skipRefusal(err, "a record of the owner's")
 }
 
-// skipRefusal logs and drops an error this server answered a write of the
-// mirror's with, which it would answer again, and returns any other.
+// skipRefusal logs and drops an error of a write of the mirror's here that
+// it would get again, and returns one that may pass, or the server's end,
+// which ends the session: the next one applies the record again. So a record
+// that this server can never take, such as a thread with a title longer than
+// it allows, does not hold back every record after it.
 func (m *mirror) skipRefusal(err error, what string) error {
-	if err == nil {
+	e, isError := errors.AsType[*apron.Error](err)
+	switch {
+	case err == nil:
 		return nil
+	case isError && (e.Code == apron.CodeRetryAfter || e.Code == apron.CodeInternalError),
+		errors.Is(err, aprond.ErrServerClosed), errors.Is(err, aprond.ErrStoreFailed), errors.Is(err, apron.ErrClosed),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err
 	}
-	if e, ok := errors.AsType[*apron.Error](err); ok && e.Code != apron.CodeRetryAfter && e.Code != apron.CodeInternalError || errors.Is(err, aprond.ErrMayNotAct) {
-		m.f.host.Logger().Warn("the mirror skips "+what+" this server refused", "owner", m.p.address, "error", err)
-		return nil
-	}
-	return err
+	m.f.host.Logger().Warn("the mirror skips "+what+" this server refused", "owner", m.p.address, "error", err)
+	return nil
 }
 
 // ---- Users ----
@@ -279,7 +359,7 @@ func (m *mirror) actorOf(ctx context.Context, u apron.User) (*aprond.Actor, bool
 		if _, ok := m.f.host.User(id); !ok {
 			return nil, true, nil
 		}
-		m.noteOwn(id, u.UserID)
+		m.noteUser(u.UserID, id)
 		actor, err := m.p.link.ApplyAs(ctx, id)
 		if errors.Is(err, aprond.ErrMayNotAct) {
 			m.leftOut(id, "a record of a user it cannot apply", err)
@@ -378,11 +458,18 @@ func (m *mirror) findCopy(id apron.LogID, rooms ...string) (aprond.Linked, bool)
 // new message as a copy; a new snapshot of a message copied as a new
 // snapshot of the copy, which a move between shared rooms moves, a move
 // out of them deletes, and a restore of a deleted message restores; and
-// nothing of a copy here that an admin hid.
-func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool) error {
-	dest, shared := m.share(msg.RoomID)
-	if shared && msg.LogID <= dest.Start && (msg.PrevRoomID == "" || msg.PrevRoomID == msg.RoomID) {
-		return nil
+// nothing of a copy here that an admin hid. The room it is in takes it; or
+// else the room its copy is in, for the copy to go: the owner may not say
+// which room it moved out of, as when that one is private (§4.3.1).
+func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, from source) error {
+	linked, found := m.findCopy(msg.MessageID, msg.RoomID, msg.PrevRoomID)
+	dest, shared := m.takes(msg.RoomID, msg.LogID, from)
+	if !shared {
+		// None is of a room of no copy, or of one that stopped.
+		of, _ := m.f.shareOf(linked.RoomID)
+		if _, left := m.takes(of.OwnerRoom, msg.LogID, from); !left {
+			return nil
+		}
 	}
 	kv := m.f.host.Store()
 	seenKey := m.seenKey(msg.MessageID)
@@ -393,7 +480,6 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	if msg.LogID <= seen {
 		return nil
 	}
-	linked, found := m.findCopy(msg.MessageID, msg.RoomID, msg.PrevRoomID)
 	var err error
 	switch {
 	case found && m.f.hidden(linked.MessageID):
@@ -405,7 +491,7 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 		// history retention lets go of them (retained).
 		return nil
 	default:
-		err = m.postCopy(ctx, dest, msg, live)
+		err = m.postCopy(ctx, dest, msg, from == live)
 	}
 	if errors.Is(err, errLeftOut) {
 		// Not seen: a snapshot left out moves no later one aside.
@@ -413,6 +499,11 @@ func (m *mirror) applyMessage(ctx context.Context, msg apron.Message, live bool)
 	}
 	if err != nil {
 		return err
+	}
+	if !shared && !msg.Deleted {
+		// Not seen: the room it moved to may be one that is to read this
+		// snapshot again (shareReading), and moves the copy there.
+		return nil
 	}
 	return kv.Put(seenKey, msg.LogID)
 }
@@ -532,6 +623,11 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 		}
 		return err
 	}
+	if m.f.hidden(linked.MessageID) {
+		// Hidden since applyMessage looked: the save may have restored what
+		// the admin or the moderator deleted, and no later one would.
+		return actor.Delete(ctx, linked.MessageID)
+	}
 	if ids := m.embedIDs(linked.MessageID, owners); record.Copy != 0 || len(ids) > 0 {
 		record.Embeds = ids
 		if record.Copy == 0 {
@@ -649,8 +745,8 @@ func mapMentions(mentions []string, mapID func(id string) string) []string {
 // set of each user it carries replaces that user's here. A set with a key
 // this server refuses, such as a custom emoji it does not have, leaves
 // out only that key.
-func (m *mirror) applyReactions(ctx context.Context, r apron.Reactions) error {
-	if _, ok := m.share(r.RoomID); !ok {
+func (m *mirror) applyReactions(ctx context.Context, r apron.Reactions, from source) error {
+	if _, ok := m.takes(r.RoomID, r.LogID, from); !ok {
 		return nil
 	}
 	kv := m.f.host.Store()
@@ -712,47 +808,39 @@ func setReactions(ctx context.Context, actor *aprond.Actor, id apron.LogID, emoj
 
 // ---- Rooms and memberships ----
 
-// applyRoom applies a room record of the owner's: one of a mirror room's
-// thread sets its mirror thread's title and description, which a thread
-// it has not mirrored yet gets; the mirror room keeps its own, and stops
-// when it is public and the owner's room became private.
-func (m *mirror) applyRoom(ctx context.Context, room apron.Room) error {
+// applyRoom applies a room record of the owner's: one of a mirror thread's
+// sets its title and description; the mirror room keeps its own, and stops
+// when it is public and the owner's room became private. One of a thread
+// without a mirror thread changes nothing: the link's joining it, or the
+// owner's list, says whether it is shared, and with whom. A share takes
+// those that arrive whatever its state; and a thread's those read again, one
+// of which may be from between the list and its making.
+func (m *mirror) applyRoom(ctx context.Context, room apron.Room, from source) error {
 	s, ok := m.share(room.RoomID)
-	switch {
-	case ok && s.Parent == "":
-		m.checkPrivate(ctx, s, room.Private)
-		return nil
-	case ok:
-		return m.p.link.UpdateRoom(ctx, s.MirrorRoom, apron.To(room.Title), apron.To(room.Description))
-	case room.IsThread() && !room.Private:
-		parent, ok := m.share(room.ParentRoomID)
-		if !ok {
-			return nil
-		}
-		_, err := m.makeThread(ctx, room, &parent, 0, nil, nil)
-		return err
+	if from == again {
+		s, ok = m.takes(room.RoomID, room.LogID, from)
+		ok = ok && s.Parent != ""
 	}
-	return nil
+	if !ok {
+		return nil
+	}
+	if s.Parent == "" {
+		m.checkPrivate(s, room.Private)
+		return nil
+	}
+	return m.p.link.UpdateRoom(ctx, s.MirrorRoom, apron.To(room.Title), apron.To(room.Description))
 }
 
 // applyMembership copies a membership record of the owner's: the joins
 // and leaves of the owner's users, as their remote users here; not those
 // of links, nor of this server's own users, whose memberships here are
 // this server's, so that the owner's removal of one of them is not copied.
-// The link's own leave stops the mirror room.
-func (m *mirror) applyMembership(ctx context.Context, record apron.Membership) error {
-	s, ok := m.share(record.RoomID)
-	if !ok || record.LogID <= s.Start {
+func (m *mirror) applyMembership(ctx context.Context, record apron.Membership, from source) error {
+	s, ok := m.takes(record.RoomID, record.LogID, from)
+	if !ok {
 		return nil
 	}
 	for _, member := range record.Members {
-		if isLink(member.User) {
-			if remote, _ := member.User.Ext.Remote(); !member.Joined && remote.Server == m.f.self {
-				m.stop(ctx, record.RoomID, m.stoppedBy())
-				return nil
-			}
-			continue
-		}
 		actor, _, err := m.remoteUser(ctx, member.User)
 		if err != nil {
 			return err

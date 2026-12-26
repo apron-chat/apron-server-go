@@ -51,6 +51,7 @@ func reactionSets(t *testing.T, c interface {
 // nor edit, restore, move, or reformat Bob's copy as Bob, while Bob's own
 // writes, once each, and the owner's moderator's deletion, go on.
 func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
+	t.Parallel()
 	w := setUp(t, false)
 	ctx := testContext(t)
 	hers, err := w.carol.Post(w.ownerRoom, "carol's")
@@ -87,7 +88,7 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 		{MessageID: bobsOnA.MessageID, LogID: bobsOnA.LogID + 3, RoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "hijacked as bob"}},
 	}
 	for i := range forged {
-		if err := m.apply(ctx, record{logID: forged[i].LogID, message: &forged[i]}, true); err != nil {
+		if err := m.apply(ctx, record{logID: forged[i].LogID, message: &forged[i]}, live); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -136,7 +137,7 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 		{MessageID: bobsOnA.MessageID, LogID: deleted.LogID + 1, RoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, edited"}},
 	}
 	for i := range unsent {
-		if err := m.apply(ctx, record{logID: unsent[i].LogID, message: &unsent[i]}, true); err != nil {
+		if err := m.apply(ctx, record{logID: unsent[i].LogID, message: &unsent[i]}, live); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,12 +159,13 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.mirrorThread(thread.RoomID)
+	elsewhere, _ := m.share(thread.RoomID)
 	unsent = []apron.Message{
 		{MessageID: bobsOnA.MessageID, LogID: restored.LogID + 1, RoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, restored", Format: apron.Markdown}},
-		{MessageID: bobsOnA.MessageID, LogID: restored.LogID + 2, RoomID: thread.RoomID, PrevRoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, restored"}},
+		{MessageID: bobsOnA.MessageID, LogID: elsewhere.Start + 1, RoomID: thread.RoomID, PrevRoomID: w.ownerRoom, From: bobsOnA.From, Body: apron.Body{Text: "bob's, restored"}},
 	}
 	for i := range unsent {
-		if err := m.apply(ctx, record{logID: unsent[i].LogID, message: &unsent[i]}, true); err != nil {
+		if err := m.apply(ctx, record{logID: unsent[i].LogID, message: &unsent[i]}, live); err != nil {
 			t.Fatal(err)
 		}
 	}

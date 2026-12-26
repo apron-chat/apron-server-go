@@ -295,7 +295,7 @@ func (s *Server) appliedLocked(d delegation, u *userState, method string, fields
 				return err
 			}
 			if room == "" {
-				room = defaultRoomID
+				room = s.defaultRoomLocked(u).ID()
 			}
 			if s.grantOfLocked(address, u, "message", room, "") == nil {
 				return errNotApplied()
@@ -335,7 +335,7 @@ func (s *Server) completeLocked(d delegation, u *userState, method string, field
 	case method == "message" && messageID == "":
 		room, _ := parseString(fields, "room_id", optional)
 		if room == "" {
-			room = defaultRoomID
+			room = s.defaultRoomLocked(u).ID()
 		}
 		g = s.grantOfLocked(d.link(), u, "message", room, "")
 	case method == "message":

@@ -27,12 +27,28 @@ type frameView struct {
 	// signing in needs: not the default room's description, the custom
 	// emoji, or what extensions advertise.
 	revealed bool
+	// defaultRoom is the room_id of the default room of the connection's
+	// user's tier, or a new guest's for someone who has not signed in
+	// (View), whose description is the frame's where it would be
+	// general's, when the two differ; "" otherwise, and always while no
+	// tier has a default room.
+	defaultRoom string
 }
 
 // frameViewLocked is the view of a connection whose URLs start with
 // baseURL, signed in as u, nil before it signs in.
 func (s *Server) frameViewLocked(baseURL string, u *userState) frameView {
-	return frameView{baseURL: baseURL, revealed: u != nil || s.guestsAllowedLocked()}
+	view := frameView{baseURL: baseURL, revealed: u != nil || s.guestsAllowedLocked()}
+	if len(s.access.defaultRooms) > 0 {
+		if defaultRoom := s.defaultRoomLocked(u); defaultRoom != nil && defaultRoom.ID() != defaultRoomID {
+			theirs, _ := s.profileValueForLocked("description", defaultRoom.ID())
+			general, _ := s.profileValueLocked("description")
+			if theirs != general {
+				view.defaultRoom = defaultRoom.ID()
+			}
+		}
+	}
+	return view
 }
 
 // refreshFrameLocked sends c a new server frame when its view as the
@@ -83,32 +99,8 @@ func everyView(frameView) bool { return true }
 // ping interval. Callers hold s.mu.
 func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	baseURL, revealed := view.baseURL, view.revealed
-	var authSchemes []string
-	for _, scheme := range s.schemes {
-		authSchemes = append(authSchemes, scheme.Name())
-	}
-	if len(authSchemes) > 0 {
-		authSchemes = append(authSchemes, "token")
-	}
-	guests := s.guestsAllowedLocked()
-	if guests {
-		authSchemes = append(authSchemes, "guest")
-	}
-	// signup (§3.2) lists the schemes that can create an account: every
-	// one but token, which only resumes one. Email, external sign-in, and
-	// guest start one, and so does a passkey registration where sign-up is
-	// open (signUpLocked), on a connection that is not signed in (§4.10).
-	// Elsewhere a registration makes an account only with an invitation,
-	// so webauthn is no way to sign up. An invitation does not put it back,
-	// since signup tells every client what it can do, and an invitation is
-	// a secret one person was given; an invited client registers anyway,
-	// as webauthn stays in auth. With GuestFirstPasskeys a registration
-	// makes an account only of a signed-in guest, so signup lists guest but
-	// not webauthn, which tells clients to sign in as a guest first.
-	signUp := s.signUpLocked()
-	signup := slices.DeleteFunc(slices.Clone(authSchemes), func(scheme string) bool {
-		return scheme == "token" || scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys)
-	})
+	authSchemes := s.authSchemesLocked()
+	signup := s.signupSchemesLocked(authSchemes)
 	info := apron.ServerInfo{
 		Agent: "apron-go/" + strconv.Itoa(apron.Version),
 		// Package apron/server adds the capability of each handler and method the
@@ -171,20 +163,27 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 			info.Push = kinds
 		}
 	}
-	if s.config.Welcome != "" {
-		info.Welcome = s.config.Welcome
-	}
+	roomDescribes := false
 	for _, field := range profileFields {
-		if value, source := s.profileValueLocked(field); value != "" && (revealed || source != fromRoom) {
+		if value, source := s.profileValueForLocked(field, view.defaultRoom); value != "" && (revealed || source != fromRoom) {
 			switch field {
 			case "title":
 				info.Title = value
 			case "description":
-				info.Description = value
+				info.Description, roomDescribes = value, source == fromRoom
 			case "avatar":
 				info.Avatar = value
 			}
 		}
+	}
+	// The operator's welcome, else the access policy's (Greeter), unless
+	// the default room's description, which admins write for those it
+	// greets, is the frame's.
+	switch {
+	case s.config.Welcome != "":
+		info.Welcome = s.config.Welcome
+	case !roomDescribes:
+		info.Welcome = s.access.offered.welcome
 	}
 	if s.config.MaxPrivateRooms > 0 {
 		// ext:settings (apron's EXTENSIONS.md): read_cursors is absent,
@@ -211,6 +210,57 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Signup = signup
 	}
 	return info
+}
+
+// authSchemesLocked is the server frame's auth (§3.2): the sign-in schemes,
+// token with any, and guest where guests may sign in.
+func (s *Server) authSchemesLocked() []string {
+	var authSchemes []string
+	for _, scheme := range s.schemes {
+		authSchemes = append(authSchemes, scheme.Name())
+	}
+	if len(authSchemes) > 0 {
+		authSchemes = append(authSchemes, "token")
+	}
+	if s.guestsAllowedLocked() {
+		authSchemes = append(authSchemes, "guest")
+	}
+	return authSchemes
+}
+
+// signupSchemesLocked is the server frame's signup (§3.2), which lists the
+// schemes of authSchemes that can create an account. Token makes one only
+// with an invitation (PROTOCOL.md Appendix B.3), which it is listed for
+// where an access policy decides on newcomers, as lobby and private mode
+// do, which send them for an invite link, and as apron-server-cloudflare
+// lists it, so that a closed Lobby, or a private server, lists the way in
+// it has; elsewhere, as in public mode, it only resumes an account here.
+// Email, external sign-in, and guest start one,
+// and so does a passkey registration where sign-up is open
+// (signUpLocked), on a connection that is not signed in (§4.10).
+// Elsewhere a registration makes an account only with an invitation, so
+// webauthn is no way to sign up. An invitation does not put it back, since
+// signup tells every client what it can do, and an invitation is a secret
+// one person was given; an invited client registers anyway, as webauthn
+// stays in auth. With GuestFirstPasskeys a registration makes an account
+// only of a signed-in guest, so signup lists guest but not webauthn, which
+// tells clients to sign in as a guest first. A scheme the access policy
+// does not list (Access.SignUpSchemes), as where it takes in only the
+// invited, is left out too, unless an extension's allowlist names anyone,
+// since a client of theirs may sign up with it then.
+func (s *Server) signupSchemesLocked(authSchemes []string) []string {
+	signUp := s.signUpLocked()
+	return slices.DeleteFunc(slices.Clone(authSchemes), func(scheme string) bool {
+		switch {
+		case scheme == "token":
+			return s.access.policy == nil
+		case scheme == passkey.Name && (!signUp.Open || s.config.GuestFirstPasskeys):
+			return true
+		case scheme == "guest", s.access.policy == nil:
+			return false
+		}
+		return !s.listsLocked(scheme) && s.allowlist == nil
+	})
 }
 
 // webpushConfig is the server frame's push.webpush (§4.9.3).

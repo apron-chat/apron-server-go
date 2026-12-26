@@ -95,8 +95,9 @@ func (b backend) serve(ctx context.Context, wc *server.Conn, r *server.Request, 
 	return b.serveIn(ctx, wc, r, method, nil, 0, handle)
 }
 
-// serveIn is serve for a method that acts in rooms, each of rooms and the
-// room of the message messageID names, if any: on a connection a call's
+// serveIn is serve for a method that acts in rooms, each of rooms, "" for
+// the user's default room (defaultRoomLocked), and the room of the message
+// messageID names, if any: on a connection a call's
 // token signed in, only in the rooms the account joined and those the
 // call listed (§4.9.4, grantRoomRefusal).
 func (b backend) serveIn(ctx context.Context, wc *server.Conn, r *server.Request, method string, rooms []string, messageID apron.LogID, handle func(c *client) *Error) error {
@@ -385,7 +386,7 @@ func (b backend) Status(ctx context.Context, wc *server.Conn, p apron.StatusPara
 // Activity (§4.6): a notification, which gets no reply.
 
 func (b backend) Activity(ctx context.Context, wc *server.Conn, p apron.ActivityParams) {
-	_ = b.serveIn(ctx, wc, nil, "activity", []string{cmp.Or(p.RoomID, defaultRoomID)}, 0, func(c *client) *Error { return b.s.activity(c, p) })
+	_ = b.serveIn(ctx, wc, nil, "activity", []string{p.RoomID}, 0, func(c *client) *Error { return b.s.activity(c, p) })
 }
 
 // Reactions (§4.7).
@@ -413,8 +414,8 @@ func (b backend) Message(ctx context.Context, wc *server.Conn, p apron.MessagePa
 // Edit saves an existing message: an edit, a move, or a deletion, as
 // saveMessage handles new ones.
 func (b backend) Edit(ctx context.Context, wc *server.Conn, p apron.EditParams, reply server.Reply[apron.MessageResult]) error {
-	return b.serveIn(ctx, wc, reply.Request(), "message", []string{cmp.Or(p.RoomID, defaultRoomID)}, p.MessageID, func(c *client) *Error {
-		w := &Write{Method: "message", Rooms: []string{cmp.Or(p.RoomID, defaultRoomID)}, Message: p}
+	return b.serveIn(ctx, wc, reply.Request(), "message", []string{p.RoomID}, p.MessageID, func(c *client) *Error {
+		w := &Write{Method: "message", Rooms: []string{b.s.roomFor(c, p.RoomID)}, Message: p}
 		if result, taken, err := b.s.takeOver(c, reply.Request().ID, w, p.MessageID); taken {
 			if err != nil {
 				return err

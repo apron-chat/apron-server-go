@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/internal/names"
 )
 
 // The server's profile, the server frame's title, description, and avatar
@@ -38,6 +40,14 @@ var profileFields = []string{"title", "description", "avatar"}
 // profileValueLocked returns the current value of a profile field and
 // where it comes from.
 func (s *Server) profileValueLocked(field string) (string, int) {
+	return s.profileValueForLocked(field, "")
+}
+
+// profileValueForLocked is profileValueLocked as a connection whose
+// default room is defaultRoom sees it (frameView.defaultRoom): a
+// description taken from a room is that room's, general's when
+// defaultRoom is "".
+func (s *Server) profileValueForLocked(field, defaultRoom string) (string, int) {
 	var set, configured string
 	switch field {
 	case "title":
@@ -58,7 +68,7 @@ func (s *Server) profileValueLocked(field string) (string, int) {
 	case field == "description":
 		// A room description longer than a server description is left
 		// out rather than cut, which could break its markup.
-		if room := s.rooms.Get(defaultRoomID); room != nil {
+		if room := s.rooms.Get(cmp.Or(defaultRoom, defaultRoomID)); room != nil {
 			if description := room.Record().Description; description != "" && len(description) <= maxServerDescriptionBytes {
 				return description, fromRoom
 			}
@@ -102,7 +112,7 @@ const serverAvatarNeedHTTPS = "The server avatar needs an https address" + setPu
 func (s *Server) refuseServerAvatarLocked(e *embedState) (int, string) {
 	u := s.users.Get(e.ServerAvatarBy)
 	switch {
-	case u == nil || !u.hasRole("admin"):
+	case u == nil || !s.permitsLocked(u, CapServerProfile):
 		return http.StatusForbidden, "Only an admin can set the server avatar"
 	case !clientsLoad(e.BaseURL):
 		return http.StatusForbidden, serverAvatarNeedHTTPS
@@ -128,8 +138,8 @@ const serverUsage = "Usage: /server to show the server's title, description, and
 // for the title, the description, and a cleared avatar, and when the
 // upload's write finishes for a new avatar.
 func (s *Server) serverCommand(c *client, r *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
-	if !c.user.hasRole("admin") {
-		return apron.CommandResult{}, &Error{Code: CodeDenied, Message: "Only an admin can see and change the server's title, description, and avatar"}
+	if !s.permitsLocked(c.user, CapServerProfile) {
+		return apron.CommandResult{}, s.refusedLocked(c.user, &Error{Code: CodeDenied, Message: "Only an admin can see and change the server's title, description, and avatar"})
 	}
 	field, value := cutWord(args)
 	// The form's word matches exactly, as command names do: /server Title
@@ -206,9 +216,8 @@ func (s *Server) setProfileTextLocked(field string, value string) string {
 	return fmt.Sprintf("Set the %s.", field)
 }
 
-// serverTitle validates a title as a display name (§3.3): one line,
-// prepared with the PRECIS Nickname profile, at most maxNameRunes. Empty
-// clears it.
+// serverTitle validates a title as a display name (§3.3): one line, cleaned
+// (names.Clean), at most maxNameRunes. Empty clears it.
 func serverTitle(value string) (string, *Error) {
 	if value == "" {
 		return "", nil
@@ -216,7 +225,7 @@ func serverTitle(value string) (string, *Error) {
 	if strings.ContainsFunc(value, unicode.IsControl) {
 		return "", invalidParams("A title is one line of plain text")
 	}
-	title := prepareName(value)
+	title := names.Clean(value)
 	if title == "" {
 		return "", invalidParams("%q cannot be a title; use visible letters, digits, or symbols", value)
 	}
