@@ -1047,6 +1047,13 @@ as `room_list` and a restart list them. The server refuses a move:
   sees moves, into a room everyone sees, so a move changes who can see the
   thread for nobody, and no move snapshot of a private room's thread names
   it to others;
+- between rooms that the [access policy](#access-policy)'s tiers see
+  differently, either way, such as into or out of lobby mode's
+  [Lobby](#the-lobby), or between a room a tier's view (`OnlyRooms`) holds
+  and one it does not (`denied`, "A thread cannot move between rooms that
+  different people can see"), as no message moves there: whoever has the
+  tier now or later, the move would show the thread, its threads, and the
+  room it left to users who cannot see them;
 - into or out of a room that a [link](#links-remote-users-and-delegation)
   shares, a mirror room, or a thread of either (`denied`), as a
   federation's mirror keeps each thread under the room where it started, and
@@ -1186,10 +1193,15 @@ can pass as a member by the name or `user_id` beside theirs:
   A message moves neither out of the Lobby nor into it (`denied`, "A
   message cannot move to a room that fewer people can see", or "… that
   people who cannot see its room see"): a move snapshot is logged in both
-  rooms and names both. A reply in the Lobby, or `/embed-append` there,
+  rooms and names both. Nor does a [thread move](#rooms-threads-and-membership)
+  out of the Lobby or into it, at any depth (`denied`, "A thread cannot
+  move between rooms that different people can see"): its record would go
+  to the guests of the room it left, naming its new room, or bring them a
+  members' thread and its threads. A reply in the Lobby, or `/embed-append` there,
   cannot quote a message outside it (`denied`). A reply elsewhere may
   quote a Lobby message, since every member can see the Lobby. Moves
-  within the Lobby and its threads are as anywhere. The server checks
+  within the Lobby and its threads, and between rooms outside it, are as
+  anywhere. The server checks
   this of every move and reply across rooms while some tier limits what
   its users see, as it does for private rooms
   ([Access policy](#access-policy)), whether the Lobby is open or closed.
@@ -4654,7 +4666,8 @@ who has the tier now, so that a user who takes it later reads nothing it
 may not see; the users of a `JoinedRooms` tier see the rooms they are in,
 so for it the server asks about the room's members of that tier, as it
 does of a private room's. A message moves neither into nor out of such
-rooms.
+rooms, and a thread moves only between two rooms that every tier sees
+alike, its threads with it.
 
 `Bind(*AccessCore)` hands the policy its handle, as `Open` starts the
 server, before it restores its state, and returns the policy's `Tiers`:

@@ -563,8 +563,12 @@ func mayMoveRooms(u *userState) bool {
 // Only users who may move threads move them (mayMoveRooms), and only a
 // thread that everyone sees, into a room that everyone sees, so that the
 // move changes who sees the thread for nobody: a private thread or a
-// thread of a private room does not move, and nothing moves into one.
-// Nor does a thread move into or out of a room that is shared with another
+// thread of a private room does not move, and nothing moves into one; nor
+// does a thread move between rooms that the access policy's tiers see
+// differently (tierRevealsLocked, either way), such as into or out of
+// lobby mode's Lobby, as no message does, since the move would show the
+// thread, its threads, and the room it was in, to a tier's users who could
+// not see them. Nor does a thread move into or out of a room that is shared with another
 // server or a bridge, on either side (sharedLocked), as a federation's
 // mirror keeps each thread under the room where it started
 // (recipes/trusted_federation.md) and a bridge's remote room would keep it
@@ -588,6 +592,9 @@ func (s *Server) moveTargetLocked(u *userState, r *roomState, parentID string) (
 	}
 	if everyone, _ := parent.Audience(); !everyone {
 		return nil, Denied("A thread cannot move into a private room or one of its threads")
+	}
+	if from := r.Parent(); s.tierRevealsLocked(from, parent) || s.tierRevealsLocked(parent, from) {
+		return nil, Denied("A thread cannot move between rooms that different people can see")
 	}
 	if s.sharedLocked(r) || s.sharedLocked(parent) {
 		return nil, Denied("A thread cannot move into or out of a shared room")

@@ -226,11 +226,16 @@ func TestLobbyVisibility(t *testing.T) {
 		do(t, ada, "room_set", object{"room_id": "lobby", "description": "Say hello"})
 	})
 
-	// No message moves between the Lobby and another room, and no reply in
-	// it quotes one: that is the tiers' to say, not who waits now, so it
-	// holds while the Lobby is closed and has no guests too, whose history
-	// they read once it opens again.
+	// No message or thread moves between the Lobby and another room, and no
+	// reply in it quotes one: that is the tiers' to say, not who waits now,
+	// so it holds while the Lobby is closed and has no guests too, whose
+	// history they read once it opens again. Guests and waiting accounts
+	// are told nothing of a refused move, nor of one between members' rooms.
 	t.Run("edge", func(t *testing.T) {
+		const moved = "A thread cannot move between rooms that different people can see"
+		side := makeRoom(t, ada, object{"title": "Side"})
+		nested := makeRoom(t, ada, object{"parent_room_id": thread, "description": "Nested"})
+		lobbyNested := makeRoom(t, ada, object{"parent_room_id": lobbyThread, "description": "Hello again"})
 		edge := map[string]request{
 			"move out":           {"message", object{"message_id": inLobby, "room_id": "general", "body": hi}, denied, ""},
 			"move in":            {"message", object{"message_id": inGeneral, "room_id": "lobby", "body": hi}, denied, ""},
@@ -238,12 +243,28 @@ func TestLobbyVisibility(t *testing.T) {
 			"reply":              {"message", object{"room_id": "lobby", "reply_to": object{"message_id": inGeneral}, "body": hi}, denied, ""},
 			"reply in a thread":  {"message", object{"room_id": lobbyThread, "reply_to": object{"message_id": inGeneral}, "body": hi}, denied, ""},
 			"reply of live text": {"command", object{"room_id": "lobby", "reply_to": object{"message_id": inGeneral}, "body": object{"text": "/embed-append hi"}}, denied, ""},
+			"thread in":          {"room_set", object{"room_id": thread, "parent_room_id": "lobby"}, denied, moved},
+			"thread in a thread": {"room_set", object{"room_id": thread, "parent_room_id": lobbyThread}, denied, moved},
+			"its thread in":      {"room_set", object{"room_id": nested, "parent_room_id": lobbyThread}, denied, moved},
+			"thread out":         {"room_set", object{"room_id": lobbyThread, "parent_room_id": "general"}, denied, moved},
+			"its thread out":     {"room_set", object{"room_id": lobbyNested, "parent_room_id": thread}, denied, moved},
+		}
+		for _, c := range []*aprondtest.Client{guest, wes} {
+			taken(t, c)
 		}
 		refused(t, ada, edge)
+		do(t, ada, "room_set", object{"room_id": thread, "parent_room_id": side})
+		for _, c := range []*aprondtest.Client{guest, wes} {
+			if frames := raw(t, c); len(frames) != 0 {
+				t.Errorf("%s was told %v", c.UserID, frames)
+			}
+		}
+		do(t, ada, "room_set", object{"room_id": thread, "parent_room_id": "general"})
 		do(t, ada, "command", object{"room_id": "general", "body": object{"text": "/lobby close"}})
 		refused(t, ada, edge)
 		do(t, ada, "message", object{"message_id": inLobby, "room_id": lobbyThread, "body": hi})
 		do(t, ada, "message", object{"room_id": "general", "reply_to": object{"message_id": inLobby}, "body": hi})
+		do(t, ada, "room_set", object{"room_id": lobbyNested, "parent_room_id": "lobby"})
 	})
 }
 

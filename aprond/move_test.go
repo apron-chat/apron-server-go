@@ -207,6 +207,61 @@ func TestThreadMoveRefused(t *testing.T) {
 	guest.expectQuiet(t)
 }
 
+// A thread moves only between rooms that every tier sees alike, as a
+// message does (tierRevealsLocked): a move would show the thread, its
+// threads, and the room it was in to the users of a tier that sees one
+// room and not the other, such as lobby mode's guests. A tier that sees
+// general and faq (OnlyRooms) lets a thread move between those two, but
+// not out of them, nor in, nor a thread's thread either way, whoever has
+// the tier now.
+func TestThreadMoveAcrossTierViews(t *testing.T) {
+	narrow := NewTier("narrow", OnlyRooms("", "faq"), TierOptions{Capabilities: everyoneMay})
+	app, admin, _ := moveServer(t, func(config *Config) {
+		config.Access = newTestPolicy(Tiers{Others: []Tier{narrow}})
+		config.Extensions = append(config.Extensions, testExtension{"faq", func(r *Registrar) error {
+			_, err := r.Host.SeedRoom(r.Host.Context(), "faq", "FAQ")
+			return err
+		}})
+	})
+	admin.drain(t)
+	other, _ := saveRoom(t, admin, "other", map[string]any{"title": "Other"})
+	thread, _ := saveRoom(t, admin, "thread", map[string]any{"parent_room_id": "general", "title": "Thread"})
+	child, _ := saveRoom(t, admin, "child", map[string]any{"parent_room_id": thread})
+	elsewhere, _ := saveRoom(t, admin, "elsewhere", map[string]any{"parent_room_id": other, "title": "Elsewhere"})
+	admin.drain(t)
+	for name, params := range map[string]map[string]any{
+		"out":                   {"room_id": thread, "parent_room_id": other},
+		"out into a thread":     {"room_id": thread, "parent_room_id": elsewhere},
+		"a thread's thread out": {"room_id": child, "parent_room_id": other},
+		"in":                    {"room_id": elsewhere, "parent_room_id": "faq"},
+		"in, into a thread":     {"room_id": elsewhere, "parent_room_id": thread},
+	} {
+		app.mu.RLock()
+		last := app.log.Last()
+		app.mu.RUnlock()
+		failure, _ := admin.call(t, "room_set", admin.nextID("refused"), params)["error"].(map[string]any)
+		if failure == nil || failure["code"] != float64(CodeDenied) || failure["message"] != "A thread cannot move between rooms that different people can see" {
+			t.Errorf("%s: %#v", name, failure)
+		}
+		app.mu.RLock()
+		logged := app.log.Last() != last
+		app.mu.RUnlock()
+		if logged {
+			t.Errorf("%s: refused, yet logged", name)
+		}
+	}
+	admin.expectQuiet(t)
+	for _, move := range []map[string]any{
+		{"room_id": thread, "parent_room_id": "faq"},
+		{"room_id": child, "parent_room_id": "general"},
+		{"room_id": thread, "parent_room_id": child},
+	} {
+		if _, result := admin.request(t, "room_set", admin.nextID("move"), move); result["room_id"] != move["room_id"] {
+			t.Fatalf("a move between rooms the tier sees, %v: %#v", move, result)
+		}
+	}
+}
+
 // A thread moves into and out of no room that a link shares, nor one of
 // its threads; and a link's act that moves a thread names a room of the
 // link's as the room it moves into, or is denied as one outside them.
