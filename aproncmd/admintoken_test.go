@@ -40,6 +40,15 @@ func TestAdminTokenFile(t *testing.T) {
 	if you := signInAs(t, url, strings.TrimSpace(string(token))); you.UserID != adminTokenUser || !slices.Contains(you.Roles, aprond.RoleAdmin) || !slices.Contains(you.Roles, "bot") {
 		t.Fatalf("signed in as %+v", you)
 	}
+	// It is the operator's admin, which makes invite codes too.
+	conn, err := client.Dial(t.Context(), url, apron.AuthParams{Scheme: "token", Token: strings.TrimSpace(string(token))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Command(t.Context(), apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/invite-code 1"}}); err != nil {
+		t.Fatalf("the admin's /invite-code: %v", err)
+	}
 }
 
 // AdminToken.AddTo makes an admin with the user_id asked for, whose

@@ -6,8 +6,9 @@
 // manage the list from the chat with /allow, /disallow, and /allowed, and
 // taking someone off it signs them out everywhere, as does a restart
 // without their --private.allow entry. /invite makes an invitation, which
-// lets one new person make an account with a passkey, without an address
-// on the list; /disallow user:<user_id> takes that back too.
+// lets one new person make an account, with a passkey or the token alone,
+// without an address on the list; /disallow user:<user_id> takes that back
+// too.
 //
 // Run it with email sign-in, and yourself on the list and an admin:
 //
@@ -94,7 +95,7 @@ func (p *Private) Init(r *aprond.Registrar) error {
 		Group: aprond.GroupAdmin, Available: admin, Run: p.list,
 	})
 	r.Command(aprond.Command{
-		Name: "invite", Usage: "/invite [<user_id>]", Help: "invite one person to make an account with a passkey",
+		Name: "invite", Usage: "/invite [<user_id>]", Help: "invite one person to make an account",
 		Group: aprond.GroupAdmin, Available: admin, Run: p.invite,
 	})
 	return nil
@@ -158,7 +159,7 @@ func (p *Private) invite(ctx context.Context, call *aprond.CommandCall) (map[str
 	if err != nil {
 		return nil, err
 	}
-	call.Notice(fmt.Sprintf("This invitation makes one account with a passkey until %s:\n\n`%s`",
+	call.Notice(fmt.Sprintf("This invitation makes one account, with a passkey or the token alone, until %s:\n\n`%s`",
 		invitation.Expires.UTC().Format("2006-01-02 15:04 MST"), invitation.Token))
 	return nil, nil
 }

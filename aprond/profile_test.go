@@ -246,6 +246,7 @@ func TestServerAvatarWriteRechecksAdmin(t *testing.T) {
 	writeURL := serverAvatarWriteURL(t, admin)
 	app.mu.Lock()
 	app.users.Get(admin.userID).roles = nil
+	app.refreshCapsLocked(app.users.Get(admin.userID))
 	app.mu.Unlock()
 	if status, _, _ := httpDo(t, http.MethodPut, writeURL, bytes.NewReader(testPNG(t)), "image/png"); status != http.StatusForbidden {
 		t.Fatalf("a former admin's write: %d", status)

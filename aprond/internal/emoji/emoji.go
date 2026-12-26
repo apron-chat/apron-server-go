@@ -29,7 +29,7 @@ func Qualify(entry string) string {
 		if i+1 < len(runes) {
 			next = runes[i+1]
 		}
-		if !unicode.Is(textDefaultEmoji, r) || emojiModifier(next) {
+		if !unicode.Is(textDefaultEmoji, r) || Modifier(next) {
 			continue
 		}
 		if r < 0x80 && next != combiningKeycap {
@@ -40,8 +40,8 @@ func Qualify(entry string) string {
 	return b.String()
 }
 
-// emojiModifier reports whether r is a skin tone modifier (U+1F3FB to
+// Modifier reports whether r is a skin tone modifier (U+1F3FB to
 // U+1F3FF).
-func emojiModifier(r rune) bool {
+func Modifier(r rune) bool {
 	return r >= 0x1F3FB && r <= 0x1F3FF
 }

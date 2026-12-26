@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
@@ -376,6 +377,39 @@ func (c *Conn) CloseWithError(e *apron.Error) {
 		return
 	}
 	c.rt.SendLast(payload)
+}
+
+// ClosePolicy sends an error about the connection as a whole (§1.1), as
+// CloseWithError does, and closes a WebSocket with status 1008, policy
+// violation, and e's message as the reason, cut to fit a close frame: for
+// a connection the server closes as its policy says, such as one whose
+// user it no longer lets in.
+func (c *Conn) ClosePolicy(e *apron.Error) {
+	if e == nil {
+		e = internalError()
+	}
+	payload, err := core.Marshal(&core.ReplyFrame{Error: e})
+	if err != nil {
+		return
+	}
+	c.rt.SendLastClosing(payload, policyViolation, closeReason(e.Message))
+}
+
+// policyViolation is the WebSocket close status 1008 (RFC 6455 §7.4.1).
+const policyViolation = 1008
+
+// closeReason is text cut, at a character, to the 123 bytes a close
+// frame's reason holds.
+func closeReason(text string) string {
+	const most = 123
+	if len(text) <= most {
+		return text
+	}
+	cut := most
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
 }
 
 func (c *Conn) pong() { c.rt.Pong() }
