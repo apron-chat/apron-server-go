@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"iter"
+	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
@@ -173,6 +175,11 @@ type publication struct {
 // whether either view of it changed.
 func (s *Server) publication(change UserChange) (publication, bool) {
 	old, cur := change.Before, change.After
+	if change.ShownAfter.UserID == "" && sameUser(old, cur) {
+		// Patch allocates even to find nothing: the common case, as for a
+		// backend that publishes every member's user to tell which changed.
+		return publication{}, false
+	}
 	oldShown, curShown := old, cur
 	if change.ShownAfter.UserID != "" {
 		oldShown, curShown = change.ShownBefore, change.ShownAfter
@@ -240,4 +247,19 @@ func (p *publication) sendOthers(c *Conn, w *waker) {
 	if p.others != nil && c != p.change.Except && c.UserID() != "" {
 		c.sendDeferred(p.others, w)
 	}
+}
+
+// sameUser reports whether a and b are the same user object, which Patch
+// finds no change in, without allocating.
+func sameUser(a, b apron.User) bool {
+	if a.UserID != b.UserID || a.Name != b.Name || a.Avatar != b.Avatar || a.Status != b.Status || a.Seen != b.Seen ||
+		!slices.Equal(a.Roles, b.Roles) || !bytes.Equal(a.Unknown, b.Unknown) || len(a.Ext) != len(b.Ext) {
+		return false
+	}
+	for key, value := range a.Ext {
+		if kept, ok := b.Ext[key]; !ok || !bytes.Equal(kept, value) {
+			return false
+		}
+	}
+	return true
 }
