@@ -264,8 +264,12 @@ func (f *Federation) bind(p *peer) error {
 	if err != nil {
 		return err
 	}
+	// Remote returns the same link each time: it is set once, before
+	// anything reads it unlocked, and never written again.
 	f.mu.Lock()
-	p.link = link
+	if p.link != link {
+		p.link = link
+	}
 	f.mu.Unlock()
 	return nil
 }
