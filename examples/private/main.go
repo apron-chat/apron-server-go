@@ -13,7 +13,6 @@
 // Run it with email sign-in, and yourself on the list and an admin:
 //
 //	go run ./examples/private --public-url https://chat.example \
-//	  --origin https://chat.example \
 //	  --email.enable --email.from chat@example.com \
 //	  --email.smtp-addr smtp.example.com:587 \
 //	  --private.allow you@example.com --role admin=you@example.com

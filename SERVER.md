@@ -46,7 +46,10 @@ Defaults:
 - embed endpoints: `/write/<token>`, `/files/<embed_id>/<secret>`,
   `/live/<embed_id>/<secret>`; custom emoji catalog:
   `/emoji/catalog-<hash>.json`
-- WebSocket origins: `localhost`, `127.0.0.1`, and `::1` during development
+- WebSocket origins: any (`--client-origin '*'`), so web clients on other
+  sites connect; see `--client-origin` and `--origin` to allow only some
+- the root (`/`): a `302` to `https://link.apron.chat/#server=<WebSocket URL>`
+  (`--client-url`); no frontend is served
 - `server` frame: `apron: 11`, `agent: "apron-go/11"`, and
   `capabilities`: `history`, `edit`, `rooms`, `reactions`, `activity`,
   `embed:upload`, `embed:append`, `embed:terminal`, `command`, `status`,
@@ -109,9 +112,11 @@ Flags (`aprond --help` lists them all):
   `aprond/aprond.db` in the user data directory (`$XDG_DATA_HOME`, usually
   `~/.local/share`, on Linux); `--store memory` keeps nothing across
   restarts.
-- `--static-dir <directory>` serves a built frontend from the same listener:
-  files, but never directory listings or names starting with `.`; a
-  directory is served only through its `index.html`.
+- `--static-dir <directory>` serves a built frontend from the same listener,
+  such as a local apron-web build in development (`make run`): files, but
+  never directory listings or names starting with `.`; a directory is
+  served only through its `index.html`. A deployment doesn't need one:
+  without it, the root sends visitors to `--client-url`.
 - `--client-url <url>` (`https://link.apron.chat/`) is where a browser that
   opens the server's root goes when there is no `--static-dir`: a `302` to
   the page with `#server=<WebSocket URL>` in its fragment (from
@@ -123,14 +128,22 @@ Flags (`aprond --help` lists them all):
   must allow; apps outside a browser send no origin. Behind a proxy that
   ends TLS or adds a path, set `--public-url`, or the link names the address
   aprond sees.
-- `--client-origin <pattern>` (`https://web.apron.chat`; repeat for more)
-  lets a web client on another site connect, such as one `--client-url`
-  offers, beside `--origin`: setting `--origin` for the deployment's own
-  site keeps it. An empty value (`--client-origin=`) allows none. A client
-  from one still has to sign in; no cookie lets it act as anyone.
-- `--origin <pattern>` (repeat for more) sets a deployment-specific origin
-  allowlist; `--allow-any-origin` only when the deployment has its own
-  cross-site protections. `--addr` changes the listener address;
+- `--client-origin <pattern>` (`*`; repeat for more) lets web clients on
+  other sites connect, such as those `--client-url` offers, beside
+  `--origin`. The default, `*`, allows any origin, so whichever app a
+  visitor picks on link.apron.chat connects from its own site. That is safe
+  because aprond keeps no ambient credentials: no cookie is set or read, and
+  a page on any site still has to sign in like any other app. Listing
+  patterns, such as `--client-origin https://web.apron.chat`, replaces the
+  default and allows only those beside `--origin`; an empty value
+  (`--client-origin=`) allows none. Allowing any origin also lets a page a
+  visitor opens connect to a server only that visitor can reach, such as one
+  on `localhost` or an intranet, as a guest; list origins, or turn guests
+  off, where that matters.
+- `--origin <pattern>` (repeat for more) sets the deployment's own origins,
+  in place of the defaults `localhost`, `127.0.0.1`, and `::1`;
+  `--client-origin` applies beside it. `--allow-any-origin` skips the check
+  whatever both say. `--addr` changes the listener address;
   `--addr :8080` listens on every interface.
 - `--public-url https://chat.example` sets the base of write, file, and
   live text URLs. Without it they use the host each WebSocket request arrived
@@ -2621,18 +2634,19 @@ receives `retry_after` (`data.retry_after: 5`) before it closes; over
 ## Passkeys
 
 Open the frontend at **http://localhost:5173** during development, or
-**http://localhost:8080** when serving a static build. Use the profile panel's
+**http://localhost:8080** with `make run`. Use the profile panel's
 **Add passkey** button to attach a discoverable, user-verified credential to your
 current identity, retaining ownership of messages you already sent. **Sign in
 with passkey** restores the identity selected in your browser's passkey picker.
 You can add up to ten credentials to an identity. Guest chat remains available.
 
-Use explicit settings for an HTTPS deployment (origins refer to the page running
-the frontend, which may differ from the WebSocket server):
+Use explicit settings for an HTTPS deployment (a `--webauthn.origin` is
+the origin of a page that runs the ceremony: the server's own
+[passkey page](#the-passkey-page) at `--public-url`, or a frontend on
+another host):
 
 ```sh
-go run ./cmd/aprond --static-dir .apron-web/build \
-  --origin https://chat.example.com \
+aprond --public-url https://chat.example.com \
   --webauthn.rp-id chat.example.com \
   --webauthn.origin https://chat.example.com
 ```
@@ -2648,7 +2662,8 @@ Changing the RP ID creates a different credential scope.
 A native app runs the ceremony with the origin its platform writes in client
 data, such as `android:apk-key-hash:<base64url>` on Android. Listed with
 `--webauthn.origin`, that exact origin is also accepted as a connection's
-`Origin` without `--origin`, which can only match an origin with a host.
+`Origin` where `--origin` and `--client-origin` list origins, which can
+only match an origin with a host.
 
 A frontend whose host is the RP ID or under it works directly. A frontend
 elsewhere, such as the shared client at `https://web.apron.chat`, works once
@@ -2667,9 +2682,7 @@ from the new frontend. For a server at `apron.shazow.net` that also takes
 passkeys from the shared client:
 
 ```sh
-aprond --static-dir .apron-web/build \
-  --tls.domain apron.shazow.net \
-  --origin https://apron.shazow.net \
+aprond --tls.domain apron.shazow.net \
   --webauthn.rp-id apron.shazow.net \
   --webauthn.origin https://apron.shazow.net \
   --webauthn.origin https://web.apron.chat
