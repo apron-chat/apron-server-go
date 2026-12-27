@@ -86,7 +86,7 @@ and hands its page to the extension; see the [sso example](examples/sso)
 and [External sign-in](SERVER.md#external-sign-in).
 
 Don't deploy a frontend with your server. aprond sends a browser that opens
-its root to `https://link.apron.chat/#server=wss://chat.example/ws`, where
+its root to `https://link.apron.chat/#server=wss://chat.example.com/ws`, where
 each visitor opens the server in the Apron app they prefer, such as the
 hosted web client at `https://web.apron.chat`. Share that link: the
 `server` stays in the fragment, so link.apron.chat never receives it.
@@ -97,8 +97,9 @@ A web client connects from its own site, so aprond lets a page on any
 origin open a WebSocket by default (`--client-origin '*'`). That is safe
 because nothing on a connection is ambient: there are no cookies, and a
 page still signs in like any other app. To allow only some sites, list
-them with `--client-origin` (repeat it) and `--origin`, or pass
-`--client-origin=` to allow only `--origin`. Apps that aren't in a browser
+them with `--client-origin` (repeat it); `--origin` lists the deployment's
+own sites beside them (by default `localhost`, `127.0.0.1` and `::1`), and
+`--client-origin=` allows only those. Apps that aren't in a browser
 send no origin and need none of these. Send visitors to another page with
 `--client-url`, or answer the root with `404` with `--client-url=`.
 

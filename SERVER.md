@@ -93,8 +93,9 @@ Defaults:
   apron-server-cloudflare ([Access modes](#access-modes)); with the Lobby
   open it lists `token` beside the rest, so it is absent when that is all
   of `auth`
-- passkey RP ID: `localhost`; frontend origins: `http://localhost:5173` and
-  `http://localhost:8080`
+- passkey RP ID: `localhost`; origins that run passkey ceremonies
+  (`--webauthn.origin`): `http://localhost:5173` and `http://localhost:8080`,
+  for development
 - no `server.welcome`, `title`, or `avatar`, `description` the `general`
   room's (none at first; for newcomers in lobby mode, the Lobby's when it
   has one), and no roles
@@ -136,14 +137,14 @@ Flags (`aprond --help` lists them all):
   a page on any site still has to sign in like any other app. Listing
   patterns, such as `--client-origin https://web.apron.chat`, replaces the
   default and allows only those beside `--origin`; an empty value
-  (`--client-origin=`) allows none. Allowing any origin also lets a page a
+  (`--client-origin=`) allows only `--origin`. Allowing any origin also lets a page a
   visitor opens connect to a server only that visitor can reach, such as one
   on `localhost` or an intranet, as a guest; list origins, or turn guests
   off, where that matters.
 - `--origin <pattern>` (repeat for more) sets the deployment's own origins,
   in place of the defaults `localhost`, `127.0.0.1`, and `::1`;
   `--client-origin` applies beside it. `--allow-any-origin` skips the check
-  whatever both say. `--addr` changes the listener address;
+  whatever both say; with the default `--client-origin` it changes nothing. `--addr` changes the listener address;
   `--addr :8080` listens on every interface.
 - `--public-url https://chat.example` sets the base of write, file, and
   live text URLs. Without it they use the host each WebSocket request arrived
@@ -2633,8 +2634,9 @@ receives `retry_after` (`data.retry_after: 5`) before it closes; over
 
 ## Passkeys
 
-Open the frontend at **http://localhost:5173** during development, or
-**http://localhost:8080** with `make run`. Use the profile panel's
+In development, open the frontend at **http://localhost:5173**, or
+**http://localhost:8080** with `make run`; elsewhere, open the server in any
+Apron app. Use the profile panel's
 **Add passkey** button to attach a discoverable, user-verified credential to your
 current identity, retaining ownership of messages you already sent. **Sign in
 with passkey** restores the identity selected in your browser's passkey picker.
