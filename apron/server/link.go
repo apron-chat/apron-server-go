@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"slices"
 	"sync"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -37,8 +38,9 @@ type link struct {
 
 	mu     sync.Mutex
 	member *Local
-	// conns are the link's open connections, sent the member's frames.
-	conns map[*Conn]bool
+	// conns are the link's open connections, which the member's frames
+	// go to as they are queued (Conn.tee): replaced, never changed.
+	conns []*Conn
 	// users are the remote users' connections, by the mirror's user_id.
 	users map[string]*Local
 }
@@ -62,7 +64,7 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 		r.fail(internalError())
 		return
 	}
-	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, conns: map[*Conn]bool{}, users: map[string]*Local{}})
+	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, users: map[string]*Local{}})
 	l := v.(*link)
 	// What the member is sent from now on goes after the auth result
 	// (§3.2.2), as for any sign-in.
@@ -79,9 +81,10 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	you.Ext = you.Ext.With(apron.RemoteExt, apron.Remote{Server: mirror})
 	c.SetIdentity(you)
 	c.link.Store(l)
-	l.mu.Lock()
-	l.conns[c] = true
-	l.mu.Unlock()
+	if !l.attach(member, c) {
+		r.fail(s.protocolError(ctx, "auth", apron.ErrClosed))
+		return
+	}
 	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
 }
 
@@ -96,28 +99,20 @@ func (l *link) open() (*Local, error) {
 		return member, nil
 	}
 	host := apron.IDHost(l.mirror)
-	greeted := false
+	// The member's own frames, its server frame and the replies to its
+	// calls, stay its own; what the backend sends it once it is open goes
+	// to the link's connections, as it is queued (Conn.tee), so that a
+	// request's records are queued to them before its result, as to any
+	// member (Order).
 	member, err := l.s.Local(LocalOptions{
 		User: apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror})},
-		// The link's connections are sent the member's frames, but its
-		// server frame.
-		OnFrame: func(f apron.Frame) {
-			if !greeted {
-				greeted = true
-				return
-			}
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			for c := range l.conns {
-				c.Send(f)
-			}
-		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	l.mu.Lock()
-	l.member = member
+	l.member, l.conns = member, nil
+	member.Conn().tee.Store(&[]*Conn{})
 	l.mu.Unlock()
 	go func() {
 		// A member that ends, such as one removed from the room, ends the
@@ -129,9 +124,9 @@ func (l *link) open() (*Local, error) {
 			return
 		}
 		conns := l.conns
-		l.member, l.conns = nil, map[*Conn]bool{}
+		l.member, l.conns = nil, nil
 		l.mu.Unlock()
-		for c := range conns {
+		for _, c := range conns {
 			c.Close()
 		}
 	}()
@@ -148,11 +143,33 @@ func closed(c *Local) bool {
 	}
 }
 
+// attach adds c to the connections that member's frames go to, and
+// reports false when member is no longer the link's.
+func (l *link) attach(member *Local, c *Conn) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.member != member {
+		return false
+	}
+	l.setConns(append(slices.Clip(l.conns), c))
+	return true
+}
+
 // detach forgets a connection of the link that ended.
 func (l *link) detach(c *Conn) {
 	l.mu.Lock()
-	delete(l.conns, c)
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	if i := slices.Index(l.conns, c); i >= 0 {
+		l.setConns(slices.Delete(slices.Clone(l.conns), i, i+1))
+	}
+}
+
+// setConns replaces the link's connections, with l.mu held.
+func (l *link) setConns(conns []*Conn) {
+	l.conns = conns
+	if l.member != nil {
+		l.member.Conn().tee.Store(&conns)
+	}
 }
 
 // serve answers a request of the link: as the remote user that its
@@ -235,6 +252,9 @@ func (l *link) user(id, name string) (*Local, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What the room sends the user goes nowhere: the member is sent it
+	// too. Replies to its calls are its own.
+	u.Conn().tee.Store(&[]*Conn{})
 	l.mu.Lock()
 	l.users[id] = u
 	l.mu.Unlock()

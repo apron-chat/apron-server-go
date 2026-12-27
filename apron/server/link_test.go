@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"maps"
 	"slices"
 	"sync"
@@ -216,6 +217,40 @@ func TestLinkMemberEnds(t *testing.T) {
 	for {
 		if _, err := link.Next(ctx); err != nil {
 			return
+		}
+	}
+}
+
+// A link's request's records reach the link before its result, as the
+// recipe's Order asks, though they go through its member's queue, and the
+// result straight back.
+func TestLinkOrder(t *testing.T) {
+	_, s := newLinkRoom(t)
+	link := aprontest.Connect(t, s)
+	if _, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 300 {
+		raw, before, err := link.CallFrames(wait(t), "message", map[string]any{
+			"room_id": "general", "body": map[string]string{"text": "hi"},
+			"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result apron.MessageResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, f := range before {
+			var m apron.Message
+			if f.Method == "message" && f.Decode(&m) == nil && m.MessageID == result.MessageID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("request %d: the result of message %v came before its record", i, result.MessageID)
 		}
 	}
 }
