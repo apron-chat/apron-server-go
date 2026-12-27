@@ -39,11 +39,11 @@ type Options struct {
 	PrintConfig bool   `long:"print-config" description:"Print the current settings as TOML and exit"`
 
 	Addr                   string   `long:"addr" default:"127.0.0.1:8080" description:"HTTP and WebSocket listen address; :8080 listens on every interface"`
-	StaticDir              string   `long:"static-dir" description:"Directory containing the built frontend"`
-	ClientOrigins          []string `long:"client-origin" default:"https://web.apron.chat" description:"Origin of a web client on another site that may connect, beside --origin, such as one --client-url offers; repeat for more (empty allows none)"`
+	StaticDir              string   `long:"static-dir" description:"Directory of a built frontend to serve from the root, such as a local apron-web build in development; without it, the root sends browsers to --client-url"`
+	ClientOrigins          []string `long:"client-origin" default:"*" description:"Origin pattern of web clients on other sites that may connect, beside --origin, such as those --client-url offers; repeat for more (* allows any; empty allows only --origin)"`
 	ClientURL              string   `long:"client-url" default:"https://link.apron.chat/" description:"Without --static-dir, where a browser that opens the server's root goes, with #server=<this server's WebSocket URL>, to choose an Apron app (empty answers 404)"`
 	Origins                []string `long:"origin" description:"Allowed WebSocket origin pattern; repeat for more (default: localhost, 127.0.0.1, and ::1)"`
-	AllowAnyOrigin         bool     `long:"allow-any-origin" description:"Disable WebSocket origin checks"`
+	AllowAnyOrigin         bool     `long:"allow-any-origin" description:"Disable WebSocket origin checks, whatever --origin and --client-origin say"`
 	PublicURL              string   `long:"public-url" description:"External base URL of write, file, and live text links and of the root's --client-url link, such as https://chat.example (default: each request's host, or https://<tls.domain>)"`
 	MaxConnections         int      `long:"max-connections" description:"Maximum concurrent WebSockets; 0 is unlimited"`
 	MaxListenerConnections int      `long:"max-listener-connections" description:"Maximum concurrent TCP connections on the listener, HTTP included; 0 is unlimited"`

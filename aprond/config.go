@@ -58,9 +58,11 @@ const DefaultTerminalViewerURL = "https://terminal.apron.chat/"
 const DefaultClientURL = "https://link.apron.chat/"
 
 // DefaultClientOrigins are the web clients that may connect to a server by
-// default (Config.ClientOrigins): the hosted Apron web client, one of the
-// apps link.apron.chat offers.
-var DefaultClientOrigins = []string{"https://web.apron.chat"}
+// default (Config.ClientOrigins): any, so that whichever Apron app a visitor
+// picks on link.apron.chat (ClientURL), such as the hosted web client at
+// https://web.apron.chat, connects from its own site. Connections carry no
+// cookies, so a page on any site still has to sign in like any other app.
+var DefaultClientOrigins = []string{"*"}
 
 // Config configures a Server: who may connect and sign in, its limits, what
 // it tells clients about itself, where it keeps state, and its extensions.
@@ -74,13 +76,17 @@ type Config struct {
 	OriginPatterns []string
 	// ClientOrigins are origin patterns, as OriginPatterns', of web clients
 	// on other sites that may connect, such as https://web.apron.chat, which
-	// link.apron.chat (ClientURL) offers. They apply beside OriginPatterns,
-	// so that setting the deployment's own origins keeps them. Connections
+	// link.apron.chat (ClientURL) offers. DefaultConfig allows any ("*").
+	// They apply beside OriginPatterns, so that setting the deployment's own
+	// origins keeps them; to allow only listed origins, set both. Connections
 	// carry no cookies, so a client from one still signs in as any other.
 	ClientOrigins []string
 	// AllowAnyOrigin disables origin checking. Use only for a trusted deployment.
 	AllowAnyOrigin bool
-	// StaticDir serves a built frontend from the HTTP root when non-empty.
+	// StaticDir serves a built frontend from the HTTP root when non-empty,
+	// such as a local apron-web build in development. A deployment does not
+	// need one: without it the root sends visitors to ClientURL, where they
+	// pick the Apron app they prefer.
 	StaticDir string
 	// ClientURL is a page that opens an Apron server in a client, such as
 	// https://link.apron.chat/: without StaticDir, a browser that opens the

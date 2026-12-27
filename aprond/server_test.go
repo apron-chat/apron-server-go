@@ -1091,8 +1091,12 @@ func TestHTTPEndpoints(t *testing.T) {
 		}
 	}
 
-	// The HTTP request host is authorized by coder/websocket; a configured origin
-	// outside the allowlist is rejected during the WebSocket handshake.
+	// The HTTP request host is authorized by coder/websocket; with client
+	// origins listed (here none), an origin outside the allowlist is rejected
+	// during the WebSocket handshake.
+	strict := config
+	strict.ClientOrigins = nil
+	_, httpServer = newTestServer(t, strict)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if _, _, err := websocket.Dial(ctx, wsURL(httpServer), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"https://untrusted.example"}}}); err == nil {
@@ -1135,8 +1139,9 @@ func TestRootRedirectsToClient(t *testing.T) {
 	}
 }
 
-// The hosted web client may connect by default, beside the deployment's own
-// origins; without ClientOrigins it may not.
+// Web clients on any site may connect by default, beside the deployment's
+// own origins; listing ClientOrigins allows only those, and none allows
+// only OriginPatterns.
 func TestClientOrigins(t *testing.T) {
 	dial := func(t *testing.T, config Config, origin string) error {
 		t.Helper()
@@ -1149,15 +1154,23 @@ func TestClientOrigins(t *testing.T) {
 		}
 		return err
 	}
-	if err := dial(t, DefaultConfig(), "https://web.apron.chat"); err != nil {
-		t.Errorf("web.apron.chat by default: %v", err)
+	for _, origin := range []string{"https://web.apron.chat", "https://alt-client.example", "http://localhost:5173"} {
+		if err := dial(t, DefaultConfig(), origin); err != nil {
+			t.Errorf("%s by default: %v", origin, err)
+		}
 	}
 	own := DefaultConfig()
 	own.OriginPatterns = []string{"https://chat.example"}
-	if err := dial(t, own, "https://web.apron.chat"); err != nil {
-		t.Errorf("web.apron.chat beside OriginPatterns: %v", err)
+	if err := dial(t, own, "https://alt-client.example"); err != nil {
+		t.Errorf("another site beside OriginPatterns: %v", err)
 	}
-	if err := dial(t, own, "https://evil.example"); err == nil {
+	strict := DefaultConfig()
+	strict.OriginPatterns = []string{"https://chat.example"}
+	strict.ClientOrigins = []string{"https://web.apron.chat"}
+	if err := dial(t, strict, "https://web.apron.chat"); err != nil {
+		t.Errorf("a listed client origin: %v", err)
+	}
+	if err := dial(t, strict, "https://evil.example"); err == nil {
 		t.Error("an origin neither list names connected")
 	}
 	none := DefaultConfig()
