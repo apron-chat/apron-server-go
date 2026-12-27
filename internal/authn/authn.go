@@ -137,9 +137,9 @@ type SignUp struct {
 	// server decides (Conn.CanProve, Core.Admits).
 	Open bool
 	// Refusal says why a new account needs an invitation where sign-up is
-	// not open, for a scheme to refuse one in; empty, the scheme refuses
-	// in its own words.
-	Refusal string
+	// not open, for a scheme to refuse one in, asked only as it refuses
+	// one; nil, or empty, the scheme refuses in its own words.
+	Refusal func() string
 }
 
 // Invitation is an invitation to make one account, as a scheme sees it.

@@ -81,10 +81,23 @@
 // a bot's service tokens ([Bot.IssueToken]) sign in its clients outside
 // the process, expire on time, and are revoked at once.
 //
-// Invitations ([Host.Invite], [Server.Invite]) each let one person make an
-// account with a passkey, without a guest to start from: the account is
-// made, admitted, and given what the invitation grants in one stored
-// change, and [Host.Enrollment] returns the invitation's data with it.
+// Each user has a tier ([Tier]), a class of users such as guests and
+// members, that says which rooms it sees and what it may do: [GuestTier]
+// and [MemberTier], unless [Config].Access, the access policy ([Access]),
+// declares others. The policy decides who comes in, and with which tier,
+// and changes who is in which through its [AccessCore]; this interface is
+// experimental, and may change. Package lobby's
+// is the lobby and private access modes: in lobby mode guests and accounts
+// that sign themselves up see only one room, the Lobby, until an admin or
+// moderator lets them in with /welcome; private mode has no guests and no
+// sign-up.
+//
+// Invitations ([Host.Invite], [Server.Invite]) each let one person, or as
+// many as their uses, make an account, with a passkey or with the token
+// alone (PROTOCOL.md Appendix B.3), without a guest to start from: the
+// account is made, admitted, and given what the invitation grants in one
+// stored change, and [Host.Enrollment] returns the invitation's data with
+// it.
 //
 // The Registrar's [Host] is the extension's handle on the server for as long
 // as it runs: its capability in the server frame ([Host.Advertise]), values

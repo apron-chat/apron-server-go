@@ -281,8 +281,11 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		return nil, ErrServerClosed
 	}
 	for _, room := range options.Rooms {
-		if s.rooms.Get(room.Room) == nil {
+		switch r := s.rooms.Get(room.Room); {
+		case r == nil:
 			return nil, fmt.Errorf("apron: the link's room %q does not exist", room.Room)
+		case s.confinedLocked(r):
+			return nil, fmt.Errorf("apron: the link's room %q is one that newcomers may see, which no link shares (OnlyRooms)", room.Room)
 		}
 	}
 	l := s.links[normalized]
@@ -1120,6 +1123,8 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 			u.Remote.Via = l.address
 		}
 		u.Avatar = options.Avatar
+		// A link's user does not see the rooms newcomers may (linkUser).
+		u.view = s.viewOfLocked(u)
 		s.indexRemoteUserLocked(u)
 		s.grantRolesLocked(u)
 		s.remoteUsers++
@@ -1487,10 +1492,14 @@ func (s *Server) delegationScopeLocked(l *Link) string {
 
 // delegableLocked is the link at address that the person on c may grant,
 // or the error that says why not: c is the person's own connection, of
-// an account, and the operator lets the link's extension act as people.
+// an account, whose tier shows it every room, as the grant names the
+// link's; and the operator lets the link's extension act as people.
 func (s *Server) delegableLocked(c *client, address string) (*Link, *Error) {
 	if err := s.mayDelegateLocked(c); err != nil {
 		return nil, err
+	}
+	if s.tierOfLocked(c.user).scope != nil {
+		return nil, Denied("You can let a link act as you once you see the server's other rooms")
 	}
 	normalized, err := apron.NormalizeAddress(address)
 	if err != nil {
@@ -1764,10 +1773,10 @@ func (s *Server) revokeDelegation(c *client, r *server.Request, reply server.Rep
 }
 
 // mayDelegateFormLocked reports whether c may use /delegate: a person's
-// own connection, on a server with a link whose extension the operator
-// lets act as people.
+// own connection, whose tier shows them every room, on a server with a
+// link whose extension the operator lets act as people.
 func (s *Server) mayDelegateFormLocked(c *client) bool {
-	if s.mayDelegateLocked(c) != nil {
+	if s.mayDelegateLocked(c) != nil || s.tierOfLocked(c.user).scope != nil {
 		return false
 	}
 	for _, l := range s.links {
@@ -2170,7 +2179,8 @@ func (s *Server) linkScope(c *client, r *server.Request) *Error {
 			return "", err
 		}
 		if id == "" && name == "room_id" && r.Method != "history" && r.Method != "room_set" {
-			id = defaultRoomID
+			// As the request runs (roomFor).
+			id = s.defaultRoomLocked(c.user).ID()
 		}
 		return id, nil
 	}

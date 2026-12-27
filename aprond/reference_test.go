@@ -672,7 +672,10 @@ func TestNamesAreNormalized(t *testing.T) {
 		"Ada\u202eecalevoL":     "AdaecalevoL",
 		"Bob\x00\x07":           "Bob",
 		"\u200b\u200b":          "",
+		"❤\ufe0f Ada":           "❤\ufe0f Ada",
 		strings.Repeat("é", 80): strings.Repeat("é", maxNameRunes),
+		// The cut leaves no joiner behind.
+		strings.Repeat("👩\u200d", 40) + "👩": strings.Repeat("👩\u200d", maxNameRunes/2-1) + "👩",
 	} {
 		if got := normalizeName(input); got != want {
 			t.Errorf("normalizeName(%q) = %q, want %q", input, got, want)

@@ -3,11 +3,17 @@
 package federation
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"math/rand/v2"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
@@ -269,4 +275,237 @@ func TestLostResultOwnerRestart(t *testing.T) {
 	if n := notices(c.bob); len(n) != 0 {
 		t.Fatalf("Bob got notices: %q", n)
 	}
+}
+
+// TestRandomWrites: Carol posts, edits, moves, and deletes messages, makes
+// and renames threads, and takes the link out of some and into them again, at
+// random, while Dave connects rooms, A puts off or fails at some of the
+// mirror's lists and history, and leaves the members out of its lists in every
+// other run, and B's connection ends, and B restarts, now and then. In the end
+// each room and thread shared has the messages A's has, from its start on, in
+// A's order, and its title, and no other mirrors.
+func TestRandomWrites(t *testing.T) {
+	for range 5 {
+		seed := rand.Uint64()
+		t.Run(fmt.Sprint(seed), func(t *testing.T) { randomWrites(t, seed) })
+	}
+}
+
+func randomWrites(t *testing.T, seed uint64) {
+	c := setUpChaos(t)
+	refusing := rand.New(rand.NewPCG(seed, 3))
+	owner := &refusals{brief: seed%2 == 0}
+	c.dial = owner.proxy(t, c.relay.url())
+	c.restartMirror(nil)
+	c.mirror().pace.SetLimit(rate.Inf)
+	owner.set(func(method string, params jsontext.Value) *apron.Error {
+		k := refusing.IntN(20)
+		switch {
+		case k < 4 && (method == "room_list" || method == "history"):
+			return apron.RetryAfter("Slow down", time.Second)
+		case k < 8 && method == "room_list" && strings.Contains(string(params), `"members"`):
+			return apron.ErrInternalError
+		}
+		return nil
+	})
+	unshared, err := c.carol.CreateRoom("Not shared", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms := []string{c.ownerRoom}
+	var threads []string
+	for i := range 3 {
+		room, err := c.carol.CreateRoom(fmt.Sprintf("Room %d", i), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		threads = append(threads, c.thread(room, "Early"))
+		rooms = append(rooms, room)
+	}
+	left := make(map[string]bool)
+	moved := make(map[apron.LogID]bool)
+
+	type message struct {
+		id   apron.LogID
+		room string
+		text string
+	}
+	carol := dialAs(t, c.a, c.carol)
+	call := func(method string, params map[string]any, into any) {
+		raw, err := carol.Call(testContext(t), method, params)
+		if err == nil && into != nil {
+			err = json.Unmarshal(raw, into)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	end := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	defer end()
+	wg.Go(func() {
+		rng := rand.New(rand.NewPCG(seed, 1))
+		var written []message
+		save := func(m message, more map[string]any) (saved apron.MessageResult) {
+			params := map[string]any{"room_id": m.room, "body": map[string]string{"text": m.text}}
+			for key, value := range more {
+				params[key] = value
+			}
+			call("message", params, &saved)
+			return saved
+		}
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Duration(rng.IntN(20)) * time.Millisecond):
+			}
+			all := slices.Concat(rooms, threads, []string{unshared})
+			room := all[rng.IntN(len(all))]
+			var m *message
+			if len(written) > 0 {
+				m = &written[rng.IntN(len(written))]
+			}
+			switch k := rng.IntN(22); {
+			case k < 9 || m == nil:
+				posted := message{room: room, text: fmt.Sprintf("m%d", i)}
+				posted.id = save(posted, nil).MessageID
+				written = append(written, posted)
+			case k < 12:
+				m.text += "e"
+				save(*m, map[string]any{"message_id": m.id})
+			case k < 15:
+				m.room, moved[m.id] = room, true
+				save(*m, map[string]any{"message_id": m.id})
+			case k < 16:
+				call("message", map[string]any{"room_id": m.room, "message_id": m.id, "deleted": true}, nil)
+				*m = written[len(written)-1]
+				written = written[:len(written)-1]
+			case k < 18:
+				var made apron.RoomSetResult
+				call("room_set", map[string]any{"parent_room_id": rooms[rng.IntN(len(rooms))], "title": fmt.Sprintf("Thread %d", i), "private": false}, &made)
+				threads = append(threads, made.RoomID)
+			case len(threads) == 0:
+			case k < 20:
+				call("room_set", map[string]any{"room_id": threads[rng.IntN(len(threads))], "title": fmt.Sprintf("Title %d", i)}, nil)
+			default:
+				thread := threads[rng.IntN(len(threads))]
+				method := "room_leave"
+				if left[thread] {
+					method = "room_join"
+				}
+				// It is in the threads of the rooms connected by now alone.
+				if _, err := carol.Call(testContext(t), method, map[string]any{"room_id": thread, "user_id": "link-b.example"}); err == nil {
+					left[thread] = !left[thread]
+				}
+			}
+		}
+	})
+
+	rng := rand.New(rand.NewPCG(seed, 2))
+	pause := func(most int) { time.Sleep(time.Duration(rng.IntN(most)) * time.Millisecond) }
+	for i, room := range rooms[1:] {
+		pause(300)
+		dave := dialAs(t, c.b, c.dave)
+		command := apron.CommandParams{RoomID: "general", Body: apron.Body{Text: "/remote connect " + c.inviteTo(room)}}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			// Again when its own connection to A was the one that ended.
+			eventually(t, "/remote connect", func() bool {
+				_, err := dave.Command(testContext(t), command)
+				return err == nil || strings.Contains(err.Error(), "already") || dave.Err() != nil
+			})
+		}()
+		for range rng.IntN(4) {
+			pause(100)
+			c.relay.cut()
+		}
+		if err := postRetrying(t, dialAs(t, c.b, c.bob), c.mirrorRoom, fmt.Sprintf("bob %d", i)); err != nil {
+			t.Error(err)
+		}
+		if rng.IntN(3) == 0 {
+			eventually(t, "the share", func() bool { _, ok := c.mirror().share(room); return ok })
+			c.restartMirror(nil)
+			c.mirror().pace.SetLimit(rate.Inf)
+		} else {
+			<-done
+		}
+	}
+	pause(500)
+	end()
+	owner.set(nil)
+
+	last := make(map[string]apron.LogID)
+	for _, room := range rooms {
+		if last[room], err = c.carol.Post(room, "last"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := c.mirror()
+	eventually(t, "B catches up", func() bool {
+		for _, s := range m.sharesList() {
+			if s.State == shareListing || s.State == shareReading {
+				return false
+			}
+		}
+		m.f.mu.Lock()
+		defer m.f.mu.Unlock()
+		return m.look == 0 && m.cursor >= last[rooms[len(rooms)-1]]
+	})
+	for _, room := range slices.Concat(rooms, threads) {
+		shared := hasMember(t, c.carol, room, "link-b.example")
+		s, mirrored := m.share(room)
+		if mirrored != shared {
+			t.Errorf("room %s is shared: %v, and mirrored: %v", room, shared, mirrored)
+		}
+		if !mirrored {
+			continue
+		}
+		if want, got := roomOf(t, c.carol, room).Title, roomOf(t, c.dave, s.MirrorRoom).Title; s.Parent != "" && got != want {
+			t.Errorf("thread %s has the title %q, want %q", room, got, want)
+		}
+		// What the mirror copied to a thread that stopped, as the owner stopped
+		// sharing it for a while, is there.
+		before := make(map[apron.LogID]bool)
+		for _, old := range m.sharesList() {
+			if old.OwnerRoom != room || !old.stopped() {
+				continue
+			}
+			for _, m := range messages(t, c.dave, old.MirrorRoom) {
+				before[remoteOf(m.Ext).At] = m.RoomID == old.MirrorRoom && !m.Deleted
+			}
+		}
+		start := s.Start
+		if _, ever := left[room]; s.Parent != "" && !ever {
+			// Shared since it was made, it comes up with its room.
+			parent, _ := m.share(s.Parent)
+			start = parent.Start
+		}
+		var want, got []string
+		var order []apron.LogID
+		for _, m := range messages(t, c.carol, room) {
+			if m.RoomID == room && !m.Deleted && m.Body.Text != "" && m.MessageID > start && !before[m.MessageID] {
+				want = append(want, m.MessageID.String()+" "+m.Body.Text)
+			}
+		}
+		for _, m := range messages(t, c.dave, s.MirrorRoom) {
+			if at := remoteOf(m.Ext).At; m.RoomID == s.MirrorRoom && !m.Deleted && at > start {
+				got = append(got, at.String()+" "+m.Body.Text)
+				if !moved[at] {
+					order = append(order, at)
+				}
+			}
+		}
+		if !slices.IsSorted(order) {
+			t.Errorf("room %s is out of order: %v", room, order)
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(want, got) {
+			t.Errorf("room %s (%+v) has\n%q\nwant\n%q", room, s, got, want)
+		}
+	}
+	eventually(t, "the joins that wait", func() bool { return len(c.fb.host.Store().Keys(m.key("pending", ""))) == 0 })
 }

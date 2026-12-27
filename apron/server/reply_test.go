@@ -350,6 +350,15 @@ func TestOriginPatterns(t *testing.T) {
 			t.Errorf("Origin %q: %v, want %v", tc.origin, got, tc.want)
 		}
 	}
+	// "*", aprond's default client origin, takes any origin a browser sends.
+	star := server.OriginPatterns("*")
+	for _, origin := range []string{"https://web.apron.chat", "http://localhost:5173", "https://[::1]:8443", "null", "android:apk-key-hash:abc"} {
+		r := httptest.NewRequest(http.MethodGet, "http://chat.local/ws", nil)
+		r.Header.Set("Origin", origin)
+		if !star(r) {
+			t.Errorf("* refused Origin %q", origin)
+		}
+	}
 	if !server.AnyOrigin(httptest.NewRequest(http.MethodGet, "/", nil)) {
 		t.Error("AnyOrigin refused")
 	}

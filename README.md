@@ -9,8 +9,10 @@ replies, reactions and custom emoji, file uploads, live terminal output and
 text streamed into messages,
 commands, presence status and mutes, Web Push notifications, webhooks that
 call bots which keep no connection open, roles, and passkey,
-email, and external (OAuth) sign-in. It keeps its state in SQLite, can serve a web client from the same
-port, and can fetch its own TLS certificates.
+email, and external (OAuth) sign-in. It keeps its state in SQLite, sends
+browsers to [link.apron.chat](https://link.apron.chat/) to open it in the
+Apron app each visitor prefers, lets web clients on any site connect, and can
+fetch its own TLS certificates.
 
 With `--remote.self <address>`, it shares rooms with other Apron servers
 that its admins trust: the protocol's
@@ -45,10 +47,8 @@ A public deployment with HTTPS, passkeys, and email sign-in looks like:
 
 ```sh
 go install github.com/apron-chat/apron-server-go/cmd/aprond@latest
-aprond --static-dir .apron-web/build \
-  --tls.domain chat.example.com \
+aprond --tls.domain chat.example.com \
   --public-url https://chat.example.com \
-  --origin https://chat.example.com \
   --webauthn.rp-id chat.example.com \
   --webauthn.origin https://chat.example.com \
   --email.enable --email.from chat@example.com \
@@ -56,10 +56,11 @@ aprond --static-dir .apron-web/build \
   --role admin=you@example.com
 ```
 
-To let a client on another domain use passkeys too, add its origin with
-`--webauthn.origin` (and `--origin`, unless it is a `--client-origin`, as
-`https://web.apron.chat` is by default); see
-[Passkeys](SERVER.md#passkeys). Clients that cannot use the RP ID at all,
+It serves no frontend: people open `https://chat.example.com/` and are sent
+to link.apron.chat to pick an app (see below). Web clients on any site may
+connect by default. To let one run passkey ceremonies itself, such as the
+hosted client at `https://web.apron.chat`, add its origin with
+`--webauthn.origin`; see [Passkeys](SERVER.md#passkeys). Clients that cannot use the RP ID at all,
 such as apps on other domains and terminals, sign in with a passkey on the
 server's own [passkey page](SERVER.md#the-passkey-page), which aprond offers
 while its `--public-url` is one of the `--webauthn.origin`s, as above.
@@ -68,27 +69,47 @@ Email sign-in is off unless `--email.enable` is set. To try it locally, run
 `go run ./cmd/aprond --email.enable --email.sender log`, which writes codes to
 the server log instead of sending them.
 
+Anyone may chat as a guest by default. `--access.mode lobby` shows
+newcomers only a Public Lobby, where they introduce themselves until an
+admin or moderator lets them in with `/welcome <user_id>`, and
+`--access.mode private` offers no guests, and lets nobody sign
+themselves up: an account comes from an invitation, an allowlist, or a
+`--role` grant; see
+[Access modes](SERVER.md#access-modes). In any mode an admin or moderator
+invites people with `/invite-code <uses>`, which gives them a link that
+signs up to that many new members with any Apron app, for a week; see
+[Invitations](SERVER.md#invitations).
+
 External sign-in, such as with GitHub or an OpenID Connect provider, is an
 extension's: aprond is the OAuth authorization server apps sign in with,
 and hands its page to the extension; see the [sso example](examples/sso)
 and [External sign-in](SERVER.md#external-sign-in).
 
-You don't need to deploy a frontend for people to use your server. Without
-`--static-dir`, aprond sends a browser that opens its root, or its
-WebSocket address, to
-`https://link.apron.chat/#server=wss://chat.example/ws`, where each visitor
-opens the server in the Apron app they prefer, such as the hosted web
-client at `https://web.apron.chat`, which may connect by default
-(`--client-origin`). Share that link rather than hosting a web client
-yourself: the `server` stays in the fragment, so link.apron.chat never
-receives it. Behind a proxy, set `--public-url` so the link names the
-address people reach.
+Don't deploy a frontend with your server. aprond sends a browser that opens
+its root, or its WebSocket address, to
+`https://link.apron.chat/#server=wss://chat.example.com/ws`, where
+each visitor opens the server in the Apron app they prefer, such as the
+hosted web client at `https://web.apron.chat`. Share that link: the
+`server` stays in the fragment, so link.apron.chat never receives it.
+Behind a proxy, set `--public-url` so the link names the address people
+reach.
 
-To serve your own copy of the web client instead, such as to experiment
-with a local build, pass `--static-dir` (as `make run` does); allow other
-web apps with `--client-origin` or `--origin`, send visitors elsewhere with
-`--client-url`, or answer the root with `404` with `--client-url=`. Apps
-that aren't in a browser send no origin and need none of these.
+A web client connects from its own site, so aprond lets a page on any
+origin open a WebSocket by default (`--client-origin '*'`). That is safe
+because nothing on a connection is ambient: there are no cookies, and a
+page still signs in like any other app. It also lets a page a visitor
+opens reach a server only that visitor can, such as one on `localhost` or
+an intranet, as a guest; list origins, or turn guests off, where that
+matters. To allow only some sites, list
+them with `--client-origin` (repeat it); `--origin` lists the deployment's
+own sites beside them (by default `localhost`, `127.0.0.1` and `::1`), and
+`--client-origin=` allows only those. Apps that aren't in a browser
+send no origin and need none of these. Send visitors to another page with
+`--client-url`, or answer the root with `404` with `--client-url=`.
+
+`--static-dir` serves a built web client from the root instead, as
+`make run` does to develop against the copy in `.apron-web`; a deployment
+doesn't need it.
 
 Run `aprond --help` for every flag, or `aprond --print-config > aprond.toml`
 to start a config file.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,6 +86,11 @@ const (
 	RoleModerator = "moderator"
 	// RoleBot marks an extension's bot (Registrar.Bot).
 	RoleBot = "bot"
+	// RoleGuest marks a guest (§3.2) where its tier shows it
+	// (TierOptions.Roles), as lobby mode's guests are marked; no guest
+	// shows it without a policy. Nothing may grant it, and no account
+	// shows it.
+	RoleGuest = "guest"
 )
 
 // Host is an extension's handle on its server, valid for as long as the
@@ -247,16 +253,17 @@ type Command struct {
 	// case-sensitive (ext:command_list): only /name exactly runs it, and
 	// /Name is an unknown command.
 	Name string
-	// Usage, Help, Uses, Requires, Group, Available, and Run describe
-	// the command's one form, as Form's do. A command with Forms leaves
-	// Usage, Help, and Run to its forms, and its Uses and Requires, Group,
-	// and Available are those of each form that sets none of its own:
-	// what all its forms share, such as that moderators may use them in
-	// the room they run in.
+	// Usage, Help, Uses, Requires, Group, Available, Refusal, and Run
+	// describe the command's one form, as Form's do. A command with Forms
+	// leaves Usage, Help, and Run to its forms, and its Uses and Requires,
+	// Group, Available, and Refusal are those of each form that sets none
+	// of its own: what all its forms share, such as that moderators may
+	// use them in the room they run in.
 	Usage, Help    string
 	Uses, Requires []string
 	Group          string
 	Available      func(u User, r Room) bool
+	Refusal        string
 	Run            func(ctx context.Context, call *CommandCall) (map[string]any, error)
 	// Forms are the command's forms, in the order /help shows them, for a
 	// command of more than one: one for each fixed word that may follow
@@ -310,12 +317,16 @@ type Form struct {
 	// Available reports whether u may use the form in r. The server asks
 	// it about the room a command runs in, to refuse the command as denied
 	// where it is not, and to list the form in /help; and
-	// ext:command_list about each room the user can see, the default room
-	// first, until it reports one. So it may be called once for each room
-	// the user can see on every listing: keep it cheap and free of side
-	// effects. A user who can see no room may use no command; nil makes
+	// ext:command_list about each room the user can see, the user's default room
+	// room (View) first, until it reports one. So it may be called
+	// once for each room the user can see on every listing: keep it cheap
+	// and free of side effects. A user who can see no room may use no command; nil makes
 	// the form available to everyone else.
 	Available func(u User, r Room) bool
+	// Refusal is the text of the denied error that refuses the form where
+	// Available does not let the user use it, such as which roles may;
+	// "" for "You cannot use /<name> here".
+	Refusal string
 	// Run runs the form. Its replies are notices (CommandCall.Notice,
 	// Host.RoomNotice) and the effects of what it does; the result, {} for
 	// nil, with nil slices and maps in it as [] and {}, follows them. An
@@ -350,14 +361,18 @@ const (
 // with what.
 type CommandCall struct {
 	// User ran the command in Room: the room the request names, or the
-	// default room for one without room_id, which the user can see.
+	// user's default room (View) for one without room_id, which the user can
+	// see.
 	User User
 	Room Room
 	// Args is the command line after the form's name, trimmed, such as
 	// "30" of "/slowmode 30", and "" of "/slowmode off".
 	Args string
-	// ReplyTo is the message_id the command replied to, 0 for none.
-	ReplyTo apron.LogID
+	// ReplyTo is the message_id the command replied to, 0 for none, and
+	// ReplyAuthor the user_id of who wrote that message, as its from names
+	// them (§3.5.4): "" for none, and a notice's sender for a notice.
+	ReplyTo     apron.LogID
+	ReplyAuthor string
 	// Mentions are the user_ids the command line mentions (§3.5.5).
 	Mentions []string
 	// Body is a copy of the command's message body, as the request sent
@@ -416,7 +431,7 @@ func (r *Registrar) Command(command Command) {
 			runs[name] = f.Run
 			listed[i] = commands.Form{
 				Name: f.Name, Usage: f.Usage, Help: f.Help, Group: f.Group,
-				Uses: slices.Clone(f.Uses), Requires: slices.Clone(f.Requires), May: available(f.Available),
+				Uses: slices.Clone(f.Uses), Requires: slices.Clone(f.Requires), May: available(f.Available), Refusal: f.Refusal,
 			}
 		}
 		h := r.Host
@@ -443,13 +458,13 @@ func (r *Registrar) Command(command Command) {
 }
 
 // forms are the command's forms: its Forms, each with the command's Uses
-// and Requires, Group, and Available where it sets none of its own, or the
+// and Requires, Group, Available, and Refusal where it sets none of its own, or the
 // one form that the command's own fields describe.
 func (c Command) forms() ([]Form, error) {
 	if len(c.Forms) == 0 {
 		return []Form{{
 			Usage: c.Usage, Help: c.Help, Uses: c.Uses, Requires: c.Requires,
-			Group: c.Group, Available: c.Available, Run: c.Run,
+			Group: c.Group, Available: c.Available, Refusal: c.Refusal, Run: c.Run,
 		}}, nil
 	}
 	if c.Usage != "" || c.Help != "" || c.Run != nil {
@@ -465,6 +480,7 @@ func (c Command) forms() ([]Form, error) {
 		if f.Available == nil {
 			f.Available = c.Available
 		}
+		f.Refusal = cmp.Or(f.Refusal, c.Refusal)
 	}
 	return forms, nil
 }
@@ -555,9 +571,15 @@ func (s *Server) commandCall(c *client, call *commands.Call) (*CommandCall, *Err
 	if r == nil {
 		return nil, invalidParams("Unknown room %q", call.Params.RoomID)
 	}
+	var replyAuthor string
+	if replyID := replyIDOf(call.Params); replyID != "" {
+		if m := s.visibleMessageLocked(c.user, replyID); m != nil {
+			replyAuthor = m.Owner()
+		}
+	}
 	return &CommandCall{
 		User: userViewOf(c.user), Room: s.roomViewLocked(r), Args: call.Rest(), ReplyTo: call.Params.ReplyTo.MessageID,
-		Mentions: slices.Clone(body.Mentions), Body: body, call: call,
+		ReplyAuthor: replyAuthor, Mentions: slices.Clone(body.Mentions), Body: body, call: call,
 	}, nil
 }
 
@@ -868,6 +890,10 @@ type User struct {
 	Roles []string
 	// Account is false for a guest.
 	Account bool
+	// Tier is the user's tier (Access.SignUp, AccessCore.SetTier): without
+	// an access policy, GuestTier or MemberTier. It is the zero Tier for an
+	// account stored with a tier the policy does not declare (Access.SignIn).
+	Tier Tier
 	// Owner is the ID of the principal that manages the user, "" for a
 	// person or a guest: ~ext:<name> for an extension's bot
 	// (Registrar.Bot), when Bot is set, and for the remote users of the
@@ -893,7 +919,7 @@ func userViewOf(u *userState) User {
 		return User{}
 	}
 	return User{
-		ID: u.id, Name: u.Name, Avatar: u.Avatar, Roles: slices.Clone(u.roles), Account: u.Account(), Owner: u.Owner, Bot: u.Bot,
+		ID: u.id, Name: u.Name, Avatar: u.Avatar, Roles: slices.Clone(u.roles), Account: u.Account(), Tier: u.tier, Owner: u.Owner, Bot: u.Bot,
 		Remote: u.remote(), Email: u.Identities[email.Name], Created: u.Created,
 	}
 }
@@ -961,9 +987,10 @@ func (h *Host) Rooms() []Room {
 }
 
 // Visible reports whether u may see the room and its messages: a room that
-// is not restricted, or whose private rooms all have u as a member. An
-// extension that shows messages to people checks it, so that it never
-// shows anyone a private room's.
+// is not restricted, or whose private rooms all have u as a member, in u's
+// scope, and that the access policy shows u (Config.Access). An extension
+// that shows messages to people checks it, so that it never shows anyone a
+// private room's.
 func (h *Host) Visible(u User, roomID string) bool {
 	h.s.mu.RLock()
 	defer h.s.mu.RUnlock()
@@ -997,18 +1024,6 @@ func (h *Host) Public(roomID string) bool {
 	defer h.s.mu.RUnlock()
 	r := h.s.rooms.Get(roomID)
 	return r != nil && h.s.newcomerSeesLocked(r)
-}
-
-// newcomerSeesLocked reports whether a newcomer sees r: someone who signs
-// in as a guest, which the server lets anyone do (Config.DisableGuests,
-// Registrar.RestrictSignIn), and then sees a room that is not restricted,
-// in the scope the policy limits a newcomer to (policyScopeLocked).
-func (s *Server) newcomerSeesLocked(r *roomState) bool {
-	if !s.guestsAllowedLocked() {
-		return false
-	}
-	everyone, _ := r.Audience()
-	return everyone && r.InScope(s.policyScopeLocked(nil))
 }
 
 // RoomNotice posts a ~room notice (Appendix A.1), logged, to the room's
@@ -1160,4 +1175,12 @@ func (kv KV) Keys(prefix string) []string {
 	return slices.DeleteFunc(s.extData.Keys(kv.kind(), prefix), func(key string) bool {
 		return strings.HasPrefix(key, reservedKeyPrefix)
 	})
+}
+
+// sameExtension reports whether a and b are the same extension value,
+// without comparing values whose types are not comparable, which would
+// panic.
+func sameExtension(a, b Extension) bool {
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	return ta == tb && ta.Comparable() && a == b
 }
