@@ -277,25 +277,27 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		return fail(err)
 	}
 
-	// A's admin makes Ops, and shares it with B. The invite is a link
-	// that carries a token of A's link account for B, link-<B's host>.
+	// A's admin makes Ops, and an invite to share it: a link with a new
+	// token, which binds A's link to the server that signs in with it
+	// first, B, whose account is link-<B's host>.
 	var made apron.RoomSetResult
 	if err := d.AdminA.call(ctx, "room_set", map[string]any{"title": "Ops", "description": "Where ops happen"}, &made); err != nil {
 		return fail(err)
 	}
 	d.Ops = made.RoomID
-	notice, err := d.AdminA.command(ctx, d.Ops, "/remote invite "+b.Address)
+	notice, err := d.AdminA.command(ctx, d.Ops, "/remote invite")
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(out, "A's admin, in Ops: /remote invite %s\n%s\n\n", b.Address, indent(notice))
-	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notice)
+	fmt.Fprintf(out, "A's admin, in Ops: /remote invite\n%s\n\n", indent(notice))
+	invite := regexp.MustCompile("`(apron:\\?[^`]+)`").FindStringSubmatch(notice)
 	if invite == nil {
 		return fail(fmt.Errorf("no invite in %q", notice))
 	}
 
-	// B's admin connects it, in any room: B signs in to A as the link,
-	// and makes the mirror room.
+	// B's admin connects it, in any room: B signs in to A with it,
+	// stating its address, which binds the link, and makes the mirror
+	// room.
 	notice, err = d.AdminB.command(ctx, "", "/remote connect "+invite[1])
 	if err != nil {
 		return fail(err)

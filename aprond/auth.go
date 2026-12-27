@@ -114,6 +114,9 @@ func (s *Server) restoreSchemesLocked() error {
 // under s.mu, and the others by their scheme, outside it, whose result is
 // applied under it.
 func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *Error {
+	if err, answered := s.authenticateLink(c, reply); answered {
+		return err
+	}
 	s.mu.Lock()
 	if c.conn.Closing() {
 		s.unlock()
@@ -148,7 +151,7 @@ func (s *Server) authenticate(c *client, reply server.Reply[apron.AuthResult]) *
 	switch {
 	case name == "guest" && !s.guestsAllowedLocked():
 		err = &Error{Code: CodeUnsupported, Message: "This server has no guests; sign in with an account"}
-	case name == "token" && len(s.schemes) == 0 && !presentsServiceToken(reply) && !presentsWebhookToken(reply) && !s.presentsSessionLocked(reply):
+	case name == "token" && len(s.schemes) == 0 && !s.presentsServiceTokenLocked(reply) && !presentsWebhookToken(reply) && !s.presentsSessionLocked(reply):
 		err = &Error{Code: CodeUnsupported, Message: "This server has no sign-in sessions; use guest"}
 	case name == "guest", name == "token", scheme != nil:
 	case disabledSchemes[name] != "":
@@ -247,11 +250,13 @@ func resultFields(result any) map[string]jsontext.Value {
 	return fields
 }
 
-// presentsServiceToken reports whether a token auth presents a bot's
-// service token, which signs in on a server without sign-in schemes too.
-func presentsServiceToken(reply server.Reply[apron.AuthResult]) bool {
+// presentsServiceTokenLocked reports whether a token auth presents a
+// bot's service token, which signs in on a server without sign-in schemes
+// too: one this server issued, or adopted (Bot.AdoptToken). Called holding
+// s.mu.
+func (s *Server) presentsServiceTokenLocked(reply server.Reply[apron.AuthResult]) bool {
 	token, _ := parseString(authParams(reply), "token", optional)
-	return strings.HasPrefix(token, serviceTokenPrefix)
+	return strings.HasPrefix(token, serviceTokenPrefix) || strings.HasPrefix(token, linkTokenPrefix) || token != "" && s.services.Get(sha256.Sum256([]byte(token))) != nil
 }
 
 // presentsWebhookToken reports whether a token auth presents a webhook

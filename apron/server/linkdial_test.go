@@ -239,16 +239,25 @@ func TestDialLink(t *testing.T) {
 		"room_id": "general", "body": map[string]string{"text": "hello"},
 		"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}},
 	}})
-	f := readUntil(t, ws, func(f ownerFrame) bool { return f.Method == "message" })
+	// The message and its reply, in either order: the link is sent its
+	// member's frames on a goroutine of their own.
 	var m apron.Message
-	if err := json.Unmarshal(f.Params, &m); err != nil {
-		t.Fatal(err)
+	for gotMessage, gotReply := false, false; !gotMessage || !gotReply; {
+		f := readUntil(t, ws, func(f ownerFrame) bool { return f.Method == "message" || f.ID == "bob:1" })
+		if f.ID == "bob:1" {
+			gotReply = true
+			if f.Error != nil {
+				t.Errorf("message reply %+v, want a result", f)
+			}
+			continue
+		}
+		gotMessage = true
+		if err := json.Unmarshal(f.Params, &m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if r, _ := m.From.Ext.Remote(); m.From.UserID != "bob@"+host || r.Server != address || r.UserID != "bob" {
 		t.Errorf("message from %+v, want bob@%s", m.From, host)
-	}
-	if f := readUntil(t, ws, func(f ownerFrame) bool { return f.Method == "" }); f.Error != nil {
-		t.Errorf("message reply %+v, want a result", f)
 	}
 
 	// A connection that ends is dialed again, as the same link.

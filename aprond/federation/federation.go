@@ -9,11 +9,19 @@
 //
 // The owner's side is mostly aprond's own (link.go, linkaccount.go): for
 // each mirror server, a link bound to its address (Host.Remote), with an
-// account the mirror signs in as (Link.Account), which an admin's
-// /remote invite joins to a room (Link.Share). The server makes the
-// account's requests with ext.remote.user_id act as the mirror's users,
-// and limits it to the rooms it has joined. Here: the commands, and which
-// links exist.
+// account the mirror signs in as (Link.Account), which an admin's invite
+// joins to a room (Link.Share). The server makes the account's requests
+// with ext.remote.user_id act as the mirror's users, and limits it to the
+// rooms it has joined. Here: the commands, and which links exist.
+//
+// Either server makes a link's token, in an invite, and either server
+// connects (links.go): the owner's /remote invite, which binds the link
+// to the address of its first sign-in, and which the mirror uses with
+// /remote connect; or the mirror's /remote accept, which the owner uses
+// with /remote connect in the room to share, and then connects to the
+// mirror, signed in there as the link's account here
+// (Link.DialAccount). The mirror turns such a connection around
+// (server.Conn.Swap), and reads on it as on one it opened.
 //
 // The mirror's side is here (mirror.go, apply.go, forward.go): a
 // connection to each owner as its link, which reads the owner's log, every
@@ -25,7 +33,8 @@
 // (Registrar.TakeOver), sends each to the owner, and answers with the copy
 // once the owner's record of it arrives, or with the owner's error. It
 // sends its users' joins, leaves, and names in the background, and sleeps
-// between writes when the owner offers it a webhook (wake.go).
+// between writes when the owner offers it a webhook (wake.go), on a
+// connection it opened.
 package federation
 
 import (
@@ -78,6 +87,9 @@ type Federation struct {
 	// waitConn for a connection.
 	least, within, waitConn time.Duration
 
+	// bindMu is held while a link sign-in is answered (linkAuth).
+	bindMu sync.Mutex
+
 	mu sync.Mutex
 	// peers are the servers this one links to, by address; rooms the
 	// mirror rooms and threads here, stopped ones too, by room_id.
@@ -111,6 +123,10 @@ type peer struct {
 	// for an owner whose mirror this server is alone.
 	account *aprond.Bot
 	mirror  *mirror
+	// dialing stops the connection this server keeps to the mirror, as
+	// its owner (dialMirror), nil for none; dialToken is its token.
+	dialing   context.CancelFunc
+	dialToken string
 }
 
 // Store keys. Addresses hold no space.
@@ -171,9 +187,22 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 			return err
 		}
 	}
+	var dials []*peer
+	for _, key := range kv.Keys(keyDial) {
+		p := f.peers[strings.TrimPrefix(key, keyDial)]
+		var token string
+		if _, err := kv.Get(key, &token); err != nil {
+			return err
+		}
+		if p != nil && p.account != nil && token != "" {
+			p.dialToken = token
+			dials = append(dials, p)
+		}
+	}
+	r.LinkAuth(f.linkAuth)
 	r.Command(aprond.Command{
 		Name:      "remote",
-		Usage:     "/remote invite <address> | connect <invite> | unshare | list | revoke <address>",
+		Usage:     "/remote invite | accept | connect <invite> | unshare | list | revoke <address>",
 		Help:      "Share this room with another Apron server, or mirror one of its rooms (admins)",
 		Available: func(u aprond.User, _ aprond.Room) bool { return u.HasRole(aprond.RoleAdmin) },
 		Run:       f.command,
@@ -187,6 +216,11 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 		if p.mirror != nil {
 			p.mirror.start()
 		}
+	}
+	for _, p := range dials {
+		token := p.dialToken
+		p.dialToken = ""
+		f.dialMirror(p, token)
 	}
 	return nil
 }
@@ -246,6 +280,8 @@ func (f *Federation) command(ctx context.Context, call *aprond.CommandCall) (map
 	switch verb {
 	case "invite":
 		return nil, f.invite(ctx, call, arg)
+	case "accept":
+		return nil, f.acceptCommand(call, arg)
 	case "connect":
 		return nil, f.connect(ctx, call, arg)
 	case "unshare":
@@ -288,24 +324,6 @@ func requestID(userID, id string) string {
 	}
 	sum := sha256.Sum256([]byte(full))
 	return "h:" + base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-// parseInvite reads an invite: a link of Appendix A.4, in either form,
-// with or without the backticks of its code span.
-func parseInvite(invite string) (server, room, token string, ok bool) {
-	invite = strings.Trim(strings.TrimSpace(invite), "`<>")
-	_, query, found := strings.Cut(invite, "#")
-	if !found {
-		if query, found = strings.CutPrefix(invite, "apron:?"); !found {
-			return "", "", "", false
-		}
-	}
-	values, err := url.ParseQuery(query)
-	if err != nil {
-		return "", "", "", false
-	}
-	server, room, token = values.Get("server"), values.Get("room"), values.Get("token")
-	return server, room, token, server != "" && room != "" && token != ""
 }
 
 // remoteReason is the reason ext:remote gives an error, such as

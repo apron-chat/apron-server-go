@@ -111,11 +111,11 @@ func setUpWith(t *testing.T, private bool, configureB func(*aprond.Config)) *wor
 // the mirror room.
 func (w *world) share(ownerRoom string) string {
 	w.t.Helper()
-	notices, err := w.carol.Command(ownerRoom, "/remote invite "+addressB)
+	notices, err := w.carol.Command(ownerRoom, "/remote invite")
 	if err != nil || len(notices) != 1 {
 		w.t.Fatalf("/remote invite: %q, %v", notices, err)
 	}
-	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])
+	invite := regexp.MustCompile("`(apron:\\?[^`]+)`").FindStringSubmatch(notices[0])
 	if invite == nil || !strings.Contains(invite[1], "server=wss://a.example/ws&room="+ownerRoom+"&token=") {
 		w.t.Fatalf("no invite in %q", notices[0])
 	}
@@ -802,10 +802,13 @@ func TestCommandRefusals(t *testing.T) {
 	if _, err := w.bob.Command(w.mirrorRoom, "/remote list"); err == nil {
 		t.Fatal("bob ran /remote")
 	}
-	if _, err := w.dave.Command(w.mirrorRoom, "/remote invite wss://c.example/ws"); err == nil {
+	if _, err := w.dave.Command(w.mirrorRoom, "/remote invite"); err == nil {
 		t.Fatal("a mirror room was shared on")
 	}
-	if _, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressA); err == nil {
+	if _, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressB); err == nil {
+		t.Fatal("an invite took an address")
+	}
+	if _, err := w.carol.Command(w.ownerRoom, "/remote connect apron:?server="+addressA+"&token=x"); err == nil {
 		t.Fatal("shared with itself")
 	}
 }
@@ -893,11 +896,11 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 	go proxy.Serve(listener)
 	t.Cleanup(func() { _ = proxy.Close() })
 	w.dave = w.b.Member("dave", aprond.RoleAdmin)
-	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+selfB)
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite")
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	invite := regexp.MustCompile("`(apron:\\?[^`]+)`").FindStringSubmatch(notices[0])[1]
 	notices, err = w.dave.Command("general", "/remote connect "+invite)
 	if err != nil || !strings.HasPrefix(notices[0], "Connected") {
 		t.Fatalf("/remote connect: %q, %v", notices, err)
@@ -969,11 +972,11 @@ func TestMirrorWebhookGoes(t *testing.T) {
 	hooks := func() int { return len(fa.host.Webhooks(account)) }
 	b, fb := start(300 * time.Millisecond)
 	dave := b.Member("dave", aprond.RoleAdmin)
-	notices, err := carol.Command(room, "/remote invite "+selfB)
+	notices, err := carol.Command(room, "/remote invite")
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	invite := regexp.MustCompile("`(apron:\\?[^`]+)`").FindStringSubmatch(notices[0])[1]
 	if notices, err := dave.Command("general", "/remote connect "+invite); err != nil || !strings.HasPrefix(notices[0], "Connected") {
 		t.Fatalf("/remote connect: %q, %v", notices, err)
 	}
@@ -1001,11 +1004,11 @@ func TestMirrorWebhookGoes(t *testing.T) {
 // A second /remote connect of a room this server mirrors is refused.
 func TestConnectTwice(t *testing.T) {
 	w := setUp(t, false)
-	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressB)
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite")
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1]
+	invite := regexp.MustCompile("`(apron:\\?[^`]+)`").FindStringSubmatch(notices[0])[1]
 	if _, err := w.dave.Command("general", "/remote connect "+invite); err == nil || !strings.Contains(err.Error(), "mirrored here already") {
 		t.Fatalf("a second connect: %v", err)
 	}

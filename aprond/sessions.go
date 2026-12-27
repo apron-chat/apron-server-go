@@ -118,7 +118,9 @@ func (s *Server) authenticateToken(c *client, reply server.Reply[apron.AuthResul
 	if strings.HasPrefix(token, devices.Prefix) {
 		return s.authenticateDeviceLocked(c, reply, token)
 	}
-	if strings.HasPrefix(token, serviceTokenPrefix) {
+	if strings.HasPrefix(token, serviceTokenPrefix) || strings.HasPrefix(token, linkTokenPrefix) || s.services.Get(sha256.Sum256([]byte(token))) != nil {
+		// A service token this server issued, or one it adopted from
+		// another server (Bot.AdoptToken), of any form.
 		return s.authenticateServiceLocked(c, reply, token)
 	}
 	if strings.HasPrefix(token, webhook.TokenPrefix) {

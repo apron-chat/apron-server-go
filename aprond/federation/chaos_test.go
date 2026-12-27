@@ -892,11 +892,11 @@ const addressC = "wss://c.example/ws"
 // room.
 func shareWith(t *testing.T, admin *aprondtest.Client, ownerRoom, address string, mirrorAdmin *aprondtest.Client) string {
 	t.Helper()
-	notices, err := admin.Command(ownerRoom, "/remote invite "+address)
+	notices, err := admin.Command(ownerRoom, "/remote invite")
 	if err != nil || len(notices) != 1 {
 		t.Fatalf("/remote invite: %q, %v", notices, err)
 	}
-	invite := regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])
+	invite := regexp.MustCompile("`(apron:\\?[^`]+)`").FindStringSubmatch(notices[0])
 	if invite == nil {
 		t.Fatalf("no invite in %q", notices[0])
 	}

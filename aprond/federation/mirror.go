@@ -52,9 +52,13 @@ type rewind struct {
 
 // mirrorState is what the store keeps of a mirror, but its place.
 type mirrorState struct {
-	Token   string   `json:"token"`
-	Shares  []share  `json:"shares"`
-	Rewinds []rewind `json:"rewinds,omitempty"`
+	Token string `json:"token"`
+	// AcceptedBy is the admin who made the invite of /remote accept that
+	// the owner used, "" for a link of the owner's invite: this server
+	// mirrors every room the link joins on the owner, made by that admin.
+	AcceptedBy string   `json:"accepted_by,omitempty"`
+	Shares     []share  `json:"shares"`
+	Rewinds    []rewind `json:"rewinds,omitempty"`
 }
 
 // mirror is the mirror role for one owner.
@@ -62,18 +66,22 @@ type mirror struct {
 	f *Federation
 	p *peer
 
-	// Guarded by f.mu: the token the mirror signs in with; the shares, by
+	// Guarded by f.mu: the token the mirror signs in with, and acceptedBy
+	// its mirrorState's AcceptedBy; the shares, by
 	// the owner's room_id, which mirror now, and those stopped; the rooms
 	// to read again; and its place in the owner's log.
-	token   string
-	shares  map[string]*share
-	stopped []*share
-	rewinds []rewind
-	cursor  apron.LogID
+	token      string
+	acceptedBy string
+	shares     map[string]*share
+	stopped    []*share
+	rewinds    []rewind
+	cursor     apron.LogID
 
 	// wake asks the goroutine to connect, or, connected, to read the log
-	// again and send what waits.
-	wake chan struct{}
+	// again and send what waits; accepted hands it an owner's connection
+	// (accept).
+	wake     chan struct{}
+	accepted chan accepted
 	// slots bounds the requests at once on the connection, and pace the
 	// frames a second (the recipe's convention).
 	slots chan struct{}
@@ -107,13 +115,15 @@ type mirror struct {
 	// running is set once the goroutine runs; flushing while flush
 	// runs, and flushAgain when it is to run again then.
 	running, flushing, flushAgain bool
-	// state is the connection's, as /remote list shows it.
-	state MirrorState
+	// state is the connection's, as /remote list shows it, and byOwner
+	// whether the owner opened it.
+	state   MirrorState
+	byOwner bool
 }
 
 func newMirror(f *Federation, p *peer) *mirror {
 	return &mirror{
-		f: f, p: p, shares: make(map[string]*share), wake: make(chan struct{}, 1),
+		f: f, p: p, shares: make(map[string]*share), wake: make(chan struct{}, 1), accepted: make(chan accepted),
 		slots: make(chan struct{}, 4), pace: rate.NewLimiter(10, 10), connected: make(chan struct{}),
 		state: MirrorConnecting,
 	}
@@ -193,7 +203,7 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 	if _, err := kv.Get(m.key("cursor"), &m.cursor); err != nil {
 		return nil, err
 	}
-	m.token, m.rewinds = state.Token, state.Rewinds
+	m.token, m.acceptedBy, m.rewinds = state.Token, state.AcceptedBy, state.Rewinds
 	for i := range state.Shares {
 		s := &state.Shares[i]
 		s.m = m
@@ -209,7 +219,7 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 
 // saveLocked keeps the mirror's state in the store; f.mu is held.
 func (m *mirror) saveLocked() error {
-	state := mirrorState{Token: m.token, Rewinds: m.rewinds}
+	state := mirrorState{Token: m.token, AcceptedBy: m.acceptedBy, Rewinds: m.rewinds}
 	for _, s := range m.shares {
 		state.Shares = append(state.Shares, *s)
 	}
@@ -304,16 +314,23 @@ func (m *mirror) forgetToken() error {
 
 // ---- /remote connect, unshare, and stopping ----
 
-// connect is /remote connect <invite>: it signs in to the owner with the
-// invite's token, checks that the link is this server's, makes a mirror
+// connect is /remote connect <invite>. An owner's invite, of /remote
+// invite, with a room: this server is the mirror, which signs in to the
+// owner with the invite's token, stating its own address, makes a mirror
 // room for the invite's room, with its members and the threads the link
-// has joined, and mirrors it from now on.
-func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invite string) error {
-	server, ownerRoom, token, ok := parseInvite(invite)
-	if !ok {
-		return call.UsageError("the invite /remote invite gave on the other server, with server, room, and token")
+// has joined, and mirrors it from now on. A mirror's invite, of /remote
+// accept, without a room: this server is the owner, which shares the
+// room the command runs in, and connects to the mirror (connectMirror).
+func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, text string) error {
+	invite, err := apron.ParseLink(text)
+	if err != nil || invite.Server == "" || invite.Token == "" {
+		return call.UsageError("the invite /remote invite or /remote accept gave on the other server, with server and token")
 	}
-	address, err := apron.NormalizeAddress(server)
+	if invite.Room == "" {
+		return f.connectMirror(ctx, call, invite)
+	}
+	ownerRoom, token := invite.Room, invite.Token
+	address, err := apron.NormalizeAddress(invite.Server)
 	if err != nil || address == f.self {
 		return aprond.InvalidParams("The invite names no other server")
 	}
@@ -328,36 +345,56 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is mirrored here already, in `%s`", ownerRoom, p.host, s.MirrorRoom))
 	}
 	f.mu.Unlock()
-	conn, err := client.Dial(ctx, f.dialURL(address), apron.AuthParams{Scheme: "token", Token: token})
+	conn, err := client.Dial(ctx, f.dialURL(address), f.linkAuthParams(token))
 	if err != nil {
 		return aprond.InvalidParams(fmt.Sprintf("%s refused the invite: %v", p.host, err))
 	}
 	defer conn.Close()
-	you := conn.Identity()
-	if remote, _ := you.Ext.Remote(); remote.Server != f.self || remote.UserID != "" {
-		return aprond.InvalidParams(fmt.Sprintf("The invite signs in as %s, which is no link of this server's (%s) on %s", you.UserID, f.self, p.host))
+	f.mu.Lock()
+	m.token = token
+	f.mu.Unlock()
+	mirrorRoom, room, err := m.mirrorRoom(ctx, conn, ownerRoom, call.User.ID)
+	if err != nil {
+		return err
 	}
+	m.start()
+	m.wakeUp()
+	call.Notice(fmt.Sprintf("Connected: room `%s` mirrors %s of %s from now on.", mirrorRoom, cmp.Or(room.Title, "room `"+ownerRoom+"`"), p.host))
+	return nil
+}
+
+// linkAuthParams are the auth of the mirror's sign-in with token: the
+// token, and this server's address.
+func (f *Federation) linkAuthParams(token string) apron.AuthParams {
+	return apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: f.self})}
+}
+
+// mirrorRoom makes a mirror room for the owner's room ownerRoom, which
+// the link has joined, made by the user creator here, with the room's
+// members and the threads the link has joined, and mirrors it from now
+// on, reading on conn, a connection of the link's.
+func (m *mirror) mirrorRoom(ctx context.Context, conn *client.Conn, ownerRoom, creator string) (string, apron.RoomView, error) {
+	f, p := m.f, m.p
 	listed, err := conn.RoomList(ctx, apron.RoomListParams{RoomID: ownerRoom, Members: true})
 	if err != nil || len(listed.Joined) == 0 {
-		return aprond.InvalidParams(fmt.Sprintf("%s does not share room `%s` with this server", p.host, ownerRoom))
+		return "", apron.RoomView{}, aprond.InvalidParams(fmt.Sprintf("%s does not share room `%s` with this server", p.host, ownerRoom))
 	}
 	room := listed.Joined[0]
 	if room.IsThread() {
-		return aprond.InvalidParams("The invite names a thread: invite to its room")
+		return "", apron.RoomView{}, aprond.InvalidParams("The invite names a thread: invite to its room")
 	}
 	if err := f.bind(p); err != nil {
-		return err
+		return "", apron.RoomView{}, err
 	}
 	mirrorRoom, err := p.link.CreateRoom(ctx, aprond.LinkRoomOptions{
-		Title: room.Title, Description: room.Description, Private: room.Private, Members: []string{call.User.ID},
+		Title: room.Title, Description: room.Description, Private: room.Private, Members: []string{creator},
 	})
 	if err != nil {
-		return err
+		return "", apron.RoomView{}, err
 	}
 	s := &share{OwnerRoom: ownerRoom, MirrorRoom: mirrorRoom, Start: room.LatestLogID, m: m}
 	f.mu.Lock()
 	fresh := m.cursor == 0
-	m.token = token
 	m.shares[ownerRoom] = s
 	f.rooms[mirrorRoom] = s
 	if fresh {
@@ -375,19 +412,44 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		err = f.bind(p)
 	}
 	if err != nil {
-		return err
+		return "", apron.RoomView{}, err
 	}
-	// The admin's join goes to the owner, which the log's follower may
+	// The creator's join goes to the owner, which the log's follower may
 	// have passed over before the share was kept.
-	if err := m.queueMembership(pending{User: call.User.ID, Room: ownerRoom, Joined: true, LogID: f.host.LastLogID()}); err != nil {
-		return err
+	if err := m.queueMembership(pending{User: creator, Room: ownerRoom, Joined: true, LogID: f.host.LastLogID()}); err != nil {
+		return "", apron.RoomView{}, err
 	}
 	users := usersByID(listed.Users)
 	m.seed(ctx, mirrorRoom, room.Members, users)
 	m.seedThreads(ctx, conn, s)
-	m.start()
-	m.wakeUp()
-	call.Notice(fmt.Sprintf("Connected: room `%s` mirrors %s of %s from now on.", mirrorRoom, cmp.Or(room.Title, "room `"+ownerRoom+"`"), p.host))
+	return mirrorRoom, room, nil
+}
+
+// mirrorJoined makes a mirror room, as mirrorRoom does, for each room the
+// link has joined that none mirrors, on a link of /remote accept, made by
+// the admin who made the invite.
+func (m *mirror) mirrorJoined(ctx context.Context, conn *client.Conn, rooms []apron.RoomView) error {
+	m.f.mu.Lock()
+	creator := m.acceptedBy
+	m.f.mu.Unlock()
+	if creator == "" {
+		return nil
+	}
+	for _, room := range rooms {
+		if room.IsThread() {
+			continue
+		}
+		if _, ok := m.share(room.RoomID); ok {
+			continue
+		}
+		mirrorRoom, _, err := m.mirrorRoom(ctx, conn, room.RoomID, creator)
+		if err := m.skipRefusal(err, "a room the owner shares"); err != nil {
+			return err
+		}
+		if err == nil {
+			m.f.host.Logger().Info("mirroring a room the owner shares", "owner", m.p.address, "room", room.RoomID, "mirror_room", mirrorRoom)
+		}
+	}
 	return nil
 }
 
@@ -600,25 +662,39 @@ func (m *mirror) start() {
 // run keeps the mirror's connection: it connects at once, and again after
 // an end, after a wait that grows to 30 seconds, or when woken; and,
 // after an idle end or a refused token, when woken, or every pollEvery.
+// An owner's connection (accept) takes the place of the mirror's own, or
+// of the owner's earlier one, at any time.
 func (m *mirror) run(ctx context.Context) {
 	logger := m.f.host.Logger()
 	backoff := m.f.least
 	asleep := false
-	for ctx.Err() == nil {
-		if asleep {
-			timer := time.NewTimer(pollEvery)
-			select {
-			case <-ctx.Done():
-			case <-m.wake:
-			case <-timer.C:
-			}
-			timer.Stop()
+	var next *accepted
+	// wait waits for d, a wake, or an owner's connection.
+	wait := func(d time.Duration) {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-m.wake:
+		case <-timer.C:
+		case a := <-m.accepted:
+			next = &a
 		}
+	}
+	for ctx.Err() == nil {
+		if asleep && next == nil {
+			wait(pollEvery)
+		}
+		owner := next
+		next = nil
 		began := time.Now()
-		err := m.session(ctx)
+		err := m.session(ctx, owner, &next)
 		switch {
 		case ctx.Err() != nil:
 			return
+		case next != nil:
+			asleep, backoff = false, m.f.least
+			continue
 		case errors.Is(err, errIdle):
 			m.setState(MirrorAsleep)
 			asleep, backoff = true, m.f.least
@@ -637,42 +713,43 @@ func (m *mirror) run(ctx context.Context) {
 		}
 		// A write of a user's that waits for a connection (connection)
 		// wakes the mirror at once, rather than after the wait.
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-		case <-m.wake:
-		case <-timer.C:
-		}
-		timer.Stop()
+		wait(backoff)
 		backoff = min(2*backoff, 30*time.Second)
 	}
 }
 
-// session is one connection to the owner, until it ends.
-func (m *mirror) session(ctx context.Context) error {
-	m.f.mu.Lock()
-	token := m.token
-	m.f.mu.Unlock()
-	if token == "" {
-		return errRefused
-	}
-	q := newFrameQueue()
-	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), apron.AuthParams{Scheme: "token", Token: token}, client.OnFrame(q.push))
-	if e, ok := errors.AsType[*apron.Error](err); ok && e.Code == apron.CodeDenied {
-		return fmt.Errorf("%w: %v", errRefused, err)
-	}
-	if err != nil {
-		return err
+// session is one connection to the owner, until it ends: owner's, which
+// the owner opened, or else one the mirror opens. An owner's connection
+// that arrives meanwhile ends it, set in next.
+func (m *mirror) session(ctx context.Context, owner *accepted, next **accepted) error {
+	var conn *client.Conn
+	var q *frameQueue
+	if owner != nil {
+		conn, q = owner.conn, owner.q
+	} else {
+		m.f.mu.Lock()
+		token := m.token
+		m.f.mu.Unlock()
+		if token == "" {
+			return errRefused
+		}
+		q = newFrameQueue()
+		var err error
+		conn, err = client.Dial(ctx, m.f.dialURL(m.p.address), m.f.linkAuthParams(token), client.OnFrame(q.push))
+		if e, ok := errors.AsType[*apron.Error](err); ok && e.Code == apron.CodeDenied {
+			return fmt.Errorf("%w: %v", errRefused, err)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	defer conn.Close()
-	if remote, _ := conn.Identity().Ext.Remote(); remote.Server != m.f.self || remote.UserID != "" {
-		return fmt.Errorf("%w: %s is no link of this server's", errRefused, conn.UserID())
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m.setConn(conn, q)
-	defer m.setConn(nil, nil)
-	sleeps := m.registerWake(ctx, conn)
+	m.setConn(conn, q, owner != nil)
+	defer m.setConn(nil, nil, false)
+	// A connection the owner opened stays open: the owner closes it.
+	sleeps := owner == nil && m.registerWake(ctx, conn)
 	if err := m.checkShares(ctx, conn); err != nil {
 		return err
 	}
@@ -690,6 +767,10 @@ func (m *mirror) session(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case a := <-m.accepted:
+			// The mirror keeps the owner's connection, the latest.
+			*next = &a
+			return errPreempted
 		case <-m.wake:
 			if err := m.catchUp(ctx, conn); err != nil {
 				return err
@@ -714,11 +795,12 @@ func (m *mirror) session(ctx context.Context) error {
 	}
 }
 
-// setConn sets the connection to the owner and its queue, nil for none.
-func (m *mirror) setConn(conn *client.Conn, q *frameQueue) {
+// setConn sets the connection to the owner and its queue, nil for none,
+// and whether the owner opened it.
+func (m *mirror) setConn(conn *client.Conn, q *frameQueue, byOwner bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.conn, m.queue, m.applied = conn, q, 0
+	m.conn, m.queue, m.applied, m.byOwner = conn, q, 0, byOwner
 	m.active = time.Now()
 	if conn != nil {
 		m.state = MirrorConnected
@@ -859,6 +941,9 @@ func (m *mirror) checkShares(ctx context.Context, conn *client.Conn) error {
 	joined := make(map[string]apron.RoomView)
 	for _, room := range listed.Joined {
 		joined[room.RoomID] = room
+	}
+	if err := m.mirrorJoined(ctx, conn, listed.Joined); err != nil {
+		return err
 	}
 	parents := make(map[string]bool)
 	for _, s := range m.sharesList() {

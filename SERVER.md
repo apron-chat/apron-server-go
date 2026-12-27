@@ -3531,9 +3531,9 @@ passes their writes to the owner. It is the extension `remote`, package
 off until `--remote.self` names the server's address:
 
 - `--remote.self <address>`, such as `wss://chat.example/ws`: this
-  server's address, as other servers dial it and its invites carry it.
-  A mirror checks that the link an invite signs in as is bound to it, and
-  serves its webhooks on its host and port.
+  server's address, as other servers dial it, its invites carry it, and
+  its sign-ins with a link's token state it; a mirror also serves its
+  webhooks on its host and port.
 - `--remote.linger <duration>` (default 30s): how long a mirror's
   connection to an owner stays open with nothing to do before it closes,
   when the owner offers a webhook to wake it; 0 stays connected.
@@ -3553,17 +3553,40 @@ a room, in one process, and says how to run two `aprond`s that do.
 The server advertises `ext:remote` once it has a link. Admins share
 rooms with `/remote`, which only they may run:
 
-- `/remote invite <address>` in a room of this server's shares it with
-  the server at `address`: it binds the link to that address, makes its
-  account, `link-<host>` (such as `link-b.example`), if it has none,
-  joins the account to the room and its threads that every member sees,
-  and replies with an invite, in a `~private` notice, inside a code span:
-  `https://link.apron.chat/#server=<this server>&room=<room_id>&token=<token>`,
-  with a new token of the account's (a service token that lasts ten
-  years; the account keeps its four newest). It is refused in a mirror
-  room, and for this server's own address.
-- `/remote connect <invite>`, in any room, mirrors the invite's room:
-  see below.
+Either server makes the link's token, in an invite, and either server
+connects; the roles stay: the owner is the Apron server on the
+connection, the mirror its client.
+
+- `/remote invite` in a room of this server's makes an invite to share
+  it, in a `~private` notice, inside a code span:
+  `apron:?server=<this server>&room=<room_id>&token=<token>`, with a new
+  token. The first server that signs in with it, stating its address in
+  the auth's `ext.remote.server`, is the mirror it shares the room with:
+  the server binds the link to that address, makes its account,
+  `link-<host>` (such as `link-b.example`), if it has none, joins the
+  account to the room and its threads that every member sees, and keeps
+  the token as a service token of the account's, which lasts ten years
+  (the account keeps its four newest), and signs in for that address
+  alone. An invite makes one link, and waits a week for its first
+  sign-in. It is refused in a mirror room.
+- `/remote accept`, in any room, makes an invite of this server's as a
+  mirror, `apron:?server=<this server>&token=<token>`, with no room. An
+  admin of the owner runs `/remote connect` with it in each room to
+  share; the owner then connects to this server, signed in with the
+  token and its address. The first owner that does is the one the token
+  is bound to: this server turns the connection around
+  (`server.Conn.Swap`), reads the owner's rooms on it as on a connection
+  it opened, and makes a mirror room for each room the link has joined
+  there, with the admin who ran `/remote accept` as its first member.
+  While the owner's connection is open, this server opens none of its
+  own, and when both connect at once, it keeps the owner's.
+- `/remote connect <invite>` with an owner's invite, in any room,
+  mirrors the invite's room: see below. With a mirror's invite of
+  `/remote accept`, in a room of this server's, it shares the room with
+  that server as `/remote invite` does at the first sign-in, for the
+  invite's address, and connects to it, signed in there as the link's
+  account (`Link.DialAccount`), and stays connected, also after a
+  restart. The same invite in another room shares that room too.
 - `/remote unshare` in a mirror room makes the link leave the owner's
   room, which stops the mirror room; in a room this server shares, every
   mirror's account leaves it. The owner's admin also stops sharing a room
@@ -3575,9 +3598,9 @@ rooms with `/remote`, which only they may run:
   to the owner, connecting, asleep until the owner wakes it, or refused,
   its token revoked (`Federation.Mirroring`).
 - `/remote revoke <address>` revokes the tokens of the link's account for
-  that server, which then connects no more until a new invite; and, for an
-  owner this server mirrors, forgets its token, until a new `/remote
-  connect`.
+  that server, which then connects no more until a new invite, and stops
+  connecting to it; and, for an owner this server mirrors, forgets its
+  token, until a new invite.
 
 **The owner's side** is the server's own
 ([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the
@@ -3591,8 +3614,8 @@ moderators delete any message they see, the only delete that reaches
 every mirror.
 
 **The mirror's side.** `/remote connect <invite>` signs in with the
-invite's token, checks that `you.ext.remote.server` is this server's
-address, reads the owner's room with its members, and makes a mirror
+invite's token, stating this server's address in `ext.remote.server`,
+reads the owner's room with its members, and makes a mirror
 room with the owner room's title and description, private exactly when
 the owner's room is, with the admin who ran it as its first member, and
 `ext.remote` naming the owner's server and room. It joins the owner's
@@ -3603,7 +3626,9 @@ mirror room starts at the owner room's `latest_log_id`: nothing older is
 copied. The latest token is kept for the owner, and one connection to
 the owner carries every room the two servers share.
 
-A goroutine for each owner keeps the connection, signed in as the link:
+A goroutine for each owner keeps the connection, signed in as the link,
+one it opens, or one the owner opened (`/remote accept`), which it does
+not close when idle:
 on each connection it stops the mirror rooms whose rooms the link is no
 longer in (`room_list`), and the mirror threads whose threads it left;
 registers its webhook (below); sends what waits; and reads the owner's

@@ -10,55 +10,86 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/bridge"
 )
 
-// The owner's side: /remote invite shares a room with a mirror server,
-// through the link for its address, which it makes, with its account, if
-// there is none, and joins to the room (Link.Share); the invite carries a
-// new token of the account's. aprond does the rest: the account's
-// requests as the mirror's users, its scope, its webhook.
+// The owner's side: /remote invite makes an invite to share a room, with
+// a new token, which binds the link to the address of its first sign-in
+// (linkAuth): it makes the link for that address, with its account, if
+// there is none, joins it to the room (Link.Share), and adopts the token
+// as the account's (Bot.AdoptToken). /remote connect with a mirror's
+// invite (links.go) does the same at once, for the invite's address, and
+// connects to the mirror. aprond does the rest: the account's requests as
+// the mirror's users, its scope, its webhook.
 
-// tokenLifetime is how long an invite's token signs in: the recipe's link
-// token is never rotated, and a mirror keeps the latest it was given.
+// tokenLifetime is how long a link's token signs in: the recipe's link
+// token is never rotated, and each server keeps the latest it used.
 const tokenLifetime = 10 * 365 * 24 * time.Hour
 
+// inviteLifetime is how long an invite of /remote invite or /remote
+// accept waits for its first sign-in.
+const inviteLifetime = 7 * 24 * time.Hour
+
 // keptTokens is how many tokens a link's account keeps, the newest: each
-// invite issues one, and a few earlier ones keep working, for invites
+// invite brings one, and a few earlier ones keep working, for invites
 // still on their way.
 const keptTokens = 4
 
-// invite is /remote invite <address> in a room this server hosts.
-func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall, address string) error {
-	server, err := apron.NormalizeAddress(address)
+// pendingInvite is an invite of /remote invite (Room) or /remote accept
+// (no Room) that no server signed in with yet: by whom, and when.
+type pendingInvite struct {
+	Room    string    `json:"room,omitempty"`
+	By      string    `json:"by"`
+	Created time.Time `json:"created"`
+}
+
+// invite is /remote invite in a room this server hosts: an invite with a
+// new token, which the server that signs in with it first, a mirror,
+// binds to its address.
+func (f *Federation) invite(_ context.Context, call *aprond.CommandCall, arg string) error {
 	switch {
-	case err != nil:
-		return call.UsageError("the address of the other server, such as wss://chat.example/ws: " + err.Error())
-	case server == f.self:
-		return aprond.InvalidParams("That is this server's own address")
+	case arg != "":
+		return call.UsageError("/remote invite takes no address: the server that signs in with the invite first is the one it shares the room with")
 	case f.mirrors(call.Room.ID):
 		return aprond.InvalidParams("This room mirrors another server's room: only its owner shares it")
 	}
-	if _, err := apron.RemoteUserID("x", server); err != nil {
-		return aprond.InvalidParams(err.Error())
+	token := aprond.NewLinkToken()
+	if err := f.host.Store().Put(keyInvite+tokenKey(token), pendingInvite{Room: call.Room.ID, By: call.User.ID, Created: time.Now()}); err != nil {
+		return err
 	}
-	p := f.peer(server)
+	invite := apron.Link{Server: f.self, Room: call.Room.ID, Token: token}.Apron()
+	call.Notice(fmt.Sprintf("An admin of the server to share this room with runs `/remote connect` with this invite there. The first server that connects with it signs in as this server's link for that server: keep it secret, and give it only to the server it is for.\n\n`%s`", invite))
+	return nil
+}
+
+// share shares the room roomID with the server of p, the link's mirror,
+// through its account, which it makes if there is none, and keeps token
+// as the account's, with the newest of its others.
+func (f *Federation) shareWith(ctx context.Context, p *peer, roomID, token string) error {
 	if err := f.bind(p); err != nil {
 		return aprond.InvalidParams(err.Error())
 	}
 	f.mu.Lock()
 	account := p.account
 	f.mu.Unlock()
+	var err error
 	if account == nil {
 		if account, err = f.makeAccount(ctx, p); err != nil {
 			return err
 		}
 	}
-	if err := p.link.Share(ctx, call.Room.ID); err != nil {
+	if err := p.link.Share(ctx, roomID); err != nil {
 		return err
 	}
-	// The newest tokens are kept, and the others revoked first, so that
-	// the account holds at most keptTokens with the new one.
+	return f.adopt(ctx, account, token, "invite to "+roomID)
+}
+
+// adopt makes token one of the account's service tokens, unless it is
+// one: the newest are kept, and the others revoked first, so that the
+// account holds at most keptTokens with the new one.
+func (f *Federation) adopt(ctx context.Context, account *aprond.Bot, token, name string) error {
+	if _, ok := account.TokenID(token); ok {
+		return nil
+	}
 	tokens := account.ServiceTokens()
 	slices.SortFunc(tokens, func(a, b aprond.ServiceToken) int { return b.Created.Compare(a.Created) })
 	for _, t := range tokens[min(len(tokens), keptTokens-1):] {
@@ -66,13 +97,8 @@ func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall, addre
 			return err
 		}
 	}
-	token, err := account.IssueToken(ctx, aprond.ServiceTokenOptions{Name: "invite to " + call.Room.ID, Lifetime: tokenLifetime})
-	if err != nil {
-		return err
-	}
-	invite := "https://link.apron.chat/#server=" + bridge.LinkValue(f.self) + "&room=" + bridge.LinkValue(call.Room.ID) + "&token=" + bridge.LinkValue(token.Token)
-	call.Notice(fmt.Sprintf("This room is shared with %s now. An admin there runs `/remote connect` with this invite, which signs in as this server's link for %s: keep it secret.\n\n`%s`", p.host, p.host, invite))
-	return nil
+	_, err := account.AdoptToken(ctx, token, aprond.ServiceTokenOptions{Name: name, Lifetime: tokenLifetime})
+	return err
 }
 
 // makeAccount makes the account of p's link, which p signs in as,
@@ -213,6 +239,12 @@ func (f *Federation) mirrorState(p *peer) string {
 func (m *mirror) describeState() string {
 	switch m.connState() {
 	case MirrorConnected:
+		m.mu.Lock()
+		byOwner := m.byOwner
+		m.mu.Unlock()
+		if byOwner {
+			return "connected, by " + m.p.host
+		}
 		return "connected"
 	case MirrorAsleep:
 		return "asleep, until " + m.p.host + " wakes it"
@@ -254,6 +286,9 @@ func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, addre
 			if ok {
 				revoked++
 			}
+		}
+		if err := f.stopDialing(p); err != nil {
+			return err
 		}
 		done = append(done, fmt.Sprintf("revoked %d tokens of %s's link, which no longer signs in until a new invite", revoked, p.host))
 	}

@@ -98,7 +98,7 @@ func (m *mirror) applyFrame(ctx context.Context, conn *client.Conn, frame apron.
 			m.stop(ctx, left.RoomID, m.stoppedBy())
 		}
 		for i := range update.Joined {
-			if err := m.joinedRoom(ctx, update.Joined[i], users); err != nil {
+			if err := m.joinedRoom(ctx, conn, update.Joined[i], users); err != nil {
 				return err
 			}
 		}
@@ -132,11 +132,16 @@ func (m *mirror) applyAndAdvance(ctx context.Context, r record) error {
 	return m.advance(r.logID)
 }
 
-// joinedRoom follows the link joining a room: a thread of a mirror room,
+// joinedRoom follows the link joining a room: a room on a link of /remote
+// accept gets its mirror room (mirrorJoined); a thread of a mirror room,
 // or of a mirror thread, gets its mirror thread, with the members the
 // room_update lists, which carry its creator, who joined before the link.
-func (m *mirror) joinedRoom(ctx context.Context, view apron.RoomView, users map[string]apron.User) error {
-	if !view.IsThread() || view.Private {
+func (m *mirror) joinedRoom(ctx context.Context, conn *client.Conn, view apron.RoomView, users map[string]apron.User) error {
+	if !view.IsThread() {
+		// A room the owner shares on a link of /remote accept.
+		return m.mirrorJoined(ctx, conn, []apron.RoomView{view})
+	}
+	if view.Private {
 		return nil
 	}
 	parent, ok := m.share(view.ParentRoomID)

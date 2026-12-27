@@ -331,6 +331,10 @@ type Server struct {
 	// profileHooks their OnProfile functions.
 	takeovers    []takeover
 	profileHooks []func(ctx context.Context, userID string)
+	// linkAuth is the extension's that answers link sign-ins
+	// (Registrar.LinkAuth), and linkAuthHost that extension's Host.
+	linkAuth     LinkAuthFunc
+	linkAuthHost *Host
 	extData      *kv.Values
 	// extContext is canceled by Shutdown, which waits for extensionWork:
 	// Host.Go goroutines and event followers.

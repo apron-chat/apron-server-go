@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -72,7 +73,23 @@ func describeService(t *serviceToken) ServiceToken {
 // IssueToken issues a service token that signs in as the bot from any
 // origin, and returns it once it is stored. A bot holds at most ten.
 func (b *Bot) IssueToken(ctx context.Context, options ServiceTokenOptions) (ServiceToken, error) {
-	return b.s.issueServiceToken(ctx, b.userID, options, "", 0)
+	return b.s.issueServiceToken(ctx, b.userID, options, "", 0, "")
+}
+
+// AdoptToken makes token, which this server did not make, a service token
+// of the bot's, as IssueToken does a new one: a link's token of trusted
+// federation, which both servers keep, and either made, in an invite
+// (shazow/apron recipes/trusted_federation.md, "Links"), such as one that
+// another server made (/remote accept), or one of this server's own that
+// an invite carried before the link's account existed (NewLinkToken). It
+// is refused for a token that is empty, longer than 512 bytes, or has
+// whitespace or control characters, or that signs in already. The
+// returned ServiceToken carries token.
+func (b *Bot) AdoptToken(ctx context.Context, token string, options ServiceTokenOptions) (ServiceToken, error) {
+	if token == "" || len(token) > 512 || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return ServiceToken{}, errors.New("apron: a token is 1 to 512 bytes, without whitespace or control characters")
+	}
+	return b.s.issueServiceToken(ctx, b.userID, options, "", 0, token)
 }
 
 // RotateToken issues a token as IssueToken does that replaces the token
@@ -83,7 +100,20 @@ func (b *Bot) RotateToken(ctx context.Context, id string, overlap time.Duration,
 	if overlap < 0 {
 		return ServiceToken{}, errors.New("apron: a rotation's overlap is not negative")
 	}
-	return b.s.issueServiceToken(ctx, b.userID, options, id, overlap)
+	return b.s.issueServiceToken(ctx, b.userID, options, id, overlap, "")
+}
+
+// TokenID is the ID of the bot's service token token, and whether token
+// is one that signs in, such as one it adopted (AdoptToken).
+func (b *Bot) TokenID(token string) (string, bool) {
+	s := b.s
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t := s.services.Get(sha256.Sum256([]byte(token)))
+	if t == nil || t.User.id != b.userID || !time.Now().Before(t.Expires) {
+		return "", false
+	}
+	return t.ID, true
 }
 
 // ServiceTokens lists the bot's service tokens, without the tokens.
@@ -119,7 +149,7 @@ func (b *Bot) RevokeToken(ctx context.Context, id string) (bool, error) {
 	return found, f.Wait(ctx)
 }
 
-func (s *Server) issueServiceToken(ctx context.Context, userID string, options ServiceTokenOptions, replaces string, overlap time.Duration) (ServiceToken, error) {
+func (s *Server) issueServiceToken(ctx context.Context, userID string, options ServiceTokenOptions, replaces string, overlap time.Duration, adopted string) (ServiceToken, error) {
 	lifetime := cmp.Or(options.Lifetime, DefaultServiceTokenLifetime)
 	if lifetime < 0 {
 		return ServiceToken{}, errors.New("apron: a service token's lifetime is positive")
@@ -128,11 +158,18 @@ func (s *Server) issueServiceToken(ctx context.Context, userID string, options S
 		return ServiceToken{}, fmt.Errorf("apron: a service token's name is at most %d bytes", services.MaxNameBytes)
 	}
 	token, key := services.NewToken()
+	if adopted != "" {
+		token, key = adopted, sha256.Sum256([]byte(adopted))
+	}
 	now := time.Now()
 	s.mu.Lock()
 	if s.store.Stopped() {
 		s.unlock()
 		return ServiceToken{}, ErrServerClosed
+	}
+	if s.services.Get(key) != nil {
+		s.unlock()
+		return ServiceToken{}, errors.New("apron: that token signs in already")
 	}
 	u := s.users.Get(userID)
 	if u == nil {
@@ -230,6 +267,12 @@ func (s *Server) authenticateServiceLocked(c *client, reply server.Reply[apron.A
 	t := s.services.Get(key)
 	if t == nil || !time.Now().Before(t.Expires) {
 		return &Error{Code: CodeDenied, Message: "This service token is not valid"}
+	}
+	if t.User.Link != "" {
+		// A link's account signs in for its address alone.
+		if err := linkAddressError(t.User.Link, statedAddress(authParams(reply))); err != nil {
+			return err
+		}
 	}
 	return s.signInAsLocked(c, reply, t.User, signInWith{service: key, manage: t.Manage}, false)
 }

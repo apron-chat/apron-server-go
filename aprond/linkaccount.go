@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -407,4 +409,84 @@ func portOf(u *url.URL) string {
 		return "443"
 	}
 	return "80"
+}
+
+// DialAccountOptions describe how Link.DialAccount opens the connection
+// of a link's account.
+type DialAccountOptions struct {
+	// Token is the link's token, which the remote server keeps, and
+	// which is a service token of the account's here (Bot.AdoptToken):
+	// revoking it closes the connection, and stops it signing in.
+	Token string
+	// From is this server's own address, which the sign-in states.
+	From string
+	// URL is where to dial, if not the link's address, such as behind a
+	// proxy, or in a test.
+	URL string
+	// OnState, if set, is told each change of the connection.
+	OnState func(server.LinkState)
+}
+
+// DialAccount opens the connection of the link's account from this side,
+// which the remote server, the mirror of rooms that the account shares,
+// would otherwise open: an owner of trusted federation connecting to its
+// mirror (shazow/apron recipes/trusted_federation.md, "Link
+// connections"). It dials the link's address, signs in there with the
+// link's token and this server's address, and then serves the connection
+// as any other, signed in as the account, as the mirror would be with
+// the token. It keeps the connection open, dialing again after each end,
+// until ctx ends, which it returns, as server.Server.DialLink does. It
+// fails at once for a link without an account, or for a token that is no
+// service token of the account's.
+func (l *Link) DialAccount(ctx context.Context, options DialAccountOptions) error {
+	s := l.host.s
+	key := sha256.Sum256([]byte(options.Token))
+	s.mu.RLock()
+	u := s.linkAccounts[l.address]
+	t := s.services.Get(key)
+	s.mu.RUnlock()
+	switch {
+	case u == nil:
+		return errors.New("apron: the link has no account (Link.Account)")
+	case t == nil || t.User != u:
+		return errors.New("apron: the token is no service token of the link's account (Bot.AdoptToken)")
+	}
+	invite := apron.Link{Server: l.address, Token: options.Token}.Apron()
+	opts := []server.DialOption{server.DialFrom(options.From), server.DialSignIn(func(wc *server.Conn) error {
+		return s.signInDialed(wc, key)
+	})}
+	if options.URL != "" {
+		opts = append(opts, server.DialURL(options.URL))
+	}
+	return s.srv.DialLink(ctx, invite, options.OnState, opts...)
+}
+
+// signInDialed signs a link's connection that this server opened in as
+// the account whose service token key is, as an auth with the token
+// would: it refuses one that no longer signs in.
+func (s *Server) signInDialed(wc *server.Conn, key [32]byte) error {
+	c, ok := wc.Data().(*client)
+	if !ok {
+		return errors.New("apron: a dialed connection without its client")
+	}
+	s.mu.Lock()
+	defer s.unlock()
+	t := s.services.Get(key)
+	switch {
+	case s.closed:
+		return ErrServerClosed
+	case t == nil || !time.Now().Before(t.Expires):
+		return errors.New("apron: the link's token no longer signs in")
+	case c.conn.Closing():
+		return apron.ErrClosed
+	}
+	if err := s.admitLocked(t.User); err != nil {
+		return err
+	}
+	c.setService(key, false)
+	s.attachLocked(c, t.User)
+	s.refreshFrameLocked(c, t.User)
+	s.sendAfterAuthLocked(c)
+	s.signedInLocked(c, t.User)
+	return nil
 }

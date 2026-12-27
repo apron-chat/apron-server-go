@@ -14,11 +14,11 @@ loopback port with a SQLite store in a temporary directory, and with
 trusted federation on (`--remote.self`, set as `federation.Settings.Self`).
 Then, through client connections, as people would in an app:
 
-1. A's admin makes a room, Ops, and shares it with B: `/remote invite
-   ws://localhost:8402/ws`. The reply is an invite: a link that carries a
-   token of A's link account for B.
-2. B's admin runs `/remote connect <invite>`. B signs in to A as the link,
-   checks that it is B's, and makes a mirror room of Ops.
+1. A's admin makes a room, Ops, and an invite to share it: `/remote
+   invite`. The reply is an invite: a link that carries a new token.
+2. B's admin runs `/remote connect <invite>`. B signs in to A with it,
+   stating its own address, which binds A's link to B, and makes a
+   mirror room of Ops.
 3. Carol signs in to A with email, which makes her account, `carol`, and
    posts in Ops. B copies it into the mirror room, from
    `carol@localhost:8401`.
@@ -51,10 +51,10 @@ the invite's token cut short:
 A is ws://localhost:8401/ws
 B is ws://localhost:8402/ws
 
-A's admin, in Ops: /remote invite ws://localhost:8402/ws
-  > This room is shared with localhost:8402 now. An admin there runs `/remote connect` with this invite, which signs in as this server's link for localhost:8402: keep it secret.
+A's admin, in Ops: /remote invite
+  > An admin of the server to share this room with runs `/remote connect` with this invite there. The first server that connects with it signs in as this server's link for that server: keep it secret, and give it only to the server it is for.
   >
-  > `https://link.apron.chat/#server=ws://localhost:8401/ws&room=1796254542274&token=apron_service_rlNV…`
+  > `apron:?server=ws://localhost:8401/ws&room=1796254542274&token=apron_link_rlNV…`
 
 B's admin: /remote connect <the invite>
   > Connected: room `1796254542277` mirrors Ops of localhost:8401 from now on.
@@ -152,9 +152,17 @@ sign-in, or a link that carries it:
 `https://link.apron.chat/#server=ws://localhost:8401/ws&token=$(cat a.token)`.
 Then, as above:
 
-1. On A, in a room: `/remote invite ws://localhost:8402/ws`.
+1. On A, in a room: `/remote invite`.
 2. On B, in any room: `/remote connect <the invite>`.
 3. On B, add people to the new mirror room, as to any room.
+
+Or the other way around, when A is to connect to B, such as when A
+cannot be reached from B:
+
+1. On B, in any room: `/remote accept`.
+2. On A, in each room to share: `/remote connect <the invite>`. A
+   connects to B, and stays connected; B makes a mirror room of each,
+   with B's admin in it.
 
 `/remote list` shows what each server shares and mirrors, and whether
 the mirror is connected, asleep, or refused; `/remote unshare` and
@@ -171,10 +179,10 @@ Everything here is `aprond`'s and `aprond/federation`'s; the demo only
 drives it.
 
 **Link accounts.** For each mirror server, the owner binds a link to its
-address (`Host.Remote`), and `/remote invite` makes the link's account
-(`Link.Account`), `link-<host>`: a bot whose user object carries
-`ext.remote.server`, the mirror's address. B checks that at `/remote
-connect`, so an invite meant for another server is refused. The rooms the
+address, the one its invite's first sign-in states (`Host.Remote`), and
+makes the link's account (`Link.Account`), `link-<host>`: a bot whose
+user object carries `ext.remote.server`, the mirror's address. The
+token then signs in for that address alone. The rooms the
 account has joined (`Link.Share`) are the link's rooms. It joins their
 threads that every member sees, and removing it, or `Link.Unshare`,
 stops the share. The invite's token is a service token of the account's,

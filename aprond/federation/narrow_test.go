@@ -13,8 +13,8 @@ import (
 // mirror, would.
 func (w *world) linkConn() *client.Conn {
 	w.t.Helper()
-	_, _, token, _ := parseInvite(w.invite)
-	conn, err := client.Dial(testContext(w.t), w.a.WebSocketURL(), apron.AuthParams{Scheme: "token", Token: token})
+	invite, _ := apron.ParseLink(w.invite)
+	conn, err := client.Dial(testContext(w.t), w.a.WebSocketURL(), apron.AuthParams{Scheme: "token", Token: invite.Token})
 	if err != nil {
 		w.t.Fatal(err)
 	}
