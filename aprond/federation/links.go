@@ -301,6 +301,6 @@ func (m *mirror) accept(t server.Transport) {
 	case m.accepted <- accepted{conn, q}:
 	case <-conn.Done():
 	case <-base.Done():
-		conn.Close()
+		_ = conn.Close()
 	}
 }
