@@ -40,7 +40,7 @@ type Options struct {
 
 	Addr                   string   `long:"addr" default:"127.0.0.1:8080" description:"HTTP and WebSocket listen address; :8080 listens on every interface"`
 	StaticDir              string   `long:"static-dir" description:"Directory of a built frontend to serve from the root, such as a local apron-web build in development; without it, the root sends browsers to --client-url"`
-	ClientOrigins          []string `long:"client-origin" default:"*" description:"Origin pattern of web clients on other sites that may connect, beside --origin, such as those --client-url offers; repeat for more (* allows any, empty allows none)"`
+	ClientOrigins          []string `long:"client-origin" default:"*" description:"Origin pattern of web clients on other sites that may connect, beside --origin, such as those --client-url offers; repeat for more (* allows any; empty allows only --origin)"`
 	ClientURL              string   `long:"client-url" default:"https://link.apron.chat/" description:"Without --static-dir, where a browser that opens the server's root goes, with #server=<this server's WebSocket URL>, to choose an Apron app (empty answers 404)"`
 	Origins                []string `long:"origin" description:"Allowed WebSocket origin pattern; repeat for more (default: localhost, 127.0.0.1, and ::1)"`
 	AllowAnyOrigin         bool     `long:"allow-any-origin" description:"Disable WebSocket origin checks, whatever --origin and --client-origin say"`

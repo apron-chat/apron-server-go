@@ -96,7 +96,10 @@ reach.
 A web client connects from its own site, so aprond lets a page on any
 origin open a WebSocket by default (`--client-origin '*'`). That is safe
 because nothing on a connection is ambient: there are no cookies, and a
-page still signs in like any other app. To allow only some sites, list
+page still signs in like any other app. It also lets a page a visitor
+opens reach a server only that visitor can, such as one on `localhost` or
+an intranet, as a guest; list origins, or turn guests off, where that
+matters. To allow only some sites, list
 them with `--client-origin` (repeat it); `--origin` lists the deployment's
 own sites beside them (by default `localhost`, `127.0.0.1` and `::1`), and
 `--client-origin=` allows only those. Apps that aren't in a browser

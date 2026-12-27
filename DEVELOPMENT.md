@@ -286,7 +286,7 @@ make run
 
 Open `http://localhost:8080`. For development, the Go process serves the
 static SvelteKit build (`--static-dir`) and WebSocket endpoint from the same
-origin; no Node.js process is needed. Deployments don't serve a frontend:
+origin; no Node.js process is needed. Deployments needn't serve a frontend:
 without `--static-dir`, the root sends browsers to link.apron.chat.
 `make run` builds the frontend, builds the Go executable, then starts it.
 Use `make serve` to run the existing build. Re-run `make run` after source changes;
