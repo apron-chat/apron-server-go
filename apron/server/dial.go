@@ -42,6 +42,32 @@ var (
 // linkHandshake bounds a link connection's sign-in.
 const linkHandshake = 30 * time.Second
 
+// A DialOption changes how DialLink opens a link's connections.
+type DialOption func(*dialOptions)
+
+type dialOptions struct {
+	url, from string
+	signIn    func(*Conn) error
+}
+
+// DialURL has DialLink dial url in place of the mirror's address, such as
+// behind a proxy, or in a test; the link is still the address's.
+func DialURL(url string) DialOption { return func(o *dialOptions) { o.url = url } }
+
+// DialFrom has DialLink state address as this server's own in its
+// sign-in, in place of Config.Address.
+func DialFrom(address string) DialOption { return func(o *dialOptions) { o.from = address } }
+
+// DialSignIn has signIn sign each connection in as the mirror's link, in
+// place of the Server's own link (Config.Links): for a backend that keeps
+// its links itself, such as with accounts. signIn runs once the
+// connection's server frame is queued, before any frame is read, as the
+// backend's OnConnect does before; its error closes the connection, which
+// DialLink dials again later.
+func DialSignIn(signIn func(*Conn) error) DialOption {
+	return func(o *dialOptions) { o.signIn = signIn }
+}
+
 // errLinkEnded is the Err of a link's connection that ended once open.
 var errLinkEnded = errors.New("apron: the link's connection ended")
 
@@ -55,7 +81,8 @@ var errLinkEnded = errors.New("apron: the link's connection ended")
 //
 // DialLink opens a WebSocket to the mirror's address, reads its server
 // frame, and signs in with the token and this server's own address,
-// Config.Address, which it needs, in ext.remote.server. Once the mirror
+// Config.Address, which it needs unless DialFrom states another, in
+// ext.remote.server. Once the mirror
 // answers, the roles swap: DialLink serves the connection as any network
 // connection that the backend admits (OnConnect), with this server's
 // server frame first, already signed in as the mirror's link, as a mirror
@@ -69,11 +96,31 @@ var errLinkEnded = errors.New("apron: the link's connection ended")
 // told each change, on DialLink's goroutine. DialLink fails at once for
 // an invite it cannot use, and returns apron.ErrClosed once the Server
 // shuts down.
-func (s *Server) DialLink(ctx context.Context, invite string, onState func(LinkState)) error {
+func (s *Server) DialLink(ctx context.Context, invite string, onState func(LinkState), opts ...DialOption) error {
 	s.made()
-	mirror, token, err := s.parseLinkInvite(invite)
+	o := dialOptions{from: s.config.Address}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.from != "" {
+		from, err := apron.NormalizeAddress(o.from)
+		if err != nil {
+			return err
+		}
+		o.from = from
+	}
+	mirror, token, err := parseLinkInvite(invite, o.from)
 	if err != nil {
 		return err
+	}
+	if o.url == "" {
+		o.url = mirror
+	}
+	if o.signIn == nil {
+		o.signIn = func(c *Conn) error {
+			_, err := s.attachLink(c, mirror)
+			return err
+		}
 	}
 	notify := func(state LinkState) {
 		if onState != nil {
@@ -84,7 +131,7 @@ func (s *Server) DialLink(ctx context.Context, invite string, onState func(LinkS
 	wait := linkRetryFirst
 	for {
 		started := time.Now()
-		err := s.dialLinkOnce(ctx, mirror, token, func() { notify(LinkState{Connected: true}) })
+		err := s.dialLinkOnce(ctx, o, token, func() { notify(LinkState{Connected: true}) })
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -108,8 +155,8 @@ func (s *Server) DialLink(ctx context.Context, invite string, onState func(LinkS
 
 // parseLinkInvite reads a mirror's invite for DialLink: the mirror's
 // address, normalized, and the token.
-func (s *Server) parseLinkInvite(invite string) (mirror, token string, err error) {
-	if s.config.Address == "" {
+func parseLinkInvite(invite, from string) (mirror, token string, err error) {
+	if from == "" {
 		return "", "", errors.New("apron: DialLink needs Config.Address, this server's own address, which the link's sign-in states")
 	}
 	l, err := apron.ParseLink(invite)
@@ -127,7 +174,7 @@ func (s *Server) parseLinkInvite(invite string) (mirror, token string, err error
 	if u, _ := url.Parse(mirror); u.Scheme != "ws" && u.Scheme != "wss" {
 		return "", "", fmt.Errorf("apron: the invite's server %q is no ws: or wss: address", mirror)
 	}
-	if mirror == s.config.Address {
+	if mirror == from {
 		return "", "", errors.New("apron: the invite's server is this server's own address")
 	}
 	// The mirror's host is in its users' user_ids here.
@@ -139,7 +186,7 @@ func (s *Server) parseLinkInvite(invite string) (mirror, token string, err error
 
 // dialLinkOnce opens one connection to the mirror, signs in, calls
 // connected, and serves it until it ends.
-func (s *Server) dialLinkOnce(ctx context.Context, mirror, token string, connected func()) error {
+func (s *Server) dialLinkOnce(ctx context.Context, o dialOptions, token string, connected func()) error {
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
@@ -148,20 +195,20 @@ func (s *Server) dialLinkOnce(ctx context.Context, mirror, token string, connect
 	}
 	handshake, cancel := context.WithTimeout(ctx, linkHandshake)
 	defer cancel()
-	ws, _, err := websocket.Dial(handshake, mirror, nil)
+	ws, _, err := websocket.Dial(handshake, o.url, nil)
 	if err != nil {
 		return err
 	}
 	ws.SetReadLimit(s.ReadLimit())
 	t := core.WebSocket{Conn: ws}
-	if err := linkSignIn(handshake, t, token, s.config.Address); err != nil {
+	if err := linkSignIn(handshake, t, token, o.from); err != nil {
 		_ = ws.Close(websocket.StatusNormalClosure, "")
 		return err
 	}
 	cancel()
 	signedIn := false
 	s.serveTransport(ctx, OwnedFrames(t), nil, nil, func(c *Conn) error {
-		if _, err := s.attachLink(c, mirror); err != nil {
+		if err := o.signIn(c); err != nil {
 			return err
 		}
 		signedIn = true

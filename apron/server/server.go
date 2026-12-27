@@ -466,6 +466,13 @@ func (s *Server) serveTransport(ctx context.Context, t Transport, remote net.Add
 	ctx, cancel := context.WithCancel(ctx)
 	c := s.newConn(ctx, cancel, t, s.outgoingQueue(), nil)
 	c.remote, c.request = remote, r
+	inner := t
+	if owned, ok := t.(ownedFrames); ok {
+		inner = owned.Transport
+	}
+	if ws, ok := inner.(core.WebSocket); ok {
+		c.readLimit = ws.Conn.SetReadLimit
+	}
 	c.rt.Start(true)
 
 	// Capacity is checked first, so that a connection refused for it costs

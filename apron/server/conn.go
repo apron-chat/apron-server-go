@@ -34,6 +34,10 @@ type Conn struct {
 	// link is the mirror's link that the connection signed in as
 	// (Config.Links), nil for any other.
 	link atomic.Pointer[link]
+	// swapped is set once the connection is turned around (Swap), and
+	// readLimit, if set, changes its transport's read limit.
+	swapped   atomic.Pointer[swapped]
+	readLimit func(int64)
 
 	mu sync.Mutex
 	// info is the last server frame the connection was sent, or is about
@@ -313,6 +317,9 @@ func (s *Server) BroadcastTo(frame apron.Frame, conns iter.Seq[*Conn]) {
 // woken (core.Conn.SendFrameDeferred): it returns the connection's
 // runtime when it is, else nil.
 func (c *Conn) sendDeferred(frame apron.Frame) *core.Conn {
+	if c.swapped.Load() != nil {
+		return nil
+	}
 	c.mu.Lock()
 	if c.holding {
 		c.held = append(c.held, []apron.Frame{frame})
@@ -328,6 +335,10 @@ func (c *Conn) sendDeferred(frame apron.Frame) *core.Conn {
 
 // enqueue queues frames as one batch.
 func (c *Conn) enqueue(frames []apron.Frame) bool {
+	if c.swapped.Load() != nil {
+		// The backend is the client on a connection turned around.
+		return false
+	}
 	if len(frames) == 1 {
 		return c.rt.SendFrame(frames[0])
 	}

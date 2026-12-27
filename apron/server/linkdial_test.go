@@ -17,6 +17,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
@@ -307,5 +308,98 @@ func TestDialLinkRefused(t *testing.T) {
 	}
 	if got := b.memberIDs(); len(got) != 0 {
 		t.Errorf("members %v, want none", got)
+	}
+}
+
+// swapMirror is a mirror on a Server of its own, whose Auth turns an
+// owner's connection around (Conn.Swap), and runs a client on it.
+type swapMirror struct {
+	backend
+	conns  chan *client.Conn
+	frames chan apron.Frame
+}
+
+func (*swapMirror) ServerInfo(context.Context, *server.Conn) apron.ServerInfo {
+	return apron.ServerInfo{Auth: []string{"token"}, Agent: "mirror/1"}
+}
+
+func (m *swapMirror) Auth(ctx context.Context, c *server.Conn, p apron.AuthParams, reply server.Reply[apron.AuthResult]) error {
+	remote, _ := p.Ext.Remote()
+	if p.Token != "lnk_1" || remote.Server == "" {
+		return apron.Denied("No such token")
+	}
+	t := c.Swap()
+	host := apron.IDHost(remote.Server)
+	if err := reply.Send(apron.AuthResult{You: apron.CurrentUser{User: apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: remote.Server})}}}); err != nil {
+		return err
+	}
+	go func() {
+		conn, err := client.Open(context.Background(), t, client.OnFrame(func(f apron.Frame) { m.frames <- f }))
+		if err != nil {
+			close(m.conns)
+			return
+		}
+		m.conns <- conn
+	}()
+	return nil
+}
+
+// An owner on one Server dials a mirror on another, which turns the
+// connection around: the mirror is then the owner's client, signed in as
+// its link, whatever its own Server sends.
+func TestDialLinkSwap(t *testing.T) {
+	m := &swapMirror{conns: make(chan *client.Conn, 1), frames: make(chan apron.Frame, 64)}
+	ms := wired(m, server.Config{})
+	ts := httptest.NewServer(ms)
+	defer ts.Close()
+	address := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	b := &linkRoom{members: map[*server.Conn]string{}}
+	b.s = wired(b, server.Config{OnlyRoom: "general", OnConnect: b.connected, Address: owner})
+	ada, err := b.s.Local(server.LocalOptions{User: apron.User{UserID: "ada", Name: "Ada"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ada.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.s.DialLink(ctx, apron.Link{Server: address, Token: "lnk_1"}.Apron(), nil)
+
+	conn, ok := <-m.conns
+	if !ok {
+		t.Fatal("the mirror's client did not open")
+	}
+	defer conn.Close()
+	if info := conn.ServerInfo(); info.Agent != "server-test/1" || !info.Has("ext:remote") {
+		t.Errorf("the mirror's client read %+v, want the owner's server frame", info)
+	}
+	// What the mirror's own Server sends the connection is dropped.
+	for _, c := range ms.Conns() {
+		c.Notify(apron.Notice("", "not for the owner"))
+	}
+	if _, err := conn.Call(wait(t), "message", map[string]any{
+		"room_id": "general", "body": map[string]string{"text": "hello"},
+		"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ada.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	var from []string
+	for len(from) < 2 {
+		select {
+		case f := <-m.frames:
+			var msg apron.Message
+			if h, _ := f.Head(); h.Method == "message" && json.Unmarshal(h.Params, &msg) == nil {
+				from = append(from, msg.From.UserID)
+			}
+		case <-wait(t).Done():
+			t.Fatalf("messages from %v, want two", from)
+		}
+	}
+	host := apron.IDHost(address)
+	if want := []string{"bob@" + host, "ada"}; !slices.Equal(from, want) {
+		t.Errorf("messages from %v, want %v", from, want)
 	}
 }

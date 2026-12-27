@@ -321,6 +321,10 @@ func (s *Server) afterReply(ctx context.Context, method string, err error) {
 // panic while it does is logged, and answered error/internal_error when
 // the frame is a request; the connection goes on.
 func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as string) {
+	if p := c.swapped.Load(); p != nil {
+		p.deliver(payload)
+		return
+	}
 	parsed, failed := core.ParseRequest(payload)
 	fields := Fields{parsed.Fields}
 	r := &Request{Method: parsed.Method, ID: parsed.ID, params: parsed.Params, fields: fields, c: c, notification: !parsed.HasID, hasID: parsed.HasID, as: as}

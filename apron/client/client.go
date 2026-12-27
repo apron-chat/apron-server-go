@@ -138,7 +138,7 @@ func HTTPClient(client *http.Client) Option {
 // Conn is a connection to an Apron server: signed in, as Dial returns it,
 // or not yet, as Connect does. Its methods are safe for concurrent use.
 type Conn struct {
-	ws     *websocket.Conn
+	t      transport
 	prefix string
 	nextID atomic.Uint64
 	// frames are the frames waiting for OnFrame, or nil without one;
@@ -250,8 +250,76 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Conn, error) {
 		return nil, err
 	}
 	ws.SetReadLimit(readLimit)
+	return open(ctx, wsTransport{ws}, o)
+}
+
+// Transport carries whole frames both ways for a Conn that Open runs on a
+// connection open already, such as one a server's Swap turned around
+// (package apron/server). Package apron/server's Transport is one.
+type Transport interface {
+	// Read returns the next frame from the server, a slice the Conn keeps.
+	Read(ctx context.Context) ([]byte, error)
+	// Write sends one frame to the server.
+	Write(ctx context.Context, frame []byte) error
+	// Close ends the transport at once.
+	Close() error
+}
+
+// Open runs a Conn on a connection open already, rather than one it opens
+// itself as Connect does, such as a mirror's of trusted federation, where
+// the owner of the rooms connected, signed in, and then serves the
+// connection (shazow/apron recipes/trusted_federation.md, "Link
+// connections"): it returns the Conn once the server frame has arrived
+// (§3.1), as Connect does. The connection may be signed in already, as
+// such a mirror's is, without an auth of the Conn's own: its User is then
+// the zero User, until a me result names it. HTTPClient and Header do not
+// apply. ctx bounds the wait for the server frame, not the connection.
+func Open(ctx context.Context, t Transport, opts ...Option) (*Conn, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return open(ctx, frameTransport{t}, o)
+}
+
+// transport is what a Conn reads and writes on: a WebSocket it opened, or
+// a Transport.
+type transport interface {
+	read() ([]byte, error)
+	write(frame []byte) error
+	// close ends the connection with a closing handshake, if it has one;
+	// closeNow at once.
+	close()
+	closeNow()
+}
+
+// wsTransport is a WebSocket a Conn opened.
+type wsTransport struct{ ws *websocket.Conn }
+
+func (t wsTransport) read() ([]byte, error) {
+	_, payload, err := core.ReadMessage(context.Background(), t.ws)
+	return payload, err
+}
+
+func (t wsTransport) write(frame []byte) error {
+	return t.ws.Write(context.Background(), websocket.MessageText, frame)
+}
+
+func (t wsTransport) close()    { _ = t.ws.Close(websocket.StatusNormalClosure, "") }
+func (t wsTransport) closeNow() { _ = t.ws.CloseNow() }
+
+// frameTransport is a Transport Open was given.
+type frameTransport struct{ t Transport }
+
+func (t frameTransport) read() ([]byte, error)    { return t.t.Read(context.Background()) }
+func (t frameTransport) write(frame []byte) error { return t.t.Write(context.Background(), frame) }
+func (t frameTransport) close()                   { _ = t.t.Close() }
+func (t frameTransport) closeNow()                { _ = t.t.Close() }
+
+// open runs a Conn on t, and returns it once the server frame has arrived.
+func open(ctx context.Context, t transport, o options) (*Conn, error) {
 	c := &Conn{
-		ws:      ws,
+		t:       t,
 		prefix:  rand.Text()[:12] + "-",
 		greeted: make(chan struct{}),
 		done:    make(chan struct{}),
@@ -326,7 +394,7 @@ func (c *Conn) AuthEmail(ctx context.Context, p apron.AuthParams, code func(ctx 
 func (c *Conn) abandon() {
 	c.discard.Store(true)
 	c.shut(apron.ErrClosed)
-	c.ws.CloseNow()
+	c.t.closeNow()
 }
 
 // dialError is why a connection ended while Dial or Connect opened it,
@@ -343,7 +411,7 @@ func (c *Conn) dialError() error {
 // read reads frames until the connection ends.
 func (c *Conn) read() {
 	for {
-		_, payload, err := core.ReadMessage(context.Background(), c.ws)
+		payload, err := c.t.read()
 		if err != nil {
 			c.mu.Lock()
 			if c.failed != nil {
@@ -352,7 +420,7 @@ func (c *Conn) read() {
 			}
 			c.mu.Unlock()
 			c.shut(err)
-			c.ws.CloseNow()
+			c.t.closeNow()
 			return
 		}
 		c.heard.Store(true)
@@ -441,7 +509,7 @@ func (c *Conn) receive(payload []byte) {
 	default:
 		c.discard.Store(true)
 		c.shut(ErrFellBehind)
-		c.ws.CloseNow()
+		c.t.closeNow()
 	}
 }
 
@@ -570,7 +638,7 @@ func (c *Conn) keepAlive() {
 		}
 		if heard := c.heard.Swap(false); pinged && !heard {
 			c.shut(ErrUnanswered)
-			c.ws.CloseNow()
+			c.t.closeNow()
 			return
 		}
 		if c.Notify(context.Background(), "ping", nil) != nil {
@@ -815,7 +883,7 @@ func (c *Conn) write(ctx context.Context, payload []byte) error {
 	c.wmu.Lock()
 	c.writeDeadline.Store(time.Now().Add(writeTimeout).UnixNano())
 	c.writeTimer.Reset(writeTimeout)
-	err := c.ws.Write(context.Background(), websocket.MessageText, payload)
+	err := c.t.write(payload)
 	c.writeDeadline.Store(0)
 	c.writeTimer.Stop()
 	c.wmu.Unlock()
@@ -839,7 +907,7 @@ func (c *Conn) write(ctx context.Context, payload []byte) error {
 // firing late, after the write, or as the next one begins, does nothing.
 func (c *Conn) writeExpired() {
 	if deadline := c.writeDeadline.Load(); deadline != 0 && time.Now().UnixNano() >= deadline {
-		c.ws.CloseNow()
+		c.t.closeNow()
 	}
 }
 
@@ -1001,6 +1069,6 @@ func (c *Conn) Close() error {
 	c.discard.Store(true)
 	ended := c.Err()
 	c.shut(apron.ErrClosed)
-	c.ws.Close(websocket.StatusNormalClosure, "")
+	c.t.close()
 	return ended
 }
