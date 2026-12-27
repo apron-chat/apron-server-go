@@ -203,12 +203,26 @@ type Config struct {
 	// (shazow/apron recipes/trusted_federation.md) for the mirrors it
 	// names: a network connection whose auth has the token scheme, and a
 	// token that Links returns a mirror's address for, signs in as that
-	// mirror's link, before CheckScheme and Auth see it. The Server serves
-	// the link on Local connections that the backend admits as any other
-	// (OnConnect): the link's member, named after the mirror's host, whose
-	// frames the link is sent, and the requests that act as a remote user
-	// (ext.remote.user_id) on that user's own, opened as the user
-	// <user_id>@<mirror host> on its first, with the Ext
+	// mirror's link, before CheckScheme and Auth see it.
+	//
+	// stated is the address the mirror stated as its own in the auth's
+	// ext.remote.server, normalized (apron.NormalizeAddress), "" for none;
+	// the Server refuses an auth that states one that is no address, or
+	// this server's own Address. Links returns the address the token's
+	// link is bound to: for a token of an invite that made no link yet,
+	// such as a new /remote invite's, it binds the link to stated, and
+	// returns stated; for one bound already, the address it is bound to.
+	// Whether one invite makes a link for each address it is used with, or
+	// refuses all but the first, is the backend's policy: the link is
+	// identified by its token and its address. A mirror that states an
+	// address is that address's link or none: the Server refuses a mirror
+	// that Links returns for an auth that stated another.
+	//
+	// The Server serves the link on Local connections that the backend
+	// admits as any other (OnConnect): the link's member, named after the
+	// mirror's host, whose frames the link is sent, and the requests that
+	// act as a remote user (ext.remote.user_id) on that user's own, opened
+	// as the user <user_id>@<mirror host> on its first, with the Ext
 	// {"remote": {"server", "user_id"}}. A backend keeps a Local
 	// connection's Ext in the user objects it makes of it, so that the
 	// mirror knows its own users in the records. With OnlyRoom, a remote
@@ -216,7 +230,14 @@ type Config struct {
 	// member and its remote users stay while no connection of the link is
 	// open, and the mirror reads what it missed with history; the member's
 	// end, as when the backend removes it, ends the link's connections.
-	Links func(ctx context.Context, token string) (mirror string, ok bool)
+	// DialLink opens a connection of a link from this side.
+	Links func(ctx context.Context, token, stated string) (mirror string, ok bool)
+	// Address is this server's own address (§1) as other servers reach
+	// it, such as wss://chat.example/ws, which a link's connection that
+	// this server opens states (DialLink), and which no mirror may state
+	// as its own (Links). A server with an Address or Links advertises
+	// ext:remote.
+	Address string
 }
 
 // New returns a Server for backend, which serves with config. It
@@ -231,6 +252,13 @@ func New(backend Backend, config Config) *Server {
 	}
 	if config.OnlyRoom != "" && !apron.ValidID(config.OnlyRoom) {
 		panic("apron: Config.OnlyRoom is not a valid room_id: " + strconv.Quote(config.OnlyRoom))
+	}
+	if config.Address != "" {
+		address, err := apron.NormalizeAddress(config.Address)
+		if err != nil {
+			panic("apron: Config.Address: " + err.Error())
+		}
+		config.Address = address
 	}
 	perUser := config.DedupSize
 	if perUser == 0 {
@@ -408,6 +436,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ServeTransport serves a connection on any transport until it closes.
 // remote and r describe the client, and may be nil.
 func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Addr, r *http.Request) {
+	s.serveTransport(ctx, t, remote, r, nil)
+}
+
+// serveTransport is ServeTransport, which, with opened, has opened sign
+// the connection in once its server frame is queued, before any frame is
+// read, such as a link's connection that this server opened (DialLink);
+// an error of opened's closes it.
+func (s *Server) serveTransport(ctx context.Context, t Transport, remote net.Addr, r *http.Request, opened func(*Conn) error) {
 	s.made()
 	s.mu.Lock()
 	if s.closed {
@@ -517,6 +553,12 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	c.opened(info)
 	c.rt.SendFrame(frame)
 	c.release(false)
+	if opened != nil {
+		if err := opened(c); err != nil {
+			s.logger().Warn("apron: a connection that this server opened did not sign in", "error", err)
+			return
+		}
+	}
 	// Frames are processed in order, each to completion before the next,
 	// which makes auth a barrier (§3.2.2), by a worker of the connection's
 	// own; the reader goes on reading meanwhile, which keeps the
@@ -586,7 +628,7 @@ func (s *Server) complete(info apron.ServerInfo) apron.ServerInfo {
 		}
 	}
 	// A server with links has remote users, which ext:remote shows.
-	if s.config.Links != nil && !slices.Contains(info.Capabilities, "ext:"+apron.RemoteExt) {
+	if (s.config.Links != nil || s.config.Address != "") && !slices.Contains(info.Capabilities, "ext:"+apron.RemoteExt) {
 		info.Capabilities = append(info.Capabilities, "ext:"+apron.RemoteExt)
 	}
 	if !slices.Contains(info.Capabilities, "status") {

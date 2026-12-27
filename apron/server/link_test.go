@@ -70,7 +70,7 @@ func newLinkRoom(t *testing.T) (*linkRoom, *server.Server) {
 	b.s = wired(b, server.Config{
 		OnlyRoom:  "general",
 		OnConnect: b.connected,
-		Links: func(_ context.Context, token string) (string, bool) {
+		Links: func(_ context.Context, token, _ string) (string, bool) {
 			return mirror, token == "secret"
 		},
 	})

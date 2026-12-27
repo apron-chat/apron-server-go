@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json/jsontext"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
@@ -34,3 +35,11 @@ func (l *Local) Resend(ctx context.Context, n uint64, as, method string, params 
 // SharePrefix makes the ids of l's requests those of other's, as two
 // connections of one client resending a request with its id would.
 func (l *Local) SharePrefix(other *Local) { l.prefix = other.prefix }
+
+// SetLinkRetry sets the waits between a link's connections that DialLink
+// opens, until the test ends.
+func SetLinkRetry(t interface{ Cleanup(func()) }, first time.Duration) {
+	saved := [...]time.Duration{linkRetryFirst, linkRetryMax, linkRetryReset}
+	linkRetryFirst, linkRetryMax = first, 4*first
+	t.Cleanup(func() { linkRetryFirst, linkRetryMax, linkRetryReset = saved[0], saved[1], saved[2] })
+}

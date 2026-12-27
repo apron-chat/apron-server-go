@@ -24,3 +24,26 @@ func TestLinkURL(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLink(t *testing.T) {
+	invite := apron.Link{Server: "wss://a.example/ws", Room: "ops", Token: "lnk_Qm7x+/="}
+	for _, text := range []string{
+		invite.URL(apron.LinkPage),
+		invite.Apron(),
+		"`" + invite.Apron() + "`",
+		" <" + invite.URL("https://open.example/x") + "> ",
+	} {
+		got, err := apron.ParseLink(text)
+		if err != nil || got != invite {
+			t.Errorf("ParseLink(%q) = %+v, %v; want %+v", text, got, err, invite)
+		}
+	}
+	if got, want := invite.Apron(), "apron:?server=wss://a.example/ws&room=ops&token=lnk_Qm7x%2B/%3D"; got != want {
+		t.Errorf("Apron() = %q, want %q", got, want)
+	}
+	for _, text := range []string{"", "wss://a.example/ws", "http://a.example/#server=x", "apron:?", "https://link.apron.chat/#other=1", "apron:?server=%zz"} {
+		if l, err := apron.ParseLink(text); err == nil {
+			t.Errorf("ParseLink(%q) = %+v, want an error", text, l)
+		}
+	}
+}

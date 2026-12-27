@@ -49,9 +49,9 @@ var actsAs = map[string]bool{"message": true, "reactions": true, "me": true, "ro
 
 // signInLink signs c in as the link of the mirror at address mirror,
 // whose member it opens unless it is open: its auth result is the
-// member's user, with the mirror's address in ext.remote.server, which the
-// mirror checks.
-func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror string) {
+// member's user, with the mirror's address in ext.remote.server. stated is
+// the address the auth stated, "" for none, which is mirror's or none.
+func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror, stated string) {
 	if c.UserID() != "" {
 		r.fail(apron.Denied("Already signed in"))
 		return
@@ -62,16 +62,32 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 		r.fail(internalError())
 		return
 	}
-	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, conns: map[*Conn]bool{}, users: map[string]*Local{}})
-	l := v.(*link)
+	if stated != "" && stated != mirror {
+		r.fail(apron.Denied("This token is the link of another server"))
+		return
+	}
 	// What the member is sent from now on goes after the auth result
 	// (§3.2.2), as for any sign-in.
 	c.hold()
 	defer func() { c.release(r.failed()) }()
-	member, err := l.open()
+	you, err := s.attachLink(c, mirror)
 	if err != nil {
 		r.fail(s.protocolError(ctx, "auth", err))
 		return
+	}
+	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
+}
+
+// attachLink signs c in as the link of the mirror at the normalized
+// address mirror, whose member it opens unless it is open, and returns the
+// link's user: the member's, with the mirror's address in
+// ext.remote.server.
+func (s *Server) attachLink(c *Conn, mirror string) (apron.User, error) {
+	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, conns: map[*Conn]bool{}, users: map[string]*Local{}})
+	l := v.(*link)
+	member, err := l.open()
+	if err != nil {
+		return apron.User{}, err
 	}
 	you := member.Identity()
 	// The link's user names its mirror, whatever the backend made of the
@@ -82,7 +98,26 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	l.mu.Lock()
 	l.conns[c] = true
 	l.mu.Unlock()
-	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
+	return you, nil
+}
+
+// statedAddress is the address an auth states as its signer's own, in
+// ext.remote.server, normalized: "" for none, and false for one that is
+// no address.
+func statedAddress(ext apron.Ext) (string, bool) {
+	raw, ok := ext[apron.RemoteExt]
+	if !ok {
+		return "", true
+	}
+	var r apron.Remote
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return "", false
+	}
+	if r.Server == "" {
+		return "", true
+	}
+	address, err := apron.NormalizeAddress(r.Server)
+	return address, err == nil
 }
 
 // open returns the link's member, which it opens unless it is open.

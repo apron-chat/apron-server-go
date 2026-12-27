@@ -707,9 +707,13 @@ func (s *Server) authenticate(ctx context.Context, c *Conn, r *Request) {
 		return
 	}
 	if links := s.config.Links; links != nil && p.Scheme == "token" && !c.Local() {
-		if mirror, ok := links(ctx, p.Token); ok {
-			s.signInLink(ctx, c, r, mirror)
-			return
+		// An auth that states no address, or this server's own, as its
+		// signer's is no link's.
+		if stated, ok := statedAddress(p.Ext); ok && (stated == "" || stated != s.config.Address) {
+			if mirror, ok := links(ctx, p.Token, stated); ok {
+				s.signInLink(ctx, c, r, mirror, stated)
+				return
+			}
 		}
 	}
 	check := checkScheme
