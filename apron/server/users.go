@@ -228,7 +228,7 @@ func (p *publication) sendOwn(c *Conn, w *waker) {
 	if p.youChanged {
 		c.SetIdentity(p.change.After)
 		if p.you != nil {
-			w.add(c.sendDeferred(p.you))
+			c.sendDeferred(p.you, w)
 		}
 	}
 }
@@ -238,6 +238,6 @@ func (p *publication) sendOwn(c *Conn, w *waker) {
 // Except.
 func (p *publication) sendOthers(c *Conn, w *waker) {
 	if p.others != nil && c != p.change.Except && c.UserID() != "" {
-		w.add(c.sendDeferred(p.others))
+		c.sendDeferred(p.others, w)
 	}
 }

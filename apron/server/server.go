@@ -698,7 +698,7 @@ func (s *Server) Broadcast(frame apron.Frame, to func(*Conn) bool) {
 	defer w.wake()
 	for _, c := range s.openConns() {
 		if c.UserID() != "" && c.link.Load() == nil && (to == nil || to(c)) {
-			w.add(c.sendDeferred(frame))
+			c.sendDeferred(frame, &w)
 		}
 	}
 }
