@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -140,6 +141,14 @@ type client struct {
 	// Session's.
 	address string
 	origin  string
+	// connectedAt is when the connection opened, and lastRequest when it
+	// last sent a request, in Unix nanoseconds, 0 for none (/users online).
+	connectedAt time.Time
+	lastRequest atomic.Int64
+	// agent is what the connection's latest auth request named as its
+	// client (§3.2), and method how it last signed in (signInMethod), for
+	// /users online. Guarded by server.mu.
+	agent, method string
 	// authStates are each sign-in scheme's state for the connection, such
 	// as a pending passkey ceremony, which a sign-in to another account
 	// clears. Only the connection's own auth requests use them, one at a
@@ -346,7 +355,10 @@ type Server struct {
 	// allowlist is who may sign in, once an extension restricts sign-in
 	// (allowlist.go); nil lets in anyone.
 	allowlist *allowlist
-	logger    *slog.Logger
+	// access is the access policy (access.go), set before the state is
+	// restored, and never changed.
+	access accessState
+	logger *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
 	// MaxConnections does not bound; remoteUsers counts the links' remote
 	// users that are not forgotten (Link.User, Link.Forget).
@@ -444,6 +456,11 @@ func Open(config Config) (*Server, error) {
 	if config.Avatar != "" && !validAvatar(config.Avatar) {
 		return fail(fmt.Errorf("the server avatar must be an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes))
 	}
+	if ext, ok := config.Access.(Extension); ok && !slices.ContainsFunc(config.Extensions, func(e Extension) bool { return sameExtension(e, ext) }) {
+		// A policy that is an extension too, such as one with commands of
+		// its own, starts first, before the extensions it decides for.
+		config.Extensions = append([]Extension{ext}, config.Extensions...)
+	}
 	for _, extension := range config.Extensions {
 		if configurable, ok := extension.(interface{ Flags() any }); ok {
 			if err := settings.ApplyDefaults(configurable.Flags()); err != nil {
@@ -492,13 +509,19 @@ func Open(config Config) (*Server, error) {
 	log.LinkRoom = s.linkRoomLocked
 	s.users = users.NewTable(s.logger, users.Timers[*userState]{MuteEnded: s.muteEnded, StatusDue: s.statusDue, UnreadDue: s.unreadDue})
 
+	// The tiers decide what the restored users see, and which roles
+	// nothing may grant (reservedLocked); the policy declares them.
+	if err := s.setAccess(config); err != nil {
+		return fail(err)
+	}
+
 	s.extContext, s.extCancel = context.WithCancel(context.Background())
 	for role, holders := range config.Roles {
 		role = normalizeRole(role)
 		if role == "" {
 			return fail(errors.New("Config.Roles grants an empty role"))
 		}
-		if err := checkGrantable(role); err != nil {
+		if err := s.checkGrantable(role); err != nil {
 			return fail(fmt.Errorf("Config.Roles: %w", err))
 		}
 		for _, holder := range holders {

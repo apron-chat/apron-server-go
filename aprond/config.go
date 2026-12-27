@@ -58,9 +58,11 @@ const DefaultTerminalViewerURL = "https://terminal.apron.chat/"
 const DefaultClientURL = "https://link.apron.chat/"
 
 // DefaultClientOrigins are the web clients that may connect to a server by
-// default (Config.ClientOrigins): the hosted Apron web client, one of the
-// apps link.apron.chat offers.
-var DefaultClientOrigins = []string{"https://web.apron.chat"}
+// default (Config.ClientOrigins): any, so that whichever Apron app a visitor
+// picks on link.apron.chat (ClientURL), such as the hosted web client at
+// https://web.apron.chat, connects from its own site. Connections carry no
+// cookies, so a page on any site still has to sign in like any other app.
+var DefaultClientOrigins = []string{"*"}
 
 // Config configures a Server: who may connect and sign in, its limits, what
 // it tells clients about itself, where it keeps state, and its extensions.
@@ -74,13 +76,17 @@ type Config struct {
 	OriginPatterns []string
 	// ClientOrigins are origin patterns, as OriginPatterns', of web clients
 	// on other sites that may connect, such as https://web.apron.chat, which
-	// link.apron.chat (ClientURL) offers. They apply beside OriginPatterns,
-	// so that setting the deployment's own origins keeps them. Connections
+	// link.apron.chat (ClientURL) offers. DefaultConfig allows any ("*").
+	// They apply beside OriginPatterns, so that setting the deployment's own
+	// origins keeps them; to allow only listed origins, set both. Connections
 	// carry no cookies, so a client from one still signs in as any other.
 	ClientOrigins []string
 	// AllowAnyOrigin disables origin checking. Use only for a trusted deployment.
 	AllowAnyOrigin bool
-	// StaticDir serves a built frontend from the HTTP root when non-empty.
+	// StaticDir serves a built frontend from the HTTP root when non-empty,
+	// such as a local apron-web build in development. A deployment does not
+	// need one: without it the root sends visitors to ClientURL, where they
+	// pick the Apron app they prefer.
 	StaticDir string
 	// ClientURL is a page that opens an Apron server in a client, such as
 	// https://link.apron.chat/: without StaticDir, a browser that opens the
@@ -251,6 +257,16 @@ type Config struct {
 	// DisableGuests stops offering guest sign-in (§3.2), so only accounts
 	// sign in: by passkey, email, or an extension's external sign-in.
 	DisableGuests bool
+	// Access decides who comes in, and with which tier, beyond
+	// DisableGuests and an extension's allowlist, which it may only narrow
+	// (Access.SignUpSchemes, Access.SignUp), and which tiers there are: what their users may do,
+	// which rooms they see, where they start, and which roles they are shown
+	// with (Tier). Nil lets in everyone they let in, a guest with GuestTier
+	// and an account with MemberTier. A policy that is also an
+	// Extension, such as package lobby's, starts first of the extensions,
+	// without being listed in Extensions, so that it may register its
+	// commands and keep state (SERVER.md Access policy).
+	Access Access
 	// Title, Description, and Avatar show people which server this is
 	// (§3.1): a plain display name, CommonMark saying in a few words what
 	// the server is about, and a square icon URL that follows the rules
@@ -266,8 +282,9 @@ type Config struct {
 	// email:ada@example.com or external:github:583231, or by a bare user_id
 	// or email address, which names the account with that user_id, and with
 	// that address when it is one. Open refuses a holder that is none of
-	// these, and a role only the server shows, which nothing grants (none
-	// yet). Roles are
+	// these, and a role only a tier shows (TierOptions.Roles), which nothing
+	// grants, such as lobby mode's waiting and welcomed, and guest, whatever
+	// the tiers show (RoleGuest). Roles are
 	// shown beside names; "admin" and "moderator" may also remove others
 	// from rooms (§4.2.2), and "admin" may replace and remove any custom
 	// emoji (ext:emoji) and set the server's title, description, and avatar

@@ -86,7 +86,7 @@ func testRouter(t *testing.T) *commands.Router {
 			Name: "server",
 			Forms: []commands.Form{
 				{Name: "server title", Hint: "[<text>]", Help: "set the title"},
-				{Name: "server title clear", Help: "clear the title", May: admin},
+				{Name: "server title clear", Help: "clear the title", May: admin, Refusal: "/server title clear needs the role admin"},
 			},
 			Run: echo,
 		},
@@ -174,10 +174,11 @@ func TestRun(t *testing.T) {
 			t.Errorf("%q: %v, want %d %q", test.line, err, test.code, test.message)
 		}
 	}
-	// The admin's forms are refused to others.
-	for _, line := range []string{"/ban @a", "/server title clear"} {
-		if _, err := command(t, guest, "", line, "a"); !errors.Is(err, apron.ErrDenied) {
-			t.Errorf("a guest's %s: %v", line, err)
+	// The admin's forms are refused to others, in a form's Refusal if it
+	// has one.
+	for line, want := range map[string]string{"/ban @a": "You cannot use /ban here", "/server title clear": "/server title clear needs the role admin"} {
+		if _, err := command(t, guest, "", line, "a"); !errors.Is(err, apron.ErrDenied) || err.(*apron.Error).Message != want {
+			t.Errorf("a guest's %s: %v, want %q", line, err, want)
 		}
 	}
 	if _, err := command(t, admin, "", "/ban @a", "a"); err != nil {

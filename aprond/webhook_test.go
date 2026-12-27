@@ -2265,6 +2265,7 @@ func TestWebhookFollowsTheRoleBot(t *testing.T) {
 		u := app.users.Get("robo")
 		before := u.views()
 		u.roles = roles
+		app.refreshCapsLocked(u)
 		app.rolesChangedLocked(u, nil, before)
 	}
 	setRoles(nil)

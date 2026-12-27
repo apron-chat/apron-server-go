@@ -668,10 +668,11 @@ func TestPasskeyOriginRefusals(t *testing.T) {
 // A native app connects with the origin its platform writes in client
 // data, which has no host, once the RP accepts it (§4.10), and runs the
 // ceremony with it. Other origins, web ones the RP accepts among them,
-// still need an origin pattern.
+// still need an origin pattern where the deployment lists them.
 func TestNativeAppOrigin(t *testing.T) {
 	const android = "android:apk-key-hash:AbC-_123"
 	config := DefaultConfig()
+	config.ClientOrigins = nil
 	w, err := webauthn.New(&webauthn.Config{RPID: "localhost", RPDisplayName: "Apron", RPOrigins: []string{testPasskeyOrigin, "https://web.example", android}})
 	if err != nil {
 		t.Fatal(err)

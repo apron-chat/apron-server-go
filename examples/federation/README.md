@@ -128,8 +128,8 @@ in as someone else, open `http://localhost:8401/` or
 `http://localhost:8402/`, which send the browser to link.apron.chat to
 choose an app, and sign in as a guest, or with email, such as
 `carol@example.com` on A or `bob@example.com` on B: the demo prints the
-codes the servers email, as `A emails carol@example.com: 418092`. The hosted
-client may connect by default (`--client-origin`), and most browsers
+codes the servers email, as `A emails carol@example.com: 418092`. Web
+clients on any site may connect by default (`--client-origin`), and most browsers
 let an https page open `ws://localhost`. A local client (`make dev-web`) works
 too.
 
