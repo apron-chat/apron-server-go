@@ -84,10 +84,12 @@ type Writer struct {
 
 	batches chan batch
 	done    chan struct{}
-	// stopped and fences are guarded by the server's lock: fences wait
-	// for the next batch queued.
+	// stopped, fences, and whole are guarded by the server's lock: fences
+	// wait for the next batch queued, and whole is set when one of them
+	// waits for every change made so far (Fenced).
 	stopped bool
 	fences  []*Fence
+	whole   bool
 	// err is the store's first failure, after which nothing more is
 	// written.
 	err atomic.Pointer[error]
@@ -108,16 +110,28 @@ func Start(st store.Store, logger *slog.Logger, onError func(error), failedErr, 
 }
 
 // Fence returns a fence that waits for the changes made so far, those of
-// the next Queue included. Called holding the server's lock.
+// the next Queue included, which Fenced reports. Called holding the
+// server's lock.
 func (w *Writer) Fence() *Fence {
+	w.whole = true
+	return w.BatchFence()
+}
+
+// BatchFence returns a fence that waits for the next Queue's batch, and
+// every batch before it, as Fence does, for a change that batch holds
+// whole: Fenced does not report it, so that the server does not hurry
+// for it what it lets lag behind, such as a large room's entry. Called
+// holding the server's lock.
+func (w *Writer) BatchFence() *Fence {
 	f := &Fence{done: make(chan struct{})}
 	w.fences = append(w.fences, f)
 	return f
 }
 
-// Fenced reports whether a fence waits for the next Queue. Called holding
-// the server's lock.
-func (w *Writer) Fenced() bool { return len(w.fences) > 0 }
+// Fenced reports whether a fence waits for every change made so far
+// (Fence), so that the next Queue is to hold them all. Called holding the
+// server's lock.
+func (w *Writer) Fenced() bool { return w.whole }
 
 // Stopped reports whether Stop was called: nothing more is written.
 // Called holding the server's lock.
@@ -128,7 +142,7 @@ func (w *Writer) Stopped() bool { return w.stopped }
 // fences with the closed error. Called holding the server's lock.
 func (w *Writer) Queue(entries []store.Entry) {
 	fences := w.fences
-	w.fences = nil
+	w.fences, w.whole = nil, false
 	if w.stopped {
 		for _, f := range fences {
 			f.release(w.closedErr)

@@ -1140,7 +1140,9 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 		s.remoteUsers++
 	}
 	userID := u.id
-	f := s.newFenceLocked()
+	// The user's entry, and its leaves of a takeover, which are records,
+	// are what this lock stored: no room's entry need be.
+	f := s.newBatchFenceLocked()
 	s.unlock()
 	if err := f.Wait(ctx); err != nil {
 		return nil, err
