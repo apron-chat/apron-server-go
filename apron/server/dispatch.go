@@ -410,20 +410,26 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 	case userID == "":
 		r.fail(apron.Denied("Sign in before sending requests"))
 		return
-	case len(r.ID) > MaxRequestIDBytes:
-		// Request ids are any string (§2.4), but each is kept for
-		// deduplication, so their size is bounded.
-		r.fail(apron.TooLarge(fmt.Sprintf("A request id is at most %d bytes", MaxRequestIDBytes)))
-		return
 	case !found:
 		r.fail(apron.Unsupported("Unsupported method " + strconv.Quote(r.Method)))
 		return
 	}
+	s.dedupServe(ctx, c, r, userID, scope, m.noDedup, func() { s.serve(ctx, c, r, m) })
+}
 
-	// Deduplicate by user_id and id (§1.2): a duplicate waits for the
-	// original, even on another connection, and gets its outcome, brought up
-	// to date. Only a connection of the same deduplication scope has it
-	// (Conn.SetDedupScope), as no handler runs for it.
+// dedupServe deduplicates the request r of c by userID, its id, and scope
+// (§1.2), and runs serve for it unless it is a duplicate: a duplicate
+// waits for the original, even on another connection, and gets its
+// outcome, brought up to date. Only a connection of the same
+// deduplication scope has it (Conn.SetDedupScope), as no handler runs for
+// it. noDedup keeps no outcome of a request that succeeds, as for reads.
+func (s *Server) dedupServe(ctx context.Context, c *Conn, r *Request, userID, scope string, noDedup bool, serve func()) {
+	if len(r.ID) > MaxRequestIDBytes {
+		// Request ids are any string (§2.4), but each is kept for
+		// deduplication, so their size is bounded.
+		r.fail(apron.TooLarge(fmt.Sprintf("A request id is at most %d bytes", MaxRequestIDBytes)))
+		return
+	}
 	key := dedupKey{scope: scope, id: r.ID}
 	entry, prior := s.dedup.claim(userID, key, r.Method, r.params)
 	if prior != nil {
@@ -458,9 +464,9 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 	// again. Concurrent duplicates still share the outcome. Such a request
 	// is forgotten before its reply is queued, as the client may retry as
 	// soon as it has the reply, while the handler may still be returning.
-	r.entry, r.userID, r.key, r.noDedup = entry, userID, key, m.noDedup
+	r.entry, r.userID, r.key, r.noDedup = entry, userID, key, noDedup
 	s.stats.requests.Add(1)
-	s.serve(ctx, c, r, m)
+	serve()
 	if entry != nil {
 		// A request answered later finishes as its reply is queued.
 		if outcome, done := r.finishOrDefer(); done {

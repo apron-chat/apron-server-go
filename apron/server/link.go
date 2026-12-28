@@ -193,7 +193,8 @@ func (l *link) setConns(conns []*Conn) {
 
 // serve answers a request of the link: as the remote user that its
 // ext.remote.user_id names, on that user's connection, or as the link, on
-// its member.
+// its member. It is deduplicated as that user's, or the member's, in a
+// scope of the link's own (§1.2).
 func (l *link) serve(ctx context.Context, r *Request) {
 	defer l.s.recoverFrame(r)
 	params, remote, err := takeRemote(r.params)
@@ -209,25 +210,10 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		r.fail(apron.Denied("This link is no longer in the room"))
 		return
 	}
+	var userID string
 	switch {
-	case r.Method == "room_leave" && l.s.config.OnlyRoom != "":
-		// Leaving the one room is leaving: as a remote user, its
-		// connection ends, and opens again with the user's next request;
-		// as the link, such as a mirror that revokes, the member ends,
-		// and the link's connections and remote users with it.
-		var leave apron.RoomLeaveParams
-		if err := json.Unmarshal(params, &leave); err != nil || checkOnlyRoom(l.s.config.OnlyRoom, leave.RoomID) != nil {
-			r.fail(apron.InvalidParams("No such room"))
-			return
-		}
-		r.reply(nil)
-		if remote.UserID == "" {
-			on.Close()
-		} else {
-			l.leave(remote.UserID)
-		}
-		return
 	case remote.UserID == "":
+		userID = on.Identity().UserID
 	case !actsAs[r.Method]:
 		r.fail(apron.InvalidParams("ext.remote.user_id acts as a remote user only in message, reactions, me, room_join, room_leave, and room_set"))
 		return
@@ -235,35 +221,92 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
 		return
 	default:
-		// The user's name on the mirror, which ext.remote.name carries,
-		// unless the request is a me that names it, which wins.
-		name, renames := remote.Name, false
-		if r.Method == "me" {
-			var me apron.MeParams
-			_ = json.Unmarshal(params, &me)
-			if me.Name.Set {
-				name, renames = me.Name.Value, true
+		if userID, err = apron.RemoteUserID(remote.UserID, l.mirror); err != nil {
+			r.fail(apron.InvalidParams(err.Error()))
+			return
+		}
+	}
+	m, _ := l.s.method(r.Method)
+	l.s.dedupServe(ctx, r.c, r, userID, "link\x00"+l.mirror, m.noDedup, func() {
+		if r.Method == "room_leave" && l.s.config.OnlyRoom != "" {
+			l.leaveOnly(r, params, on, remote.UserID)
+			return
+		}
+		if remote.UserID != "" {
+			if on, err = l.actAs(ctx, r, params, remote); err != nil {
+				r.fail(l.s.protocolError(ctx, r.Method, err))
+				return
 			}
 		}
-		var stale bool
-		if on, stale, err = l.user(remote.UserID, name); err != nil {
+		result, err := on.Call(ctx, r.Method, params)
+		if err != nil {
 			r.fail(l.s.protocolError(ctx, r.Method, err))
 			return
 		}
-		if stale && !renames {
-			// Renamed as me renames, which the backend announces as usual;
-			// a name it refuses leaves the request to go on all the same.
-			if _, err := on.Call(ctx, "me", apron.MeParams{Name: apron.To(name)}); err != nil {
-				l.s.logger().Info("apron: a remote user's name from its link was not applied", "user", remote.UserID, "error", err)
-			}
-		}
-	}
-	result, err := on.Call(ctx, r.Method, params)
-	if err != nil {
-		r.fail(l.s.protocolError(ctx, r.Method, err))
+		r.reply(result)
+	})
+}
+
+// leaveOnly answers a room_leave of the link's on a server of one room
+// (OnlyRoom): leaving it is leaving. As a remote user, its connection
+// ends, and opens again with the user's next request; as the link, such
+// as a mirror that revokes, the member ends, and the link with it.
+func (l *link) leaveOnly(r *Request, params jsontext.Value, member *Local, user string) {
+	var leave apron.RoomLeaveParams
+	if err := json.Unmarshal(params, &leave); err != nil || checkOnlyRoom(l.s.config.OnlyRoom, leave.RoomID) != nil {
+		r.fail(apron.InvalidParams("No such room"))
 		return
 	}
-	r.reply(result)
+	r.reply(nil)
+	if user == "" {
+		member.Close()
+	} else {
+		l.leave(user)
+	}
+}
+
+// actAs returns the connection of the remote user that a request of the
+// link's acts as, renamed first when the request carries a name that it
+// did not have the user take last.
+func (l *link) actAs(ctx context.Context, r *Request, params jsontext.Value, remote apron.Remote) (*Local, error) {
+	// The user's name on the mirror, which ext.remote.name carries,
+	// unless the request is a me that names it, which wins.
+	name, renames := remote.Name, false
+	if r.Method == "me" {
+		var me apron.MeParams
+		_ = json.Unmarshal(params, &me)
+		if me.Name.Set {
+			name, renames = me.Name.Value, true
+		}
+	}
+	on, stale, err := l.user(remote.UserID, name)
+	if err != nil {
+		return nil, err
+	}
+	if stale && !renames {
+		// Renamed as me renames, which the backend announces as usual; a
+		// name it refuses leaves the request to go on all the same.
+		if _, err := on.Call(ctx, "me", apron.MeParams{Name: apron.To(name)}); err != nil {
+			l.s.logger().Info("apron: a remote user's name from its link was not applied", "user", remote.UserID, "error", err)
+		}
+	}
+	return on, nil
+}
+
+// found returns the open connection of the mirror's user id, if any, and
+// whether it is to take name (user).
+func (l *link) found(id, name string) (conn *Local, stale, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	u := l.users[id]
+	if u == nil || closed(u.conn) {
+		return nil, false, false
+	}
+	stale = name != "" && name != u.name
+	if stale {
+		u.name = name
+	}
+	return u.conn, stale, true
 }
 
 // user returns the connection of the mirror's user id, which it opens as
@@ -273,17 +316,9 @@ func (l *link) serve(ctx context.Context, r *Request) {
 func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	l.opening.Lock()
 	defer l.opening.Unlock()
-	l.mu.Lock()
-	u := l.users[id]
-	if u != nil && !closed(u.conn) {
-		stale = name != "" && name != u.name
-		if stale {
-			u.name = name
-		}
-		l.mu.Unlock()
-		return u.conn, stale, nil
+	if conn, stale, ok := l.found(id, name); ok {
+		return conn, stale, nil
 	}
-	l.mu.Unlock()
 	userID, err := apron.RemoteUserID(id, l.mirror)
 	if err != nil {
 		return nil, false, apron.InvalidParams(err.Error())

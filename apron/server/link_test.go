@@ -81,15 +81,41 @@ func (b *linkRoom) Me(_ context.Context, c *server.Conn, p apron.MeParams, reply
 const mirror = "wss://mirror.example"
 
 func newLinkRoom(t *testing.T) (*linkRoom, *server.Server) {
+	return newLinks(t, map[string]string{"secret": mirror})
+}
+
+// newLinks is newLinkRoom with the mirrors of links, by token.
+func newLinks(t *testing.T, links map[string]string) (*linkRoom, *server.Server) {
 	b := &linkRoom{members: map[*server.Conn]string{}}
 	b.s = wired(b, server.Config{
 		OnlyRoom:  "general",
 		OnConnect: b.connected,
 		Links: func(_ context.Context, token string) (string, bool) {
-			return mirror, token == "secret"
+			mirror, ok := links[token]
+			return mirror, ok
 		},
 	})
 	return b, b.s
+}
+
+// signInLink signs a new connection of s in as the link of token.
+func signInLink(t *testing.T, s *server.Server, token string) *aprontest.Client {
+	t.Helper()
+	link := aprontest.Connect(t, s)
+	if _, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": token}); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+// reply takes frames until the reply to id.
+func reply(t *testing.T, c *aprontest.Client, id string) aprontest.Frame {
+	t.Helper()
+	f, err := c.Expect(wait(t), func(f aprontest.Frame) bool { return f.ID == id })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
 }
 
 // messageFrom takes frames until a message, and returns its from.
@@ -351,5 +377,37 @@ func TestLinkOrder(t *testing.T) {
 		if !found {
 			t.Fatalf("request %d: the result of message %v came before its record", i, result.MessageID)
 		}
+	}
+}
+
+// A link's resend of a request, by its id, is a duplicate (§1.2), as the
+// remote user's or as the link, also on another connection of the link,
+// and whatever its ext.remote.name; another remote user's request of the
+// same id is another request.
+func TestLinkDedup(t *testing.T) {
+	b, s := newLinkRoom(t)
+	link := signInLink(t, s, "secret")
+	messages := func() int {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.exts)
+	}
+	send(t, link, `{"method":"message","id":"m","params":{"body":{"text":"hi"},"ext":{"remote":{"user_id":"bob","name":"Bob"}}}}`)
+	first := reply(t, link, "m")
+	again := signInLink(t, s, "secret")
+	send(t, again, `{"method":"message","id":"m","params":{"body":{"text":"hi"},"ext":{"remote":{"user_id":"bob","name":"Robert"}}}}`)
+	if second := reply(t, again, "m"); string(second.Raw) != string(first.Raw) {
+		t.Errorf("a resend got %s, the original %s", second.Raw, first.Raw)
+	}
+	if n := messages(); n != 1 {
+		t.Errorf("the backend saw %d messages, want 1", n)
+	}
+	send(t, again, `{"method":"message","id":"m","params":{"body":{"text":"hi"},"ext":{"remote":{"user_id":"carol"}}}}`)
+	if f := reply(t, again, "m"); fields(f)["message_id"] == nil || fields(f)["message_id"] == fields(first)["message_id"] {
+		t.Errorf("another user's request got %s, the first's %s", f.Raw, first.Raw)
+	}
+	send(t, again, `{"method":"message","id":"m","params":{"body":{"text":"other"},"ext":{"remote":{"user_id":"bob"}}}}`)
+	if f := reply(t, again, "m"); code(f) != apron.CodeInvalidParams {
+		t.Errorf("a reused id got %s, want invalid_params", f.Raw)
 	}
 }
