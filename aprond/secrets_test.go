@@ -30,7 +30,7 @@ func TestSecrets(t *testing.T) {
 	stored := func(name, key string) string {
 		t.Helper()
 		var raw string
-		if _, err := hosts[name].Store().Get(secretPrefix+key, &raw); err != nil {
+		if _, err := hosts[name].Store().Get(secretKey(key), &raw); err != nil {
 			t.Fatal(err)
 		}
 		return raw
@@ -75,10 +75,10 @@ func TestSecrets(t *testing.T) {
 		t.Fatalf("the KV lists %q", keys)
 	}
 	// Another extension's value, or another key's, does not open.
-	if err := hosts["other"].Store().put(secretPrefix+"token ada", stored("bridge", "token ada")); err != nil {
+	if err := hosts["other"].Store().put(secretKey("token ada"), stored("bridge", "token ada")); err != nil {
 		t.Fatal(err)
 	}
-	if err := hosts["bridge"].Store().put(secretPrefix+"token moved", stored("bridge", "token ada")); err != nil {
+	if err := hosts["bridge"].Store().put(secretKey("token moved"), stored("bridge", "token ada")); err != nil {
 		t.Fatal(err)
 	}
 	for name, key := range map[string]string{"other": "token ada", "bridge": "token moved"} {

@@ -161,11 +161,14 @@ func (r *Registrar) Follow(fn func(ctx context.Context, e Event) error) {
 
 // followCursorKey keeps Follow's cursor in the extension's KV, and
 // FollowBy's floor; followPartitionPrefix starts the keys of FollowBy's
-// partitions' cursors.
+// partitions' cursors (followPartitionKey).
 const (
 	followCursorKey       = reservedKeyPrefix + "follow"
 	followPartitionPrefix = followCursorKey + "/"
 )
+
+// followPartitionKey keeps the cursor of FollowBy's partition name.
+func followPartitionKey(name string) string { return followPartitionPrefix + name }
 
 // FollowBy is Follow with a place for each partition of the log, which
 // partition names for each event, such as the remote rooms it goes out
@@ -554,7 +557,7 @@ func (f *partitioned) handle(ctx context.Context, p *place) {
 			})
 			return
 		}
-		if f.kv.put(followPartitionPrefix+p.name, int64(e.LogID)) != nil {
+		if f.kv.put(followPartitionKey(p.name), int64(e.LogID)) != nil {
 			return // the store is closed
 		}
 		f.mu.Lock()
@@ -732,7 +735,7 @@ func (f *partitioned) advance(store bool) error {
 		return err
 	}
 	for _, name := range stale {
-		if err := f.kv.deleteKey(followPartitionPrefix + name); err != nil {
+		if err := f.kv.deleteKey(followPartitionKey(name)); err != nil {
 			return err
 		}
 	}

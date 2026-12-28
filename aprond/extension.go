@@ -1096,8 +1096,11 @@ func (h *Host) Notice(userID, roomID, text string) bool {
 var ErrServerClosed = errors.New("apron: the server is shut down")
 
 // extEntryPrefix starts the store's entry kinds of the values extensions
-// keep: ext/<name>.
+// keep: ext/<name> (extKind).
 const extEntryPrefix = "ext/"
+
+// extKind is the store's entry kind of the values the extension name keeps.
+func extKind(name string) string { return extEntryPrefix + name }
 
 // reservedKeyPrefix starts the KV keys the server keeps for an extension,
 // such as Follow's cursor.
@@ -1115,7 +1118,7 @@ type KV struct{ h *Host }
 // Store is the extension's KV.
 func (h *Host) Store() KV { return KV{h} }
 
-func (kv KV) kind() string { return extEntryPrefix + kv.h.name }
+func (kv KV) kind() string { return extKind(kv.h.name) }
 
 // Get decodes the value kept under key into into, and reports whether
 // there was one.
