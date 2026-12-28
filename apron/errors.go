@@ -169,13 +169,14 @@ func RetryDelay(err error) (delay time.Duration, category string, ok bool) {
 	}
 	// Each member is read on its own, so that one of the wrong type, which a
 	// client ignores, leaves the others.
-	var data, ext map[string]jsontext.Value
+	var data map[string]jsontext.Value
+	var ext Ext
 	var seconds float64
 	if json.Unmarshal(raw, &data) != nil || json.Unmarshal(data["retry_after"], &seconds) != nil || !(seconds > 0) {
 		return 0, "", false
 	}
 	if json.Unmarshal(data["ext"], &ext) == nil {
-		_ = json.Unmarshal(ext["limits"], &category)
+		ext.Get("limits", &category)
 	}
 	// A day is longer than any wait a client would sit out.
 	seconds = math.Min(seconds, 24*60*60)

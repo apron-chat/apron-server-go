@@ -32,12 +32,8 @@ func sharesText(snapshot *roomlog.Message, userID string) bool {
 	if snapshot.Deleted {
 		return false
 	}
-	raw, ok := snapshot.Ext[editorsKey]
-	if !ok {
-		return false
-	}
 	var editors map[string]jsontext.Value
-	if json.Unmarshal(raw, &editors) != nil {
+	if !snapshot.Ext.Get(editorsKey, &editors) {
 		return false
 	}
 	var grant string
@@ -69,12 +65,8 @@ func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
 // than the sender, removes it on the sender's saves, and ignores it in
 // requests. It leaves an ext without an editors object as it is.
 func withEditedBy(ext extObject, userID string) extObject {
-	raw, ok := ext[editorsKey]
-	if !ok {
-		return ext
-	}
 	var editors map[string]jsontext.Value
-	if json.Unmarshal(raw, &editors) != nil || editors == nil {
+	if !ext.Get(editorsKey, &editors) || editors == nil {
 		return ext
 	}
 	if _, had := editors[editedBy]; !had && userID == "" {

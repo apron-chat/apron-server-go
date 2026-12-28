@@ -319,7 +319,7 @@ func media(address string, hello apron.ServerInfo) []string {
 		var m struct {
 			Origins []jsontext.Value `json:"origins"`
 		}
-		if json.Unmarshal(hello.Ext["media"], &m) == nil {
+		if hello.Ext.Get("media", &m) {
 			for _, raw := range m.Origins {
 				var origin string
 				if json.Unmarshal(raw, &origin) == nil && validOrigin(origin) && !slices.Contains(origins, origin) {

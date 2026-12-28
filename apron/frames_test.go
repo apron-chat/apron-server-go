@@ -27,6 +27,44 @@ func TestExt(t *testing.T) {
 	apron.Ext{}.With("bad", func() {})
 }
 
+// Get decodes what With encodes, and leaves v zero for a key that is not
+// there, and for a value of another type.
+func TestExtGet(t *testing.T) {
+	type irc struct {
+		Nick string `json:"nick"`
+	}
+	ext := apron.Ext{}.With("irc", irc{Nick: "ada_"}).With("tz", "UTC").With("none", nil)
+	var got irc
+	if !ext.Get("irc", &got) || got.Nick != "ada_" {
+		t.Fatalf("Get(irc) = %+v", got)
+	}
+	got = irc{Nick: "stale"}
+	if ext.Get("missing", &got) || got != (irc{}) {
+		t.Fatalf("Get(missing) = %+v", got)
+	}
+	got = irc{Nick: "stale"}
+	if ext.Get("tz", &got) || got != (irc{}) {
+		t.Fatalf("Get(tz) into a struct = %+v", got)
+	}
+	got = irc{Nick: "stale"}
+	if !ext.Get("none", &got) || got != (irc{}) {
+		t.Fatalf("Get(none) = %+v", got)
+	}
+	var tz string
+	if !ext.Get("tz", &tz) || tz != "UTC" {
+		t.Fatalf("Get(tz) = %q", tz)
+	}
+	if (apron.Ext)(nil).Get("tz", &tz) || tz != "" {
+		t.Fatalf("Get of a nil ext = %q", tz)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Get into a value that is no pointer did not panic")
+		}
+	}()
+	ext.Get("tz", tz)
+}
+
 // The frames keep the members they have no field for, and send them again.
 func TestUnknownMembers(t *testing.T) {
 	for _, c := range []struct {

@@ -37,7 +37,8 @@
 //
 //   - typed frames ([User], [Message], [Room] and [RoomView], [ServerInfo],
 //     ...), which keep the members they have no field for (Unknown), with
-//     ext as raw JSON ([Ext], merged with [MergeExt]), and a message [Body]
+//     ext as raw JSON ([Ext], whose extensions' values [Ext.With] sets and
+//     [Ext.Get] reads, merged with [MergeExt]), and a message [Body]
 //     that encodes as it was decoded, each field it left out left out and
 //     each it sent empty sent empty (§3.5.1);
 //   - the params and results of the methods, such as [MessageParams] and
