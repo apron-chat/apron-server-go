@@ -226,7 +226,8 @@ type Config struct {
 	// {"remote": {"server", "user_id"}}. A backend keeps a Local
 	// connection's Ext in the user objects it makes of it, so that the
 	// mirror knows its own users in the records. With OnlyRoom, a remote
-	// user's room_leave ends its connection. As accounts do, the link's
+	// user's room_leave ends its connection, and the link's own ends the
+	// link, as a mirror that revokes does. As accounts do, the link's
 	// member and its remote users stay while no connection of the link is
 	// open, and the mirror reads what it missed with history; the member's
 	// end, as when the backend removes it, ends the link's connections and

@@ -228,6 +228,23 @@ func TestLinkMemberEnds(t *testing.T) {
 	}
 }
 
+// On a server with one room, the link's own room_leave, as a mirror that
+// revokes sends, ends the link, and its remote users leave with it.
+func TestLinkLeaves(t *testing.T) {
+	b, s := newLinkRoom(t)
+	link := aprontest.Connect(t, s)
+	if _, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := link.Call(wait(t), "me", map[string]any{"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := link.Call(wait(t), "room_leave", map[string]any{"room_id": "general"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(b.memberIDs()) == 0 })
+}
+
 // A link's request's records reach the link before its result, as the
 // recipe's Order asks, though they go through its member's queue, and the
 // result straight back.
