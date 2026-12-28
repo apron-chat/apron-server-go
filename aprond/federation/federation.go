@@ -63,7 +63,7 @@ type Settings struct {
 	// RemoteUsers bounds the new remote users each mirror of this
 	// server's rooms brings in here a minute, as its requests name them
 	// (LinkOptions.RemoteUsersPerMinute), beyond the cap on those it has
-	// at once (aprond.DefaultMaxRemoteUsers); 0 for no bound but the cap.
+	// at once (LinkOptions.MaxRemoteUsers); 0 for no bound but the cap.
 	// The users of an owner this server mirrors are held to the cap alone.
 	RemoteUsers int `long:"remote-users" default:"600" description:"How many new remote users each mirror of this server's rooms may bring in here a minute, as its requests name them, beyond the 10,000 it may have at once; 0 for no bound but that. The users of owners this server mirrors are bound by the 10,000 alone"`
 }

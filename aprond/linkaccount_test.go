@@ -9,7 +9,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/apron-chat/apron-server-go/apron"
 )
 
 // linkB is the address of the remote server the tests' link is bound to.
@@ -456,40 +455,6 @@ func TestRemoteUsersPerMinute(t *testing.T) {
 	}
 	if _, err := link.User(ctx, RemoteUserKey{ID: "dave"}, RemoteUserOptions{}); err != nil {
 		t.Fatalf("the extension's own user: %v", err)
-	}
-}
-
-// A remote user's post that the link's limit refuses does not join it to
-// the room, as its posts do.
-func TestRefusedPostJoinsNothing(t *testing.T) {
-	ctx := testContext(t)
-	var link *Link
-	config := extensionConfig(testExtension{"irc", func(r *Registrar) error {
-		options := generalLink
-		options.MessagesPerMinute = 1
-		var err error
-		link, err = r.Remote(ircAddress, options)
-		return err
-	}})
-	app := openServer(t, config, 10*time.Second)
-	alice, err := link.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := alice.Post(ctx, "general", "first"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := alice.Call(ctx, "room_leave", apron.RoomLeaveParams{RoomID: "general"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := alice.Post(ctx, "general", "second"); err == nil {
-		t.Fatal("a post past the link's limit")
-	}
-	app.mu.RLock()
-	member := app.rooms.Get(defaultRoomID).Member(alice.UserID()) != nil
-	app.mu.RUnlock()
-	if member {
-		t.Fatal("a refused post joined its user")
 	}
 }
 

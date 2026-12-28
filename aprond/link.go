@@ -156,10 +156,9 @@ type LinkOptions struct {
 	RemoteUsersPerMinute int
 	// MaxRemoteUsers bounds the remote users the link has at once, of its
 	// server and relayed by it, apart from the accounts here and any
-	// limit on them: 0 for the default, DefaultMaxRemoteUsers, and a
-	// negative number for no bound. At it, User refuses a new user
-	// (ErrRemoteUserLimit), and its users that exist go on; one it forgets
-	// (Forget, ForgetUsers) makes room for another.
+	// limit on them: 0 for the default, 10,000. At it, User refuses a
+	// new user (ErrRemoteUserLimit), and its users that exist go on; one
+	// it forgets (Forget, ForgetUsers) makes room for another.
 	MaxRemoteUsers int
 	// NotRelayed are the addresses of servers whose users the link does
 	// not relay (Link.User with RemoteUserKey.Server), such as this
@@ -918,9 +917,9 @@ var ErrRemoteUserTaken = fmt.Errorf("%w: the remote user belongs to another link
 // ErrMayNotAct.
 var ErrRemoteUserLimit = fmt.Errorf("%w: the link has as many remote users as it may", ErrMayNotAct)
 
-// DefaultMaxRemoteUsers is the remote users a link has at once at most,
+// defaultMaxRemoteUsers is the remote users a link has at once at most,
 // when its options name no bound (LinkOptions.MaxRemoteUsers).
-const DefaultMaxRemoteUsers = 10000
+const defaultMaxRemoteUsers = 10000
 
 // remoteKey is a remote user's identity, by which the server finds it
 // (Server.remoteIDs): the address of its server, and its exact ID there.
@@ -1012,11 +1011,8 @@ func (s *Server) countRemoteLocked(u *userState, n int) {
 // for none.
 func (l *Link) admitUserLocked(limited bool) (*rate.Reservation, error) {
 	s := l.host.s
-	limit := l.options.MaxRemoteUsers
-	if limit == 0 {
-		limit = DefaultMaxRemoteUsers
-	}
-	if limit > 0 && s.linkRemoteUsers[l.address] >= limit {
+	limit := cmp.Or(l.options.MaxRemoteUsers, defaultMaxRemoteUsers)
+	if s.linkRemoteUsers[l.address] >= limit {
 		return nil, ErrRemoteUserLimit
 	}
 	if !limited || l.newUsers == nil {
