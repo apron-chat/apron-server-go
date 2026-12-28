@@ -152,33 +152,41 @@ func TestOwnerRefuses(t *testing.T) {
 	t.Parallel()
 	w, owner := setUpRefusing(t)
 
-	// A user whose name the owner refuses writes all the same, and the name is
-	// not sent again with each write, which the owner would put off in time.
+	// A user's name goes with each of the user's requests, in ext.remote,
+	// and with no me, which the owner could refuse or put off.
 	t.Run("name", func(t *testing.T) {
-		names := 0
-		owner.set(func(method string, _ jsontext.Value) *apron.Error {
-			if method != "me" {
-				return nil
+		var mu sync.Mutex
+		names, carried := 0, 0
+		owner.set(func(method string, params jsontext.Value) *apron.Error {
+			mu.Lock()
+			defer mu.Unlock()
+			if method == "me" {
+				names++
 			}
-			if names++; names > 1 {
-				return apron.RetryAfter("Slow down", time.Minute)
+			if strings.Contains(string(params), `"name":"Gwen"`) {
+				carried++
 			}
-			return apron.InvalidParams("That name is too long")
+			return nil
 		})
 		defer owner.set(nil)
 		gwen := w.b.Member("gwen")
+		if err := gwen.Call("me", map[string]any{"name": "Gwen"}, nil); err != nil {
+			t.Fatal(err)
+		}
 		if err := gwen.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
 			t.Fatal(err)
 		}
 		for i := range 3 {
-			if _, err := gwen.Post(w.mirrorRoom, fmt.Sprintf("from someone with a long name %d", i)); err != nil {
+			if _, err := gwen.Post(w.mirrorRoom, fmt.Sprintf("from Gwen %d", i)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		find(t, w.carol, w.ownerRoom, withText("from someone with a long name 2"))
+		find(t, w.carol, w.ownerRoom, withText("from Gwen 2"))
 		owner.set(nil)
-		if names != 1 {
-			t.Fatalf("the name was sent %d times", names)
+		mu.Lock()
+		defer mu.Unlock()
+		if names != 0 || carried != 4 || w.nameOnA("gwen") != "Gwen" {
+			t.Fatalf("me sent %d times, the name carried %d times, Gwen on A as %q", names, carried, w.nameOnA("gwen"))
 		}
 	})
 

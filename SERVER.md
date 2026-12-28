@@ -4048,8 +4048,8 @@ and announces the room again without the link in `ext.remote.links`.
 
 A request of the account's connection with `ext.remote.user_id`, a
 `message`, `reactions`, `me`, `room_join`, `room_leave`, or `room_set`,
-acts as that remote user of the link (made if new: `me`'s `name` names
-it), or, with `ext.remote.server` too, as that user of that server,
+acts as that remote user of the link (made if new), or, with
+`ext.remote.server` too, as that user of that server,
 which the link relays: served through the acting path, on the account's
 own connection, so that the request's records reach it before its
 result, and deduplicated as the account's requests, by their `id`s,
@@ -4069,6 +4069,16 @@ top-level `room_id` is `denied`, and a new thread is one every member of
 its room sees, whatever `private` says; the account's own `room_set` is
 `denied`. `me`'s result carries the remote user as `you`. The account's
 webhook is described under [Webhooks](#webhooks).
+
+`ext.remote.name` in such a request is the user's display name on the
+link's server now: a new user takes it, and one whose name differs is
+renamed with it before the request, as `me` with `name` renames, which
+everyone who shares a room with the user is sent. A name never fails the
+request: one longer than a name may be is cut as `me` cuts it, one that
+is no name once cleaned, or past the user's limit on changes, is passed
+over, and `""`, like none, leaves the name as it is. A `me` request's
+own `name` wins over it. No user object or record carries it: a user's
+`ext.remote` stays `server`, `user_id`, and `via`.
 
 **Hosted rooms.** A `LinkRoom` with `Hosted` mirrors its remote room,
 which the link's server hosts and is the authority for, as a mirror room
@@ -4204,13 +4214,14 @@ rooms with `/remote`, which only they may run:
   them, once it revoked the link, or as it restarted keeping remote users
   in memory alone, has them again, while a connection that only closed
   finds every one there and sends nothing. A room the owner lists only
-  some members of, past its limit, is left as it is. A mirror sends each
-  user's name before the user's first write or join on the owner, and
-  again once it changes; it forgets which it sent as the mirror role
-  ends (a revoke, a refusal), on `/remote connect`, and for a member the
-  owner lacks, so that an owner that forgot the users gets their names
-  back. Once the other server's users here go, so does what the mirror
-  noted of which user there is which here.
+  some members of, past its limit, is left as it is. Each request a
+  mirror sends as one of its users carries the user's name here in
+  `ext.remote.name`, so that it keeps no record of the names it sent, and
+  an owner that forgot the users, or made them again, has their names
+  with their next request; a user who renames while a member of a mirror
+  room sends a `me` with it alone, so that the rename shows before their
+  next request. Once the other server's users here go, so does what the
+  mirror noted of which user there is which here.
 
 **The owner's side** is the server's own
 ([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the

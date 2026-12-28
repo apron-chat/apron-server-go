@@ -1057,9 +1057,9 @@ func TestMirrorRejoinsItsMembers(t *testing.T) {
 }
 
 // A mirror's /remote revoke has the link leave the owner's rooms and
-// threads, while it is connected, so that the owner knows; and the
-// names of this server's users that it sent go again once a new invite
-// connects it.
+// threads, while it is connected, so that the owner knows; and the names
+// of this server's users reach an owner that forgot them, with their
+// next requests, once a new invite connects it.
 func TestMirrorRevokeLeaves(t *testing.T) {
 	t.Parallel()
 	w := setUp(t, false)
@@ -1088,9 +1088,6 @@ func TestMirrorRevokeLeaves(t *testing.T) {
 	eventually(t, "the link leaves the room and its thread on A", func() bool {
 		return !member(w.ownerRoom) && !member(ownerThread)
 	})
-	if keys := w.fb.host.Store().Keys(w.mirror().key("own", "")); len(keys) > 0 {
-		t.Fatalf("B keeps the names it sent: %v", keys)
-	}
 	if s, ok := w.fb.shareOf(w.mirrorRoom); !ok || s.stopped() {
 		t.Fatalf("the mirror room stopped: %+v", s)
 	}

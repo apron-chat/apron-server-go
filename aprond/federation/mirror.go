@@ -157,9 +157,6 @@ type mirror struct {
 	// owner failed at before.
 	want wantedList
 	anew bool
-	// naming are the users whose names are being sent, each with what is
-	// closed once it is (sendProfile).
-	naming map[string]chan struct{}
 	// state is the connection's, as /remote list shows it.
 	state MirrorState
 	// rejoined counts the joins that rejoin had the mirror send, which
@@ -170,7 +167,7 @@ type mirror struct {
 func newMirror(f *Federation, p *peer) *mirror {
 	return &mirror{
 		f: f, p: p, shares: make(map[string]*share), connecting: make(map[string]bool),
-		wake: make(chan struct{}, 1), later: make(map[string]putOff), naming: make(map[string]chan struct{}),
+		wake: make(chan struct{}, 1), later: make(map[string]putOff),
 		slots: make(chan struct{}, 4), pace: rate.NewLimiter(10, 10), connected: make(chan struct{}),
 		state: MirrorConnecting,
 	}
@@ -257,6 +254,13 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 		return nil, err
 	}
 	m.token, m.unlisted = state.Token, m.look != 0
+	// A version that sent each user's name once kept which it sent; each
+	// request carries the name now (asUser).
+	for _, key := range kv.Keys(m.key("own", "")) {
+		if err := kv.Delete(key); err != nil {
+			return nil, err
+		}
+	}
 	for i := range state.Shares {
 		s := &state.Shares[i].share
 		s.m = m
@@ -373,8 +377,7 @@ func (m *mirror) wakeUp() {
 }
 
 // forgetToken forgets the token, so that the mirror connects no more
-// until a /remote connect gives it another (/remote revoke), and which
-// names of this server's users it sent the owner (forgetSent). Its
+// until a /remote connect gives it another (/remote revoke). Its
 // connection, if it has one, first has the link leave each room of the
 // owner's it mirrors (leave), in the background, and then closes.
 func (m *mirror) forgetToken() error {
@@ -383,7 +386,6 @@ func (m *mirror) forgetToken() error {
 	err := m.saveLocked()
 	m.f.mu.Unlock()
 	m.setState(MirrorRevoked)
-	err = cmp.Or(err, m.forgetSent())
 	m.mu.Lock()
 	conn := m.conn
 	m.mu.Unlock()
@@ -434,21 +436,6 @@ func (m *mirror) leave(ctx context.Context, conn *client.Conn, shares []share) {
 			}
 		}
 	}
-}
-
-// forgetSent forgets which names of this server's users the mirror sent
-// the owner, so that each goes again before the user's next write, join,
-// or leave there (sendName): as the mirror role ends (/remote revoke, a
-// refusal) and begins again (/remote connect), the owner may have
-// forgotten them.
-func (m *mirror) forgetSent() error {
-	kv := m.f.host.Store()
-	for _, key := range kv.Keys(m.key("own", "")) {
-		if err := kv.Delete(key); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // forgetIDs forgets what the mirror noted of which user here each of the
@@ -576,11 +563,6 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		return aprond.InvalidParams("The invite names a thread: invite to its room")
 	}
 	title := cmp.Or(room.Title, "room `"+ownerRoom+"`")
-	// The owner may have forgotten this server's users since it last took
-	// the mirror, whose names go to it again.
-	if err := m.forgetSent(); err != nil {
-		return err
-	}
 	f.mu.Lock()
 	if again = again && !mirrored.stopped(); again {
 		m.token = token
@@ -966,12 +948,8 @@ func (m *mirror) run(ctx context.Context) {
 			refused := m.connState() == MirrorRefused
 			m.setState(MirrorRefused)
 			if !refused {
-				// The owner may forget this server's users there, whose names
-				// go again; and its users here go, once this server shares
-				// nothing with the owner either.
-				if err := m.forgetSent(); err != nil && ctx.Err() == nil {
-					logger.Warn("forgetting the names sent to an owner that refuses the mirror", "owner", m.p.address, "error", err)
-				}
+				// Its users here go, once this server shares nothing with
+				// the owner either.
 				if _, err := m.f.retire(ctx, m.p); err != nil && ctx.Err() == nil {
 					logger.Warn("forgetting the users of an owner that refuses the mirror", "owner", m.p.address, "error", err)
 				}
@@ -1563,7 +1541,7 @@ func (m *mirror) ownMembers(s share) []string {
 // rejoin compares the members here of each mirror room the list has the
 // owner's complete members of with those, once, and has the mirror send
 // the owner a join of each of this server's users that the owner lacks,
-// unless one of theirs waits, with their name before it: so an owner that
+// unless one of theirs waits, with their names (asUser): so an owner that
 // forgot this server's users,
 // as one does once it revoked the link, or as one that keeps remote users
 // in memory alone does as it restarts, has them again, those who never
@@ -1606,10 +1584,6 @@ func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
 		for _, id := range own {
 			if there[id] || waiting[[2]string{id, s.OwnerRoom}] {
 				continue
-			}
-			// The owner forgot the user, whose name goes before the join.
-			if err := kv.Delete(m.key("own", id)); err != nil {
-				return err
 			}
 			if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: true, LogID: m.f.host.LastLogID()}); err != nil {
 				return err

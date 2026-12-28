@@ -136,15 +136,14 @@ func TestMirrorRaces(t *testing.T) {
 	// next one.
 	t.Run("flush", func(t *testing.T) {
 		fay := w.b.Member("fay")
-		sending := make(chan struct{})
-		m.mu.Lock()
-		m.naming["fay"] = sending
-		m.mu.Unlock()
+		// Every slot for a request taken, the join waits to be sent.
+		for range cap(m.slots) {
+			m.slots <- struct{}{}
+		}
 		unblock := sync.OnceFunc(func() {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			delete(m.naming, "fay")
-			close(sending)
+			for range cap(m.slots) {
+				<-m.slots
+			}
 		})
 		t.Cleanup(unblock)
 		if err := fay.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
@@ -740,10 +739,9 @@ func TestSessionRaces(t *testing.T) {
 	c := setUpChaos(t)
 
 	// A user who changes their name while the mirror sends the one before to
-	// the owner has the new one there, for the first name it sends, for a
-	// later one, and for one they had before; and also when the connection
-	// ends before the owner's answer, which leaves open whether it took the
-	// name.
+	// the owner has the new one there, for a later one, and for one they had
+	// before; and also when the connection ends before the owner's answer,
+	// which leaves open whether it took the name.
 	t.Run("rename", func(t *testing.T) {
 		erin := c.b.Member("erin")
 		rename := func(name string) {
@@ -765,11 +763,12 @@ func TestSessionRaces(t *testing.T) {
 			release()
 			eventually(t, "the name "+second+" on A", func() bool { return c.nameOnA("erin") == second })
 		}
-		during(func() {
-			if err := erin.Call("room_join", map[string]string{"room_id": c.mirrorRoom}, nil); err != nil {
-				t.Fatal(err)
-			}
-		}, "Erin Two", false)
+		rename("Erin")
+		if err := erin.Call("room_join", map[string]string{"room_id": c.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the name Erin on A", func() bool { return c.nameOnA("erin") == "Erin" })
+		during(func() { rename("Erin Two") }, "Erin Three", false)
 		during(func() { rename("Erin Three") }, "Erin Four", false)
 		during(func() { rename("Erin Five") }, "Erin Four", false)
 		during(func() { rename("Erin Six") }, "Erin Four", true)
