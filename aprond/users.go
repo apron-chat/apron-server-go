@@ -467,6 +467,10 @@ func (s *Server) detachLocked(c *client) {
 	if c.answer {
 		return
 	}
+	if user.retired {
+		// A remote user its link forgot, whose sessions it closed.
+		return
+	}
 	if len(user.clients) == 0 && !user.Account() {
 		s.retireLocked(user)
 		return

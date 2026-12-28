@@ -361,7 +361,7 @@ type Server struct {
 	logger *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
 	// MaxConnections does not bound; remoteUsers counts the links' remote
-	// users that are not forgotten (Link.User, Link.Forget).
+	// users (Link.User, Link.Forget).
 	sessionCount int
 	remoteUsers  int
 	// links are the extensions' links to remote servers (Host.Remote),
@@ -405,13 +405,16 @@ type Server struct {
 	// remoteIDs are the remote users' user_ids by their identity, their
 	// server and exact ID there (Link.User).
 	remoteIDs map[remoteKey]string
+	// remoteFolded are the remote users' user_ids by their lowercase
+	// form, which tells a new one apart (newRemoteUserIDLocked).
+	remoteFolded map[string]string
 	// linkUsers are the remote users by the address of the link that
 	// relays them (users.Remote.Link), as each was when it was indexed
 	// last: those of an address may have moved since, which its readers
 	// check (leaveUnlinkedLocked).
 	linkUsers map[string]map[string]*userState
-	// linkRemoteUsers counts the remote users, but those forgotten, by
-	// the address of the link that relays them (countRemoteLocked).
+	// linkRemoteUsers counts the remote users by the address of the link
+	// that relays them (countRemoteLocked).
 	linkRemoteUsers map[string]int
 	// linkAccounts are the links' accounts (Link.Account) by the address
 	// of their link, bound or not.

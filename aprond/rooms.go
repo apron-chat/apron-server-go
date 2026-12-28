@@ -258,6 +258,11 @@ func (s *Server) linkJoinedLocked(u *userState, r *roomState) {
 // to the room's other members (§4.2.2); u's status goes to those who did
 // not share a room with u, and u's unread counts r.
 func (s *Server) addMemberLocked(u *userState, r *roomState) (apron.Membership, bool) {
+	if u.retired {
+		// Gone, such as a remote user its link forgot as a request of its
+		// was on its way.
+		return apron.Membership{}, false
+	}
 	membership, added := s.joinedLocked(u, r)
 	if !added {
 		return apron.Membership{}, false

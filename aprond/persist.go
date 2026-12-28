@@ -332,15 +332,17 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	for _, id := range s.users.IDs() {
 		if u := s.users.Get(id); !u.Account() {
 			s.retireLocked(u)
+		} else if u.IsRemote() && u.Forgotten {
+			// What an earlier version kept of a remote user its link
+			// forgot, which this one keeps nothing of (Link.Forget).
+			s.retireLocked(u)
 		} else {
 			if u.IsRemote() {
 				s.indexRemoteUserLocked(u)
+				s.countRemoteLocked(u, 1)
 			}
 			if u.Link != "" {
 				s.indexLinkAccountLocked(u)
-			}
-			if u.IsRemote() && !u.Forgotten {
-				s.countRemoteLocked(u, 1)
 			}
 			s.grantRolesLocked(u)
 			s.viewChangedLocked(u)

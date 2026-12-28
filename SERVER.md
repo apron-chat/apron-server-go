@@ -457,9 +457,11 @@ manages names the principal's ID in `owner`, such as `~ext:irc-bridge`
 for an extension, and an extension's bot has `bot: true`, where format 1
 named a bot's extension in `bot`; a link's remote user has `remote`
 (`{"server", "user_id"}`, with `bot: true` for one its network marks as
-a bot), and `forgotten` once its link retired it,
-which a server of format 1 would take for a guest and retire, and whose
-user_id it would keep as used, so that its link could not make it again;
+a bot), which a server of format 1 would take for a guest and retire,
+and whose user_id it would keep as used, so that its link could not make
+it again (`forgotten` marked one its link retired, which servers kept
+until they kept nothing of such a user, and which today's deletes as it
+starts);
 and an account keeps the links it lets act as it in `delegations`, by the
 remote server's address (`{"principal", "at"}`). The upgrade from format
 1 moves each bot's extension to `owner`, as `~ext:<name>`, and stores
@@ -3693,14 +3695,16 @@ link's address with its port, if any, such as `alice@libera.chat`
 (`apron.RemoteUserID`): the recipe's form, which no one else can take,
 as this server honors no requested `user_id` with `@`, and which no other
 link makes, as no two links share a host and port. `user_id`s are told
-apart ignoring case, as every user_id ever assigned is reserved
-lowercased, so no one passes for another: when the derived `user_id` is
-taken, ignoring case, by a user of another exact ID, such as IRC's
-`foo[bar` for `foo_bar`, `Alice` for `alice`, or by anyone else, the
-server adds `-2`, `-3`, and so on, the first that is free, such as
-`foo_bar-2@libera.chat`. The same key keeps its `user_id` for good, as
-the user keeps it, whatever order IDs come in after a restart.
-`Link.UserID(key)` returns the `user_id` of a remote user the link made.
+apart ignoring case, so no one passes for another: when the derived
+`user_id` is another remote user's, ignoring case, such as IRC's
+`foo[bar` for `foo_bar`, or `Alice` for `alice`, the server adds `-2`,
+`-3`, and so on, the first that is free, such as `foo_bar-2@libera.chat`.
+The same key keeps its `user_id` as long as the link has the user, as
+the user keeps it, whatever order IDs come in after a restart; a remote
+user's `user_id` is not kept among the `user_id`s used, which only its
+host's remote users can have anyway, so that one its link forgets is
+made again with it. `Link.UserID(key)` returns the `user_id` of a remote
+user the link has.
 A remote user belongs to the link that made it, which alone writes as
 it: another link's `User` for it is refused (`ErrRemoteUserTaken`, which
 is `ErrMayNotAct`), such as an extension that binds the address after
@@ -3726,18 +3730,35 @@ as theirs would be. It is not the extension's bot: it holds the roles
 that `--role` grants its `user_id`, and the role `bot` only when its
 network marks it as a bot (`RemoteUserOptions.Bot`, such as Slack's
 `is_bot`), as the recipe lets a server give one; and it is
-not a guest: it is never retired. No credential proves it: no scheme,
+not a guest: it is kept until its link forgets it. No credential proves it: no scheme,
 session token, device token, or service token signs in as it, and its
 link may not manage it (`account.*`, `/invite-device`, `/delegate`, and
 `push_register` are `denied`). It shows offline, as its link acts as it
 and is not it. `Link.Forget(ctx, userID)`, with the `user_id` that
-`UserID` or its Actor gives, retires one, such as one gone from the
-network: it leaves its rooms,
-logging each leave, its profile and
-sessions go, `Stats.RemoteUsers` stops counting it, and its Actor is
-refused and no longer kept; its `user_id` stays its own, never anyone
-else's, as `ext:remote` says, and `Link.User` makes it again, with the
-same `user_id`.
+`UserID` or its Actor gives, forgets one, such as one gone from the
+network: it leaves its rooms, logging each leave, its sessions close,
+and the server keeps nothing more of it, its profile, its entry in the
+store, its Actor, which is refused, its limits, and its requests kept
+for deduplication; `Stats.RemoteUsers` stops counting it. What it wrote
+stays, as every record carries a copy of its author. The remote network
+is where the user is known, so the server keeps no copy of it past its
+link's need: `Link.User` makes it again, with the same `user_id`, when
+the link writes as it again. `Link.ForgetUsers(ctx)` forgets every
+remote user of the link's at once, such as when the remote server's link
+ends for good (trusted federation does at `/remote revoke`); a link that
+is only disconnected keeps its users.
+
+A link bounds the remote users it makes: `LinkOptions.MaxRemoteUsers`
+is how many it has at once, 10,000 by default
+(`DefaultMaxRemoteUsers`), negative for no bound, counted apart from the
+accounts here; and `LinkOptions.RemoteUsersPerMinute`, if set, how many
+new ones it makes a minute, a burst of it refilled over the minute.
+`Link.User` refuses a new user at the cap with `ErrRemoteUserLimit`
+(`ErrMayNotAct`; `denied` for a link's account), and past the rate with
+`retry_after`, and the link's users that exist go on; a link's
+account's new message that the link's limits on messages refuse makes no
+user, and a remote user's post refused for its limits joins it to no
+room.
 
 **ext:remote.** Every user object of a remote user, current and recorded
 (a message's `from`, a membership's `user`, a `user` notification's

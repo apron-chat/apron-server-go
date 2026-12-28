@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -406,6 +407,10 @@ func TestForgetRemoteUser(t *testing.T) {
 	if err := alice.Join(ctx, "general"); err != nil {
 		t.Fatal(err)
 	}
+	said, err := alice.Post(ctx, "general", "before")
+	if err != nil {
+		t.Fatal(err)
+	}
 	session, err := alice.Connect(SessionOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -424,19 +429,37 @@ func TestForgetRemoteUser(t *testing.T) {
 	_, cached := irc.acting.actors[alice.UserID()]
 	irc.acting.mu.Unlock()
 	app.mu.RLock()
-	u := app.users.Get(alice.UserID())
-	member := u.joined[defaultRoomID] != nil
-	reserved := !app.ids.Claim(alice.UserID(), app.roomNamedLocked)
+	kept := app.users.Get(alice.UserID()) != nil
+	member := app.rooms.Get(defaultRoomID).Member(alice.UserID()) != nil
 	app.mu.RUnlock()
-	if cached || !u.Forgotten || member || u.Name != "" || !reserved || app.Stats().RemoteUsers != 0 {
-		t.Fatalf("forgotten: cached %v, %+v, member %v, reserved %v, %+v", cached, u.User, member, reserved, app.Stats())
+	if cached || kept || member || app.Stats().RemoteUsers != 0 {
+		t.Fatalf("forgotten: cached %v, kept %v, member %v, %+v", cached, kept, member, app.Stats())
+	}
+	if _, ok := hosts["irc"].User(alice.UserID()); ok {
+		t.Fatal("a forgotten user is a user")
+	}
+	if _, ok := irc.UserID(RemoteUserKey{ID: "alice"}); ok {
+		t.Fatal("UserID of a forgotten user")
+	}
+	// What it wrote stays, with its author.
+	bob, err := irc.User(ctx, RemoteUserKey{ID: "bob"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.Join(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := bob.History(ctx, "general", HistoryOptions{})
+	i := slices.IndexFunc(messages, func(m apron.Message) bool { return m.MessageID == said })
+	if err != nil || i < 0 || messages[i].From.UserID != alice.UserID() || messages[i].From.Name != "Alice" {
+		t.Fatalf("its message once forgotten: %v, %+v", err, messages)
+	}
+	if err := irc.Forget(ctx, bob.UserID()); err != nil {
+		t.Fatal(err)
 	}
 	// Forgetting again, or what the link has no user for, does nothing.
 	if err := irc.Forget(ctx, alice.UserID()); err != nil {
 		t.Fatal(err)
-	}
-	if userID, ok := irc.UserID(RemoteUserKey{ID: "alice"}); !ok || userID != alice.UserID() {
-		t.Fatalf("UserID of a forgotten user: %q, %v", userID, ok)
 	}
 	if err := irc.Forget(ctx, "nobody@irc.example:6697"); err != nil || app.Stats().RemoteUsers != 0 {
 		t.Fatalf("Forget of nobody: %v, %+v", err, app.Stats())
@@ -449,9 +472,10 @@ func TestForgetRemoteUser(t *testing.T) {
 	config = linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	config.Store = memory
 	app = openServer(t, config, 10*time.Second)
-	if user, ok := hosts["irc"].User(alice.UserID()); !ok || app.Stats().RemoteUsers != 0 || user.Name != "" {
+	if user, ok := hosts["irc"].User(alice.UserID()); ok || app.Stats().RemoteUsers != 0 {
 		t.Fatalf("after a restart: %+v, %v, %+v", user, ok, app.Stats())
 	}
+	// The link makes it again, with its user_id.
 	back, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{Name: "Alice again"})
 	if err != nil || back.UserID() != alice.UserID() || app.Stats().RemoteUsers != 1 {
 		t.Fatalf("made again: %v, %v, %+v", back, err, app.Stats())
@@ -461,6 +485,138 @@ func TestForgetRemoteUser(t *testing.T) {
 	}
 	if user, _ := hosts["irc"].User(alice.UserID()); user.Name != "Alice again" {
 		t.Fatalf("made again: %+v", user)
+	}
+}
+
+// ForgetUsers forgets every remote user of the link's, of its server and
+// relayed by it, at once: they leave their rooms, and the server keeps
+// nothing of them, as Forget does, while another link's stay; what they
+// wrote stays, and the link makes them again, with their user_ids.
+func TestForgetUsers(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress, hooksAddress}})
+	config.Store = memory
+	app, httpServer := newTestServer(t, config)
+	irc, hooks := links[ircAddress], links[hooksAddress]
+	ada := dialTestClient(t, httpServer)
+	var made []*Actor
+	for _, key := range []RemoteUserKey{{ID: "alice"}, {ID: "bob"}, {Server: "https://relayed.example", ID: "carol"}} {
+		a, err := irc.User(ctx, key, RemoteUserOptions{Name: key.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Join(ctx, "general"); err != nil {
+			t.Fatal(err)
+		}
+		made = append(made, a)
+	}
+	said, err := made[0].Post(ctx, "general", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := hooks.User(ctx, RemoteUserKey{ID: "dave"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Join(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	ada.drain(t)
+	n, err := irc.ForgetUsers(ctx)
+	if err != nil || n != 3 || app.Stats().RemoteUsers != 1 {
+		t.Fatalf("ForgetUsers: %d, %v, %+v", n, err, app.Stats())
+	}
+	left := map[string]bool{}
+	for _, frame := range ada.drain(t) {
+		for _, m := range asList(frame["params"].(map[string]any)["memberships"]) {
+			for _, member := range asList(m.(map[string]any)["members"]) {
+				member := member.(map[string]any)
+				if member["joined"] == false {
+					left[member["user"].(map[string]any)["user_id"].(string)] = true
+				}
+			}
+		}
+	}
+	for _, a := range made {
+		if !left[a.UserID()] {
+			t.Errorf("%s left without a membership record: %v", a.UserID(), left)
+		}
+		if _, ok := hosts["irc"].User(a.UserID()); ok {
+			t.Errorf("%s is kept", a.UserID())
+		}
+		if _, err := a.Post(ctx, "general", "after"); !errors.Is(err, ErrMayNotAct) {
+			t.Errorf("%s posted once forgotten: %v", a.UserID(), err)
+		}
+	}
+	app.mu.RLock()
+	members := slices.Collect(maps.Keys(maps.Collect(app.rooms.Get(defaultRoomID).Members())))
+	app.mu.RUnlock()
+	if slices.Contains(members, made[0].UserID()) || !slices.Contains(members, other.UserID()) {
+		t.Fatalf("members once forgotten: %v", members)
+	}
+	messages, err := other.History(ctx, "general", HistoryOptions{})
+	i := slices.IndexFunc(messages, func(m apron.Message) bool { return m.MessageID == said })
+	if err != nil || i < 0 || messages[i].From.UserID != made[0].UserID() || messages[i].From.Name != "alice" {
+		t.Fatalf("its message once forgotten: %v, %+v", err, messages)
+	}
+	if n, err := irc.ForgetUsers(ctx); err != nil || n != 0 {
+		t.Fatalf("ForgetUsers again: %d, %v", n, err)
+	}
+	// What the store keeps of them goes too.
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = memory.Load(func(e store.Entry) error {
+		if e.Kind == entryUser && (strings.HasSuffix(e.ID, "@irc.example:6697") || strings.HasSuffix(e.ID, "@relayed.example")) {
+			t.Errorf("stored %s %s", e.Kind, e.ID)
+		}
+		return nil
+	})
+	hosts, links = map[string]*Host{}, map[string]*Link{}
+	config = linksConfig(hosts, links, binding{"irc", []string{ircAddress, hooksAddress}})
+	config.Store = memory
+	app = openServer(t, config, 10*time.Second)
+	if app.Stats().RemoteUsers != 1 {
+		t.Fatalf("after a restart: %+v", app.Stats())
+	}
+	for i, key := range []RemoteUserKey{{ID: "alice"}, {ID: "bob"}, {Server: "https://relayed.example", ID: "carol"}} {
+		a, err := links[ircAddress].User(ctx, key, RemoteUserOptions{})
+		if err != nil || a.UserID() != made[i].UserID() {
+			t.Fatalf("made again: %v, %v, want %s", a, err, made[i].UserID())
+		}
+	}
+}
+
+// What an earlier version kept of a remote user its link forgot is
+// deleted as the server starts.
+func TestForgottenRemoteUserDeleted(t *testing.T) {
+	memory := store.NewMemory()
+	stub := store.Entry{Kind: entryUser, ID: "old@irc.example:6697", Value: []byte(`{"owner":"~ext:irc","remote":{"server":"ircs://irc.example:6697","user_id":"old"},"forgotten":true}`)}
+	if err := memory.Apply([]store.Entry{stub}); err != nil {
+		t.Fatal(err)
+	}
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app := openServer(t, config, 10*time.Second)
+	if _, ok := hosts["irc"].User(stub.ID); ok || app.Stats().RemoteUsers != 0 {
+		t.Fatalf("a forgotten user restored: %+v", app.Stats())
+	}
+	ctx := testContext(t)
+	if err := app.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = memory.Load(func(e store.Entry) error {
+		if e.Kind == entryUser && e.ID == stub.ID {
+			t.Error("the forgotten user is stored still")
+		}
+		return nil
+	})
+	again, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "old"}, RemoteUserOptions{})
+	if err != nil || again.UserID() != stub.ID {
+		t.Fatalf("made again: %v, %v", again, err)
 	}
 }
 

@@ -44,8 +44,6 @@ func TestMayActAs(t *testing.T) {
 	guest := user("guest_1", func(u *userState) { u.Identities = nil; granted(ircLink)(u) })
 	retired := user("gone@irc.example:6697", remote(ircLink, "gone"))
 	retired.retired = true
-	forgotten := user("old@irc.example:6697", remote(ircLink, "old"))
-	forgotten.Forgotten = true
 	for _, step := range []struct {
 		name string
 		p    principal
@@ -69,8 +67,7 @@ func TestMayActAs(t *testing.T) {
 		{"a person, when the operator does not let it", otherLink, user("ada", granted(otherLink)), delegation{}, ErrDelegationDisabled},
 		{"a guest", ircLink, guest, delegation{}, ErrMayNotAct},
 		{"no user", ircLink, nil, delegation{}, ErrMayNotAct},
-		{"a user gone", ircLink, retired, delegation{}, ErrMayNotAct},
-		{"a remote user forgotten", ircLink, forgotten, delegation{}, ErrMayNotAct},
+		{"a user gone, such as a remote user forgotten", ircLink, retired, delegation{}, ErrMayNotAct},
 		{"no principal", principal{}, user("ada", nil), delegation{}, ErrMayNotAct},
 	} {
 		app.mu.RLock()

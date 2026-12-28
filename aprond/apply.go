@@ -253,7 +253,7 @@ func (s *Server) applyAsLocked(p principal, u *userState) (delegation, error) {
 		return d, nil
 	}
 	switch {
-	case u == nil || u.retired || u.Forgotten:
+	case u == nil || u.retired:
 		return delegation{}, fmt.Errorf("%w: no such user", ErrMayNotAct)
 	case p.server == "":
 		return delegation{}, fmt.Errorf("%w: an extension applies records only through a link", ErrMayNotAct)
