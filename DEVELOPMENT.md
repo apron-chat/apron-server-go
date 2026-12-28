@@ -35,7 +35,8 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   the trusted federation recipe's draft extension `ext:remote`: what
   clients read of `ext.remote` (`remote.Ext`, `remote.Of`), the rules that
   servers apply alike to remote servers' addresses and remote users'
-  user_ids, which the engine, `aprond/federation`, and the bridges use; `apron/aprontest`
+  user_ids, which the engine, `aprond/federation`, and the bridges use,
+  and the tokens of an owner's links (`remote.Tokens`); `apron/aprontest`
   tests a backend, a handler at a time or a whole server as a client sees
   it, as `examples/minimal`'s test does; and `apron/conformance` runs the
   protocol's core conformance checks, a port of `conform.py`, as Go tests

@@ -206,7 +206,7 @@ type Config struct {
 	// (shazow/apron recipes/trusted_federation.md) for the mirrors it
 	// names: a network connection whose auth has the token scheme, and a
 	// token that Links returns a mirror's address for, signs in as that
-	// mirror's link, before CheckScheme and Auth see it; LinkTokens.Mirror
+	// mirror's link, before CheckScheme and Auth see it; remote.Tokens.Mirror
 	// is one. The Server serves the link on Local connections that the
 	// backend admits as any other (OnConnect): the link's member, named
 	// after the mirror's host, and each remote user's (ext.remote.user_id),

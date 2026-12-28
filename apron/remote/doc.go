@@ -10,7 +10,9 @@
 //     [NormalizeAddress], and [DisplayHost] for showing one; and remote
 //     user ids, [CheckID] refuses an exact ID, and [DeriveUserID] gives its
 //     user_id, the same every time: [UserID] when the ID fits as it is,
-//     else [SuffixedUserID].
+//     else [SuffixedUserID];
+//   - an owner's links: [Tokens], the mirrors a server links, by the
+//     token each signs in with, for apron/server's Config.Links.
 //
 // [github.com/apron-chat/apron-server-go/apron.Message.Mentioned] reads a
 // remote user's text as the extension says, without this package.

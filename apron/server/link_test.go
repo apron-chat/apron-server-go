@@ -17,6 +17,9 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
+// remote.Tokens.Mirror is a Config.Links.
+var _ = server.Config{Links: remote.Tokens{}.Mirror}
+
 // linkRoom is a backend of one room, whose every connection is a member,
 // a Local one as it asked to be: a message is sent to every member, from
 // its connection's user.
