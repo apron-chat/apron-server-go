@@ -4412,7 +4412,7 @@ has the parts the examples share.
    `account-tag` gives with each line, folded by the casemapping the
    server names in `RPL_ISUPPORT` (`rfc1459` until it does), and
    their nick is their name; one signed in to no account is a user of
-   its nick, `~bob`, which no account's ID is, and which no one claims.
+   its nick, `!bob`, which no account's ID is, and which no one claims.
    Keep the remote user's name and avatar in step
    (`SetProfile`, from Slack's `users.info`), and `Link.Forget` users gone
    for good. Post what the bridge backfills `WithoutPush`. Take what the

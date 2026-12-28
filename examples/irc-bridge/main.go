@@ -38,10 +38,11 @@
 // account-tag gives with each line, where the server has it: alice's
 // account is alice@libera.chat here, whatever nick she speaks as, which
 // is her name. One who is signed in to no account, or on a server
-// without account-tag, is a remote user of their nick, ~bob as its exact
-// ID (aprond.Link.User), _bob-35h3lo@libera.chat, with the hash of ~bob
-// that a user_id with the ~ it cannot hold takes, which no account's is, and
-// which no one here can claim. IRC compares accounts and nicks ignoring
+// without account-tag, is a remote user of their nick, !bob as its exact
+// ID (aprond.Link.User), _bob-6gsqwe@libera.chat, with the hash of !bob
+// that a user_id with the ! it cannot hold takes, which no account's is, and
+// which no one here can claim. (Not ~bob: a ~ starts a system identity's
+// user_id, so no remote user's exact ID starts with one.) IRC compares accounts and nicks ignoring
 // case, by the casemapping the server names in RPL_ISUPPORT: rfc1459,
 // the default, until it says, in which [ ] \ ~ are { } | ^ in another
 // case, rfc1459-strict, without ~, or ascii, with letters alone; so the
@@ -236,8 +237,8 @@ func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[str
 }
 
 // validAccount reports whether account may be an IRC account's name, as
-// the services' names are nicks: not empty, without a space, !, @, or a
-// leading ~, which the bridge's IDs of nicks start with, and short.
+// the services' names are nicks: not empty, without a space, !, which the
+// bridge's IDs of nicks start with, @, or a leading ~, and short.
 func validAccount(account string) bool {
 	return account != "" && len(account) <= 64 && !strings.ContainsAny(account, " !@*") && !strings.HasPrefix(account, "~")
 }
@@ -464,9 +465,9 @@ func (b *Bridge) setCasemapping(name string) {
 }
 
 // nickID is the exact ID of the remote user of a nick signed in to no
-// account: ~ and the nick, folded, which no account's ID is, as an
-// account's name holds no ~, and which no one claims (claim).
-func (b *Bridge) nickID(nick string) string { return "~" + b.fold(nick) }
+// account: ! and the nick, folded, which no account's ID is, as an
+// account's name holds no !, and which no one claims (claim).
+func (b *Bridge) nickID(nick string) string { return "!" + b.fold(nick) }
 
 // prove proves the claim of the account whose code text says, and
 // reports whether text was one, which is not relayed. A code said by a
