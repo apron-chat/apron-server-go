@@ -4190,7 +4190,16 @@ rooms with `/remote`, which only they may run:
   (`Link.ForgetUsers`): they leave their rooms, and what they wrote stays.
   A connection that only closes forgets nothing. A new invite, or `/remote
   connect`, makes them again as they write, and a mirror room that did
-  not stop takes the owner's members from its list again.
+  not stop takes the owner's members from its list again. The owner gets
+  the mirror's members back the same way: as each connection begins, a
+  mirror whose rooms have members of its own asks the owner's list with
+  members, and joins each of its users that the owner's complete list
+  of a room lacks, as it joins one that joins here (waiting out
+  `retry_after`), those who never wrote too; so an owner that forgot
+  them, once it revoked the link, or as it restarted keeping remote users
+  in memory alone, has them again, while a connection that only closed
+  finds every one there and sends nothing. A room the owner lists only
+  some members of, past its limit, is left as it is.
 
 **The owner's side** is the server's own
 ([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the

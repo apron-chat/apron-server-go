@@ -162,6 +162,9 @@ type mirror struct {
 	naming map[string]chan struct{}
 	// state is the connection's, as /remote list shows it.
 	state MirrorState
+	// rejoined counts the joins that rejoin had the mirror send, which
+	// the owner lacked.
+	rejoined int
 }
 
 func newMirror(f *Federation, p *peer) *mirror {
@@ -1192,26 +1195,29 @@ const (
 // with the members of those that the mirror asked them of, else nil, and the
 // complete users. asked is the number of the frames queued, and shares the
 // mirror rooms there were, as it was asked for, and those made of it since.
-// tried are the threads that the mirror made, or was refused, of it, and
-// applied is closed once it is applied.
+// tried are the threads that the mirror made, or was refused, of it;
+// checked the mirror rooms whose members here it compared with the owner's
+// (rejoin); and applied is closed once it is applied.
 type listing struct {
 	joined  []apron.RoomView
 	users   map[string]apron.User
 	asked   uint64
 	shares  map[string]bool
 	tried   map[string]bool
+	checked map[string]bool
 	applied chan struct{}
 }
 
 func newListing(asked uint64) *listing {
 	return &listing{
 		asked: asked, users: make(map[string]apron.User), shares: make(map[string]bool), tried: make(map[string]bool),
-		applied: make(chan struct{}),
+		checked: make(map[string]bool), applied: make(chan struct{}),
 	}
 }
 
 // askList asks for the list that the mirror wants, if any, with the members
-// when a share is to be filled, and waits until the session applied it, in
+// when a share is to be filled, or has members of this server's that the
+// owner is to have (rejoin), and waits until the session applied it, in
 // its place among the frames (applyList). An owner leaves the members out of
 // a list that would be too long with them: those of the rooms that need them
 // are asked for one room at a time, as far as the owner gives them now, those
@@ -1224,14 +1230,23 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	want := m.want
 	m.want = noList
 	m.mu.Unlock()
+	// own are the owner's rooms whose mirror rooms have members of this
+	// server's, which the owner may have forgotten.
+	own := make(map[string]bool)
 	for _, s := range m.sharesList() {
 		l.shares[s.MirrorRoom] = true
 		if s.State == shareListing {
 			want = membersList
 		}
+		if !s.stopped() && len(m.ownMembers(s)) > 0 {
+			own[s.OwnerRoom] = true
+		}
 	}
 	if want == noList {
 		return nil
+	}
+	if len(own) > 0 {
+		want = membersList
 	}
 	var listed apron.RoomListResult
 	if err := m.get(ctx, conn, "room_list", apron.RoomListParams{Filter: apron.RoomsJoined, Members: want == membersList}, &listed); err != nil {
@@ -1246,7 +1261,7 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	for i := range l.joined {
 		view := &l.joined[i]
 		s, ok := m.share(view.RoomID)
-		if needs := s.State == shareListing || !ok && m.mirrorable(*view); view.Members == nil && want == membersList && needs {
+		if needs := s.State == shareListing || !ok && m.mirrorable(*view) || own[view.RoomID]; view.Members == nil && want == membersList && needs {
 			need = append(need, view)
 			asked[view.RoomID] = m.asked[view.RoomID]
 		}
@@ -1348,6 +1363,9 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 		}
 		q.unlisted = false
 	}
+	if err := m.rejoin(l, joined); err != nil {
+		return false, err
+	}
 	if len(unfilled) > 0 {
 		// The command that made one may not have come to this yet, and the
 		// owner's users join only a room that the link is bound with.
@@ -1416,6 +1434,82 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 		}
 	}
 	return true, m.setLookLocked(0)
+}
+
+// ownMembers are the user_ids of this server's users, but its links and
+// system identities, that are members of the mirror room of s, sorted:
+// those whose joins go to the owner (Federation.follow).
+func (m *mirror) ownMembers(s share) []string {
+	ids, _ := m.f.host.MemberIDs(s.MirrorRoom)
+	own := ids[:0]
+	for _, id := range ids {
+		if u, ok := m.f.host.User(id); ok && !strings.HasPrefix(id, "~") && u.Remote.Server == "" {
+			own = append(own, id)
+		}
+	}
+	return own
+}
+
+// rejoin compares the members here of each mirror room the list has the
+// owner's complete members of with those, once, and has the mirror send
+// the owner a join of each of this server's users that the owner lacks,
+// unless one of theirs waits: so an owner that forgot this server's users,
+// as one does once it revoked the link, or as one that keeps remote users
+// in memory alone does as it restarts, has them again, those who never
+// wrote too. A room the owner lists only some members of, past its
+// limit (member_count), is left as it is, as is one whose members the
+// owner left out.
+func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
+	kv := m.f.host.Store()
+	var waiting map[[2]string]bool
+	queued := 0
+	for _, s := range m.sharesList() {
+		view, ok := joined[s.OwnerRoom]
+		if !ok || s.stopped() || l.checked[s.MirrorRoom] || view.Members == nil || view.MemberCount > len(view.Members) {
+			continue
+		}
+		l.checked[s.MirrorRoom] = true
+		own := m.ownMembers(s)
+		if len(own) == 0 {
+			continue
+		}
+		there := make(map[string]bool, len(view.Members))
+		for _, member := range view.Members {
+			u, ok := l.users[member.UserID]
+			if !ok {
+				u = member.User
+			}
+			if local, ok := m.ownUser(u); ok {
+				there[local] = true
+			}
+		}
+		if waiting == nil {
+			waiting = make(map[[2]string]bool)
+			for _, key := range kv.Keys(m.key("pending", "")) {
+				var change pending
+				if found, err := kv.Get(key, &change); err == nil && found {
+					waiting[[2]string{change.User, change.Room}] = true
+				}
+			}
+		}
+		for _, id := range own {
+			if there[id] || waiting[[2]string{id, s.OwnerRoom}] {
+				continue
+			}
+			if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: true, LogID: m.f.host.LastLogID()}); err != nil {
+				return err
+			}
+			queued++
+		}
+	}
+	if queued > 0 {
+		m.f.host.Logger().Info("the owner lacked members of this server's; the mirror joins them again", "owner", m.p.address, "joins", queued)
+		m.mu.Lock()
+		m.rejoined += queued
+		m.mu.Unlock()
+		m.wakeUp()
+	}
+	return nil
 }
 
 // setLookLocked sets the place that a thread the owner's list shows may have

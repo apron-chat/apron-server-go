@@ -970,6 +970,80 @@ func TestRevokeForgetsUsers(t *testing.T) {
 	}
 }
 
+// The owner gets back the mirror's members that it lacks, as the mirror
+// compares its member list with the mirror room's as it connects: those
+// who never wrote too, once a revoke forgot them and a new invite links
+// the servers again; while a connection that only closed joins no one.
+func TestMirrorRejoinsItsMembers(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	w.b.Member("frank")
+	if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": "frank"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	members := func(c *aprondtest.Client, room, userID string) bool {
+		return slices.Contains(memberIDs(t, c, room), userID)
+	}
+	eventually(t, "frank is a member on A", func() bool { return members(w.carol, w.ownerRoom, "frank@b.example") })
+	rejoined := func() int {
+		m := w.mirror()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.rejoined
+	}
+	before := rejoined()
+
+	// A connection that closes joins no one again.
+	m := w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	w.disconnected()
+	w.connected()
+	if _, err := w.carol.Post(w.ownerRoom, "after the reconnection"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("after the reconnection"))
+	if got := rejoined(); got != before {
+		t.Fatalf("a reconnection sent %d joins", got-before)
+	}
+
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both forget the other's users", func() bool {
+		return w.a.Stats().RemoteUsers == 0 && w.b.Stats().RemoteUsers == 0
+	})
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	w.connected()
+	eventually(t, "frank, bob, and dave are members on A again", func() bool {
+		ids := memberIDs(t, w.carol, w.ownerRoom)
+		return slices.Contains(ids, "frank@b.example") && slices.Contains(ids, "bob@b.example") && slices.Contains(ids, "dave@b.example")
+	})
+	if u, ok := w.fa.host.User("frank@b.example"); !ok || u.Remote.UserID != "frank" {
+		t.Fatalf("frank on A: %+v", u)
+	}
+
+	// An owner that lost its remote users, as one that keeps them in
+	// memory alone does as it restarts, gets them back as the mirror
+	// connects again.
+	if _, err := w.fa.peer(addressB).link.ForgetUsers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if members(w.carol, w.ownerRoom, "frank@b.example") {
+		t.Fatal("A kept frank")
+	}
+	m = w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	w.disconnected()
+	w.connected()
+	eventually(t, "frank is a member on A once more", func() bool { return members(w.carol, w.ownerRoom, "frank@b.example") })
+}
+
 // The owner's users go from the mirror once every mirror room of its stops,
 // when this server shares no room with it.
 func TestStoppedMirrorForgetsUsers(t *testing.T) {
