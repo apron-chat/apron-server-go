@@ -59,8 +59,13 @@ type remoteUser struct {
 }
 
 // actsAs are the methods a link's request acts as a remote user in, with
-// ext.remote.user_id.
-var actsAs = map[string]bool{"message": true, "reactions": true, "me": true, "room_join": true, "room_leave": true, "room_set": true}
+// ext.remote.user_id; asLink those it sends as itself, on its member: the
+// reads a mirror makes, its webhook's, and its own room_leave, as it
+// revokes. A me as itself names it nothing (link.serve).
+var (
+	actsAs = map[string]bool{"message": true, "reactions": true, "me": true, "room_join": true, "room_leave": true, "room_set": true}
+	asLink = map[string]bool{"history": true, "room_list": true, "room_leave": true, "push_register": true, "push_unregister": true, "me": true}
+)
 
 // signInLink signs c in as the link of the mirror at address mirror,
 // whose member it opens unless it is open: its auth result is the
@@ -193,8 +198,9 @@ func (l *link) setConns(conns []*Conn) {
 
 // serve answers a request of the link: as the remote user that its
 // ext.remote.user_id names, on that user's connection, or as the link, on
-// its member. It is deduplicated as that user's, or the member's, in a
-// scope of the link's own (§1.2).
+// its member, for the methods it sends as itself (asLink). It is
+// deduplicated as that user's, or the member's, in a scope of the link's
+// own (§1.2).
 func (l *link) serve(ctx context.Context, r *Request) {
 	defer l.s.recoverFrame(r)
 	params, remote, err := takeRemote(r.params)
@@ -213,6 +219,14 @@ func (l *link) serve(ctx context.Context, r *Request) {
 	var userID string
 	switch {
 	case remote.UserID == "":
+		var me apron.MeParams
+		if r.Method == "me" {
+			_ = json.Unmarshal(params, &me)
+		}
+		if !asLink[r.Method] || me.Name.Set {
+			r.fail(apron.Denied("A link sends this only as a remote user (ext.remote.user_id)"))
+			return
+		}
 		userID = on.Identity().UserID
 	case !actsAs[r.Method]:
 		r.fail(apron.InvalidParams("ext.remote.user_id acts as a remote user only in message, reactions, me, room_join, room_leave, and room_set"))

@@ -411,3 +411,29 @@ func TestLinkDedup(t *testing.T) {
 		t.Errorf("a reused id got %s, want invalid_params", f.Raw)
 	}
 }
+
+// A link acts as itself only in the reads a mirror makes and its own
+// room_leave: it neither posts, nor runs commands, nor renames as
+// itself, which would pass it off as a user of this server.
+func TestLinkActsAsItself(t *testing.T) {
+	b, s := newLinkRoom(t)
+	link := signInLink(t, s, "secret")
+	for method, params := range map[string]map[string]any{
+		"message": {"body": map[string]string{"text": "hi"}},
+		"command": {"body": map[string]string{"text": "/nick ada"}},
+		"me":      {"name": "ada"},
+	} {
+		_, err := link.Call(wait(t), method, params)
+		if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied {
+			t.Errorf("%s as the link: %v, want denied", method, err)
+		}
+	}
+	if _, err := link.Call(wait(t), "me", map[string]any{}); err != nil {
+		t.Errorf("me as the link: %v", err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.exts) != 0 || b.renames != 0 {
+		t.Errorf("the backend saw %d messages and %d renames", len(b.exts), b.renames)
+	}
+}
