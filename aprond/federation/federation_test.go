@@ -892,6 +892,140 @@ func TestRemoteList(t *testing.T) {
 	list(w.carol, "Ops (`"+w.ownerRoom+"`); not connected")
 }
 
+// The users of a server whose link ended for good go, on both sides:
+// once the owner revoked the mirror's tokens, its users there, and the
+// owner's users on the mirror, which the owner refuses then; while a
+// connection that only closed keeps them. What they wrote stays, and a
+// new invite makes them again: the mirror room takes the owner's members
+// from its list.
+func TestRevokeForgetsUsers(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.bob.Post(w.mirrorRoom, "from bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.carol, w.ownerRoom, withText("from bob"))
+	find(t, w.dave, w.mirrorRoom, withText("from carol"))
+	members := func(c *aprondtest.Client, room, userID string) bool {
+		return slices.Contains(memberIDs(t, c, room), userID)
+	}
+	if !members(w.carol, w.ownerRoom, "bob@b.example") || !members(w.dave, w.mirrorRoom, "carol@a.example") {
+		t.Fatal("the remote users are not members")
+	}
+	usersA, usersB := w.a.Stats().RemoteUsers, w.b.Stats().RemoteUsers
+	if usersA == 0 || usersB == 0 {
+		t.Fatalf("remote users: A %d, B %d", usersA, usersB)
+	}
+
+	// A connection that closes keeps them.
+	m := w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	w.disconnected()
+	w.connected()
+	if w.a.Stats().RemoteUsers != usersA || w.b.Stats().RemoteUsers != usersB || !members(w.carol, w.ownerRoom, "bob@b.example") {
+		t.Fatalf("a reconnection forgot users: A %d, B %d", w.a.Stats().RemoteUsers, w.b.Stats().RemoteUsers)
+	}
+
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both forget the other's users", func() bool {
+		return w.a.Stats().RemoteUsers == 0 && w.b.Stats().RemoteUsers == 0
+	})
+	if members(w.carol, w.ownerRoom, "bob@b.example") || members(w.dave, w.mirrorRoom, "carol@a.example") {
+		t.Fatal("a forgotten user is a member")
+	}
+	if _, ok := w.fa.host.User("bob@b.example"); ok {
+		t.Fatal("A keeps bob@b.example")
+	}
+	if m := find(t, w.carol, w.ownerRoom, withText("from bob")); m.From.UserID != "bob@b.example" || m.From.Name == "" {
+		t.Fatalf("a forgotten user's message on A: %+v", m.From)
+	}
+	if m := find(t, w.dave, w.mirrorRoom, withText("from carol")); m.From.UserID != "carol@a.example" {
+		t.Fatalf("a forgotten user's message on B: %+v", m.From)
+	}
+
+	// A new invite makes them again.
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	w.connected()
+	eventually(t, "the owner's members are back in the mirror room", func() bool {
+		return members(w.dave, w.mirrorRoom, "carol@a.example")
+	})
+	if _, err := w.carol.Post(w.ownerRoom, "carol again"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("carol again"))
+	if _, err := w.bob.Post(w.mirrorRoom, "bob again"); err != nil {
+		t.Fatal(err)
+	}
+	if m := find(t, w.carol, w.ownerRoom, withText("bob again")); m.From.UserID != "bob@b.example" {
+		t.Fatalf("bob made again on A: %+v", m.From)
+	}
+}
+
+// The owner's users go from the mirror once every mirror room of its stops,
+// when this server shares no room with it.
+func TestStoppedMirrorForgetsUsers(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.carol.Post(w.ownerRoom, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("from carol"))
+	if w.b.Stats().RemoteUsers == 0 {
+		t.Fatal("no remote users on B")
+	}
+	if _, err := w.carol.Command(w.ownerRoom, "/remote unshare"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror forgets the owner's users", func() bool { return w.b.Stats().RemoteUsers == 0 })
+	if m := find(t, w.dave, w.mirrorRoom, withText("from carol")); m.From.UserID != "carol@a.example" {
+		t.Fatalf("a forgotten user's message: %+v", m.From)
+	}
+}
+
+// A mirror at its link's cap on remote users leaves out what the owner
+// says of a new user, and applies the rest.
+func TestMirrorAtItsCap(t *testing.T) {
+	t.Parallel()
+	a, fa := serve(t, addressA, nil)
+	carol := a.Member("carol", aprond.RoleAdmin)
+	room, err := carol.CreateRoom("Ops", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, fb := serveTuned(t, addressB, nil, nil, func(f *Federation) { f.maxUsers = 1 }, addressA+"="+a.WebSocketURL())
+	fa.dial[addressB] = b.WebSocketURL()
+	w := &world{t: t, a: a, b: b, fa: fa, fb: fb, carol: carol, dave: b.Member("dave", aprond.RoleAdmin)}
+	mirrorRoom := w.share(room)
+	erin := a.Member("erin")
+	if err := carol.Call("room_join", map[string]string{"room_id": room, "user_id": "erin"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := erin.Post(room, "from erin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.Post(room, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, mirrorRoom, withText("from carol"))
+	if n := b.Stats().RemoteUsers; n != 1 {
+		t.Fatalf("B has %d remote users, past its cap", n)
+	}
+	for _, m := range messages(t, w.dave, mirrorRoom) {
+		if m.Body.Text == "from erin" {
+			t.Fatalf("copied a message of a user past the cap: %+v", m)
+		}
+	}
+}
+
 // A room shared while the mirror reads the owner's log already is read
 // again from its start, and the first room goes on.
 func TestSecondShare(t *testing.T) {

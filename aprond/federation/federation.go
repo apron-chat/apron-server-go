@@ -50,8 +50,8 @@ import (
 const Name = "remote"
 
 // Settings are the extension's settings, which aproncmd reads as the flags
-// --remote.self, --remote.linger, --remote.dial, and
-// --remote.mirror-messages.
+// --remote.self, --remote.linger, --remote.dial, --remote.mirror-messages,
+// and --remote.remote-users.
 type Settings struct {
 	Self   string        `long:"self" description:"This server's address as other Apron servers dial it, such as wss://chat.example/ws: turns on trusted federation, rooms this server hosts for other servers' mirrors and rooms it mirrors, which admins share with /remote"`
 	Linger time.Duration `long:"linger" default:"30s" description:"How long a mirror's connection to a room's owner stays open with nothing to do before it closes, when the owner offers a webhook to wake it; 0 stays connected"`
@@ -60,6 +60,11 @@ type Settings struct {
 	// minute, as all its users together (LinkOptions.
 	// AccountMessagesPerMinute); 0 for no bound but each user's own.
 	MirrorMessages int `long:"mirror-messages" default:"600" description:"How many new messages a mirror of this server's rooms may post here a minute, as all its users together, beyond each user's own limit; 0 for no bound"`
+	// RemoteUsers bounds the new remote users each server this one links
+	// to brings in here a minute, as a mirror's users or an owner's
+	// (LinkOptions.RemoteUsersPerMinute), beyond the cap on those it has
+	// at once (aprond.DefaultMaxRemoteUsers); 0 for no bound but the cap.
+	RemoteUsers int `long:"remote-users" default:"600" description:"How many new remote users each server this one shares rooms with may bring in here a minute, as a mirror's users or an owner's, beyond the 10,000 it may have at once; 0 for no bound but that"`
 }
 
 // Federation is the extension. Its zero value, with Settings set, is ready
@@ -80,6 +85,10 @@ type Federation struct {
 	// piece is how long the mirror applies an owner's list for at a time
 	// (listPiece), guarded by mu.
 	piece time.Duration
+	// maxUsers is each link's cap on its remote users
+	// (LinkOptions.MaxRemoteUsers), 0 for aprond's default; only tests set
+	// it.
+	maxUsers int
 
 	mu sync.Mutex
 	// peers are the servers this one links to, by address; rooms the
@@ -89,10 +98,11 @@ type Federation struct {
 }
 
 // New returns the extension, with its settings' defaults, which its
-// flags have too: a linger of 30 seconds, and 600 messages a minute from
-// each mirror. Set Settings.Self to turn it on.
+// flags have too: a linger of 30 seconds, and 600 messages and 600 new
+// remote users a minute from each server it links to. Set Settings.Self
+// to turn it on.
 func New() *Federation {
-	return &Federation{Settings: Settings{Linger: 30 * time.Second, MirrorMessages: 600}}
+	return &Federation{Settings: Settings{Linger: 30 * time.Second, MirrorMessages: 600, RemoteUsers: 600}}
 }
 
 func (*Federation) Name() string { return Name }
@@ -244,8 +254,13 @@ func (f *Federation) bind(p *peer) error {
 	f.mu.Unlock()
 	slices.SortFunc(rooms, func(a, b aprond.LinkRoom) int { return strings.Compare(a.Room, b.Room) })
 	// A mirror's account posts at most MirrorMessages a minute, as all
-	// the remote users it makes; and none as this server's own users.
-	link, err := f.host.Remote(p.address, aprond.LinkOptions{Rooms: rooms, AccountMessagesPerMinute: f.Settings.MirrorMessages, NotRelayed: []string{f.self}})
+	// the remote users it makes; and none as this server's own users. The
+	// link makes at most RemoteUsers users a minute, whether its account
+	// names them or the mirror applies an owner's records as them.
+	link, err := f.host.Remote(p.address, aprond.LinkOptions{
+		Rooms: rooms, AccountMessagesPerMinute: f.Settings.MirrorMessages, RemoteUsersPerMinute: f.Settings.RemoteUsers,
+		MaxRemoteUsers: f.maxUsers, NotRelayed: []string{f.self},
+	})
 	if err != nil {
 		return err
 	}

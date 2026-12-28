@@ -230,8 +230,8 @@ Flags (`aprond --help` lists them all):
   `aprond` itself makes the same account with `aproncmd.AdminToken`, which
   keeps the token in memory, or writes it to a file.
 - `--remote.self <address>`, `--remote.linger <duration>`,
-  `--remote.dial <address>=<url>`, and `--remote.mirror-messages <n>`
-  turn on and configure
+  `--remote.dial <address>=<url>`, `--remote.mirror-messages <n>`, and
+  `--remote.remote-users <n>` turn on and configure
   [trusted federation](#trusted-federation) with other Apron servers.
 - `--delegation <extension>` (repeat for more) lets an extension's links,
   such as a bridge's, act as the people who grant them; none may by
@@ -4128,6 +4128,14 @@ off until `--remote.self` names the server's address:
   message is held to it; 0 for no bound. A mirror's request as a user of
   this server's own (`ext.remote.server` this server's address) is
   `denied`.
+- `--remote.remote-users <n>` (default 600): how many new remote users
+  each server this one shares rooms with may bring in here a minute,
+  either way: a mirror's users its requests name (one past it is
+  `retry_after`), and an owner's users this server mirrors (whose records
+  wait for it); 0 for no bound. Each server has at most 10,000 remote
+  users here at once (`LinkOptions.MaxRemoteUsers`'s default): a mirror's
+  request as a new one past that is `denied`, and an owner's record of a
+  new one past that is left out, and logged.
 
 [`examples/federation`](examples/federation) runs two servers that share
 a room, in one process, and says how to run two `aprond`s that do.
@@ -4159,7 +4167,15 @@ rooms with `/remote`, which only they may run:
 - `/remote revoke <address>` revokes the tokens of the link's account for
   that server, which then connects no more until a new invite; and, for an
   owner this server mirrors, forgets its token, until a new `/remote
-  connect`.
+  connect`. The server keeps no copy of the other server's users past
+  their link's need: once neither role goes on, as every token of the
+  link's account is revoked (or it has none) and this server mirrors
+  nothing of the other's, as it has no token, the owner refuses it, or
+  every mirror room stopped, it forgets the link's remote users
+  (`Link.ForgetUsers`): they leave their rooms, and what they wrote stays.
+  A connection that only closes forgets nothing. A new invite, or `/remote
+  connect`, makes them again as they write, and a mirror room that did
+  not stop takes the owner's members from its list again.
 
 **The owner's side** is the server's own
 ([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the

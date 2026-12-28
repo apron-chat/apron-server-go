@@ -382,6 +382,42 @@ func (m *mirror) forgetToken() error {
 	return err
 }
 
+// ended reports whether the mirror mirrors nothing of its owner's any
+// more, for now: it has no token, the owner refused it, or every mirror
+// room stopped (Federation.retire).
+func (m *mirror) ended() bool {
+	m.f.mu.Lock()
+	ended := m.token == "" || len(m.shares) == 0
+	m.f.mu.Unlock()
+	return ended || m.connState() == MirrorRefused
+}
+
+// relist has the mirror rooms and threads that did not stop take their
+// members from the owner's list again (shareListing), at the next
+// connection, as their link forgets the owner's users (Federation.retire).
+// One that mirrors whole comes up from the mirror's place, so that it
+// reads again only what the owner said since; one being read again keeps
+// its start, which it has yet to read from.
+func (m *mirror) relist() error {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	changed := false
+	for _, s := range m.shares {
+		switch s.State {
+		case shareMirrors:
+			s.Start = max(s.Start, m.cursor)
+		case shareReading:
+		default:
+			continue
+		}
+		s.State, s.read, changed = shareListing, 0, true
+	}
+	if !changed {
+		return nil
+	}
+	return m.saveLocked()
+}
+
 // ---- /remote connect, unshare, and stopping ----
 
 // connect is /remote connect <invite>: it signs in to the owner with the
@@ -745,6 +781,11 @@ func (m *mirror) stop(s share, why string) {
 	if err := m.f.host.RoomNotice(s.MirrorRoom, why); err != nil {
 		logger.Warn("telling a mirror room it stopped", "room", s.MirrorRoom, "error", err)
 	}
+	// Once every mirror room of the owner's stopped, its users here go,
+	// unless this server shares rooms with it still.
+	if _, err := m.f.retire(m.f.host.Context(), m.p); err != nil {
+		logger.Warn("forgetting the users of an owner the mirror stopped mirroring", "owner", m.p.address, "error", err)
+	}
 }
 
 // stoppedBy is the notice of a mirror room the owner stopped sharing.
@@ -813,7 +854,15 @@ func (m *mirror) run(ctx context.Context) {
 			continue
 		case errors.Is(err, errRefused):
 			logger.Warn("the owner refuses the mirror's link", "owner", m.p.address, "error", err)
+			refused := m.connState() == MirrorRefused
 			m.setState(MirrorRefused)
+			if !refused {
+				// Its users here go, once this server shares nothing with
+				// the owner either.
+				if _, err := m.f.retire(ctx, m.p); err != nil && ctx.Err() == nil {
+					logger.Warn("forgetting the users of an owner that refuses the mirror", "owner", m.p.address, "error", err)
+				}
+			}
 			asleep = true
 			continue
 		}

@@ -270,8 +270,46 @@ func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, addre
 	if len(done) == 0 {
 		return aprond.InvalidParams("This server has no link to " + server)
 	}
+	if n, err := f.retire(ctx, p); err != nil {
+		return err
+	} else if n > 0 {
+		done = append(done, fmt.Sprintf("forgot the %d users of %s here", n, p.host))
+	}
 	call.Notice(strings.ToUpper(done[0][:1]) + strings.Join(done, "; ")[1:] + ".")
 	return nil
+}
+
+// retire forgets the remote users of p's link (Link.ForgetUsers) once
+// neither of p's roles goes on: p may sign in to no room this server
+// shares, as every token of its link's account is revoked, if it has one;
+// and this server mirrors no room of p's, as it has no token for p, p
+// refused its token, or every mirror room of p's stopped. They stand for
+// p's users, whom p knows, and the server keeps no copy of them past the
+// link's need: a new invite, or /remote connect, makes them again as p's
+// link writes as them, or the mirror applies p's records as them. The
+// mirror rooms of p's that did not stop take their members from p's list
+// again, at the next connection that p takes (relist). It returns how
+// many it forgot.
+func (f *Federation) retire(ctx context.Context, p *peer) (int, error) {
+	f.mu.Lock()
+	account, m, link := p.account, p.mirror, p.link
+	f.mu.Unlock()
+	if link == nil || account != nil && len(account.ServiceTokens()) > 0 {
+		return 0, nil
+	}
+	if m != nil {
+		if !m.ended() {
+			return 0, nil
+		}
+		if err := m.relist(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := link.ForgetUsers(ctx)
+	if n > 0 {
+		f.host.Logger().Info("forgot the users of a server whose link ended", "server", p.address, "users", n)
+	}
+	return n, err
 }
 
 // errNotConnected is a mirror's error while it cannot reach its owner.
