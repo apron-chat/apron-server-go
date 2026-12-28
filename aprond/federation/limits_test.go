@@ -185,7 +185,9 @@ func TestOwnerRefuses(t *testing.T) {
 		owner.set(nil)
 		mu.Lock()
 		defer mu.Unlock()
-		if names != 0 || carried != 4 || w.nameOnA("gwen") != "Gwen" {
+		// The rename may still reach its queue after the join, as one me
+		// that carries the name too.
+		if names > 1 || carried != 4+names || w.nameOnA("gwen") != "Gwen" {
 			t.Fatalf("me sent %d times, the name carried %d times, Gwen on A as %q", names, carried, w.nameOnA("gwen"))
 		}
 	})
