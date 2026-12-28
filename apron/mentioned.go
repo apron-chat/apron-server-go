@@ -13,23 +13,10 @@ import "github.com/apron-chat/apron-server-go/apron/internal/extremote"
 // that server's user x, and @y@h this server's user y, where h is its own
 // host and body.mentions lists y, else y@h.
 func (m Message) Mentioned(id string) (string, bool) {
-	// Zero, without a server, for an author without ext.remote.
-	var origin remoteObject
+	// The author's origin server, as apron-web reads it: "" without one.
+	var origin struct {
+		Server string `json:"server"`
+	}
 	m.From.Ext.Get(extremote.Key, &origin)
 	return extremote.Mentioned(id, origin.Server, m.Body.Mentions)
-}
-
-// remoteObject is the object under ext.remote, field for field as package
-// apron/remote's Ext, which this package cannot import, so that Mentioned
-// reads an origin from what remote.Of reads one from, and from nothing
-// that is no remote.Ext. A test keeps the two alike.
-type remoteObject struct {
-	Server    string   `json:"server,omitempty"`
-	Via       string   `json:"via,omitempty"`
-	UserID    string   `json:"user_id,omitempty"`
-	Name      string   `json:"name,omitzero"`
-	RoomID    string   `json:"room_id,omitempty"`
-	MessageID string   `json:"message_id,omitempty"`
-	At        LogID    `json:"at,omitzero"`
-	Links     []string `json:"links,omitempty"`
 }

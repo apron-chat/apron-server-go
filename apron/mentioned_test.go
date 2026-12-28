@@ -1,7 +1,6 @@
 package apron_test
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -26,14 +25,10 @@ func TestMessageMentioned(t *testing.T) {
 			t.Errorf("local author: Mentioned(%q) = %q, %v; want %q", id, got, ok, want)
 		}
 	}
-	// What remote.Of reads no origin from is a local author's: no server,
-	// links alone, or an object that is no remote.Ext, here with an at
-	// that is no log_id.
-	for _, raw := range []string{`{"user_id":"bob"}`, `{"links":["wss://b.example/ws"]}`, `{"server":"wss://b.example/ws","at":5}`, `"x"`} {
+	// An ext.remote without a server is a local author's: no server, links
+	// alone, or no object.
+	for _, raw := range []string{`{"user_id":"bob"}`, `{"links":["wss://b.example/ws"]}`, `"x"`} {
 		ext := apron.Ext{remote.Key: []byte(raw)}
-		if origin, ok := remote.Of(ext); ok && origin.Server != "" {
-			t.Fatalf("%s: remote.Of = %+v", raw, origin)
-		}
 		m := apron.Message{From: apron.User{UserID: "bob@b.example", Ext: ext}, Body: apron.Body{Mentions: []string{"dave", "dave@b.example"}}}
 		if got, _ := m.Mentioned("dave"); got != "dave" {
 			t.Errorf("%s: Mentioned(dave) = %q, as a remote author's", raw, got)
@@ -41,21 +36,9 @@ func TestMessageMentioned(t *testing.T) {
 	}
 }
 
-// Mentioned decodes ext.remote as remote.Of does, under the same key, into
-// a type of its own that has remote.Ext's fields, as package apron cannot
-// import apron/remote: the same names, types, and tags, in the same order.
-func TestRemoteObject(t *testing.T) {
+// Mentioned reads ext.remote under the same key as package remote.
+func TestRemoteKey(t *testing.T) {
 	if extremote.Key != remote.Key {
 		t.Errorf("Mentioned reads ext %q, remote.Of %q", extremote.Key, remote.Key)
-	}
-	mine, theirs := reflect.TypeFor[apron.RemoteObject](), reflect.TypeFor[remote.Ext]()
-	if mine.NumField() != theirs.NumField() {
-		t.Fatalf("%d fields, remote.Ext %d", mine.NumField(), theirs.NumField())
-	}
-	for i := range mine.NumField() {
-		a, b := mine.Field(i), theirs.Field(i)
-		if a.Name != b.Name || a.Type != b.Type || a.Tag != b.Tag {
-			t.Errorf("field %d: %s %s %q; remote.Ext's: %s %s %q", i, a.Name, a.Type, a.Tag, b.Name, b.Type, b.Tag)
-		}
 	}
 }
