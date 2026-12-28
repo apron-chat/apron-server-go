@@ -366,7 +366,7 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 			_ = json.Unmarshal(raw, &options.Name)
 		}
 	}
-	actor, err := l.User(ctx, key, options)
+	actor, err := l.user(ctx, key, options, true)
 	refused, isError := errors.AsType[*Error](err)
 	switch {
 	case isError:

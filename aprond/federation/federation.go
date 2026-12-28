@@ -60,11 +60,12 @@ type Settings struct {
 	// minute, as all its users together (LinkOptions.
 	// AccountMessagesPerMinute); 0 for no bound but each user's own.
 	MirrorMessages int `long:"mirror-messages" default:"600" description:"How many new messages a mirror of this server's rooms may post here a minute, as all its users together, beyond each user's own limit; 0 for no bound"`
-	// RemoteUsers bounds the new remote users each server this one links
-	// to brings in here a minute, as a mirror's users or an owner's
+	// RemoteUsers bounds the new remote users each mirror of this
+	// server's rooms brings in here a minute, as its requests name them
 	// (LinkOptions.RemoteUsersPerMinute), beyond the cap on those it has
 	// at once (aprond.DefaultMaxRemoteUsers); 0 for no bound but the cap.
-	RemoteUsers int `long:"remote-users" default:"600" description:"How many new remote users each server this one shares rooms with may bring in here a minute, as a mirror's users or an owner's, beyond the 10,000 it may have at once; 0 for no bound but that"`
+	// The users of an owner this server mirrors are held to the cap alone.
+	RemoteUsers int `long:"remote-users" default:"600" description:"How many new remote users each mirror of this server's rooms may bring in here a minute, as its requests name them, beyond the 10,000 it may have at once; 0 for no bound but that. The users of owners this server mirrors are bound by the 10,000 alone"`
 }
 
 // Federation is the extension. Its zero value, with Settings set, is ready
@@ -254,9 +255,8 @@ func (f *Federation) bind(p *peer) error {
 	f.mu.Unlock()
 	slices.SortFunc(rooms, func(a, b aprond.LinkRoom) int { return strings.Compare(a.Room, b.Room) })
 	// A mirror's account posts at most MirrorMessages a minute, as all
-	// the remote users it makes; and none as this server's own users. The
-	// link makes at most RemoteUsers users a minute, whether its account
-	// names them or the mirror applies an owner's records as them.
+	// the remote users it makes, and makes at most RemoteUsers of them a
+	// minute; and posts none as this server's own users.
 	link, err := f.host.Remote(p.address, aprond.LinkOptions{
 		Rooms: rooms, AccountMessagesPerMinute: f.Settings.MirrorMessages, RemoteUsersPerMinute: f.Settings.RemoteUsers,
 		MaxRemoteUsers: f.maxUsers, NotRelayed: []string{f.self},

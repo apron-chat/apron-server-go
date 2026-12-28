@@ -287,8 +287,7 @@ func isLink(u apron.User) bool {
 
 // remoteUser is the Actor here of the owner's user u, and its user_id
 // here: a remote user of the owner's user, or of a user it relays from
-// another server, made with its name if new, once the link's limit on new
-// users lets it. It returns nil for a user it does not write as: a link,
+// another server, made with its name if new. It returns nil for a user it does not write as: a link,
 // a system identity, one of this server's own, one whose server the owner
 // does not name, or that another link here owns, such as a user of a
 // network this server links to itself, and a new one past the link's cap
@@ -305,17 +304,10 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 		return nil, "", nil
 	}
 	options := aprond.RemoteUserOptions{Name: u.Name, Bot: slices.Contains(u.Roles, aprond.RoleBot)}
+	// The owner, which this server chose to mirror, is not held to the
+	// link's limit on new users, which is its account's (Settings.RemoteUsers);
+	// only to its cap.
 	actor, err := m.p.link.User(ctx, key, options)
-	for delay, _, limited := apron.RetryDelay(err); limited; delay, _, limited = apron.RetryDelay(err) {
-		// Past the link's limit on new users (Settings.RemoteUsers): the
-		// owner's records wait for it, in their order.
-		select {
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		case <-time.After(delay):
-		}
-		actor, err = m.p.link.User(ctx, key, options)
-	}
 	if errors.Is(err, aprond.ErrMayNotAct) || err != nil && ctx.Err() == nil && !errors.Is(err, aprond.ErrServerClosed) {
 		// Such as one past the link's cap on its users
 		// (aprond.ErrRemoteUserLimit): what the owner says of it is left

@@ -141,12 +141,14 @@ type LinkOptions struct {
 	// that makes a new remote user for each message is held to it; 0 for
 	// none.
 	AccountMessagesPerMinute int
-	// RemoteUsersPerMinute bounds the remote users the link makes
-	// (Link.User), a burst of it refilled evenly over a minute, whether its
-	// extension makes them or its account's requests do, from the network,
-	// as a remote server that names a new user with each write would; 0
-	// for no bound. Past it, User refuses a new user with retry_after
-	// (RetryAfter, apron.RetryDelay), and its users that exist go on.
+	// RemoteUsersPerMinute bounds the new remote users that the link's
+	// account (Link.Account) makes, from the network, as its requests name
+	// them with ext.remote.user_id, a burst of it refilled evenly over a
+	// minute, so that a remote server that names a new user with each
+	// write is held to it; 0 for no bound. Past it, such a request is
+	// retry_after, makes no user, and the link's users that exist go on.
+	// It does not bound the users the extension makes itself (Link.User),
+	// such as of what a remote server it chose to mirror says.
 	RemoteUsersPerMinute int
 	// MaxRemoteUsers bounds the remote users the link has at once, of its
 	// server and relayed by it, apart from the accounts here and any
@@ -1003,11 +1005,12 @@ func (s *Server) countRemoteLocked(u *userState, n int) {
 
 // admitUserLocked admits one more remote user of the link's, or refuses
 // it: at its cap (LinkOptions.MaxRemoteUsers), with ErrRemoteUserLimit,
-// and past its limit (LinkOptions.RemoteUsersPerMinute), with
-// retry_after, so that neither makes any user, and neither takes one the
-// link has. It returns what it took of the limit, to give back if the
-// user is not made after all, nil for none.
-func (l *Link) admitUserLocked() (*rate.Reservation, error) {
+// and, for one the link's account names (limited), past its limit
+// (LinkOptions.RemoteUsersPerMinute), with retry_after, so that neither
+// makes any user, and neither takes one the link has. It returns what it
+// took of the limit, to give back if the user is not made after all, nil
+// for none.
+func (l *Link) admitUserLocked(limited bool) (*rate.Reservation, error) {
 	s := l.host.s
 	limit := l.options.MaxRemoteUsers
 	if limit == 0 {
@@ -1016,7 +1019,7 @@ func (l *Link) admitUserLocked() (*rate.Reservation, error) {
 	if limit > 0 && s.linkRemoteUsers[l.address] >= limit {
 		return nil, ErrRemoteUserLimit
 	}
-	if l.newUsers == nil {
+	if !limited || l.newUsers == nil {
 		return nil, nil
 	}
 	now := time.Now()
@@ -1097,8 +1100,8 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // later one, return the same user, and ignore options. One that Forget
 // forgot is made again, with options, as new: the remote server is where
 // the user is known, and the link makes it again as it writes as it.
-// Each new user counts toward the link's limits (RemoteUsersPerMinute,
-// MaxRemoteUsers), which refuse it past them.
+// Each new user counts toward the link's cap (MaxRemoteUsers), which
+// refuses it past it.
 //
 // key.ID is the user's exact ID on the remote network, such as an IRC
 // account, or a Slack workspace's and user's IDs, T0123:U0456: the
@@ -1155,6 +1158,13 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // messages carry ext.remote with its server and ID, which the server
 // sets. It joins no room until it joins one.
 func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOptions) (*Actor, error) {
+	return l.user(ctx, key, options, false)
+}
+
+// user is User, which holds a new user to the link's limit on those its
+// account names (LinkOptions.RemoteUsersPerMinute) when limited is set,
+// as for a request of its account's (linkActing).
+func (l *Link) user(ctx context.Context, key RemoteUserKey, options RemoteUserOptions, limited bool) (*Actor, error) {
 	id := key.ID
 	if err := checkRemoteID(id); err != nil {
 		return nil, err
@@ -1201,7 +1211,7 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 		return l.acting.actor(u.id), nil
 	}
 	// The link has one more remote user from here on, which it may not.
-	admitted, err := l.admitUserLocked()
+	admitted, err := l.admitUserLocked(limited)
 	if err != nil {
 		s.unlock()
 		return nil, err

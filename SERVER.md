@@ -3751,14 +3751,15 @@ is only disconnected keeps its users.
 A link bounds the remote users it makes: `LinkOptions.MaxRemoteUsers`
 is how many it has at once, 10,000 by default
 (`DefaultMaxRemoteUsers`), negative for no bound, counted apart from the
-accounts here; and `LinkOptions.RemoteUsersPerMinute`, if set, how many
-new ones it makes a minute, a burst of it refilled over the minute.
-`Link.User` refuses a new user at the cap with `ErrRemoteUserLimit`
-(`ErrMayNotAct`; `denied` for a link's account), and past the rate with
-`retry_after`, and the link's users that exist go on; a link's
-account's new message that the link's limits on messages refuse makes no
-user, and a remote user's post refused for its limits joins it to no
-room.
+accounts here; `Link.User` refuses a new user at the cap with
+`ErrRemoteUserLimit` (`ErrMayNotAct`). `LinkOptions.RemoteUsersPerMinute`,
+if set, is how many new ones the link's account may name a minute, from
+the network, a burst of it refilled over the minute: a request of its
+past that is `retry_after`, and one past the cap `denied`. The users the
+extension makes itself are bound by the cap alone. Either way the
+link's users that exist go on; a link's account's new message that the
+link's limits on messages refuse makes no user, and a remote user's post
+refused for its limits joins it to no room.
 
 **ext:remote.** Every user object of a remote user, current and recorded
 (a message's `from`, a membership's `user`, a `user` notification's
@@ -4129,11 +4130,11 @@ off until `--remote.self` names the server's address:
   this server's own (`ext.remote.server` this server's address) is
   `denied`.
 - `--remote.remote-users <n>` (default 600): how many new remote users
-  each server this one shares rooms with may bring in here a minute,
-  either way: a mirror's users its requests name (one past it is
-  `retry_after`), and an owner's users this server mirrors (whose records
-  wait for it); 0 for no bound. Each server has at most 10,000 remote
-  users here at once (`LinkOptions.MaxRemoteUsers`'s default): a mirror's
+  each mirror of this server's rooms may bring in here a minute, as its
+  requests name them (one past it is `retry_after`); 0 for no bound. The
+  users of an owner this server mirrors, which it chose to trust, are not
+  held to it. Each server has at most 10,000 remote users here at once
+  (`LinkOptions.MaxRemoteUsers`'s default), either way: a mirror's
   request as a new one past that is `denied`, and an owner's record of a
   new one past that is left out, and logged.
 

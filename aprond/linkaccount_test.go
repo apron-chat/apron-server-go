@@ -352,37 +352,41 @@ func TestLinkAccountLimitsNewRemoteUsers(t *testing.T) {
 	}
 }
 
-// A link's limit on new remote users refuses a new one with retry_after,
-// whoever makes it, and leaves its users that exist alone.
+// A link's limit on the new remote users its account names refuses a new
+// one with retry_after, and leaves its users that exist alone; the users
+// its extension makes itself are not held to it.
 func TestRemoteUsersPerMinute(t *testing.T) {
+	app, httpServer, link, token := serveLinkAccountWith(t, LinkOptions{RemoteUsersPerMinute: 2})
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
 	ctx := testContext(t)
-	var link *Link
-	config := extensionConfig(testExtension{"irc", func(r *Registrar) error {
-		options := generalLink
-		options.RemoteUsersPerMinute = 2
-		var err error
-		link, err = r.Remote(ircAddress, options)
-		return err
-	}})
-	app := openServer(t, config, 10*time.Second)
-	for _, id := range []string{"alice", "bob"} {
-		if _, err := link.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{}); err != nil {
-			t.Fatal(err)
+	room, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops"})
+	if err := link.Share(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	lc := dialLink(t, httpServer, token)
+	join := func(user string) map[string]any {
+		return lc.reply(t, "room_join", map[string]any{"room_id": room, "ext": map[string]any{"remote": map[string]any{"user_id": user}}})
+	}
+	for _, user := range []string{"alice", "bob"} {
+		if reply := join(user); reply["error"] != nil {
+			t.Fatalf("join as %s: %v", user, reply)
 		}
 	}
-	_, err := link.User(ctx, RemoteUserKey{ID: "carol"}, RemoteUserOptions{})
-	if delay, _, ok := apron.RetryDelay(err); !ok || delay <= 0 {
-		t.Fatalf("past the limit: %v", err)
+	reply := join("carol")
+	if code, _ := errorOf(reply); code != float64(CodeRetryAfter) {
+		t.Fatalf("past the limit: %v", reply)
 	}
 	if _, made := link.UserID(RemoteUserKey{ID: "carol"}); made || app.Stats().RemoteUsers != 2 {
 		t.Fatalf("past the limit: %+v", app.Stats())
 	}
-	alice, err := link.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
-	if err != nil {
-		t.Fatal(err)
+	if reply := lc.reply(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": "still here"}, "ext": map[string]any{"remote": map[string]any{"user_id": "alice"}}}); reply["error"] != nil {
+		t.Fatalf("a user that exists: %v", reply)
 	}
-	if _, err := alice.Post(ctx, "general", "still here"); err != nil {
-		t.Fatal(err)
+	if _, err := link.User(ctx, RemoteUserKey{ID: "dave"}, RemoteUserOptions{}); err != nil {
+		t.Fatalf("the extension's own user: %v", err)
 	}
 }
 
