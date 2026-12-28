@@ -316,14 +316,19 @@ func (s *Server) afterReply(ctx context.Context, method string, err error) {
 	}
 }
 
+// sender is who sent a Local connection's frame: as, a user it acts as
+// (Local.CallAs, NotifyAs); dedupID, the id of a link's request it relays
+// (Local.relay), which deduplicates it in place of its own.
+type sender struct{ as, dedupID string }
+
 // processFrame handles one frame from a connection, with ctx as its
-// requests' context, acting as the user as, if not "" (Local.CallAs). A
-// panic while it does is logged, and answered error/internal_error when
-// the frame is a request; the connection goes on.
-func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as string) {
+// requests' context, sent by from. A panic while it does is logged, and
+// answered error/internal_error when the frame is a request; the
+// connection goes on.
+func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, from sender) {
 	parsed, failed := core.ParseRequest(payload)
 	fields := Fields{parsed.Fields}
-	r := &Request{Method: parsed.Method, ID: parsed.ID, params: parsed.Params, fields: fields, c: c, notification: !parsed.HasID, hasID: parsed.HasID, as: as}
+	r := &Request{Method: parsed.Method, ID: parsed.ID, params: parsed.Params, fields: fields, c: c, notification: !parsed.HasID, hasID: parsed.HasID, as: from.as}
 	if sharecheck.Enabled() {
 		// Deferred first, to run last, after a panic is recovered: a
 		// change it finds panics, out of the request.
@@ -354,7 +359,7 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 		// A request method sent without an id is ignored (§1.1).
 		switch {
 		case r.notification:
-		case as != "":
+		case from.as != "":
 			// auth signs the connection itself in.
 			r.fail(apron.Denied("auth signs in the connection, and acts as no other user"))
 		default:
@@ -377,10 +382,10 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 		// (§3.2.2).
 		r.notification = true
 		if c.UserID() != "" && !c.Closing() {
-			if as != "" {
+			if from.as != "" {
 				// A notification has no Request for its handler to read As
 				// from, so its context carries it.
-				ctx = context.WithValue(ctx, notifyAsKey{}, as)
+				ctx = context.WithValue(ctx, notifyAsKey{}, from.as)
 			}
 			m.notify(ctx, c, r)
 		}
@@ -397,14 +402,8 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 		return
 	}
 	userID, scope := c.dedupScope()
-	if as != "" && userID != "" {
-		// A request acting as another user is that user's for
-		// deduplication, as it is for the backend, and in a scope of its
-		// connection's user's own: a resend as the same user is a
-		// duplicate, and the ids of the user's own connections, and of
-		// those that act as other users, never meet it.
-		scope = "as\x00" + userID + "\x00" + scope
-		userID = as
+	if from.as != "" && userID != "" {
+		scope, userID = asScope(userID, scope), from.as
 	}
 	switch {
 	case userID == "":
@@ -414,27 +413,30 @@ func (s *Server) processFrame(ctx context.Context, c *Conn, payload []byte, as s
 		r.fail(apron.Unsupported("Unsupported method " + strconv.Quote(r.Method)))
 		return
 	}
-	s.dedupServe(ctx, c, r, userID, scope, m.noDedup, func() { s.serve(ctx, c, r, m) })
+	s.dedupServe(ctx, c, r, m, userID, dedupKey{scope: scope, id: cmp.Or(from.dedupID, r.ID)})
 }
 
-// dedupServe deduplicates the request r of c by userID, its id, and scope
-// (§1.2), and runs serve for it unless it is a duplicate: a duplicate
-// waits for the original, even on another connection, and gets its
-// outcome, brought up to date. Only a connection of the same
-// deduplication scope has it (Conn.SetDedupScope), as no handler runs for
-// it. noDedup keeps no outcome of a request that succeeds, as for reads.
-func (s *Server) dedupServe(ctx context.Context, c *Conn, r *Request, userID, scope string, noDedup bool, serve func()) {
-	if len(r.ID) > MaxRequestIDBytes {
+// asScope is the deduplication scope (§1.2) of a request of a connection
+// of userID's, in scope, that acts as another user (Local.CallAs).
+func asScope(userID, scope string) string { return "as\x00" + userID + "\x00" + scope }
+
+// dedupServe deduplicates the request r of c by userID and key (§1.2), and
+// serves it with m unless it is a duplicate: a duplicate waits for the
+// original, even on another connection, and gets its outcome, brought up
+// to date. Only a connection of the same deduplication scope has it
+// (Conn.SetDedupScope), as no handler runs for it. m.noDedup keeps no
+// outcome of a request that succeeds, as for reads.
+func (s *Server) dedupServe(ctx context.Context, c *Conn, r *Request, m method, userID string, key dedupKey) {
+	if len(key.id) > MaxRequestIDBytes {
 		// Request ids are any string (§2.4), but each is kept for
 		// deduplication, so their size is bounded.
 		r.fail(apron.TooLarge(fmt.Sprintf("A request id is at most %d bytes", MaxRequestIDBytes)))
 		return
 	}
-	key := dedupKey{scope: scope, id: r.ID}
 	entry, prior := s.dedup.claim(userID, key, r.Method, r.params)
 	if prior != nil {
 		if !prior.Operation.Same(r.Method, r.params) {
-			r.fail(apron.InvalidParams(fmt.Sprintf("Request id %q was already used for another operation", r.ID)))
+			r.fail(apron.InvalidParams(fmt.Sprintf("Request id %q was already used for another operation", key.id)))
 			return
 		}
 		s.stats.duplicates.Add(1)
@@ -464,9 +466,9 @@ func (s *Server) dedupServe(ctx context.Context, c *Conn, r *Request, userID, sc
 	// again. Concurrent duplicates still share the outcome. Such a request
 	// is forgotten before its reply is queued, as the client may retry as
 	// soon as it has the reply, while the handler may still be returning.
-	r.entry, r.userID, r.key, r.noDedup = entry, userID, key, noDedup
+	r.entry, r.userID, r.key, r.noDedup = entry, userID, key, m.noDedup
 	s.stats.requests.Add(1)
-	serve()
+	s.serve(ctx, c, r, m)
 	if entry != nil {
 		// A request answered later finishes as its reply is queued.
 		if outcome, done := r.finishOrDefer(); done {

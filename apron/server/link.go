@@ -34,6 +34,8 @@ import (
 // link is open: the mirror reads what it missed with history. The
 // member's end, as when the backend removes the link, ends its remote
 // users too.
+// Either serves the link's request as any of its own, deduplication and
+// all (serve): the link picks the connection alone.
 type link struct {
 	s      *Server
 	mirror string
@@ -122,7 +124,7 @@ func (l *link) open(c *Conn) (*Local, error) {
 	defer l.opening.Unlock()
 	l.mu.Lock()
 	member := l.member
-	if member != nil && !closed(member) {
+	if member != nil && member.Err() == nil {
 		l.setConns(append(slices.Clip(l.conns), c))
 		l.mu.Unlock()
 		return member, nil
@@ -142,9 +144,7 @@ func (l *link) open(c *Conn) (*Local, error) {
 	// to the link's connections, as it is queued (Conn.tee), so that a
 	// request's records are queued to them before its result, as to any
 	// member (Order).
-	member, err := l.s.Local(LocalOptions{
-		User: apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror})},
-	})
+	member, err := l.local(apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror})})
 	if err != nil {
 		l.s.linkHosts.CompareAndDelete(host, l.mirror)
 		return nil, err
@@ -161,6 +161,20 @@ func (l *link) open(c *Conn) (*Local, error) {
 	}()
 	return member, nil
 }
+
+// local opens the link's member, or a remote user's connection, as user,
+// in the link's deduplication scope, whatever OnConnect set (serve).
+func (l *link) local(user apron.User) (*Local, error) {
+	conn, err := l.s.Local(LocalOptions{User: user})
+	if err == nil {
+		conn.Conn().SetDedupScope(linkScope(l.mirror))
+	}
+	return conn, err
+}
+
+// linkScope is the deduplication scope (§1.2) of the link of mirror: its
+// resend on any of its connections is a duplicate.
+func linkScope(mirror string) string { return "link\x00" + mirror }
 
 // end ends the link, if member is still its member: its connections and
 // its remote users' end, and the users leave with it.
@@ -184,16 +198,6 @@ func (l *link) end(member *Local) {
 	}
 }
 
-// closed reports whether a Local connection ended.
-func closed(c *Local) bool {
-	select {
-	case <-c.Done():
-		return true
-	default:
-		return false
-	}
-}
-
 // detach forgets a connection of the link that ended.
 func (l *link) detach(c *Conn) {
 	l.mu.Lock()
@@ -213,11 +217,11 @@ func (l *link) setConns(conns []*Conn) {
 
 // serve answers a request of the link: as the remote user that its
 // ext.remote.user_id names, on that user's connection, or as the link, on
-// its member, for the methods it sends as itself (asLink). It is
-// deduplicated as that user's, or the member's, in a scope of the link's
-// own (§1.2).
+// its member, for the methods it sends as itself (asLink). Either
+// connection serves it as it serves any request of its own (Local.relay),
+// deduplicated by the link's id for it (§1.2), in the scope of the link's
+// own that both connections have (linkScope).
 func (l *link) serve(ctx context.Context, r *Request) {
-	defer l.s.recoverFrame(r)
 	params, remote, err := takeRemote(r.params)
 	if err != nil {
 		r.fail(apron.InvalidParams(err.Error()))
@@ -231,18 +235,16 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		r.fail(apron.Denied("This link is no longer in the room"))
 		return
 	}
-	var userID string
+	var me apron.MeParams
+	if r.Method == "me" {
+		_ = json.Unmarshal(params, &me)
+	}
 	switch {
 	case remote.UserID == "":
-		var me apron.MeParams
-		if r.Method == "me" {
-			_ = json.Unmarshal(params, &me)
-		}
 		if !asLink[r.Method] || me.Name.Set {
 			r.fail(apron.Denied("A link sends this only as a remote user (ext.remote.user_id)"))
 			return
 		}
-		userID = on.Identity().UserID
 	case !actsAs[r.Method]:
 		r.fail(apron.InvalidParams("ext.remote.user_id acts as a remote user only in message, reactions, me, room_join, room_leave, and room_set"))
 		return
@@ -250,36 +252,34 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
 		return
 	default:
-		if userID, err = apron.RemoteUserID(remote.UserID, l.mirror); err != nil {
+		if _, err := apron.RemoteUserID(remote.UserID, l.mirror); err != nil {
 			r.fail(apron.InvalidParams(err.Error()))
 			return
 		}
 	}
-	m, _ := l.s.method(r.Method)
-	l.s.dedupServe(ctx, r.c, r, userID, "link\x00"+l.mirror, m.noDedup, func() {
-		if r.Method == "room_leave" && l.s.config.OnlyRoom != "" {
-			l.leaveOnly(r, params, on, remote.UserID)
-			return
-		}
-		if remote.UserID != "" {
-			if on, err = l.actAs(ctx, r, params, remote); err != nil {
-				r.fail(l.s.protocolError(ctx, r.Method, err))
-				return
-			}
-		}
-		result, err := on.Call(ctx, r.Method, params)
-		if err != nil {
+	if r.Method == "room_leave" && l.s.config.OnlyRoom != "" {
+		l.leaveOnly(r, params, on, remote.UserID)
+		return
+	}
+	if remote.UserID != "" {
+		if on, err = l.actAs(ctx, remote, me.Name); err != nil {
 			r.fail(l.s.protocolError(ctx, r.Method, err))
 			return
 		}
-		r.reply(result)
-	})
+	}
+	result, err := on.relay(ctx, r.ID, r.Method, params)
+	if err != nil {
+		r.fail(l.s.protocolError(ctx, r.Method, err))
+		return
+	}
+	r.reply(result)
 }
 
 // leaveOnly answers a room_leave of the link's on a server of one room
 // (OnlyRoom): leaving it is leaving. As a remote user, its connection
 // ends, and opens again with the user's next request; as the link, such
-// as a mirror that revokes, the member ends, and the link with it.
+// as a mirror that revokes, the member ends, and the link with it. No
+// handler serves it, so it is not deduplicated: a resend leaves again.
 func (l *link) leaveOnly(r *Request, params jsontext.Value, member *Local, user string) {
 	var leave apron.RoomLeaveParams
 	if err := json.Unmarshal(params, &leave); err != nil || checkOnlyRoom(l.s.config.OnlyRoom, leave.RoomID) != nil {
@@ -295,24 +295,20 @@ func (l *link) leaveOnly(r *Request, params jsontext.Value, member *Local, user 
 }
 
 // actAs returns the connection of the remote user that a request of the
-// link's acts as, renamed first when the request carries a name that it
-// did not have the user take last.
-func (l *link) actAs(ctx context.Context, r *Request, params jsontext.Value, remote apron.Remote) (*Local, error) {
-	// The user's name on the mirror, which ext.remote.name carries,
-	// unless the request is a me that names it, which wins.
-	name, renames := remote.Name, false
-	if r.Method == "me" {
-		var me apron.MeParams
-		_ = json.Unmarshal(params, &me)
-		if me.Name.Set {
-			name, renames = me.Name.Value, true
-		}
+// link's acts as, ext.remote, renamed first, with me, when the request
+// carries a name that it did not have the user take last: the user's
+// name on the mirror, ext.remote.name, unless the request is a me that
+// names it, named, which wins.
+func (l *link) actAs(ctx context.Context, remote apron.Remote, named apron.Change[string]) (*Local, error) {
+	name := remote.Name
+	if named.Set {
+		name = named.Value
 	}
 	on, stale, err := l.user(remote.UserID, name)
 	if err != nil {
 		return nil, err
 	}
-	if stale && !renames {
+	if stale && !named.Set {
 		// Renamed as me renames, which the backend announces as usual; a
 		// name it refuses leaves the request to go on all the same.
 		if _, err := on.Call(ctx, "me", apron.MeParams{Name: apron.To(name)}); err != nil {
@@ -328,7 +324,7 @@ func (l *link) found(id, name string) (conn *Local, stale, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	u := l.users[id]
-	if u == nil || closed(u.conn) {
+	if u == nil || u.conn.Err() != nil {
 		return nil, false, false
 	}
 	stale = name != "" && name != u.name
@@ -358,7 +354,7 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	}
 	l.mu.Lock()
 	if _, known := l.users[id]; !known && len(l.users) >= maxRemoteUsers {
-		maps.DeleteFunc(l.users, func(_ string, u *remoteUser) bool { return closed(u.conn) })
+		maps.DeleteFunc(l.users, func(_ string, u *remoteUser) bool { return u.conn.Err() != nil })
 		if len(l.users) >= maxRemoteUsers {
 			l.mu.Unlock()
 			return nil, false, apron.Denied(fmt.Sprintf("This link has %d remote users, as many as it may", maxRemoteUsers))
@@ -366,11 +362,11 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	}
 	l.mu.Unlock()
 	openAs := func(name string) (*Local, error) {
-		return l.s.Local(LocalOptions{User: apron.User{
+		return l.local(apron.User{
 			UserID: userID,
 			Name:   cmp.Or(name, id),
 			Ext:    apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror, UserID: id}),
-		}})
+		})
 	}
 	conn, err = openAs(name)
 	if err != nil && name != "" {
@@ -384,7 +380,7 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	// too. Replies to its calls are its own.
 	conn.Conn().tee.Store(&[]*Conn{})
 	l.mu.Lock()
-	if l.member == nil || closed(l.member) {
+	if l.member == nil || l.member.Err() != nil {
 		// The link ended as the user opened: the user goes with it.
 		l.mu.Unlock()
 		conn.Close()

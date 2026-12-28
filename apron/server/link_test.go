@@ -424,6 +424,26 @@ func TestLinkDedup(t *testing.T) {
 	}
 }
 
+// A link's request is served once, on the connection it acts on, as that
+// connection's own requests are, and its resend is a duplicate there: one
+// request and one duplicate, not one of the link's and another of the
+// connection's, nor two requests.
+func TestLinkOnePipeline(t *testing.T) {
+	_, s := newLinkRoom(t)
+	link := signInLink(t, s, "secret")
+	before := s.Stats()
+	for range 2 {
+		send(t, link, `{"method":"message","id":"m","params":{"body":{"text":"hi"},"ext":{"remote":{"user_id":"bob"}}}}`)
+		if f := reply(t, link, "m"); fields(f)["message_id"] == nil {
+			t.Fatalf("a link's message got %s", f.Raw)
+		}
+	}
+	after := s.Stats()
+	if requests, duplicates := after.Requests-before.Requests, after.Duplicates-before.Duplicates; requests != 1 || duplicates != 1 {
+		t.Errorf("a link's request and its resend: %d requests and %d duplicates, want 1 and 1", requests, duplicates)
+	}
+}
+
 // A link acts as itself only in the reads a mirror makes and its own
 // room_leave: it neither posts, nor runs commands, nor renames as
 // itself, which would pass it off as a user of this server.
