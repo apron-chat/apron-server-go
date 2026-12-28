@@ -76,8 +76,8 @@ const maxRemoteUsers = 10000
 // signInLink signs c in as the link of the mirror at address mirror,
 // whose member it opens unless it is open: its auth result is the
 // member's user, with the mirror's address in ext.remote.server, which the
-// mirror checks. A mirror whose host is another's open link's is refused,
-// as their users' user_ids would be the same.
+// mirror checks. A mirror whose host is another open link's is refused
+// (open).
 func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror string) {
 	if c.UserID() != "" {
 		r.fail(apron.Denied("Already signed in"))
@@ -87,11 +87,6 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	if err != nil {
 		s.logger().Error("apron: Config.Links named no address", "error", err)
 		r.fail(internalError())
-		return
-	}
-	if other := s.linkOfHost(mirror); other != "" {
-		s.logger().Error("apron: Config.Links named two mirrors of one host", "mirror", mirror, "other", other)
-		r.fail(apron.Denied("Another server of this host is linked here"))
 		return
 	}
 	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, users: map[string]*remoteUser{}})
@@ -117,27 +112,11 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
 }
 
-// linkOfHost returns the address of an open link, but mirror's, whose
-// host is mirror's (apron.IDHost), "" for none.
-func (s *Server) linkOfHost(mirror string) (other string) {
-	host := apron.IDHost(mirror)
-	s.links.Range(func(key, v any) bool {
-		l := v.(*link)
-		l.mu.Lock()
-		open := l.member != nil && !closed(l.member)
-		l.mu.Unlock()
-		if address := key.(string); address != mirror && open && apron.IDHost(address) == host {
-			other = address
-			return false
-		}
-		return true
-	})
-	return other
-}
-
 // open returns the link's member, which it opens unless it is open, and
 // adds c to the connections its frames go to, at once, so that the
-// member's end, from then on, ends c too.
+// member's end, from then on, ends c too. An open member holds the
+// mirror's host (Server.linkHosts) until it ends: a mirror whose host
+// another holds is refused, as their users' user_ids would be the same.
 func (l *link) open(c *Conn) (*Local, error) {
 	l.opening.Lock()
 	defer l.opening.Unlock()
@@ -154,6 +133,10 @@ func (l *link) open(c *Conn) (*Local, error) {
 		l.end(member)
 	}
 	host := apron.IDHost(l.mirror)
+	if other, held := l.s.linkHosts.LoadOrStore(host, l.mirror); held && other != l.mirror {
+		l.s.logger().Error("apron: Config.Links named two mirrors of one host", "mirror", l.mirror, "other", other)
+		return nil, apron.Denied("Another server of this host is linked here")
+	}
 	// The member's own frames, its server frame and the replies to its
 	// calls, stay its own; what the backend sends it once it is open goes
 	// to the link's connections, as it is queued (Conn.tee), so that a
@@ -163,6 +146,7 @@ func (l *link) open(c *Conn) (*Local, error) {
 		User: apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror})},
 	})
 	if err != nil {
+		l.s.linkHosts.CompareAndDelete(host, l.mirror)
 		return nil, err
 	}
 	l.mu.Lock()
@@ -188,6 +172,7 @@ func (l *link) end(member *Local) {
 	}
 	conns, users := l.conns, l.users
 	l.member, l.conns, l.users = nil, nil, map[string]*remoteUser{}
+	l.s.linkHosts.CompareAndDelete(apron.IDHost(l.mirror), l.mirror)
 	l.mu.Unlock()
 	for _, c := range conns {
 		// After what is queued, such as the reply to the link's own

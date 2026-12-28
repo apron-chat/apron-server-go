@@ -30,8 +30,10 @@ import (
 type Server struct {
 	backend Backend
 	config  Config
-	// links are the mirrors' links (Config.Links), by the mirror's address.
-	links sync.Map
+	// links are the mirrors' links (Config.Links), by the mirror's address;
+	// linkHosts the address of the mirror whose link's member is open, by
+	// its host (apron.IDHost).
+	links, linkHosts sync.Map
 
 	checkOnce sync.Once
 	mu        sync.Mutex

@@ -470,13 +470,38 @@ func TestLinkEndsAsUserOpens(t *testing.T) {
 }
 
 // Two mirrors of one host, whose users' user_ids would be the same, are
-// not linked at once.
+// not linked at once, even as they sign in at once; once the one link
+// ends, the other is.
 func TestLinksOfOneHost(t *testing.T) {
-	_, s := newLinks(t, map[string]string{"a": "wss://mirror.example/a", "b": "wss://mirror.example/b"})
-	signInLink(t, s, "a")
-	_, err := aprontest.Connect(t, s).Auth(wait(t), map[string]string{"scheme": "token", "token": "b"})
-	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied {
-		t.Errorf("the second mirror of the host: %v, want denied", err)
+	b, s := newLinks(t, map[string]string{"a": "wss://mirror.example/a", "b": "wss://mirror.example/b"})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, token := range []string{"a", "b"} {
+		wg.Go(func() {
+			_, errs[i] = aprontest.Connect(t, s).Auth(wait(t), map[string]string{"scheme": "token", "token": token})
+		})
 	}
-	signInLink(t, s, "a")
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("two mirrors of one host at once: %v, %v; want one denied", errs[0], errs[1])
+	}
+	denied := errs[0]
+	if denied == nil {
+		denied = errs[1]
+	}
+	if e, ok := errors.AsType[*apron.Error](denied); !ok || e.Code != apron.CodeDenied {
+		t.Errorf("the second mirror of the host: %v, want denied", denied)
+	}
+	for _, c := range s.Conns() {
+		if c.Local() && c.UserID() == "mirror.example" {
+			c.Close()
+		}
+	}
+	waitFor(t, func() bool {
+		_, err := aprontest.Connect(t, s).Auth(wait(t), map[string]string{"scheme": "token", "token": "b"})
+		return err == nil
+	})
+	if got, want := b.memberIDs(), []string{"mirror.example"}; !slices.Equal(got, want) {
+		t.Errorf("members %v, want %v", got, want)
+	}
 }
