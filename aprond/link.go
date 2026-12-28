@@ -3,6 +3,8 @@ package aprond
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -40,7 +42,9 @@ import (
 //     known by its exact ID there, from which the server derives its
 //     user_id, <id>@<host[:port]>, such as alice@irc.libera.chat:6697,
 //     owned by the link, which no one signs in as, and whose user_id is
-//     never anyone else's. Its user objects, current and recorded, and
+//     no one's but a user's of that server, one at a time, and the same
+//     each time the link makes it (newRemoteUserIDLocked). Its user
+//     objects, current and recorded, and
 //     its messages carry ext.remote {server, user_id}, which the server
 //     sets, user_id its exact ID.
 //   - A person here who granted the link (/delegate, account.delegate) is
@@ -902,10 +906,6 @@ type RemoteUserOptions struct {
 // part of its user_id before the @.
 const maxRemoteIDBytes = 256
 
-// maxRemoteSuffix bounds the suffix that tells a remote user's user_id
-// apart from those of other exact IDs that map to the same one (Link.User).
-const maxRemoteSuffix = 10000
-
 // ErrRemoteUserTaken is the error of Link.User for a remote user that
 // another link, or another extension's, made, or took over: it belongs to
 // that link, which alone writes as it, as ext:remote says, such as when
@@ -1065,32 +1065,53 @@ func (s *Server) remoteUserLocked(key remoteKey, repair bool) *userState {
 }
 
 // newRemoteUserIDLocked is the user_id of a new remote user of the exact
-// ID id on the server at address: remoteLocal of id, @, and the host of
-// address with its port, if any; and when another remote user has that,
-// ignoring case, the first of it with -2, -3, and so on that none has.
-// No one but a remote user of that host has a user_id with that @host:
-// none a person or guest takes has an @ (accounts.Requestable), and no
-// two links share a host. So it is not kept among the user_ids used
-// (accounts.IDs): a remote user that its link forgot (Link.Forget) leaves
-// its user_id free for the next of its exact ID, as the link makes it
-// again.
+// ID id on the server at address, the same whenever it is made, as
+// ext:remote has servers derive it, so that one its link forgot, or that
+// a server keeping remote users in memory alone lost, comes back with it:
+// id itself, @, and the host of address with its port, if any, when id
+// is one a user_id holds before its @ (apron.RemoteUserID); otherwise
+// remoteLocal of id, truncated, - and remoteHash of id, such as
+// foo_bar-aahtrx@irc.libera.chat for IRC's foo[bar. The one case that
+// depends on order is two IDs that a user_id holds, which are the same
+// ignoring case, as only a bridge's network makes, such as Alice and
+// alice: the one made second takes the form with the hash, as user_ids
+// are told apart ignoring case. No one but a remote user of that host
+// has a user_id with that @host: none a person or guest takes has an @
+// (accounts.Requestable), and no two links share a host. So it is not
+// kept among the user_ids used (accounts.IDs).
 func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
+	free := func(userID string) bool {
+		_, taken := s.remoteFolded[strings.ToLower(userID)]
+		return !taken && s.users.Get(userID) == nil && !s.roomNamedLocked(userID)
+	}
 	local := remoteLocal(id)
-	for n := 1; n <= maxRemoteSuffix; n++ {
-		candidate := local
-		if n > 1 {
-			suffix := fmt.Sprintf("-%d", n)
-			candidate = local[:min(len(local), maxRemoteIDBytes-len(suffix))] + suffix
-		}
-		userID, err := apron.RemoteUserID(candidate, address)
+	if local == id {
+		userID, err := apron.RemoteUserID(local, address)
 		if err != nil {
 			return "", err
 		}
-		if _, taken := s.remoteFolded[strings.ToLower(userID)]; !taken && s.users.Get(userID) == nil && !s.roomNamedLocked(userID) {
+		if free(userID) {
 			return userID, nil
 		}
 	}
-	return "", fmt.Errorf("apron: %d remote users' IDs map to the user_id of %q", maxRemoteSuffix, id)
+	suffix := "-" + remoteHash(id)
+	userID, err := apron.RemoteUserID(local[:min(len(local), maxRemoteIDBytes-len(suffix))]+suffix, address)
+	if err != nil {
+		return "", err
+	}
+	if !free(userID) {
+		return "", fmt.Errorf("apron: the user_id %s of the remote user %q is another remote user's", userID, id)
+	}
+	return userID, nil
+}
+
+// remoteHash tells apart the user_ids of remote users whose exact IDs a
+// user_id does not hold as they are (newRemoteUserIDLocked): the first 6
+// characters of the lowercase base32 (RFC 4648, without padding) of the
+// SHA-256 of the exact ID's UTF-8 bytes.
+func remoteHash(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))[:6]
 }
 
 // User returns the Actor of the link's remote user key: a user that
@@ -1113,18 +1134,20 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // taking their name there; and folds an ID that the network compares
 // ignoring case itself. ext.remote.user_id holds it.
 //
-// The server derives the user's user_id from key.ID, as ext:remote says:
-// the ID, its case kept, with each character a mention does not hold
-// (Appendix A.3) as _, @, and the host of the link's address with its
-// port, if any, such as alice@irc.libera.chat (apron.RemoteUserID).
-// user_ids are told apart ignoring case, so that no one passes for
-// another: when that user_id is taken, ignoring case, by a user of
-// another exact ID, such as IRC's foo[bar for foo_bar, or Alice for
-// alice, or by anyone else, it adds -2, -3, and so on, the first that is
-// free, such as foo_bar-2@irc.libera.chat. The same key maps to the same
-// user_id across restarts, as the user keeps it (UserID), until the link
-// forgets it, which frees its user_id: made again, it takes the first
-// free one again, its own unless another exact ID took it meanwhile.
+// The server derives the user's user_id from key.ID, as ext:remote says,
+// the same each time it makes the user: the ID itself, @, and the host
+// of the link's address with its port, if any, such as
+// alice@irc.libera.chat (apron.RemoteUserID), when a user_id holds the ID
+// as it is; and otherwise the ID with each character a mention does not
+// hold (Appendix A.3) as _, -, and 6 characters of a hash of the exact ID,
+// such as foo_bar-aahtrx@irc.libera.chat for IRC's foo[bar, so that it
+// is not foo_bar's. user_ids are told apart ignoring case, so that no
+// one passes for another: of two IDs a user_id holds that are the same
+// ignoring case, such as Alice and alice, which only a bridge's network
+// has, the one made second takes the form with the hash, alice-fpmans,
+// the one case where order counts. The same key maps to the same user_id
+// across restarts, as the user keeps it (UserID), and again once the
+// link forgot it and makes it again.
 //
 // A link may relay users of other servers than its own, which its remote
 // server relays (RemoteUserKey.Server), such as a remote Apron server's
@@ -1152,9 +1175,13 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // is no guest: it is kept, and counted apart from accounts
 // (Stats.RemoteUsers), until its link forgets it (Forget, ForgetUsers).
 // No credential proves it and nobody signs in as it, by any scheme or
-// token, and its user_id, which ends with its server's host, is never
-// anyone else's here but a user of that server's. It shows offline, as its link acts
-// as it, and is not it. Its user objects, current and recorded, and its
+// token. Its user_id, which ends with its server's host, is no one's here
+// but a user of that server's, and one user's at a time, ignoring case;
+// as it derives from the exact ID, that ID gets it back when the link
+// makes it again. Once the link forgot it, another user of that server
+// can get one that is the same ignoring case, which only IDs that are
+// the same ignoring case, or one made up to match the form with the hash,
+// lead to. It shows offline, as its link acts as it, and is not it. Its user objects, current and recorded, and its
 // messages carry ext.remote with its server and ID, which the server
 // sets. It joins no room until it joins one.
 func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOptions) (*Actor, error) {

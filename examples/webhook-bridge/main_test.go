@@ -161,7 +161,7 @@ func TestBridge(t *testing.T) {
 	}
 	if status, posted := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusOK {
 		t.Fatalf("Carol posted: %d", status)
-	} else if m := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == posted["message_id"] }); m.From.UserID != "Carol-2@hooks.example" {
+	} else if m := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == posted["message_id"] }); m.From.UserID != "Carol-wlox3c@hooks.example" {
 		t.Fatalf("Carol posted as %+v", m.From)
 	}
 	if status, _ := hook("s3cret", hookMessage{User: "carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {

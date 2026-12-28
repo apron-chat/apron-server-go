@@ -126,7 +126,7 @@ func TestBridge(t *testing.T) {
 	say <- ":bob!b@test PRIVMSG #apron :still none"
 	for _, text := range []string{"no account", "still none"} {
 		m := ada.Message(func(m apron.Message) bool { return m.Body.Text == text })
-		if remote, _ := m.From.Ext.Remote(); m.From.UserID != "_bob@"+host || remote.UserID != "~bob" {
+		if remote, _ := m.From.Ext.Remote(); m.From.UserID != "_bob-35h3lo@"+host || remote.UserID != "~bob" {
 			t.Fatalf("%q posted as %+v", text, m.From)
 		}
 	}
@@ -189,7 +189,7 @@ func TestBridge(t *testing.T) {
 	}
 	// The nick she uses, without the account, is not her.
 	say <- ":ada!a@test PRIVMSG #apron :posted as a nick"
-	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as a nick" }); m.From.UserID != "_ada@"+host {
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as a nick" }); m.From.UserID != "_ada-2sg2b2@"+host {
 		t.Fatalf("the nick posted as %+v", m)
 	}
 
@@ -294,7 +294,7 @@ func TestRelayMsg(t *testing.T) {
 	// highlights him; another stays text. A line that addresses the nick
 	// Ada was relayed as stays as said, and mentions no one: IRC has no
 	// markup for mentions.
-	if _, err := ada.Post("general", "thanks @_bob@127.0.0.1, and @carol", aprond.Mention("_bob@127.0.0.1", "carol")); err != nil {
+	if _, err := ada.Post("general", "thanks @_bob-35h3lo@127.0.0.1, and @carol", aprond.Mention("_bob-35h3lo@127.0.0.1", "carol")); err != nil {
 		t.Fatal(err)
 	}
 	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron :thanks bob, and @carol")
@@ -307,10 +307,10 @@ func TestRelayMsg(t *testing.T) {
 	irc.say <- ":bob!b@test QUIT :bye"
 	irc.say <- ":carl!c@test PRIVMSG #apron :hi"
 	ada.Message(func(m apron.Message) bool { return m.Body.Text == "hi" })
-	if _, err := ada.Post("general", "@_bob@127.0.0.1?", aprond.Mention("_bob@127.0.0.1")); err != nil {
+	if _, err := ada.Post("general", "@_bob-35h3lo@127.0.0.1?", aprond.Mention("_bob-35h3lo@127.0.0.1")); err != nil {
 		t.Fatal(err)
 	}
-	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron @_bob@127.0.0.1?")
+	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron @_bob-35h3lo@127.0.0.1?")
 }
 
 // expectNotice waits for a ~private notice to c that has want in its

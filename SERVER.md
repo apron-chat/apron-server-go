@@ -3689,21 +3689,35 @@ as an IRC account rather than a nick, which anyone can take once its
 holder leaves, so that no one becomes another here by taking their name
 there, and folds an ID the network compares ignoring case itself, as the
 IRC bridge folds accounts by IRC's casemapping. The server derives the
-user's `user_id` from `id`: `id` with its case kept and each character a
-mention does not hold (Appendix A.3) as `_`, `@`, and the host of the
-link's address with its port, if any, such as `alice@libera.chat`
-(`apron.RemoteUserID`): the recipe's form, which no one else can take,
-as this server honors no requested `user_id` with `@`, and which no other
-link makes, as no two links share a host and port. `user_id`s are told
-apart ignoring case, so no one passes for another: when the derived
-`user_id` is another remote user's, ignoring case, such as IRC's
-`foo[bar` for `foo_bar`, or `Alice` for `alice`, the server adds `-2`,
-`-3`, and so on, the first that is free, such as `foo_bar-2@libera.chat`.
-The same key keeps its `user_id` as long as the link has the user, as
-the user keeps it, whatever order IDs come in after a restart; a remote
-user's `user_id` is not kept among the `user_id`s used, which only its
-host's remote users can have anyway, so that one its link forgets is
-made again with it. `Link.UserID(key)` returns the `user_id` of a remote
+user's `user_id` from `id`, the same each time it makes the user, as
+apron-server-cloudflare does: when `id` is a valid local part as it is
+(letters, digits, `_`, `.`, `+`, `:`, and `-`, starting with a letter, a
+digit, or `_`), `id`, `@`, and the host of the link's address with its
+port, if any, such as `alice@libera.chat` (`apron.RemoteUserID`);
+otherwise `id` with each other character as `_`, truncated so that the
+part before the `@` fits 256 bytes, `-`, and the first 6 characters of
+the lowercase base32 (RFC 4648, without padding) of the SHA-256 of
+`id`'s UTF-8 bytes, such as `foo_bar-aahtrx@libera.chat` for IRC's
+`foo[bar`, which is not `foo_bar@libera.chat`, `foo_bar`'s. That is the
+recipe's form, which no one else here has: this server honors no
+requested `user_id` with `@`, and no two links share a host and port.
+`user_id`s are told apart ignoring case, so no one passes for another: of
+two valid IDs that are the same ignoring case, such as `Alice` and
+`alice`, which only a bridge's network has (an Apron server's user_ids
+are unique ignoring case), the one made second takes the form with the
+hash, `alice-fpmans@libera.chat`: the one case in which the order users
+come in counts. The same key keeps its `user_id` as long as the link has
+the user, as the user keeps it, and gets it again once the link forgot
+it, or a server that keeps remote users in memory alone lost it; a
+remote user's `user_id` is not kept among the `user_id`s used. So what
+`ext:remote` asks, that a remote user's `user_id` be no one else's,
+holds as: it is no one's here but a user of its host's server, one at a
+time, ignoring case; the same exact ID gets it back; and only once its
+link forgot a user can another user of that server get a `user_id` the
+same as its ignoring case, which only exact IDs that are the same
+ignoring case, or one made up to match a hashed form, lead to. Users a
+server made before this scheme keep the `user_id`s they have, such as
+`foo_bar-2@libera.chat`. `Link.UserID(key)` returns the `user_id` of a remote
 user the link has.
 A remote user belongs to the link that made it, which alone writes as
 it: another link's `User` for it is refused (`ErrRemoteUserTaken`, which

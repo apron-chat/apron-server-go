@@ -204,10 +204,14 @@ func TestRemoteUsers(t *testing.T) {
 	}
 	// A user is its exact ID: ALICE is another user, which the network
 	// may tell apart, whose user_id is told apart from Alice's, ignoring
-	// case, with a suffix; and so are two IDs that map to one user_id.
+	// case, with its hash, as one made second; and an ID that a user_id
+	// does not hold as it is, sanitized, has its hash, the same whenever it
+	// is made (newRemoteUserIDLocked), so that two that sanitize to one
+	// are told apart.
 	for _, made := range [][2]string{
-		{"ALICE", "ALICE-2"}, {"foo[bar", "foo_bar"}, {"foo_bar", "foo_bar-2"}, {"foo|bar", "foo_bar-3"},
-		{"[ada]", "_ada_"}, {"-x.y", "_x.y"}, {"T1:U2", "T1:U2"}, {"zoë", "zo_"}, {strings.Repeat("x", 256), strings.Repeat("x", 256)},
+		{"ALICE", "ALICE-47oo4p"}, {"foo[bar", "foo_bar-aahtrx"}, {"foo_bar", "foo_bar"}, {"foo|bar", "foo_bar-b7d6ex"},
+		{"[ada]", "_ada_-qzho7c"}, {"-x.y", "_x.y-ker4ew"}, {"T1:U2", "T1:U2"}, {"zoë", "zo_-e5jlrb"}, {strings.Repeat("x", 256), strings.Repeat("x", 256)},
+		{strings.Repeat("x", 255) + "[", strings.Repeat("x", 249) + "-sct3u6"}, {strings.Repeat("x", 255) + "]", strings.Repeat("x", 249) + "-vppmrr"},
 	} {
 		id, want := made[0], made[1]
 		a, err := irc.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{})
@@ -218,12 +222,6 @@ func TestRemoteUsers(t *testing.T) {
 		if got, ok := irc.UserID(RemoteUserKey{ID: id}); !ok || got != a.UserID() {
 			t.Errorf("UserID(%q) = %q, %v", id, got, ok)
 		}
-	}
-	if long, err := irc.User(ctx, RemoteUserKey{ID: strings.Repeat("x", 255) + "["}, RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 255)+"_@irc.example:6697" {
-		t.Errorf("a long ID's user_id: %v, %v", long, err)
-	}
-	if long, err := irc.User(ctx, RemoteUserKey{ID: strings.Repeat("x", 255) + "]"}, RemoteUserOptions{}); err != nil || long.UserID() != strings.Repeat("x", 254)+"-2@irc.example:6697" {
-		t.Errorf("a long ID's user_id with a suffix: %v, %v", long, err)
 	}
 	if _, ok := irc.UserID(RemoteUserKey{ID: "nobody"}); ok {
 		t.Error("UserID of no user")
@@ -238,10 +236,10 @@ func TestRemoteUsers(t *testing.T) {
 	}
 	// A link's address without a port gives user_ids without one;
 	// ext.remote.user_id is the exact ID.
-	if numbered, err := hooks.User(ctx, RemoteUserKey{ID: "T1:#1234"}, RemoteUserOptions{}); err != nil || numbered.UserID() != "T1:_1234@hooks.example" {
+	if numbered, err := hooks.User(ctx, RemoteUserKey{ID: "T1:#1234"}, RemoteUserOptions{}); err != nil || numbered.UserID() != "T1:_1234-giu4c2@hooks.example" {
 		t.Fatalf("a hooks user: %v, %v", numbered, err)
 	}
-	if user, _ := hosts["other"].User("T1:_1234@hooks.example"); !user.Remote.Equal(apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
+	if user, _ := hosts["other"].User("T1:_1234-giu4c2@hooks.example"); !user.Remote.Equal(apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
 		t.Fatalf("a hooks user: %+v", user)
 	}
 	for _, id := range []string{"", "a\nb", "a\x00", "\xff", strings.Repeat("x", 257)} {
@@ -363,7 +361,7 @@ func TestRemoteUsers(t *testing.T) {
 		t.Fatalf("after a restart: %v, %v", restored, err)
 	}
 	// Each exact ID keeps its user_id, whatever order they come in.
-	for id, want := range map[string]string{"foo|bar": "foo_bar-3", "foo_bar": "foo_bar-2", "ALICE": "ALICE-2"} {
+	for id, want := range map[string]string{"foo|bar": "foo_bar-b7d6ex", "foo_bar": "foo_bar", "ALICE": "ALICE-47oo4p"} {
 		if a, err := links[ircAddress].User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{}); err != nil || a.UserID() != want+"@irc.example:6697" {
 			t.Errorf("after a restart, User(%q): %v, %v", id, a, err)
 		}
@@ -586,6 +584,54 @@ func TestForgetUsers(t *testing.T) {
 		if err != nil || a.UserID() != made[i].UserID() {
 			t.Fatalf("made again: %v, %v, want %s", a, err, made[i].UserID())
 		}
+	}
+}
+
+// A remote user's user_id is the same whatever order users come in:
+// forgotten and made again in the opposite order, each gets its own; and
+// a user made before the scheme keeps the user_id it has.
+func TestRemoteUserIDsAreDeterministic(t *testing.T) {
+	ctx := testContext(t)
+	memory := store.NewMemory()
+	old := store.Entry{Kind: entryUser, ID: "foo_bar-2@irc.example:6697", Value: []byte(`{"owner":"~ext:irc","remote":{"server":"ircs://irc.example:6697","user_id":"foo]bar"}}`)}
+	if err := memory.Apply([]store.Entry{old}); err != nil {
+		t.Fatal(err)
+	}
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	openServer(t, config, 10*time.Second)
+	irc := links[ircAddress]
+	ids := []string{"foo[bar", "foo_bar", "foo|bar"}
+	want := map[string]string{
+		"foo[bar": "foo_bar-aahtrx@irc.example:6697",
+		"foo_bar": "foo_bar@irc.example:6697",
+		"foo|bar": "foo_bar-b7d6ex@irc.example:6697",
+		"foo]bar": old.ID,
+	}
+	makeAll := func(order []string) {
+		t.Helper()
+		for _, id := range order {
+			a, err := irc.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{})
+			if err != nil || a.UserID() != want[id] {
+				t.Fatalf("User(%q): %v, %v, want %s", id, a, err, want[id])
+			}
+		}
+	}
+	makeAll(append(ids, "foo]bar"))
+	if n, err := irc.ForgetUsers(ctx); err != nil || n != 4 {
+		t.Fatalf("ForgetUsers: %d, %v", n, err)
+	}
+	slices.Reverse(ids)
+	makeAll(ids)
+	// One forgotten made before the scheme takes its form now.
+	if a, err := irc.User(ctx, RemoteUserKey{ID: "foo]bar"}, RemoteUserOptions{}); err != nil || a.UserID() != "foo_bar-gvp3gp@irc.example:6697" {
+		t.Fatalf("made again: %v, %v", a, err)
+	}
+	// Of two IDs a user_id holds that are the same ignoring case, the
+	// second takes its hash.
+	if a, err := irc.User(ctx, RemoteUserKey{ID: "FOO_BAR"}, RemoteUserOptions{}); err != nil || a.UserID() != "FOO_BAR-"+remoteHash("FOO_BAR")+"@irc.example:6697" {
+		t.Fatalf("FOO_BAR: %v, %v", a, err)
 	}
 }
 

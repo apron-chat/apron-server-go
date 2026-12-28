@@ -39,7 +39,8 @@
 // account is alice@libera.chat here, whatever nick she speaks as, which
 // is her name. One who is signed in to no account, or on a server
 // without account-tag, is a remote user of their nick, ~bob as its exact
-// ID (aprond.Link.User), _bob@libera.chat, which no account's is, and
+// ID (aprond.Link.User), _bob-35h3lo@libera.chat, with the hash of ~bob
+// that a user_id with the ~ it cannot hold takes, which no account's is, and
 // which no one here can claim. IRC compares accounts and nicks ignoring
 // case, by the casemapping the server names in RPL_ISUPPORT: rfc1459,
 // the default, until it says, in which [ ] \ ~ are { } | ^ in another

@@ -17,8 +17,9 @@
 //     never posted as new. A user is as the network names it, exactly,
 //     which the shared secret vouches for: carol is carol@hooks.example,
 //     whose ext.remote.user_id is carol, and Carol, another user to the
-//     network, is Carol-2@hooks.example, as user_ids here are told apart
-//     ignoring case (aprond.Link.User).
+//     network, is Carol-wlox3c@hooks.example, with a hash of Carol, when
+//     carol came first, as user_ids here are told apart ignoring case
+//     (aprond.Link.User).
 //   - Each message posted, edited, or deleted in the room, but what came
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
