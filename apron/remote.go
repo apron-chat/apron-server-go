@@ -260,10 +260,11 @@ const MaxRemoteIDBytes = 256
 
 // CheckRemoteID refuses what is no remote user's exact ID on its server:
 // it is 1 to MaxRemoteIDBytes bytes of UTF-8, without control characters,
-// the network's own, opaque, compared exactly, case and all.
+// the network's own, opaque, compared exactly, case and all; and it does
+// not start with ~, as a system identity's user_id does, such as ~room.
 func CheckRemoteID(id string) error {
-	if id == "" || len(id) > MaxRemoteIDBytes || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
-		return fmt.Errorf("apron: a remote user's ID is 1 to %d bytes of UTF-8, without control characters", MaxRemoteIDBytes)
+	if id == "" || len(id) > MaxRemoteIDBytes || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) || id[0] == '~' {
+		return fmt.Errorf("apron: a remote user's ID is 1 to %d bytes of UTF-8, without control characters, not starting with ~", MaxRemoteIDBytes)
 	}
 	return nil
 }

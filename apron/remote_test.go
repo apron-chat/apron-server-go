@@ -85,7 +85,8 @@ func TestRemoteUserID(t *testing.T) {
 // Every server derives a remote user's user_id from its exact ID alike:
 // as RemoteUserID has it when a user_id holds the ID as it is, and else
 // with each character it does not hold as _, cut to 249 bytes, - and a
-// hash; an ID past 256 bytes, or with a control character, is refused.
+// hash; an ID past 256 bytes, with a control character, or starting with
+// ~, as a system identity's user_id does, is refused.
 func TestDeriveRemoteUserID(t *testing.T) {
 	long := strings.Repeat("a", 256)
 	for _, step := range []struct{ id, want string }{
@@ -102,7 +103,7 @@ func TestDeriveRemoteUserID(t *testing.T) {
 			t.Errorf("DeriveRemoteUserID(%q) = %q, %v; want %q", step.id, got, err, step.want)
 		}
 	}
-	for _, id := range []string{"", long + "a", "a\nb", "\xff"} {
+	for _, id := range []string{"", long + "a", "a\nb", "\xff", "~bob", "~room"} {
 		if got, err := apron.DeriveRemoteUserID(id, "ircs://irc.example"); err == nil {
 			t.Errorf("DeriveRemoteUserID(%q) = %q", id, got)
 		}

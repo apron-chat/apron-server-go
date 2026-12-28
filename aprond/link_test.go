@@ -242,7 +242,7 @@ func TestRemoteUsers(t *testing.T) {
 	if user, _ := hosts["other"].User("T1:_1234-giu4c2@hooks.example"); !user.Remote.Equal(apron.Remote{Server: hooksAddress, UserID: "T1:#1234"}) {
 		t.Fatalf("a hooks user: %+v", user)
 	}
-	for _, id := range []string{"", "a\nb", "a\x00", "\xff", strings.Repeat("x", 257)} {
+	for _, id := range []string{"", "a\nb", "a\x00", "\xff", strings.Repeat("x", 257), "~bob", "~room"} {
 		if _, err := irc.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{}); err == nil {
 			t.Errorf("User(%q) made a remote user", id)
 		}
