@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -118,11 +119,12 @@ func TestLinks(t *testing.T) {
 	}
 	defer ada.Close()
 
-	// Another token is no link's: auth is the backend's, which offers
-	// no token scheme.
+	// Another token is no link's, and the backend offers no token
+	// scheme: an invite that is wrong or revoked.
 	other := aprontest.Connect(t, s)
-	if _, err := other.Auth(wait(t), map[string]string{"scheme": "token", "token": "wrong"}); err == nil {
-		t.Error("a wrong token signed in")
+	_, err = other.Auth(wait(t), map[string]string{"scheme": "token", "token": "wrong"})
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied || e.Message != "Invalid invite" {
+		t.Errorf("a wrong token: %v, want denied, Invalid invite", err)
 	}
 
 	link := aprontest.Connect(t, s)

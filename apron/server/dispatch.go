@@ -706,8 +706,9 @@ func (s *Server) authenticate(ctx context.Context, c *Conn, r *Request) {
 		r.fail(s.protocolError(ctx, "auth", err))
 		return
 	}
-	if links := s.config.Links; links != nil && p.Scheme == "token" && !c.Local() {
-		if mirror, ok := links(ctx, p.Token); ok {
+	link := s.config.Links != nil && p.Scheme == "token" && !c.Local()
+	if link {
+		if mirror, ok := s.config.Links(ctx, p.Token); ok {
 			s.signInLink(ctx, c, r, mirror)
 			return
 		}
@@ -717,6 +718,11 @@ func (s *Server) authenticate(ctx context.Context, c *Conn, r *Request) {
 		check = s.config.CheckScheme
 	}
 	if err := check(ctx, c, p); err != nil {
+		if link {
+			// A token that is no link's, on a server that takes tokens only
+			// for links: an invite that is wrong, or was revoked.
+			err = apron.Denied("Invalid invite")
+		}
 		r.fail(s.protocolError(ctx, "auth", err))
 		return
 	}
