@@ -646,3 +646,72 @@ func TestOwnerRefusesSignIn(t *testing.T) {
 		t.Errorf("the auth's ext.remote.server: %q, want %s", named, addressB)
 	}
 }
+
+// The mirror's rejoin joins no user that the owner removed from the room
+// once its join is refused as removed, until the user joins the mirror
+// room again.
+func TestRejoinPassesOverRemoved(t *testing.T) {
+	t.Parallel()
+	w, owner := setUpRefusing(t)
+	var mu sync.Mutex
+	joins := map[string]int{}
+	owner.set(func(method string, params jsontext.Value) *apron.Error {
+		if method != "room_join" {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, user := range []string{"frank", "ivy"} {
+			if strings.Contains(string(params), `"user_id":"`+user+`"`) {
+				joins[user]++
+			}
+		}
+		if strings.Contains(string(params), `"user_id":"ivy"`) {
+			// Ivy, whom the owner always lacks, has rejoin send her join
+			// with each connection, after Frank's, if any.
+			return apron.Denied("Not Ivy")
+		}
+		return nil
+	})
+	joinsOf := func(user string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return joins[user]
+	}
+	join := func(user string) {
+		t.Helper()
+		if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": user}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconnect := func() {
+		t.Helper()
+		ivy := joinsOf("ivy")
+		m := w.mirror()
+		m.mu.Lock()
+		m.conn.Close()
+		m.mu.Unlock()
+		eventually(t, "the mirror joins Ivy again", func() bool { return joinsOf("ivy") > ivy })
+	}
+	w.b.Member("frank")
+	w.b.Member("ivy")
+	join("frank")
+	join("ivy")
+	eventually(t, "frank is a member on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "frank@b.example") })
+	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": "frank@b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	reconnect()
+	if n := joinsOf("frank"); n != 2 {
+		t.Fatalf("%d joins of frank, want 2", n)
+	}
+	reconnect()
+	if n := joinsOf("frank"); n != 2 {
+		t.Fatalf("%d joins of frank, want 2", n)
+	}
+	if err := w.dave.Call("room_leave", map[string]string{"room_id": w.mirrorRoom, "user_id": "frank"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	join("frank")
+	eventually(t, "frank's own join goes", func() bool { return joinsOf("frank") == 3 })
+}

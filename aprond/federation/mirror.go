@@ -1540,8 +1540,8 @@ func (m *mirror) ownMembers(s share) []string {
 // rejoin compares the members here of each mirror room the list has the
 // owner's complete members of with those, once, and has the mirror send
 // the owner a join of each of this server's users that the owner lacks,
-// unless one of theirs waits, with their names (asUser): so an owner that
-// forgot this server's users,
+// unless one of theirs waits, or the owner removed them from the room,
+// with their names (asUser): so an owner that forgot this server's users,
 // as one does once it revoked the link, or as one that keeps remote users
 // in memory alone does as it restarts, has them again, those who never
 // wrote too. A room the owner lists only some members of, past its
@@ -1582,6 +1582,9 @@ func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
 		}
 		for _, id := range own {
 			if there[id] || waiting[[2]string{id, s.OwnerRoom}] {
+				continue
+			}
+			if removed, err := kv.Get(m.key("removed", id, s.OwnerRoom), new(bool)); err != nil || removed {
 				continue
 			}
 			if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: true, LogID: m.f.host.LastLogID()}); err != nil {

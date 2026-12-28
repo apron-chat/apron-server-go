@@ -486,9 +486,16 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 
 // queueMembership keeps a join or a leave to send to the owner, in the
 // order of its log_id: one of each user and room, as rejoin queues a
-// user's joins of several rooms at one log_id.
+// user's joins of several rooms at one log_id. A join forgets that the
+// owner removed the user from the room (sendMemberships).
 func (m *mirror) queueMembership(change pending) error {
-	return m.f.host.Store().Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User, change.Room), change)
+	kv := m.f.host.Store()
+	if change.Joined {
+		if err := kv.Delete(m.key("removed", change.User, change.Room)); err != nil {
+			return err
+		}
+	}
+	return kv.Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User, change.Room), change)
 }
 
 // ---- The work beside a session ----
@@ -649,8 +656,17 @@ func (m *mirror) sendMemberships(ctx context.Context, conn *client.Conn, userID 
 				return err
 			}
 			m.f.host.Logger().Info("the owner refused a membership", "owner", m.p.address, "user", change.User, "room", change.Room, "error", err)
-			if shared && remoteReason(err) == "not_joined" {
-				m.stop(s, m.stoppedBy())
+			switch remoteReason(err) {
+			case "not_joined":
+				if shared {
+					m.stop(s, m.stoppedBy())
+				}
+			case "removed":
+				// rejoin joins the user to the room no more, until the
+				// user joins the mirror room again (queueMembership).
+				if err := kv.Put(m.key("removed", change.User, change.Room), true); err != nil {
+					return err
+				}
 			}
 		}
 		if err := kv.Delete(key); err != nil {
