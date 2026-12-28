@@ -215,7 +215,8 @@ type Config struct {
 	// user's room_leave ends its connection. As accounts do, the link's
 	// member and its remote users stay while no connection of the link is
 	// open, and the mirror reads what it missed with history; the member's
-	// end, as when the backend removes it, ends the link's connections.
+	// end, as when the backend removes it, ends the link's connections and
+	// its remote users'.
 	Links func(ctx context.Context, token string) (mirror string, ok bool)
 }
 
