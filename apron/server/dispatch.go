@@ -720,8 +720,9 @@ func (s *Server) authenticate(ctx context.Context, c *Conn, r *Request) {
 	if err := check(ctx, c, p); err != nil {
 		if link {
 			// A token that is no link's, on a server that takes tokens only
-			// for links: an invite that is wrong, or was revoked.
-			err = apron.Denied("Invalid invite")
+			// for links: an invite that is wrong, or was revoked. Still
+			// unsupported, as the server frame offers no token (§3.2).
+			err = apron.Unsupported("Invalid invite")
 		}
 		r.fail(s.protocolError(ctx, "auth", err))
 		return

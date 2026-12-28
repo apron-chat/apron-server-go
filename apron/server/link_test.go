@@ -123,8 +123,8 @@ func TestLinks(t *testing.T) {
 	// scheme: an invite that is wrong or revoked.
 	other := aprontest.Connect(t, s)
 	_, err = other.Auth(wait(t), map[string]string{"scheme": "token", "token": "wrong"})
-	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied || e.Message != "Invalid invite" {
-		t.Errorf("a wrong token: %v, want denied, Invalid invite", err)
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeUnsupported || e.Message != "Invalid invite" {
+		t.Errorf("a wrong token: %v, want unsupported, Invalid invite", err)
 	}
 
 	link := aprontest.Connect(t, s)
