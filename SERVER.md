@@ -4177,8 +4177,10 @@ rooms with `/remote`, which only they may run:
   mirror is connected, asleep, with a webhook that wakes it, or not
   connected (`Link.AccountConnected`); and the rooms mirrored of each,
   with whether they still mirror, and whether this server is connected
-  to the owner, connecting, asleep until the owner wakes it, or refused,
-  its token revoked (`Federation.Mirroring`).
+  to the owner, connecting, asleep until the owner wakes it, refused,
+  its token revoked there, or revoked, its token forgotten here by
+  `/remote revoke`, which connects no more until a new `/remote connect`
+  (`Federation.Mirroring`).
 - `/remote revoke <address>` revokes the tokens of the link's account for
   that server, which then connects no more until a new invite; and, for an
   owner this server mirrors, forgets its token, until a new `/remote

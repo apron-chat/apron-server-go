@@ -888,7 +888,7 @@ func TestRemoteList(t *testing.T) {
 		t.Fatal(err)
 	}
 	mirroring(MirrorRefused)
-	list(w.dave, "of a.example: mirroring, not connected: a.example refused its token, or /remote revoke forgot it")
+	list(w.dave, "of a.example: mirroring, not connected: a.example refused its token")
 	list(w.carol, "Ops (`"+w.ownerRoom+"`); not connected")
 }
 
@@ -1358,6 +1358,16 @@ func TestConnectTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.disconnected()
+	// It lists as revoked, and stays so, connecting no more.
+	for range 10 {
+		if state, _ := w.fb.Mirroring(addressA); state != MirrorRevoked {
+			t.Fatalf("the mirror is %s once revoked", state)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if notices, err := w.dave.Command("general", "/remote list"); err != nil || !strings.Contains(notices[0], "of a.example: mirroring, revoked") {
+		t.Fatalf("/remote list once revoked: %q, %v", notices, err)
+	}
 	if _, err := w.carol.Post(w.ownerRoom, "while revoked"); err != nil {
 		t.Fatal(err)
 	}
@@ -1365,6 +1375,9 @@ func TestConnectTwice(t *testing.T) {
 		t.Fatalf("connect after revoke: %q, %v", notices, err)
 	}
 	find(t, w.dave, w.mirrorRoom, withText("while revoked"))
+	if state, _ := w.fb.Mirroring(addressA); state != MirrorConnected {
+		t.Fatalf("the mirror is %s once connected again", state)
+	}
 	if _, err := w.bob.Post(w.mirrorRoom, "back"); err != nil {
 		t.Fatal(err)
 	}

@@ -808,7 +808,7 @@ func TestSessionRaces(t *testing.T) {
 		release()
 		eventually(t, "the mirror forgets its token", func() bool {
 			state, _ := c.fb.Mirroring(addressA)
-			return state == MirrorRefused
+			return state == MirrorRevoked
 		})
 		eventually(t, "the owner sees the connection end", func() bool {
 			return strings.HasSuffix(c.fa.mirrorState(c.fa.peer(addressB)), "not connected")

@@ -221,7 +221,9 @@ func (m *mirror) describeState() string {
 	case MirrorAsleep:
 		return "asleep, until " + m.p.host + " wakes it"
 	case MirrorRefused:
-		return "not connected: " + m.p.host + " refused its token, or /remote revoke forgot it"
+		return "not connected: " + m.p.host + " refused its token"
+	case MirrorRevoked:
+		return "revoked: /remote revoke forgot its token, until a new /remote connect"
 	}
 	return "connecting"
 }

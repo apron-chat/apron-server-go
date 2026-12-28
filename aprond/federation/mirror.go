@@ -192,10 +192,13 @@ const (
 	// nothing to do. It connects again when the owner calls its webhook,
 	// for its users' writes, and every ten minutes.
 	MirrorAsleep MirrorState = "asleep"
-	// MirrorRefused is one whose token the owner refused, or that /remote
-	// revoke forgot. It tries again as one asleep does, and connects once
-	// a /remote connect gives it a token the owner takes.
+	// MirrorRefused is one whose token the owner refused. It tries again
+	// as one asleep does, and connects once a /remote connect gives it a
+	// token the owner takes.
 	MirrorRefused MirrorState = "refused"
+	// MirrorRevoked is one whose token /remote revoke forgot here. It
+	// does not connect until a /remote connect gives it another.
+	MirrorRevoked MirrorState = "revoked"
 )
 
 // Mirroring is the state of this server's connection to the owner at the
@@ -379,6 +382,7 @@ func (m *mirror) forgetToken() error {
 	m.token = ""
 	err := m.saveLocked()
 	m.f.mu.Unlock()
+	m.setState(MirrorRevoked)
 	err = cmp.Or(err, m.forgetSent())
 	m.mu.Lock()
 	conn := m.conn
@@ -471,7 +475,7 @@ func (m *mirror) ended() bool {
 	m.f.mu.Lock()
 	ended := m.token == "" || len(m.shares) == 0
 	m.f.mu.Unlock()
-	return ended || m.connState() == MirrorRefused
+	return ended || m.connState() == MirrorRefused || m.connState() == MirrorRevoked
 }
 
 // relist has the mirror rooms and threads that did not stop take their
@@ -896,6 +900,7 @@ func (f *Federation) dialURL(address string) string {
 var (
 	errIdle    = errors.New("federation: idle")
 	errRefused = errors.New("federation: the owner refused the link's token")
+	errRevoked = errors.New("federation: /remote revoke forgot the link's token")
 )
 
 // pollEvery is how often a mirror that sleeps reads its owner's log, in
@@ -914,13 +919,27 @@ func (m *mirror) start() {
 }
 
 // run keeps the mirror's connection: it connects at once, and again after
-// an end, after a wait that grows to 30 seconds, or when woken; and,
-// after an idle end or a refused token, when woken, or every pollEvery.
+// an end, after a wait that grows to 30 seconds, or when woken; after an
+// idle end or a refused token, when woken, or every pollEvery; and
+// without a token, which /remote revoke forgot, not until a /remote
+// connect gives it one, and wakes it.
 func (m *mirror) run(ctx context.Context) {
 	logger := m.f.host.Logger()
 	backoff := m.f.least
 	asleep := false
 	for ctx.Err() == nil {
+		if m.revoked() {
+			m.setState(MirrorRevoked)
+			select {
+			case <-ctx.Done():
+			case <-m.wake:
+			}
+			if !m.revoked() {
+				m.setState(MirrorConnecting)
+				asleep, backoff = false, m.f.least
+			}
+			continue
+		}
 		if asleep {
 			timer := time.NewTimer(pollEvery)
 			select {
@@ -938,6 +957,9 @@ func (m *mirror) run(ctx context.Context) {
 		case errors.Is(err, errIdle):
 			m.setState(MirrorAsleep)
 			asleep, backoff = true, m.f.least
+			continue
+		case errors.Is(err, errRevoked) || m.revoked():
+			// Revoked here: waits for a /remote connect, above.
 			continue
 		case errors.Is(err, errRefused):
 			logger.Warn("the owner refuses the mirror's link", "owner", m.p.address, "error", err)
@@ -982,7 +1004,7 @@ func (m *mirror) session(ctx context.Context) error {
 	token := m.token
 	m.f.mu.Unlock()
 	if token == "" {
-		return errRefused
+		return errRevoked
 	}
 	q := newFrameQueue()
 	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), apron.AuthParams{Scheme: "token", Token: token}, client.OnFrame(q.push))
@@ -1009,7 +1031,7 @@ func (m *mirror) session(ctx context.Context) error {
 	token = m.token
 	m.f.mu.Unlock()
 	if token == "" {
-		return errRefused
+		return errRevoked
 	}
 	q.unlisted, m.unlisted = m.unlisted, true
 	sleeps := m.registerWake(ctx, conn)
