@@ -135,6 +135,11 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		return nil
 	}
 	if !replacing {
+		// A post that its limits refuse joins nothing: they are taken
+		// below, once the post passes the rest.
+		if err := s.postRefusalLocked(c); err != nil {
+			return err
+		}
 		if err := s.autoJoinLocked(c, roomID); err != nil {
 			return err
 		}

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron"
 )
 
 // linkB is the address of the remote server the tests' link is bound to.
@@ -37,11 +39,18 @@ func linkAccountServer(t *testing.T) (*Server, *httptest.Server, *Link, string, 
 // token.
 func serveLinkAccount(t *testing.T) (*Server, *httptest.Server, *Link, string) {
 	t.Helper()
+	return serveLinkAccountWith(t, LinkOptions{})
+}
+
+// serveLinkAccountWith is serveLinkAccount with the link bound with
+// options.
+func serveLinkAccountWith(t *testing.T, options LinkOptions) (*Server, *httptest.Server, *Link, string) {
+	t.Helper()
 	var link *Link
 	var token string
 	config := extensionConfig(testExtension{"fed", func(r *Registrar) error {
 		var err error
-		if link, err = r.Remote(linkB, LinkOptions{}); err != nil {
+		if link, err = r.Remote(linkB, options); err != nil {
 			return err
 		}
 		bot, err := link.Account(r.Context(), LinkAccountOptions{UserID: "link-b", Name: "b.example"})
@@ -271,6 +280,144 @@ func dialLink(t *testing.T, httpServer *httptest.Server, token string) *testClie
 	c.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})
 	c.drain(t)
 	return c
+}
+
+// A post of a link's account as a new remote user that the link's limit
+// refuses makes no user and joins no one to the room; at the link's cap
+// on remote users, a new one is denied, and those it has write on.
+func TestLinkAccountLimitsNewRemoteUsers(t *testing.T) {
+	app, httpServer, link, token := serveLinkAccountWith(t, LinkOptions{AccountMessagesPerMinute: 2, MaxRemoteUsers: 3})
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	ctx := testContext(t)
+	room, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops"})
+	if err := link.Share(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	ada.drain(t)
+	lc := dialLink(t, httpServer, token)
+	as := func(user string, params map[string]any) map[string]any {
+		params["ext"] = map[string]any{"remote": map[string]any{"user_id": user}}
+		return params
+	}
+	post := func(user string) map[string]any {
+		return lc.reply(t, "message", as(user, map[string]any{"room_id": room, "body": map[string]any{"text": "hi " + user}}))
+	}
+	var first string
+	for _, user := range []string{"u1", "u2"} {
+		reply := post(user)
+		if reply["error"] != nil {
+			t.Fatalf("post as %s: %v", user, reply)
+		}
+		if first == "" {
+			first = reply["result"].(map[string]any)["message_id"].(string)
+		}
+	}
+	ada.drain(t)
+	if reply := post("u3"); reply["error"].(map[string]any)["code"] != float64(CodeRetryAfter) {
+		t.Fatalf("post past the limit: %v", reply)
+	}
+	if _, made := link.UserID(RemoteUserKey{ID: "u3"}); made || app.Stats().RemoteUsers != 2 {
+		t.Fatalf("a refused post made its user: %+v", app.Stats())
+	}
+	if frames := ada.drain(t); len(frames) != 0 {
+		t.Fatalf("a refused post told a member %v", frames)
+	}
+	// Nor does it join a user that exists back to the room.
+	if reply := lc.reply(t, "room_leave", as("u2", map[string]any{"room_id": room})); reply["error"] != nil {
+		t.Fatalf("leave as u2: %v", reply)
+	}
+	ada.drain(t)
+	if reply := post("u2"); reply["error"].(map[string]any)["code"] != float64(CodeRetryAfter) {
+		t.Fatalf("post past the limit: %v", reply)
+	}
+	if frames := ada.drain(t); len(frames) != 0 {
+		t.Fatalf("a refused post joined its user: %v", frames)
+	}
+	// A join makes the third, which the cap allows, and no fourth.
+	if reply := lc.reply(t, "room_join", as("u3", map[string]any{"room_id": room})); reply["error"] != nil {
+		t.Fatalf("join as u3: %v", reply)
+	}
+	reply := lc.reply(t, "room_join", as("u4", map[string]any{"room_id": room}))
+	if code, _ := errorOf(reply); code != float64(CodeDenied) {
+		t.Fatalf("a user past the cap: %v", reply)
+	}
+	if _, made := link.UserID(RemoteUserKey{ID: "u4"}); made || app.Stats().RemoteUsers != 3 {
+		t.Fatalf("past the cap: %+v", app.Stats())
+	}
+	if reply := lc.reply(t, "reactions", as("u1", map[string]any{"room_id": room, "message_id": first, "emojis": []string{"👍"}})); reply["error"] != nil {
+		t.Fatalf("a user at the cap reacts: %v", reply)
+	}
+}
+
+// A link's limit on new remote users refuses a new one with retry_after,
+// whoever makes it, and leaves its users that exist alone.
+func TestRemoteUsersPerMinute(t *testing.T) {
+	ctx := testContext(t)
+	var link *Link
+	config := extensionConfig(testExtension{"irc", func(r *Registrar) error {
+		options := generalLink
+		options.RemoteUsersPerMinute = 2
+		var err error
+		link, err = r.Remote(ircAddress, options)
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	for _, id := range []string{"alice", "bob"} {
+		if _, err := link.User(ctx, RemoteUserKey{ID: id}, RemoteUserOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := link.User(ctx, RemoteUserKey{ID: "carol"}, RemoteUserOptions{})
+	if delay, _, ok := apron.RetryDelay(err); !ok || delay <= 0 {
+		t.Fatalf("past the limit: %v", err)
+	}
+	if _, made := link.UserID(RemoteUserKey{ID: "carol"}); made || app.Stats().RemoteUsers != 2 {
+		t.Fatalf("past the limit: %+v", app.Stats())
+	}
+	alice, err := link.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, "general", "still here"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A remote user's post that the link's limit refuses does not join it to
+// the room, as its posts do.
+func TestRefusedPostJoinsNothing(t *testing.T) {
+	ctx := testContext(t)
+	var link *Link
+	config := extensionConfig(testExtension{"irc", func(r *Registrar) error {
+		options := generalLink
+		options.MessagesPerMinute = 1
+		var err error
+		link, err = r.Remote(ircAddress, options)
+		return err
+	}})
+	app := openServer(t, config, 10*time.Second)
+	alice, err := link.User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, "general", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Call(ctx, "room_leave", apron.RoomLeaveParams{RoomID: "general"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Post(ctx, "general", "second"); err == nil {
+		t.Fatal("a post past the link's limit")
+	}
+	app.mu.RLock()
+	member := app.rooms.Get(defaultRoomID).Member(alice.UserID()) != nil
+	app.mu.RUnlock()
+	if member {
+		t.Fatal("a refused post joined its user")
+	}
 }
 
 // A link's webhook is on its server's host and port, https or http on a

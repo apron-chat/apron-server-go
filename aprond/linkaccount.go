@@ -315,7 +315,10 @@ var remoteActedMethods = map[string]bool{
 // connection, acts as: one of the link's remote users, for a request of
 // remoteActedMethods with ext.remote.user_id, which it makes if it does
 // not exist; nil for a request that acts as the account. It refuses a
-// user the link may not act as, such as another link's, with denied.
+// user the link may not act as, such as another link's, or a new one past
+// its cap (LinkOptions.MaxRemoteUsers), with denied; a new one past its
+// limit (LinkOptions.RemoteUsersPerMinute), or of a new message that the
+// link's limits refuse now, with retry_after, so that neither makes it.
 func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (*client, *Error) {
 	if !remoteActedMethods[r.Method] {
 		return nil, nil
@@ -348,6 +351,15 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 			key.Server = ""
 		}
 	}
+	if _, edit := r.Fields().Get("message_id"); r.Method == "message" && !edit {
+		// A new message that the link's limits refuse now makes no user.
+		s.mu.RLock()
+		refused := l.postRefusalLocked(true)
+		s.mu.RUnlock()
+		if refused != nil {
+			return nil, refused
+		}
+	}
 	var options RemoteUserOptions
 	if r.Method == "me" {
 		if raw, ok := r.Fields().Get("name"); ok {
@@ -355,7 +367,11 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 		}
 	}
 	actor, err := l.User(ctx, key, options)
+	refused, isError := errors.AsType[*Error](err)
 	switch {
+	case isError:
+		// Past the link's limit on new users.
+		return nil, refused
 	case errors.Is(err, ErrMayNotAct):
 		return nil, Denied(err.Error())
 	case errors.Is(err, ErrServerClosed):

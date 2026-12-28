@@ -89,8 +89,11 @@ type Link struct {
 	rooms   map[string]LinkRoom
 	posts   *rate.Limiter
 	// accountPosts is the limit on the account's new messages
-	// (LinkOptions.AccountMessagesPerMinute), nil for none.
+	// (LinkOptions.AccountMessagesPerMinute), nil for none; newUsers the
+	// limit on the remote users it makes (LinkOptions.RemoteUsersPerMinute),
+	// nil for none.
 	accountPosts *rate.Limiter
+	newUsers     *rate.Limiter
 	// typing is the link's feed of typing (OnTyping), nil until it has
 	// one; revoked its feed of revocations (OnRevoke), likewise.
 	typing  *typingFeed
@@ -138,6 +141,20 @@ type LinkOptions struct {
 	// that makes a new remote user for each message is held to it; 0 for
 	// none.
 	AccountMessagesPerMinute int
+	// RemoteUsersPerMinute bounds the remote users the link makes
+	// (Link.User), a burst of it refilled evenly over a minute, whether its
+	// extension makes them or its account's requests do, from the network,
+	// as a remote server that names a new user with each write would; 0
+	// for no bound. Past it, User refuses a new user with retry_after
+	// (RetryAfter, apron.RetryDelay), and its users that exist go on.
+	RemoteUsersPerMinute int
+	// MaxRemoteUsers bounds the remote users the link has at once, of its
+	// server and relayed by it, apart from the accounts here and any
+	// limit on them: 0 for the default, DefaultMaxRemoteUsers, and a
+	// negative number for no bound. At it, User refuses a new user
+	// (ErrRemoteUserLimit), and its users that exist go on; one it forgets
+	// (Forget, ForgetUsers) makes room for another.
+	MaxRemoteUsers int
 	// NotRelayed are the addresses of servers whose users the link does
 	// not relay (Link.User with RemoteUserKey.Server), such as this
 	// server's own, as other servers dial it: a user of one is someone
@@ -359,6 +376,12 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 		// remote server's flood would otherwise reset.
 		l.accountPosts = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
 	}
+	switch limit := options.RemoteUsersPerMinute; {
+	case limit <= 0:
+		l.newUsers = nil
+	case l.newUsers == nil || l.newUsers.Burst() != limit:
+		l.newUsers = rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)
+	}
 	s.leaveUnlinkedLocked(l)
 	return l, nil
 }
@@ -465,6 +488,9 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 	for _, u := range moved {
 		before := u.views()
 		delete(s.remoteIDs, remoteKey{server: u.Remote.Server, id: u.Remote.UserID})
+		if !u.Forgotten {
+			s.countRemoteLocked(u, -1)
+		}
 		switch u.Remote.Server {
 		case from:
 			u.Remote.Server = to
@@ -474,6 +500,9 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 			u.Remote.Via = to
 		}
 		s.indexRemoteUserLocked(u)
+		if !u.Forgotten {
+			s.countRemoteLocked(u, 1)
+		}
 		s.users.Touch(u.id)
 		u.shownFrame = shownFrame{}
 		s.notifyProfileLocked(u, nil, before)
@@ -885,6 +914,15 @@ const maxRemoteSuffix = 10000
 // another link of this server's links to. It is ErrMayNotAct.
 var ErrRemoteUserTaken = fmt.Errorf("%w: the remote user belongs to another link", ErrMayNotAct)
 
+// ErrRemoteUserLimit is the error of Link.User for a new remote user of a
+// link that has as many as it may (LinkOptions.MaxRemoteUsers). It is
+// ErrMayNotAct.
+var ErrRemoteUserLimit = fmt.Errorf("%w: the link has as many remote users as it may", ErrMayNotAct)
+
+// DefaultMaxRemoteUsers is the remote users a link has at once at most,
+// when its options name no bound (LinkOptions.MaxRemoteUsers).
+const DefaultMaxRemoteUsers = 10000
+
 // remoteKey is a remote user's identity, by which the server finds it
 // (Server.remoteIDs): the address of its server, and its exact ID there.
 type remoteKey struct {
@@ -945,6 +983,48 @@ func (s *Server) indexLinkUserLocked(u *userState) {
 		s.linkUsers[address] = make(map[string]*userState)
 	}
 	s.linkUsers[address][u.id] = u
+}
+
+// countRemoteLocked counts n more of the remote user u, 1 as it is made
+// or comes to its link, -1 as it goes: among the server's remote users
+// (Stats.RemoteUsers), and those of the link that relays it now
+// (users.Remote.Link), which its cap bounds (LinkOptions.MaxRemoteUsers).
+func (s *Server) countRemoteLocked(u *userState, n int) {
+	s.remoteUsers += n
+	address := u.Remote.Link()
+	if s.linkRemoteUsers == nil {
+		s.linkRemoteUsers = make(map[string]int)
+	}
+	if s.linkRemoteUsers[address] += n; s.linkRemoteUsers[address] <= 0 {
+		delete(s.linkRemoteUsers, address)
+	}
+}
+
+// admitUserLocked admits one more remote user of the link's, or refuses
+// it: at its cap (LinkOptions.MaxRemoteUsers), with ErrRemoteUserLimit,
+// and past its limit (LinkOptions.RemoteUsersPerMinute), with
+// retry_after, so that neither makes any user, and neither takes one the
+// link has. It returns what it took of the limit, to give back if the
+// user is not made after all, nil for none.
+func (l *Link) admitUserLocked() (*rate.Reservation, error) {
+	s := l.host.s
+	limit := l.options.MaxRemoteUsers
+	if limit == 0 {
+		limit = DefaultMaxRemoteUsers
+	}
+	if limit > 0 && s.linkRemoteUsers[l.address] >= limit {
+		return nil, ErrRemoteUserLimit
+	}
+	if l.newUsers == nil {
+		return nil, nil
+	}
+	now := time.Now()
+	reservation := l.newUsers.ReserveN(now, 1)
+	if delay := reservation.DelayFrom(now); delay > 0 {
+		reservation.CancelAt(now)
+		return nil, RetryAfter("Too many new remote users from this link; slow down", delay)
+	}
+	return reservation, nil
 }
 
 // remoteUserLocked is the remote user of the identity key
@@ -1103,27 +1183,38 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 	case u != nil && !l.ownsLocked(u) && !takeOver:
 		s.unlock()
 		return nil, fmt.Errorf("%w: %s is %s's", ErrRemoteUserTaken, u.id, u.Owner)
+	case u != nil && !takeOver && !u.Forgotten:
+		s.unlock()
+		return l.acting.actor(u.id), nil
+	}
+	// The link has one more remote user from here on, which it may not.
+	admitted, err := l.admitUserLocked()
+	if err != nil {
+		s.unlock()
+		return nil, err
+	}
+	switch {
 	case takeOver:
 		s.takeOverRemoteLocked(l, u)
 		if u.Forgotten {
 			u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
 			u.Remote.Bot = options.Bot
-			s.remoteUsers++
+			s.countRemoteLocked(u, 1)
 		}
 		s.grantRolesLocked(u)
-	case u != nil && !u.Forgotten:
-		s.unlock()
-		return l.acting.actor(u.id), nil
 	case u != nil:
 		// Forgotten: the same remote user, which the link makes again.
 		u.Forgotten, u.Name, u.Avatar = false, normalizeName(options.Name), options.Avatar
 		u.Remote.Bot = options.Bot
 		s.grantRolesLocked(u)
 		s.users.Touch(u.id)
-		s.remoteUsers++
+		s.countRemoteLocked(u, 1)
 	default:
 		userID, err := s.newRemoteUserIDLocked(id, origin)
 		if err != nil {
+			if admitted != nil {
+				admitted.Cancel()
+			}
 			s.unlock()
 			return nil, err
 		}
@@ -1137,7 +1228,7 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 		u.view = s.viewOfLocked(u)
 		s.indexRemoteUserLocked(u)
 		s.grantRolesLocked(u)
-		s.remoteUsers++
+		s.countRemoteLocked(u, 1)
 	}
 	userID := u.id
 	// The user's entry, and its leaves of a takeover, which are records,
@@ -1161,7 +1252,13 @@ func (s *Server) takeOverRemoteLocked(l *Link, u *userState) {
 		other.acting.forget(u.id)
 	}
 	before := u.views()
+	if !u.Forgotten {
+		s.countRemoteLocked(u, -1)
+	}
 	u.Owner, u.Remote.Via = l.acting.principal.id(), ""
+	if !u.Forgotten {
+		s.countRemoteLocked(u, 1)
+	}
 	s.indexLinkUserLocked(u)
 	u.shownFrame = shownFrame{}
 	s.users.Touch(u.id)
@@ -1307,7 +1404,7 @@ func (s *Server) forgetRemoteLocked(u *userState) {
 	clear(u.LeftAt)
 	clear(u.Pings)
 	s.users.Touch(u.id)
-	s.remoteUsers--
+	s.countRemoteLocked(u, -1)
 	s.srv.ForgetUser(u.id)
 }
 
@@ -1961,6 +2058,56 @@ func (s *Server) writingAsLocked(address string, fn func()) {
 	s.log.Writer = address
 	defer func() { s.log.Writer = previous }()
 	fn()
+}
+
+// postRefusalLocked is the error that a new message by c, a remote user's
+// act, would get now for its limits (admitPostLocked,
+// admitLinkPostLocked), nil when it would pass, without taking from them:
+// a post joins its remote user to its room first (autoJoinLocked), which
+// a post refused for its limits does not.
+func (s *Server) postRefusalLocked(c *client) *Error {
+	if c.delegation.grant != grantOwner || !c.user.IsRemote() {
+		// Joins no room (autoJoinLocked).
+		return nil
+	}
+	if limit := s.config.MessagesPerMinute; limit > 0 && c.user.posts != nil {
+		if delay := wouldWait(c.user.posts); delay > 0 {
+			return RetryAfter("Too many messages; slow down", delay)
+		}
+	}
+	if l := s.links[c.delegation.link()]; l != nil {
+		return l.postRefusalLocked(c.viaAccount)
+	}
+	return nil
+}
+
+// postRefusalLocked is the error that a new message of the link's act
+// would get now for the link's own limits, nil when it would pass, without
+// taking from them: of its account's, as a remote user, when viaAccount
+// is set.
+func (l *Link) postRefusalLocked(viaAccount bool) *Error {
+	limiters := []*rate.Limiter{l.posts}
+	if viaAccount {
+		limiters = append(limiters, l.accountPosts)
+	}
+	for _, limiter := range limiters {
+		if limiter == nil {
+			continue
+		}
+		if delay := wouldWait(limiter); delay > 0 {
+			return RetryAfter("Too many messages from this link; slow down", delay)
+		}
+	}
+	return nil
+}
+
+// wouldWait is how long one more event of limiter would wait now, without
+// taking it.
+func wouldWait(limiter *rate.Limiter) time.Duration {
+	now := time.Now()
+	reservation := limiter.ReserveN(now, 1)
+	defer reservation.CancelAt(now)
+	return reservation.DelayFrom(now)
 }
 
 // admitLinkPostLocked applies the link's own limits on new messages

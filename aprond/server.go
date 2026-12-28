@@ -410,6 +410,9 @@ type Server struct {
 	// last: those of an address may have moved since, which its readers
 	// check (leaveUnlinkedLocked).
 	linkUsers map[string]map[string]*userState
+	// linkRemoteUsers counts the remote users, but those forgotten, by
+	// the address of the link that relays them (countRemoteLocked).
+	linkRemoteUsers map[string]int
 	// linkAccounts are the links' accounts (Link.Account) by the address
 	// of their link, bound or not.
 	linkAccounts map[string]*userState
