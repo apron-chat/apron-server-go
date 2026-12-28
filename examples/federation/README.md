@@ -184,7 +184,8 @@ which lasts ten years; the account keeps its four newest.
 **Act-as.** B signs in to A as the account, and sends its users' writes
 there with `ext.remote.user_id`: `message`, `reactions`, `me`,
 `room_join`, `room_leave`, and `room_set`. A writes each as the remote
-user, `bob@localhost:8402`, made at its first request, and only in the
+user, `bob@localhost:8402`, made at its first request and named by its
+`ext.remote.name`, and only in the
 link's rooms: elsewhere it is `denied` with `not_joined`. A removed user
 gets `removed`. The requests are served on the account's own connection,
 so a request's records reach B before its result.
@@ -210,9 +211,12 @@ before it. B applies A's records in `OnFrame`, so by the result it has
 the copy to answer with. The demo uses it too, so that a command's
 notices have arrived when it returns.
 
-**`OnProfile`.** B sends each of its users' names to A as a `me` request,
-before the user's first write and after each change, which
-`Registrar.OnProfile` tells it of. Avatars are not sent.
+**Names.** Each request B sends as one of its users carries the user's
+name in `ext.remote.name`, which A applies when it differs, as `me`
+would, and gives a user it makes; so B keeps no record of the names it
+sent. A user's rename, which `Registrar.OnProfile` tells B of, goes as a
+`me` with the name alone, so that it shows before their next request.
+Avatars are not sent.
 
 **Webhook wakes.** With a linger, B registers a webhook on A on each
 connection (§4.9.4, trigger `records`, mode `thin`), at
