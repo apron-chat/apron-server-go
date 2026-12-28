@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
@@ -66,6 +68,10 @@ var (
 	actsAs = map[string]bool{"message": true, "reactions": true, "me": true, "room_join": true, "room_leave": true, "room_set": true}
 	asLink = map[string]bool{"history": true, "room_list": true, "room_leave": true, "push_register": true, "push_unregister": true, "me": true}
 )
+
+// maxRemoteUsers bounds the remote users a link has open at once: a new
+// one past it is refused, and those it has go on.
+const maxRemoteUsers = 10000
 
 // signInLink signs c in as the link of the mirror at address mirror,
 // whose member it opens unless it is open: its auth result is the
@@ -326,9 +332,12 @@ func (l *link) found(id, name string) (conn *Local, stale, ok bool) {
 // user returns the connection of the mirror's user id, which it opens as
 // the remote user id@host, named name, or id, unless it is open; and
 // whether the open one is to take name, which is not "" and not the name
-// its link last had it take, which it notes as taken. A new user is
-// refused while the link ends.
+// its link last had it take, which it notes as taken. A new user past
+// maxRemoteUsers is refused, as is one while the link ends.
 func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
+	if conn, stale, ok := l.found(id, name); ok {
+		return conn, stale, nil
+	}
 	l.opening.Lock()
 	defer l.opening.Unlock()
 	if conn, stale, ok := l.found(id, name); ok {
@@ -338,6 +347,15 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	if err != nil {
 		return nil, false, apron.InvalidParams(err.Error())
 	}
+	l.mu.Lock()
+	if _, known := l.users[id]; !known && len(l.users) >= maxRemoteUsers {
+		maps.DeleteFunc(l.users, func(_ string, u *remoteUser) bool { return closed(u.conn) })
+		if len(l.users) >= maxRemoteUsers {
+			l.mu.Unlock()
+			return nil, false, apron.Denied(fmt.Sprintf("This link has %d remote users, as many as it may", maxRemoteUsers))
+		}
+	}
+	l.mu.Unlock()
 	openAs := func(name string) (*Local, error) {
 		return l.s.Local(LocalOptions{User: apron.User{
 			UserID: userID,

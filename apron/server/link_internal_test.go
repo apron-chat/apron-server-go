@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -39,5 +41,30 @@ func TestLinkOpenAfterEnd(t *testing.T) {
 	case <-old.Done():
 	case <-time.After(5 * time.Second):
 		t.Error("the ended link's connection is open")
+	}
+}
+
+// A link has at most maxRemoteUsers remote users: a new one past it is
+// refused, those it has go on, and one that left makes room.
+func TestLinkMaxRemoteUsers(t *testing.T) {
+	s, l := newTestLink(t)
+	if _, err := l.open(local(t, s, "c").Conn()); err != nil {
+		t.Fatal(err)
+	}
+	conn := local(t, s, "x")
+	for i := range maxRemoteUsers - 1 {
+		l.users[fmt.Sprint(i+1)] = &remoteUser{conn: conn}
+	}
+	l.users["0"] = &remoteUser{conn: local(t, s, "0")}
+	_, _, err := l.user("new", "")
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied {
+		t.Errorf("a user past the cap: %v, want denied", err)
+	}
+	if _, _, err := l.user("0", ""); err != nil {
+		t.Errorf("a user it has: %v", err)
+	}
+	l.leave("0")
+	if _, _, err := l.user("new", ""); err != nil {
+		t.Errorf("a user once one left: %v", err)
 	}
 }
