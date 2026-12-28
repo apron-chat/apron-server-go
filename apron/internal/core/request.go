@@ -107,7 +107,10 @@ func parseAny(payload []byte) (Request, *ParseError) {
 // their strings and numbers are written, as RFC 8785 canonicalizes them,
 // but for integers, which are kept exact rather than read as float64, so
 // that two past 2^53 that a float64 cannot tell apart are told apart.
+// ext.remote.name is no part of it: a link's request carries it as its
+// user's name now (ext:remote), which a resend may carry newer.
 func Fingerprint(method string, params jsontext.Value) [32]byte {
+	params = withoutRemoteName(params)
 	// One buffer holds the method, a NUL, and the params, canonicalized
 	// in place.
 	buf := make([]byte, 0, len(method)+1+len(params))
@@ -117,6 +120,34 @@ func Fingerprint(method string, params jsontext.Value) [32]byte {
 		canonical = append(canonical[:0], params...)
 	}
 	return sha256.Sum256(append(buf, canonical...))
+}
+
+// withoutRemoteName is params without ext.remote.name, if they have it,
+// and params as they are otherwise.
+func withoutRemoteName(params jsontext.Value) jsontext.Value {
+	if !bytes.Contains(params, []byte(`"remote"`)) || !bytes.Contains(params, []byte(`"name"`)) {
+		return params
+	}
+	var fields, ext, remote map[string]jsontext.Value
+	if json.Unmarshal(params, &fields) != nil || json.Unmarshal(fields["ext"], &ext) != nil || json.Unmarshal(ext["remote"], &remote) != nil {
+		return params
+	}
+	if _, ok := remote["name"]; !ok {
+		return params
+	}
+	delete(remote, "name")
+	var err error
+	if ext["remote"], err = json.Marshal(remote); err != nil {
+		return params
+	}
+	if fields["ext"], err = json.Marshal(ext); err != nil {
+		return params
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return params
+	}
+	return out
 }
 
 // decoders are the decoders parseWellFormed reads frames with, each
