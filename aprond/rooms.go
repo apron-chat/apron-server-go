@@ -149,13 +149,33 @@ func decodeRecord[T any](raw jsontext.Value) T {
 // deliverLocked sends a frame to every connection of every member of the
 // given rooms, once per connection. The frame is encoded once for all of them.
 func (s *Server) deliverLocked(frame any, rooms ...*roomState) {
-	s.srv.BroadcastTo(apron.Frame(render(frame)), membersConns(rooms, nil))
+	s.srv.BroadcastTo(apron.Frame(render(frame)), s.membersConnsLocked(rooms, nil))
 }
 
-// membersConns yields the connections of the members of rooms but except,
-// each member's once: those of one room are each one member, and only
-// several rooms' are told apart.
-func membersConns(rooms []*roomState, except *userState) iter.Seq[*server.Conn] {
+// membersConnsLocked yields the connections of the members of rooms but
+// except, each member's once: those of one room are each one member, and
+// only several rooms' are told apart. It walks the rooms' members, or the
+// users online when they are fewer, as for a room that a link brought
+// thousands of remote users into, which have no connection.
+func (s *Server) membersConnsLocked(rooms []*roomState, except *userState) iter.Seq[*server.Conn] {
+	members := 0
+	for _, r := range rooms {
+		members += r.MemberCount()
+	}
+	if len(s.online) < members {
+		return func(yield func(*server.Conn) bool) {
+			for u := range s.online {
+				if u == except || !slices.ContainsFunc(rooms, func(r *roomState) bool { return r.Member(u.id) != nil }) {
+					continue
+				}
+				for c := range u.clients {
+					if !yield(c.conn) {
+						return
+					}
+				}
+			}
+		}
+	}
 	return func(yield func(*server.Conn) bool) {
 		var seen map[string]bool
 		if len(rooms) > 1 {
@@ -206,7 +226,7 @@ func encodeNotification[N apron.Notification](n N) jsontext.Value {
 // with the room_update that tells them of the change.
 func (s *Server) deliverMembershipLocked(membership apron.Membership, r *roomState, u *userState) {
 	frame := apron.Frame(encodeNotification(apron.RoomUpdate{Memberships: []apron.Membership{membership}}))
-	s.srv.BroadcastTo(frame, membersConns([]*roomState{r}, u))
+	s.srv.BroadcastTo(frame, s.membersConnsLocked([]*roomState{r}, u))
 }
 
 // joinedLocked makes u a member of r and logs the membership

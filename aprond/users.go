@@ -405,7 +405,7 @@ func (s *Server) attachLocked(c *client, user *userState) {
 		if !c.answer {
 			delete(previous.clients, c)
 			if len(previous.clients) == 0 {
-				s.online--
+				delete(s.online, previous)
 			}
 		}
 	} else {
@@ -432,9 +432,10 @@ func (s *Server) attachLocked(c *client, user *userState) {
 		// receives no broadcast, and changes no status (webhook.go).
 		return
 	}
-	if len(user.clients) == 0 {
-		s.online++
+	if s.online == nil {
+		s.online = make(map[*userState]struct{})
 	}
+	s.online[user] = struct{}{}
 	user.clients[c] = struct{}{}
 	// The previous identity's departure goes first, then the user's own
 	// status.
@@ -459,7 +460,7 @@ func (s *Server) detachLocked(c *client) {
 	c.user = nil
 	s.signedIn--
 	if len(user.clients) == 0 && !c.answer {
-		s.online--
+		delete(s.online, user)
 	}
 	c.conn.SignOut()
 	s.endGrantLocked(c)
@@ -520,9 +521,9 @@ func usersConns(users iter.Seq[*userState]) iter.Seq[*server.Conn] {
 }
 
 // sharersConnsLocked yields the connections of the other users who share a
-// joined room with u, each user's once (membersConns).
+// joined room with u, each user's once (membersConnsLocked).
 func (s *Server) sharersConnsLocked(u *userState) iter.Seq[*server.Conn] {
-	return membersConns(slices.Collect(maps.Values(u.joined)), u)
+	return s.membersConnsLocked(slices.Collect(maps.Values(u.joined)), u)
 }
 
 // userViews are a user as its two audiences see it (server.UserChange): its

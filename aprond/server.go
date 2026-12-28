@@ -413,11 +413,13 @@ type Server struct {
 	// linkAccounts are the links' accounts (Link.Account) by the address
 	// of their link, bound or not.
 	linkAccounts map[string]*userState
-	// signedIn counts the clients signed in, and online the users with a
-	// client (attachLocked, detachLocked); pushStats counts the push
-	// deliveries answered, by kind (Stats).
-	signedIn, online int
-	pushStats        map[string]PushStats
+	// signedIn counts the clients signed in, and online are the users
+	// with a client (attachLocked, detachLocked), which delivery to a
+	// large room's members walks rather than its members (membersConns);
+	// pushStats counts the push deliveries answered, by kind (Stats).
+	signedIn  int
+	online    map[*userState]struct{}
+	pushStats map[string]PushStats
 	// seenBaseURL is the latest WebSocket connection's baseURL, for
 	// Sessions without Config.PublicURL.
 	seenBaseURL string
