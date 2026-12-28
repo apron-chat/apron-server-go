@@ -117,6 +117,10 @@ func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, lat
 				if err := m.lacks(s); err != nil {
 					return err
 				}
+			case m.revoked():
+				// The link's own leave, as /remote revoke here forgot the
+				// token (forgetToken): the share stays, for a new /remote
+				// connect, whose invite has the link join the room again.
 			default:
 				m.stop(s, m.stoppedBy())
 			}

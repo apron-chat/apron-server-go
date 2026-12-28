@@ -943,6 +943,11 @@ func TestRevokeForgetsUsers(t *testing.T) {
 	if _, ok := w.fa.host.User("bob@b.example"); ok {
 		t.Fatal("A keeps bob@b.example")
 	}
+	// Nor what the mirror noted of which user is which.
+	kv, m := w.fb.host.Store(), w.mirror()
+	if ids := append(kv.Keys(m.key("user", "")), kv.Keys(m.key("local", ""))...); len(ids) > 0 {
+		t.Fatalf("B keeps the ID map %v", ids)
+	}
 	if m := find(t, w.carol, w.ownerRoom, withText("from bob")); m.From.UserID != "bob@b.example" || m.From.Name == "" {
 		t.Fatalf("a forgotten user's message on A: %+v", m.From)
 	}
@@ -977,10 +982,14 @@ func TestRevokeForgetsUsers(t *testing.T) {
 func TestMirrorRejoinsItsMembers(t *testing.T) {
 	t.Parallel()
 	w := setUp(t, false)
-	w.b.Member("frank")
+	frank := w.b.Member("frank")
+	if err := frank.Call("me", map[string]any{"name": "Frank"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": "frank"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "frank's name is on A", func() bool { return w.nameOnA("frank") == "Frank" })
 	members := func(c *aprondtest.Client, room, userID string) bool {
 		return slices.Contains(memberIDs(t, c, room), userID)
 	}
@@ -1025,6 +1034,8 @@ func TestMirrorRejoinsItsMembers(t *testing.T) {
 	if u, ok := w.fa.host.User("frank@b.example"); !ok || u.Remote.UserID != "frank" {
 		t.Fatalf("frank on A: %+v", u)
 	}
+	// With their names, which the mirror sends again.
+	eventually(t, "frank's name is on A again", func() bool { return w.nameOnA("frank") == "Frank" })
 
 	// An owner that lost its remote users, as one that keeps them in
 	// memory alone does as it restarts, gets them back as the mirror
@@ -1042,6 +1053,57 @@ func TestMirrorRejoinsItsMembers(t *testing.T) {
 	w.disconnected()
 	w.connected()
 	eventually(t, "frank is a member on A once more", func() bool { return members(w.carol, w.ownerRoom, "frank@b.example") })
+	eventually(t, "frank's name is on A once more", func() bool { return w.nameOnA("frank") == "Frank" })
+}
+
+// A mirror's /remote revoke has the link leave the owner's rooms and
+// threads, while it is connected, so that the owner knows; and the
+// names of this server's users that it sent go again once a new invite
+// connects it.
+func TestMirrorRevokeLeaves(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	ownerThread := w.thread(w.ownerRoom, "Plans")
+	w.mirrorThread(ownerThread)
+	if err := w.bob.Call("me", map[string]any{"name": "Bob B"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "from bob"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "bob's name is on A", func() bool { return w.nameOnA("bob") == "Bob B" })
+	account, _ := w.fa.peer(addressB).link.AccountID()
+	member := func(room string) bool {
+		ids, _ := w.fa.host.MemberIDs(room)
+		return slices.Contains(ids, account)
+	}
+	for _, room := range []string{w.ownerRoom, ownerThread} {
+		if !member(room) {
+			t.Fatalf("the link is no member of %s on A", room)
+		}
+	}
+	if _, err := w.dave.Command("general", "/remote revoke "+addressA); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the link leaves the room and its thread on A", func() bool {
+		return !member(w.ownerRoom) && !member(ownerThread)
+	})
+	if keys := w.fb.host.Store().Keys(w.mirror().key("own", "")); len(keys) > 0 {
+		t.Fatalf("B keeps the names it sent: %v", keys)
+	}
+	if s, ok := w.fb.shareOf(w.mirrorRoom); !ok || s.stopped() {
+		t.Fatalf("the mirror room stopped: %+v", s)
+	}
+
+	// A that forgot bob in between gets his name again.
+	if _, err := w.fa.peer(addressB).link.ForgetUsers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	w.connected()
+	eventually(t, "bob is back on A with his name", func() bool { return w.nameOnA("bob") == "Bob B" })
 }
 
 // The owner's users go from the mirror once every mirror room of its stops,

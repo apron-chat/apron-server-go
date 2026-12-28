@@ -4182,7 +4182,10 @@ rooms with `/remote`, which only they may run:
 - `/remote revoke <address>` revokes the tokens of the link's account for
   that server, which then connects no more until a new invite; and, for an
   owner this server mirrors, forgets its token, until a new `/remote
-  connect`. The server keeps no copy of the other server's users past
+  connect`, and, if the mirror is connected, has the link leave the
+  owner's rooms and threads it mirrors first, as best it can, so that
+  the owner, which cannot know of the revoke otherwise, ends the link's
+  part in them; the mirror rooms stay, for that `/remote connect`. The server keeps no copy of the other server's users past
   their link's need: once neither role goes on, as every token of the
   link's account is revoked (or it has none) and this server mirrors
   nothing of the other's, as it has no token, the owner refuses it, or
@@ -4199,7 +4202,13 @@ rooms with `/remote`, which only they may run:
   them, once it revoked the link, or as it restarted keeping remote users
   in memory alone, has them again, while a connection that only closed
   finds every one there and sends nothing. A room the owner lists only
-  some members of, past its limit, is left as it is.
+  some members of, past its limit, is left as it is. A mirror sends each
+  user's name before the user's first write or join on the owner, and
+  again once it changes; it forgets which it sent as the mirror role
+  ends (a revoke, a refusal), on `/remote connect`, and for a member the
+  owner lacks, so that an owner that forgot the users gets their names
+  back. Once the other server's users here go, so does what the mirror
+  noted of which user there is which here.
 
 **The owner's side** is the server's own
 ([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the

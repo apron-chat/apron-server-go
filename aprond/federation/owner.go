@@ -230,7 +230,8 @@ func (m *mirror) describeState() string {
 // link's account stop signing in, and its connections close, so that the
 // mirror no longer connects until a new invite; as a mirror, it forgets
 // its token for that owner, and stops connecting, until a new /remote
-// connect.
+// connect, and, if it is connected, has the link leave the owner's rooms
+// first, so that the owner knows (mirror.forgetToken).
 func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, address string) error {
 	server, err := apron.NormalizeAddress(address)
 	if err != nil {
@@ -306,6 +307,9 @@ func (f *Federation) retire(ctx context.Context, p *peer) (int, error) {
 		}
 	}
 	n, err := link.ForgetUsers(ctx)
+	if m != nil && err == nil {
+		err = m.forgetIDs()
+	}
 	if n > 0 {
 		f.host.Logger().Info("forgot the users of a server whose link ended", "server", p.address, "users", n)
 	}
