@@ -200,18 +200,25 @@ func TestLinks(t *testing.T) {
 }
 
 // A link's member that ends, such as one the backend removed, ends the
-// link.
+// link, and its remote users leave with it.
 func TestLinkMemberEnds(t *testing.T) {
-	_, s := newLinkRoom(t)
+	b, s := newLinkRoom(t)
 	link := aprontest.Connect(t, s)
 	if _, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := link.Call(wait(t), "me", map[string]any{"ext": map[string]any{"remote": map[string]string{"user_id": "bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := b.memberIDs(), []string{"bob@mirror.example", "mirror.example"}; !slices.Equal(got, want) {
+		t.Fatalf("members %v, want %v", got, want)
+	}
 	for _, c := range s.Conns() {
-		if c.Local() {
+		if c.Local() && c.UserID() == "mirror.example" {
 			c.Close()
 		}
 	}
+	waitFor(t, func() bool { return len(b.memberIDs()) == 0 })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for {
