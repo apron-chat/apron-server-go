@@ -130,7 +130,9 @@ func (l *link) open() (*Local, error) {
 		l.member, l.conns, l.users = nil, nil, map[string]*Local{}
 		l.mu.Unlock()
 		for _, c := range conns {
-			c.Close()
+			// After what is queued, such as the reply to the link's
+			// own room_leave.
+			c.CloseWithError(apron.Denied("This link is no longer in the room"))
 		}
 		for _, u := range users {
 			u.Close()
@@ -197,23 +199,29 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		return
 	}
 	switch {
+	case r.Method == "room_leave" && l.s.config.OnlyRoom != "":
+		// Leaving the one room is leaving: as a remote user, its
+		// connection ends, and opens again with the user's next request;
+		// as the link, such as a mirror that revokes, the member ends,
+		// and the link's connections and remote users with it.
+		var leave apron.RoomLeaveParams
+		if err := json.Unmarshal(params, &leave); err != nil || checkOnlyRoom(l.s.config.OnlyRoom, leave.RoomID) != nil {
+			r.fail(apron.InvalidParams("No such room"))
+			return
+		}
+		r.reply(nil)
+		if remote.UserID == "" {
+			on.Close()
+		} else {
+			l.leave(remote.UserID)
+		}
+		return
 	case remote.UserID == "":
 	case !actsAs[r.Method]:
 		r.fail(apron.InvalidParams("ext.remote.user_id acts as a remote user only in message, reactions, me, room_join, room_leave, and room_set"))
 		return
 	case remote.Server != "" && remote.Server != l.mirror:
 		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
-		return
-	case r.Method == "room_leave" && l.s.config.OnlyRoom != "":
-		// Leaving the one room is leaving: the user's connection ends,
-		// and opens again with the user's next request.
-		var leave apron.RoomLeaveParams
-		if err := json.Unmarshal(params, &leave); err != nil || checkOnlyRoom(l.s.config.OnlyRoom, leave.RoomID) != nil {
-			r.fail(apron.InvalidParams("No such room"))
-			return
-		}
-		l.leave(remote.UserID)
-		r.reply(nil)
 		return
 	default:
 		var name string
