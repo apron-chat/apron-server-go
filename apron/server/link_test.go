@@ -468,3 +468,15 @@ func TestLinkEndsAsUserOpens(t *testing.T) {
 	<-b.opened
 	waitFor(t, func() bool { return len(b.memberIDs()) == 0 })
 }
+
+// Two mirrors of one host, whose users' user_ids would be the same, are
+// not linked at once.
+func TestLinksOfOneHost(t *testing.T) {
+	_, s := newLinks(t, map[string]string{"a": "wss://mirror.example/a", "b": "wss://mirror.example/b"})
+	signInLink(t, s, "a")
+	_, err := aprontest.Connect(t, s).Auth(wait(t), map[string]string{"scheme": "token", "token": "b"})
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied {
+		t.Errorf("the second mirror of the host: %v, want denied", err)
+	}
+	signInLink(t, s, "a")
+}

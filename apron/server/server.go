@@ -213,7 +213,9 @@ type Config struct {
 	// connection's Ext in the user objects it makes of it, so that the
 	// mirror knows its own users in the records. As itself, the link
 	// only reads (history, room_list), registers its webhook, and leaves.
-	// A link has at most 10,000 remote users open at once.
+	// A link has at most 10,000 remote users open at once, and two
+	// mirrors of one host, whose users' user_ids would be the same, are
+	// not linked at once.
 	// With OnlyRoom, a remote
 	// user's room_leave ends its connection, and the link's own ends the
 	// link, as a mirror that revokes does. As accounts do, the link's

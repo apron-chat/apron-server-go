@@ -76,7 +76,8 @@ const maxRemoteUsers = 10000
 // signInLink signs c in as the link of the mirror at address mirror,
 // whose member it opens unless it is open: its auth result is the
 // member's user, with the mirror's address in ext.remote.server, which the
-// mirror checks.
+// mirror checks. A mirror whose host is another's open link's is refused,
+// as their users' user_ids would be the same.
 func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror string) {
 	if c.UserID() != "" {
 		r.fail(apron.Denied("Already signed in"))
@@ -86,6 +87,11 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	if err != nil {
 		s.logger().Error("apron: Config.Links named no address", "error", err)
 		r.fail(internalError())
+		return
+	}
+	if other := s.linkOfHost(mirror); other != "" {
+		s.logger().Error("apron: Config.Links named two mirrors of one host", "mirror", mirror, "other", other)
+		r.fail(apron.Denied("Another server of this host is linked here"))
 		return
 	}
 	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, users: map[string]*remoteUser{}})
@@ -109,6 +115,24 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	you.Ext = you.Ext.With(apron.RemoteExt, apron.Remote{Server: mirror})
 	c.SetIdentity(you)
 	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
+}
+
+// linkOfHost returns the address of an open link, but mirror's, whose
+// host is mirror's (apron.IDHost), "" for none.
+func (s *Server) linkOfHost(mirror string) (other string) {
+	host := apron.IDHost(mirror)
+	s.links.Range(func(key, v any) bool {
+		l := v.(*link)
+		l.mu.Lock()
+		open := l.member != nil && !closed(l.member)
+		l.mu.Unlock()
+		if address := key.(string); address != mirror && open && apron.IDHost(address) == host {
+			other = address
+			return false
+		}
+		return true
+	})
+	return other
 }
 
 // open returns the link's member, which it opens unless it is open, and
