@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,6 +64,9 @@ func (b *linkRoom) Message(_ context.Context, c *server.Conn, p apron.MessagePar
 
 func (b *linkRoom) Me(_ context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
 	you := c.Identity()
+	if len(p.Name.Value) > 20 {
+		return apron.InvalidParams("A name is at most 20 bytes")
+	}
 	if p.Name.Set {
 		you.Name = p.Name.Value
 		c.SetIdentity(you)
@@ -241,6 +245,13 @@ func TestLinkRemoteNames(t *testing.T) {
 	}
 	if from := post(map[string]string{"user_id": "carol", "name": "Carol"}); from.Name != "Carol" || renames() != 1 {
 		t.Fatalf("a user made with a name: %+v, %d renames", from, renames())
+	}
+	// An empty name is none, and one the backend refuses fails nothing.
+	if from := post(map[string]string{"user_id": "bob", "name": ""}); from.Name != "Bob" {
+		t.Fatalf("an empty name: %+v", from)
+	}
+	if from := post(map[string]string{"user_id": "bob", "name": strings.Repeat("b", 30)}); from.Name != "Bob" {
+		t.Fatalf("a refused name: %+v", from)
 	}
 	// An explicit me wins over ext.remote.name.
 	if _, err := link.Call(wait(t), "me", map[string]any{"name": "Robert", "ext": map[string]any{"remote": map[string]string{"user_id": "bob", "name": "Bob"}}}); err != nil {

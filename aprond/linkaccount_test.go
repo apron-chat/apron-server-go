@@ -3,6 +3,7 @@ package aprond
 import (
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -349,6 +350,74 @@ func TestLinkAccountLimitsNewRemoteUsers(t *testing.T) {
 	}
 	if reply := lc.reply(t, "reactions", as("u1", map[string]any{"room_id": room, "message_id": first, "emojis": []string{"👍"}})); reply["error"] != nil {
 		t.Fatalf("a user at the cap reacts: %v", reply)
+	}
+}
+
+// ext.remote.name names a link's remote user: a new one takes it, and one
+// whose name differs is renamed before the request, which everyone who
+// shares a room with it is sent; an empty one, or none, leaves the name;
+// one the server would refuse never fails the request, cut or passed
+// over; and a me's own name wins.
+func TestLinkAccountRemoteNames(t *testing.T) {
+	app, httpServer, link, token := serveLinkAccountWith(t, LinkOptions{})
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	ctx := testContext(t)
+	room, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops"})
+	if err := link.Share(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	lc := dialLink(t, httpServer, token)
+	post := func(remote map[string]any) {
+		t.Helper()
+		if reply := lc.reply(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": "x"}, "ext": map[string]any{"remote": remote}}); reply["error"] != nil {
+			t.Fatalf("post with %v: %v", remote, reply)
+		}
+	}
+	nameOf := func() string {
+		t.Helper()
+		id, ok := link.UserID(RemoteUserKey{ID: "bob"})
+		if !ok {
+			t.Fatal("no bob")
+		}
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.users.Get(id).Name
+	}
+	post(map[string]any{"user_id": "bob", "name": "Bob"})
+	if got := nameOf(); got != "Bob" {
+		t.Fatalf("a new user's name %q", got)
+	}
+	ada.drain(t)
+	post(map[string]any{"user_id": "bob", "name": "Robert"})
+	if got := nameOf(); got != "Robert" {
+		t.Fatalf("renamed to %q", got)
+	}
+	ada.readUntil(t, func(frame map[string]any) bool {
+		params, _ := frame["params"].(map[string]any)
+		user, _ := params["new"].(map[string]any)
+		return frame["method"] == "user" && user["name"] == "Robert"
+	})
+	for _, remote := range []map[string]any{
+		{"user_id": "bob"}, {"user_id": "bob", "name": ""}, {"user_id": "bob", "name": " \u200b "}, {"user_id": "bob", "name": 7},
+	} {
+		post(remote)
+		if got := nameOf(); got != "Robert" {
+			t.Fatalf("after %v, the name %q", remote, got)
+		}
+	}
+	long := strings.Repeat("b", 200)
+	post(map[string]any{"user_id": "bob", "name": long})
+	if got := nameOf(); got != long[:maxNameRunes] {
+		t.Fatalf("a long name is %q", got)
+	}
+	if reply := lc.reply(t, "me", map[string]any{"name": "Bobby", "ext": map[string]any{"remote": map[string]any{"user_id": "bob", "name": "Bob"}}}); reply["error"] != nil {
+		t.Fatal(reply)
+	}
+	if got := nameOf(); got != "Bobby" {
+		t.Fatalf("after me, the name %q", got)
 	}
 }
 

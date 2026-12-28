@@ -288,11 +288,18 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	if err != nil {
 		return nil, false, apron.InvalidParams(err.Error())
 	}
-	conn, err = l.s.Local(LocalOptions{User: apron.User{
-		UserID: userID,
-		Name:   cmp.Or(name, id),
-		Ext:    apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror, UserID: id}),
-	}})
+	openAs := func(name string) (*Local, error) {
+		return l.s.Local(LocalOptions{User: apron.User{
+			UserID: userID,
+			Name:   cmp.Or(name, id),
+			Ext:    apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror, UserID: id}),
+		}})
+	}
+	conn, err = openAs(name)
+	if err != nil && name != "" {
+		// A name never fails the request: the user opens without it.
+		conn, err = openAs("")
+	}
 	if err != nil {
 		return nil, false, err
 	}
