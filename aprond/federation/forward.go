@@ -424,7 +424,7 @@ func (f *Federation) profileChanged(_ context.Context, userID string) {
 // mirror room of the mirror's that did not stop.
 func (m *mirror) hasMember(userID string) bool {
 	for _, s := range m.sharesList() {
-		if ids, _ := m.f.host.MemberIDs(s.MirrorRoom); !s.stopped() && slices.Contains(ids, userID) {
+		if !s.stopped() && m.f.host.IsMember(s.MirrorRoom, userID) {
 			return true
 		}
 	}

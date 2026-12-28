@@ -1003,6 +1003,14 @@ func (h *Host) MemberIDs(roomID string) ([]string, bool) {
 	return ids, true
 }
 
+// IsMember reports whether the user userID is a member of the room.
+func (h *Host) IsMember(roomID, userID string) bool {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	r := h.s.rooms.Get(roomID)
+	return r != nil && r.Member(userID) != nil
+}
+
 // Visible reports whether u may see the room and its messages: a room that
 // is not restricted, or whose private rooms all have u as a member, in u's
 // scope, and that the access policy shows u (Config.Access). An extension
