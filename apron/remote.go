@@ -1,6 +1,8 @@
 package apron
 
 import (
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // RemoteExt is the ext key (§4.13) of the draft extension ext:remote,
@@ -231,6 +234,75 @@ func RemoteUserID(userID, address string) (string, error) {
 		return "", errors.New("apron: the host of " + normalized + " cannot end a user_id that a mention holds")
 	}
 	return userID + "@" + host, nil
+}
+
+// MaxRemoteIDBytes bounds a remote user's exact ID on its server
+// (ext.remote.user_id), and the part of its user_id before the @.
+const MaxRemoteIDBytes = 256
+
+// CheckRemoteID refuses what is no remote user's exact ID on its server:
+// it is 1 to MaxRemoteIDBytes bytes of UTF-8, without control characters,
+// the network's own, opaque, compared exactly, case and all.
+func CheckRemoteID(id string) error {
+	if id == "" || len(id) > MaxRemoteIDBytes || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
+		return fmt.Errorf("apron: a remote user's ID is 1 to %d bytes of UTF-8, without control characters", MaxRemoteIDBytes)
+	}
+	return nil
+}
+
+// DeriveRemoteUserID is the user_id of the remote user whose exact ID is
+// id on the server at address, as ext:remote has every server derive it,
+// the same each time: RemoteUserID of id, when a user_id holds id as it
+// is before its @; and otherwise SuffixedRemoteUserID, such as
+// foo_bar-aahtrx@irc.libera.chat for IRC's foo[bar. It is refused for an
+// id CheckRemoteID refuses, and an address RemoteUserID refuses. A server
+// that tells user_ids apart ignoring case, as aprond does, may give the
+// second of two ids that differ only in case the suffixed form.
+func DeriveRemoteUserID(id, address string) (string, error) {
+	if err := CheckRemoteID(id); err != nil {
+		return "", err
+	}
+	if remoteLocal(id) == id {
+		return RemoteUserID(id, address)
+	}
+	return SuffixedRemoteUserID(id, address)
+}
+
+// SuffixedRemoteUserID is the user_id, with a hash of id, of the remote
+// user whose exact ID is id on the server at address (DeriveRemoteUserID):
+// id with each character Appendix A.3 does not let an ID hold as _, cut
+// to leave room for the suffix, then -, and the first 6 characters of the
+// lowercase base32 (RFC 4648, without padding) of the SHA-256 of id's
+// UTF-8 bytes; @, and the host of address, as RemoteUserID has it.
+func SuffixedRemoteUserID(id, address string) (string, error) {
+	if err := CheckRemoteID(id); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(id))
+	suffix := "-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))[:6]
+	local := remoteLocal(id)
+	return RemoteUserID(local[:min(len(local), MaxRemoteIDBytes-len(suffix))]+suffix, address)
+}
+
+// remoteLocal is the part before the @ of the user_id of a remote user
+// whose exact ID is id, before any suffix: id, case and all, with each
+// character Appendix A.3 does not let an ID hold as _, a first character
+// that may not start one too, such as IRC's [ ] \ ` ^ { | }, or a letter
+// beyond ASCII. It is ASCII, so any cut of it is whole characters.
+func remoteLocal(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		ok := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_'
+		if !ok && b.Len() > 0 {
+			ok = r == '.' || r == '+' || r == ':' || r == '-'
+		}
+		if ok {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 // Text written on another server (ext:remote, "Reading text"): servers

@@ -252,7 +252,7 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
 		return
 	default:
-		if _, err := apron.RemoteUserID(remote.UserID, l.mirror); err != nil {
+		if _, err := apron.DeriveRemoteUserID(remote.UserID, l.mirror); err != nil {
 			r.fail(apron.InvalidParams(err.Error()))
 			return
 		}
@@ -335,7 +335,8 @@ func (l *link) found(id, name string) (conn *Local, stale, ok bool) {
 }
 
 // user returns the connection of the mirror's user id, which it opens as
-// the remote user id@host, named name, or id, unless it is open; and
+// the remote user whose user_id derives from id (apron.DeriveRemoteUserID),
+// named name, or id, unless it is open; and
 // whether the open one is to take name, which is not "" and not the name
 // its link last had it take, which it notes as taken. A new user past
 // maxRemoteUsers is refused, as is one while the link ends.
@@ -348,7 +349,7 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	if conn, stale, ok := l.found(id, name); ok {
 		return conn, stale, nil
 	}
-	userID, err := apron.RemoteUserID(id, l.mirror)
+	userID, err := apron.DeriveRemoteUserID(id, l.mirror)
 	if err != nil {
 		return nil, false, apron.InvalidParams(err.Error())
 	}

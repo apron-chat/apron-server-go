@@ -630,7 +630,7 @@ func TestRemoteUserIDsAreDeterministic(t *testing.T) {
 	}
 	// Of two IDs a user_id holds that are the same ignoring case, the
 	// second takes its hash.
-	if a, err := irc.User(ctx, RemoteUserKey{ID: "FOO_BAR"}, RemoteUserOptions{}); err != nil || a.UserID() != "FOO_BAR-"+remoteHash("FOO_BAR")+"@irc.example:6697" {
+	if a, err := irc.User(ctx, RemoteUserKey{ID: "FOO_BAR"}, RemoteUserOptions{}); err != nil || a.UserID() != "FOO_BAR-szgxvp@irc.example:6697" {
 		t.Fatalf("FOO_BAR: %v, %v", a, err)
 	}
 }

@@ -424,6 +424,25 @@ func TestLinkDedup(t *testing.T) {
 	}
 }
 
+// A remote user whose exact ID a user_id does not hold as it is, such as
+// IRC's foo[bar, acts through the link with the user_id every server
+// derives for it, with a hash; one past 256 bytes is no remote user's.
+func TestLinkSuffixedUserID(t *testing.T) {
+	_, s := newLinkRoom(t)
+	link := signInLink(t, s, "secret")
+	if _, err := link.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "hi"}, "ext": map[string]any{"remote": map[string]string{"user_id": "foo[bar"}}}); err != nil {
+		t.Fatal(err)
+	}
+	from := messageFrom(t, link)
+	if r, _ := from.Ext.Remote(); from.UserID != "foo_bar-aahtrx@mirror.example" || from.Name != "foo[bar" || r.UserID != "foo[bar" {
+		t.Errorf("message from %+v, want foo_bar-aahtrx@mirror.example, foo[bar, ext.remote.user_id foo[bar", from)
+	}
+	_, err := link.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "hi"}, "ext": map[string]any{"remote": map[string]string{"user_id": strings.Repeat("a", 257)}}})
+	if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeInvalidParams {
+		t.Errorf("an ID of 257 bytes: %v, want invalid_params", err)
+	}
+}
+
 // A link's request is served once, on the connection it acts on, as that
 // connection's own requests are, and its resend is a duplicate there: one
 // request and one duplicate, not one of the link's and another of the

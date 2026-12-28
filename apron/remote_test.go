@@ -2,6 +2,7 @@ package apron_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -76,6 +77,33 @@ func TestRemoteUserID(t *testing.T) {
 	} {
 		if got, err := apron.RemoteUserID(step.id, step.address); err == nil {
 			t.Errorf("RemoteUserID(%q, %q) = %q", step.id, step.address, got)
+		}
+	}
+}
+
+// Every server derives a remote user's user_id from its exact ID alike:
+// as RemoteUserID has it when a user_id holds the ID as it is, and else
+// with each character it does not hold as _, cut to 249 bytes, - and a
+// hash; an ID past 256 bytes, or with a control character, is refused.
+func TestDeriveRemoteUserID(t *testing.T) {
+	long := strings.Repeat("a", 256)
+	for _, step := range []struct{ id, want string }{
+		{"carol", "carol@irc.example"},
+		{"foo[bar", "foo_bar-aahtrx@irc.example"},
+		{"a b", "a_b-zbuhuc@irc.example"},
+		{"-x", "_x-uqqjmj@irc.example"},
+		{"é", "_-jkmvk7@irc.example"},
+		{"carol@b.example", "carol_b.example-sfuuwl@irc.example"},
+		{long, long + "@irc.example"},
+		{long[:255] + "[", long[:249] + "-yl5h5y@irc.example"},
+	} {
+		if got, err := apron.DeriveRemoteUserID(step.id, "ircs://irc.example"); err != nil || got != step.want {
+			t.Errorf("DeriveRemoteUserID(%q) = %q, %v; want %q", step.id, got, err, step.want)
+		}
+	}
+	for _, id := range []string{"", long + "a", "a\nb", "\xff"} {
+		if got, err := apron.DeriveRemoteUserID(id, "ircs://irc.example"); err == nil {
+			t.Errorf("DeriveRemoteUserID(%q) = %q", id, got)
 		}
 	}
 }

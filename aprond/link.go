@@ -3,8 +3,6 @@ package aprond
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/base32"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -14,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/time/rate"
@@ -901,10 +898,6 @@ type RemoteUserOptions struct {
 	Bot bool
 }
 
-// maxRemoteIDBytes bounds a remote user's exact ID (Link.User), and the
-// part of its user_id before the @.
-const maxRemoteIDBytes = 256
-
 // ErrRemoteUserTaken is the error of Link.User for a remote user that
 // another link, or another extension's, made, or took over: it belongs to
 // that link, which alone writes as it, as ext:remote says, such as when
@@ -925,35 +918,6 @@ const defaultMaxRemoteUsers = 10000
 // (Server.remoteIDs): the address of its server, and its exact ID there.
 type remoteKey struct {
 	server, id string
-}
-
-// checkRemoteID refuses an exact ID that is no remote user's (Link.User).
-func checkRemoteID(id string) error {
-	if id == "" || len(id) > maxRemoteIDBytes || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
-		return fmt.Errorf("apron: a remote user's ID is 1 to %d bytes of UTF-8, without control characters", maxRemoteIDBytes)
-	}
-	return nil
-}
-
-// remoteLocal is the part before the @ of the user_id of a remote user
-// whose exact ID is id, before any suffix: id, case and all, with each
-// character Appendix A.3 does not let an ID hold as _, a first character
-// that may not start one too, such as IRC's [ ] \ ` ^ { | }, or a
-// letter beyond ASCII.
-func remoteLocal(id string) string {
-	var b strings.Builder
-	for _, r := range id {
-		ok := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_'
-		if !ok && b.Len() > 0 {
-			ok = r == '.' || r == '+' || r == ':' || r == '-'
-		}
-		if ok {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return b.String()
 }
 
 // indexRemoteUserLocked adds the remote user u to the server's map of
@@ -1062,17 +1026,15 @@ func (s *Server) remoteUserLocked(key remoteKey, repair bool) *userState {
 
 // newRemoteUserIDLocked is the user_id of a new remote user of the exact
 // ID id on the server at address, the same whenever it is made, as
-// ext:remote has servers derive it, so that one its link forgot, or that
-// a server keeping remote users in memory alone lost, comes back with it:
-// id itself, @, and the host of address with its port, if any, when id
-// is one a user_id holds before its @ (apron.RemoteUserID); otherwise
-// remoteLocal of id, truncated, - and remoteHash of id, such as
-// foo_bar-aahtrx@irc.libera.chat for IRC's foo[bar. The one case that
-// depends on order is two IDs that a user_id holds, which are the same
-// ignoring case, as only a bridge's network makes, such as Alice and
-// alice: the one made second takes the form with the hash, as user_ids
-// are told apart ignoring case. No one but a remote user of that host
-// has a user_id with that @host: none a person or guest takes has an @
+// ext:remote has servers derive it (apron.DeriveRemoteUserID), so that
+// one its link forgot, or that a server keeping remote users in memory
+// alone lost, comes back with it, such as foo_bar-aahtrx@irc.libera.chat
+// for IRC's foo[bar. The one case that depends on order is two IDs that
+// a user_id holds, which are the same ignoring case, as only a bridge's
+// network makes, such as Alice and alice: the one made second takes the
+// form with the hash (apron.SuffixedRemoteUserID), as user_ids are told
+// apart ignoring case. No one but a remote user of that host has a
+// user_id with that @host: none a person or guest takes has an @
 // (accounts.Requestable), and no two links share a host. So it is not
 // kept among the user_ids used (accounts.IDs).
 func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
@@ -1080,18 +1042,10 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 		_, taken := s.remoteFolded[strings.ToLower(userID)]
 		return !taken && s.users.Get(userID) == nil && !s.roomNamedLocked(userID)
 	}
-	local := remoteLocal(id)
-	if local == id {
-		userID, err := apron.RemoteUserID(local, address)
-		if err != nil {
-			return "", err
-		}
-		if free(userID) {
-			return userID, nil
-		}
+	if userID, err := apron.DeriveRemoteUserID(id, address); err != nil || free(userID) {
+		return userID, err
 	}
-	suffix := "-" + remoteHash(id)
-	userID, err := apron.RemoteUserID(local[:min(len(local), maxRemoteIDBytes-len(suffix))]+suffix, address)
+	userID, err := apron.SuffixedRemoteUserID(id, address)
 	if err != nil {
 		return "", err
 	}
@@ -1099,15 +1053,6 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 		return "", fmt.Errorf("apron: the user_id %s of the remote user %q is another remote user's", userID, id)
 	}
 	return userID, nil
-}
-
-// remoteHash tells apart the user_ids of remote users whose exact IDs a
-// user_id does not hold as they are (newRemoteUserIDLocked): the first 6
-// characters of the lowercase base32 (RFC 4648, without padding) of the
-// SHA-256 of the exact ID's UTF-8 bytes.
-func remoteHash(id string) string {
-	sum := sha256.Sum256([]byte(id))
-	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))[:6]
 }
 
 // User returns the Actor of the link's remote user key: a user that
@@ -1189,7 +1134,7 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 // as for a request of its account's (linkActing).
 func (l *Link) user(ctx context.Context, key RemoteUserKey, options RemoteUserOptions, limited bool) (*Actor, error) {
 	id := key.ID
-	if err := checkRemoteID(id); err != nil {
+	if err := apron.CheckRemoteID(id); err != nil {
 		return nil, err
 	}
 	origin, err := l.origin(key)

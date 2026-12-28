@@ -310,7 +310,7 @@ func (m *mirror) ownerID(localID string) string {
 	if u.Remote.Server != "" {
 		return localID
 	}
-	id, err := apron.RemoteUserID(localID, m.f.self)
+	id, err := apron.DeriveRemoteUserID(localID, m.f.self)
 	if err != nil {
 		return localID + "@" + m.f.selfHost
 	}
@@ -332,7 +332,7 @@ func (m *mirror) localID(ownerID string) string {
 	if strings.Contains(ownerID, "@") {
 		return ownerID
 	}
-	if id, err := apron.RemoteUserID(ownerID, m.p.address); err == nil {
+	if id, err := apron.DeriveRemoteUserID(ownerID, m.p.address); err == nil {
 		return id
 	}
 	return ownerID + "@" + m.p.host
