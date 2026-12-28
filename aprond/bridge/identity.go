@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // Identities name the people here on a network that shows a name, and
@@ -72,8 +73,8 @@ func (ids Identities) Of(u apron.User) Identity {
 // Label is where u is from: the host of its network, for a remote user,
 // as ext.remote says, which only the server writes, or else Local.
 func (ids Identities) Label(u apron.User) string {
-	if remote, _ := u.Ext.Remote(); remote.Server != "" {
-		if host := apron.DisplayHost(remote.Server); host != "" {
+	if origin, _ := u.Ext.Remote(); origin.Server != "" {
+		if host := remote.DisplayHost(origin.Server); host != "" {
 			return host
 		}
 	}

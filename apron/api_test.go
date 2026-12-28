@@ -35,7 +35,7 @@ var apiPointers = map[string]string{
 // any result that points to a basic type; and on an IsZero method whose
 // receiver is not a pointer, which encoding/json/v2 calls by boxing a copy.
 func TestAPIPointers(t *testing.T) {
-	checkAPIPointers(t, apiPointers, ".", "server", "server/commands", "bot", "client", "feed", "archive", "aprontest", "conformance")
+	checkAPIPointers(t, apiPointers, ".", "server", "server/commands", "bot", "client", "feed", "archive", "remote", "aprontest", "conformance")
 }
 
 // basicTypes are the types a pointer to which the API never has.

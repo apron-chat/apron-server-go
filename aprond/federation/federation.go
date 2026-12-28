@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -139,7 +140,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	if f.Settings.Self == "" {
 		return nil
 	}
-	self, err := apron.NormalizeAddress(f.Settings.Self)
+	self, err := remote.NormalizeAddress(f.Settings.Self)
 	if err != nil {
 		return fmt.Errorf("--remote.self: %w", err)
 	}
@@ -156,7 +157,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	f.dial = make(map[string]string)
 	for _, pair := range f.Settings.Dial {
 		address, target, ok := strings.Cut(pair, "=")
-		normalized, err := apron.NormalizeAddress(address)
+		normalized, err := remote.NormalizeAddress(address)
 		if !ok || err != nil || target == "" {
 			return fmt.Errorf("--remote.dial %q: use address=url", pair)
 		}
@@ -292,7 +293,7 @@ func (f *Federation) command(ctx context.Context, call *aprond.CommandCall) (map
 // hostOf is the host of an address, with its port, if any, as user_ids of
 // its users end with: b.example of wss://b.example/ws.
 func hostOf(address string) string {
-	probe, err := apron.RemoteUserID("x", address)
+	probe, err := remote.UserID("x", address)
 	if err != nil {
 		parsed, _ := url.Parse(address)
 		if parsed != nil {
@@ -383,9 +384,9 @@ func signIn(self string, you apron.User, err error) signInOutcome {
 	case err != nil:
 		return signInRetry
 	}
-	remote, _ := you.Ext.Remote()
-	bound, err := apron.NormalizeAddress(remote.Server)
-	if normalized, selfErr := apron.NormalizeAddress(self); err != nil || selfErr != nil || bound != normalized || remote.UserID != "" {
+	origin, _ := you.Ext.Remote()
+	bound, err := remote.NormalizeAddress(origin.Server)
+	if normalized, selfErr := remote.NormalizeAddress(self); err != nil || selfErr != nil || bound != normalized || origin.UserID != "" {
 		return signInRefused
 	}
 	return signedIn

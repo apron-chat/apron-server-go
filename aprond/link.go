@@ -17,6 +17,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
@@ -249,14 +250,14 @@ const (
 // (MoveLink).
 //
 // The address is normalized
-// (apron.NormalizeAddress): its scheme and host lowercased, its port and
+// (remote.NormalizeAddress): its scheme and host lowercased, its port and
 // path kept as written. An extension may bind several, during Init or
 // later, such as when an admin shares a room with a network; binding an
 // address again returns its link, with the options given now, which
 // replace its earlier ones. It is refused for an address with user
 // information (@), a query, a fragment, or whitespace, or without a host;
 // for one whose host and port a mention cannot end with
-// (apron.RemoteUserID); for one whose host and port another link holds,
+// (remote.UserID); for one whose host and port another link holds,
 // this extension's or another's, as their remote users' user_ids would be
 // one; and for a room in options that does not exist, has no remote room
 // or no direction, or whose room or remote room another of them names
@@ -268,11 +269,11 @@ const (
 // meanwhile: its remote users, the people's grants, the message index
 // (Link.Find), and the asks to delegate (RequestDelegation).
 func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
-	normalized, err := apron.NormalizeAddress(address)
+	normalized, err := remote.NormalizeAddress(address)
 	if err != nil {
 		return nil, err
 	}
-	probe, err := apron.RemoteUserID("x", normalized)
+	probe, err := remote.UserID("x", normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -419,11 +420,11 @@ func (h *Host) Remote(address string, options LinkOptions) (*Link, error) {
 // already of what it would take from the link at from: the move leaves
 // everything as it was then.
 func (h *Host) MoveLink(ctx context.Context, from, to string) error {
-	from, err := apron.NormalizeAddress(from)
+	from, err := remote.NormalizeAddress(from)
 	if err != nil {
 		return err
 	}
-	to, err = apron.NormalizeAddress(to)
+	to, err = remote.NormalizeAddress(to)
 	if err != nil {
 		return err
 	}
@@ -1026,13 +1027,13 @@ func (s *Server) remoteUserLocked(key remoteKey, repair bool) *userState {
 
 // newRemoteUserIDLocked is the user_id of a new remote user of the exact
 // ID id on the server at address, the same whenever it is made, as
-// ext:remote has servers derive it (apron.DeriveRemoteUserID), so that
+// ext:remote has servers derive it (remote.DeriveUserID), so that
 // one its link forgot, or that a server keeping remote users in memory
 // alone lost, comes back with it, such as foo_bar-aahtrx@irc.libera.chat
 // for IRC's foo[bar. The one case that depends on order is two IDs that
 // a user_id holds, which are the same ignoring case, as only a bridge's
 // network makes, such as Alice and alice: the one made second takes the
-// form with the hash (apron.SuffixedRemoteUserID), as user_ids are told
+// form with the hash (remote.SuffixedUserID), as user_ids are told
 // apart ignoring case. No one but a remote user of that host has a
 // user_id with that @host: none a person or guest takes has an @
 // (accounts.Requestable), and no two links share a host. So it is not
@@ -1042,10 +1043,10 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 		_, taken := s.remoteFolded[strings.ToLower(userID)]
 		return !taken && s.users.Get(userID) == nil && !s.roomNamedLocked(userID)
 	}
-	if userID, err := apron.DeriveRemoteUserID(id, address); err != nil || free(userID) {
+	if userID, err := remote.DeriveUserID(id, address); err != nil || free(userID) {
 		return userID, err
 	}
-	userID, err := apron.SuffixedRemoteUserID(id, address)
+	userID, err := remote.SuffixedUserID(id, address)
 	if err != nil {
 		return "", err
 	}
@@ -1078,7 +1079,7 @@ func (s *Server) newRemoteUserIDLocked(id, address string) (string, error) {
 // The server derives the user's user_id from key.ID, as ext:remote says,
 // the same each time it makes the user: the ID itself, @, and the host
 // of the link's address with its port, if any, such as
-// alice@irc.libera.chat (apron.RemoteUserID), when a user_id holds the ID
+// alice@irc.libera.chat (remote.UserID), when a user_id holds the ID
 // as it is; and otherwise the ID with each character a mention does not
 // hold (Appendix A.3) as _, -, and 6 characters of a hash of the exact ID,
 // such as foo_bar-aahtrx@irc.libera.chat for IRC's foo[bar, so that it
@@ -1134,7 +1135,7 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 // as for a request of its account's (linkActing).
 func (l *Link) user(ctx context.Context, key RemoteUserKey, options RemoteUserOptions, limited bool) (*Actor, error) {
 	id := key.ID
-	if err := apron.CheckRemoteID(id); err != nil {
+	if err := remote.CheckID(id); err != nil {
 		return nil, err
 	}
 	origin, err := l.origin(key)
@@ -1249,7 +1250,7 @@ func (l *Link) notRelayed(origin string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, address := range l.options.NotRelayed {
-		if normalized, err := apron.NormalizeAddress(address); err == nil && normalized == origin {
+		if normalized, err := remote.NormalizeAddress(address); err == nil && normalized == origin {
 			return true
 		}
 	}
@@ -1267,7 +1268,7 @@ func (l *Link) origin(key RemoteUserKey) (string, error) {
 	if key.Server == "" {
 		return l.address, nil
 	}
-	return apron.NormalizeAddress(key.Server)
+	return remote.NormalizeAddress(key.Server)
 }
 
 // UserID returns the user_id of the link's remote user key (User), and
@@ -1612,7 +1613,7 @@ func (s *Server) delegableLocked(c *client, address string) (*Link, *Error) {
 	if s.tierOfLocked(c.user).scope != nil {
 		return nil, Denied("You can let a link act as you once you see the server's other rooms")
 	}
-	normalized, err := apron.NormalizeAddress(address)
+	normalized, err := remote.NormalizeAddress(address)
 	if err != nil {
 		return nil, invalidParams("%q is no remote server's address", address)
 	}
@@ -1786,7 +1787,7 @@ func (s *Server) revokeOwnLocked(c *client, address string) (string, *Error) {
 	if err := s.mayDelegateLocked(c); err != nil {
 		return "", err
 	}
-	normalized, err := apron.NormalizeAddress(address)
+	normalized, err := remote.NormalizeAddress(address)
 	if err != nil {
 		return "", invalidParams("Usage: /undelegate <address>")
 	}

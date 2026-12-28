@@ -17,6 +17,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -199,7 +200,7 @@ const (
 // address owner, whose rooms it mirrors, and false when it mirrors none,
 // and never did, of that owner's.
 func (f *Federation) Mirroring(owner string) (MirrorState, bool) {
-	address, err := apron.NormalizeAddress(owner)
+	address, err := remote.NormalizeAddress(owner)
 	if err != nil {
 		return "", false
 	}
@@ -497,7 +498,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	if !ok {
 		return call.UsageError("the invite /remote invite gave on the other server, with server, room, and token")
 	}
-	address, err := apron.NormalizeAddress(server)
+	address, err := remote.NormalizeAddress(server)
 	if err != nil || address == f.self {
 		return aprond.InvalidParams("The invite names no other server")
 	}

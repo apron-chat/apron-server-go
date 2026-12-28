@@ -9,7 +9,7 @@ import (
 )
 
 // The trusted federation recipe's vectors that a mirror computes
-// (testdata/apron/recipes/trusted_federation.json; apron's
+// (testdata/apron/recipes/trusted_federation.json; apron/remote's
 // TestTrustedFederationVectors says where the other groups are read):
 // the request id it sends for its user's request, what it makes of the
 // owner's reply to its sign-in, and how it reads an invite.

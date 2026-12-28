@@ -48,6 +48,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -400,16 +401,16 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 // sharedLabel is how a client labels a room by its ext.remote, in the
 // recipe's suggested wording: a room another server hosts names its
 // server, and one shared with other servers, or networks, their hosts.
-func sharedLabel(remote apron.Remote) string {
+func sharedLabel(r apron.Remote) string {
 	var hosts []string
-	for _, link := range remote.Links {
-		hosts = append(hosts, apron.DisplayHost(link))
+	for _, link := range r.Links {
+		hosts = append(hosts, remote.DisplayHost(link))
 	}
 	switch {
-	case remote.Server != "" && len(hosts) > 0:
-		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server) + ", also with " + strings.Join(hosts, ", ")
-	case remote.Server != "":
-		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server)
+	case r.Server != "" && len(hosts) > 0:
+		return "Shared remote · hosted by " + remote.DisplayHost(r.Server) + ", also with " + strings.Join(hosts, ", ")
+	case r.Server != "":
+		return "Shared remote · hosted by " + remote.DisplayHost(r.Server)
 	case len(hosts) > 0:
 		return "Shared host · with " + strings.Join(hosts, ", ")
 	}

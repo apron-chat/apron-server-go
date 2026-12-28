@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
 )
@@ -30,7 +30,7 @@ const keptTokens = 4
 
 // invite is /remote invite <address> in a room this server hosts.
 func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall, address string) error {
-	server, err := apron.NormalizeAddress(address)
+	server, err := remote.NormalizeAddress(address)
 	switch {
 	case err != nil:
 		return call.UsageError("the address of the other server, such as wss://chat.example/ws: " + err.Error())
@@ -39,7 +39,7 @@ func (f *Federation) invite(ctx context.Context, call *aprond.CommandCall, addre
 	case f.mirrors(call.Room.ID):
 		return aprond.InvalidParams("This room mirrors another server's room: only its owner shares it")
 	}
-	if _, err := apron.RemoteUserID("x", server); err != nil {
+	if _, err := remote.UserID("x", server); err != nil {
 		return aprond.InvalidParams(err.Error())
 	}
 	p := f.peer(server)
@@ -235,7 +235,7 @@ func (m *mirror) describeState() string {
 // connect, and, if it is connected, has the link leave the owner's rooms
 // first, so that the owner knows (mirror.forgetToken).
 func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, address string) error {
-	server, err := apron.NormalizeAddress(address)
+	server, err := remote.NormalizeAddress(address)
 	if err != nil {
 		return call.UsageError("the other server's address: " + err.Error())
 	}

@@ -7,7 +7,7 @@ import (
 	"encoding/base64"
 	"strings"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // LinkTokens are the mirrors a server links (Config.Links), by the token
@@ -25,7 +25,7 @@ func NewLinkTokens(secret []byte, values ...string) (LinkTokens, error) {
 	links := LinkTokens{}
 	for _, value := range values {
 		address, _, _ := strings.Cut(value, "#")
-		mirror, err := apron.NormalizeAddress(address)
+		mirror, err := remote.NormalizeAddress(address)
 		if err != nil {
 			return nil, err
 		}

@@ -3529,9 +3529,9 @@ one path its requests take.
 
 **Links.** `Host.Remote(address, LinkOptions{...})` returns the
 extension's `*Link` to the address, normalized as `ext:remote` normalizes
-addresses (`apron.NormalizeAddress`): the scheme and the host lowercased,
-the port and the path kept as written, a default port too (so write
-addresses without one). The address is the network's stable identity,
+addresses (`apron/remote`'s `NormalizeAddress`): the scheme and the host
+lowercased, the port and the path kept as written, a default port too (so
+write addresses without one). The address is the network's stable identity,
 not where the bridge connects: `ext.remote.server` holds it on all the
 link writes, and its host ends the `user_id`s of the network's users
 here, for good. By convention it names the network, without a port, such
@@ -3693,7 +3693,7 @@ user's `user_id` from `id`, the same each time it makes the user, as
 apron-server-cloudflare does: when `id` is a valid local part as it is
 (letters, digits, `_`, `.`, `+`, `:`, and `-`, starting with a letter, a
 digit, or `_`), `id`, `@`, and the host of the link's address with its
-port, if any, such as `alice@libera.chat` (`apron.RemoteUserID`);
+port, if any, such as `alice@libera.chat` (`apron/remote`'s `UserID`);
 otherwise `id` with each other character as `_`, truncated so that the
 part before the `@` fits 256 bytes, `-`, and the first 6 characters of
 the lowercase base32 (RFC 4648, without padding) of the SHA-256 of

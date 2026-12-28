@@ -1,4 +1,4 @@
-package apron_test
+package remote_test
 
 import (
 	"encoding/json/v2"
@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // vectorsFile holds the trusted federation recipe's test vectors
@@ -13,7 +14,7 @@ import (
 // compute alike. This package's tests read its addresses and remote
 // users' user_ids; apron/internal/core's, aprond's, and
 // aprond/federation's read the other groups.
-const vectorsFile = "../testdata/apron/recipes/trusted_federation.json"
+const vectorsFile = "../../testdata/apron/recipes/trusted_federation.json"
 
 // The recipe's addresses normalize as its vectors say, and end their
 // remote users' user_ids with the host they say; and a remote user's
@@ -55,9 +56,9 @@ func TestTrustedFederationVectors(t *testing.T) {
 	for _, c := range v.Addresses {
 		t.Run("addresses/"+c.Name, func(t *testing.T) {
 			// Refused: no address, or one whose host cannot end a user_id.
-			address, err := apron.NormalizeAddress(c.Input)
+			address, err := remote.NormalizeAddress(c.Input)
 			if err == nil {
-				_, err = apron.RemoteUserID("x", address)
+				_, err = remote.UserID("x", address)
 			}
 			switch {
 			case c.Want.Refused && err == nil:
@@ -72,7 +73,7 @@ func TestTrustedFederationVectors(t *testing.T) {
 	}
 	for _, c := range v.RemoteUserIDs {
 		t.Run("remote_user_ids/"+c.Name, func(t *testing.T) {
-			got, err := apron.DeriveRemoteUserID(c.Input.UserID, c.Input.Server)
+			got, err := remote.DeriveUserID(c.Input.UserID, c.Input.Server)
 			switch {
 			case c.Want.Refused && err == nil:
 				t.Errorf("%q: %q, want refused", c.Input.UserID, got)

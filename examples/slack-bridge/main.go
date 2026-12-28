@@ -137,6 +137,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -680,15 +681,15 @@ func (b *Bridge) fromSlack(team, text string, person bool) (string, []string) {
 // (fromSlack), and whom it mentions here: the person who claimed them,
 // while the link acts as them, or else their remote user.
 func (b *Bridge) mention(team, user string, person bool) (token, userID string) {
-	remote := remoteID(team, user)
-	userID, _ = b.link.UserID(aprond.RemoteUserKey{ID: remote})
+	id := remoteID(team, user)
+	userID, _ = b.link.UserID(aprond.RemoteUserKey{ID: id})
 	if userID == "" {
-		userID, _ = apron.RemoteUserID(remote, address)
+		userID, _ = remote.UserID(id, address)
 	}
 	// The ID on Slack, the origin, of the remote user: what its user_id
 	// starts with.
-	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+apron.IDHost(address)), remote)
-	if owner, ok := b.claims.Owner(remote); ok && b.link.Delegated(owner) {
+	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+apron.IDHost(address)), id)
+	if owner, ok := b.claims.Owner(id); ok && b.link.Delegated(owner) {
 		switch here := apron.IDHost(b.Settings.RedirectURL); {
 		case person:
 			token = "@" + owner

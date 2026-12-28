@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // A link is a mirror's account on the Server, which the mirror signs in as
@@ -85,7 +86,7 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 		r.fail(apron.Denied("Already signed in"))
 		return
 	}
-	mirror, err := apron.NormalizeAddress(mirror)
+	mirror, err := remote.NormalizeAddress(mirror)
 	if err != nil {
 		s.logger().Error("apron: Config.Links named no address", "error", err)
 		r.fail(internalError())
@@ -222,7 +223,7 @@ func (l *link) setConns(conns []*Conn) {
 // deduplicated by the link's id for it (§1.2), in the scope of the link's
 // own that both connections have (linkScope).
 func (l *link) serve(ctx context.Context, r *Request) {
-	params, remote, err := takeRemote(r.params)
+	params, origin, err := takeRemote(r.params)
 	if err != nil {
 		r.fail(apron.InvalidParams(err.Error()))
 		return
@@ -240,7 +241,7 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		_ = json.Unmarshal(params, &me)
 	}
 	switch {
-	case remote.UserID == "":
+	case origin.UserID == "":
 		if !asLink[r.Method] || me.Name.Set {
 			r.fail(apron.Denied("A link sends this only as a remote user (ext.remote.user_id)"))
 			return
@@ -248,21 +249,21 @@ func (l *link) serve(ctx context.Context, r *Request) {
 	case !actsAs[r.Method]:
 		r.fail(apron.InvalidParams("ext.remote.user_id acts as a remote user only in message, reactions, me, room_join, room_leave, and room_set"))
 		return
-	case remote.Server != "" && remote.Server != l.mirror:
+	case origin.Server != "" && origin.Server != l.mirror:
 		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
 		return
 	default:
-		if _, err := apron.DeriveRemoteUserID(remote.UserID, l.mirror); err != nil {
+		if _, err := remote.DeriveUserID(origin.UserID, l.mirror); err != nil {
 			r.fail(apron.InvalidParams(err.Error()))
 			return
 		}
 	}
 	if r.Method == "room_leave" && l.s.config.OnlyRoom != "" {
-		l.leaveOnly(r, params, on, remote.UserID)
+		l.leaveOnly(r, params, on, origin.UserID)
 		return
 	}
-	if remote.UserID != "" {
-		if on, err = l.actAs(ctx, remote, me.Name); err != nil {
+	if origin.UserID != "" {
+		if on, err = l.actAs(ctx, origin, me.Name); err != nil {
 			r.fail(l.s.protocolError(ctx, r.Method, err))
 			return
 		}
@@ -335,7 +336,7 @@ func (l *link) found(id, name string) (conn *Local, stale, ok bool) {
 }
 
 // user returns the connection of the mirror's user id, which it opens as
-// the remote user whose user_id derives from id (apron.DeriveRemoteUserID),
+// the remote user whose user_id derives from id (remote.DeriveUserID),
 // named name, or id, unless it is open; and
 // whether the open one is to take name, which is not "" and not the name
 // its link last had it take, which it notes as taken. A new user past
@@ -349,7 +350,7 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	if conn, stale, ok := l.found(id, name); ok {
 		return conn, stale, nil
 	}
-	userID, err := apron.DeriveRemoteUserID(id, l.mirror)
+	userID, err := remote.DeriveUserID(id, l.mirror)
 	if err != nil {
 		return nil, false, apron.InvalidParams(err.Error())
 	}

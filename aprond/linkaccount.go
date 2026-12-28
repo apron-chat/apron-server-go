@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
@@ -350,7 +351,7 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 		return nil, Denied("This link is not bound now; try again later")
 	}
 	if key.Server != "" {
-		if normalized, err := apron.NormalizeAddress(key.Server); err == nil && normalized == l.address {
+		if normalized, err := remote.NormalizeAddress(key.Server); err == nil && normalized == l.address {
 			key.Server = ""
 		}
 	}
