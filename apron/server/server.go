@@ -203,26 +203,19 @@ type Config struct {
 	// (shazow/apron recipes/trusted_federation.md) for the mirrors it
 	// names: a network connection whose auth has the token scheme, and a
 	// token that Links returns a mirror's address for, signs in as that
-	// mirror's link, before CheckScheme and Auth see it. The Server serves
-	// the link on Local connections that the backend admits as any other
-	// (OnConnect): the link's member, named after the mirror's host, whose
-	// frames the link is sent, and the requests that act as a remote user
-	// (ext.remote.user_id) on that user's own, opened as the user
-	// <user_id>@<mirror host> on its first, with the Ext
-	// {"remote": {"server", "user_id"}}. A backend keeps a Local
-	// connection's Ext in the user objects it makes of it, so that the
-	// mirror knows its own users in the records. As itself, the link
-	// only reads (history, room_list), registers its webhook, and leaves.
-	// A link has at most 10,000 remote users open at once, and two
-	// mirrors of one host, whose users' user_ids would be the same, are
-	// not linked at once.
-	// With OnlyRoom, a remote
-	// user's room_leave ends its connection, and the link's own ends the
-	// link, as a mirror that revokes does. As accounts do, the link's
-	// member and its remote users stay while no connection of the link is
-	// open, and the mirror reads what it missed with history; the member's
-	// end, as when the backend removes it, ends the link's connections and
-	// its remote users'.
+	// mirror's link, before CheckScheme and Auth see it; LinkTokens.Mirror
+	// is one. The Server serves the link on Local connections that the
+	// backend admits as any other (OnConnect): the link's member, named
+	// after the mirror's host, and each remote user's (ext.remote.user_id),
+	// <user_id>@<mirror host>, with the Ext {"remote": {"server",
+	// "user_id"}}, which the backend keeps in the user objects it makes.
+	// As itself, the link only reads (history, room_list), registers its
+	// webhook, and leaves. A link has at most 10,000 remote users open at
+	// once, and two mirrors of one host are not linked at once. With
+	// OnlyRoom, a remote user's room_leave ends its connection, and the
+	// link's own ends the link. The link and its remote users stay while no
+	// connection of the link is open; the member's end, as when the backend
+	// removes it, ends them.
 	Links func(ctx context.Context, token string) (mirror string, ok bool)
 }
 
