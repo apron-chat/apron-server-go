@@ -485,9 +485,10 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 }
 
 // queueMembership keeps a join or a leave to send to the owner, in the
-// order of its log_id.
+// order of its log_id: one of each user and room, as rejoin queues a
+// user's joins of several rooms at one log_id.
 func (m *mirror) queueMembership(change pending) error {
-	return m.f.host.Store().Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User), change)
+	return m.f.host.Store().Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User, change.Room), change)
 }
 
 // ---- The work beside a session ----
@@ -565,7 +566,8 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 	keys := kv.Keys(pending)
 	slices.Sort(keys)
 	for _, key := range keys {
-		_, userID, _ := strings.Cut(strings.TrimPrefix(key, pending), " ")
+		_, rest, _ := strings.Cut(strings.TrimPrefix(key, pending), " ")
+		userID, _, _ := strings.Cut(rest, " ")
 		waiting[userID+membershipsKey] = append(waiting[userID+membershipsKey], key)
 	}
 	for _, key := range kv.Keys(m.key("dirty", "")) {
@@ -640,7 +642,7 @@ func (m *mirror) sendMemberships(ctx context.Context, conn *client.Conn, userID 
 		s, shared := m.share(change.Room)
 		params := map[string]any{"room_id": change.Room, "ext": m.asUser(change.User)}
 		asking, cancel := context.WithTimeout(ctx, m.f.within)
-		_, _, err := m.call(asking, conn, requestID(change.User, method+":"+change.LogID.String()), method, params, false)
+		_, _, err := m.call(asking, conn, requestID(change.User, method+":"+change.Room+":"+change.LogID.String()), method, params, false)
 		cancel()
 		if err != nil {
 			if !m.givesUp(ctx, userID+membershipsKey, err) {

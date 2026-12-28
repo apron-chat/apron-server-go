@@ -159,9 +159,6 @@ type mirror struct {
 	anew bool
 	// state is the connection's, as /remote list shows it.
 	state MirrorState
-	// rejoined counts the joins that rejoin had the mirror send, which
-	// the owner lacked.
-	rejoined int
 }
 
 func newMirror(f *Federation, p *peer) *mirror {
@@ -1593,9 +1590,6 @@ func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
 	}
 	if queued > 0 {
 		m.f.host.Logger().Info("the owner lacked members of this server's; the mirror joins them again", "owner", m.p.address, "joins", queued)
-		m.mu.Lock()
-		m.rejoined += queued
-		m.mu.Unlock()
 		m.wakeUp()
 	}
 	return nil
