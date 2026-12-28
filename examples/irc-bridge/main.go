@@ -94,6 +94,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -402,7 +403,7 @@ func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error 
 	// IRC has no message IDs, but IRCv3's msgid tag: a bridge that asks
 	// for it names it as MessageID. The text is as it was said.
 	b.know(nick, actor.UserID())
-	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel}))
+	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(remote.Ext{RoomID: b.Settings.Channel}))
 	return err
 }
 

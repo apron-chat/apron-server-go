@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
@@ -137,7 +138,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// ext:remote (link.go): the server has links, whose remote users
 		// and copies carry ext.remote, which a client with the capability
 		// shows as theirs.
-		info.Capabilities = append(info.Capabilities, "ext:"+apron.RemoteExt)
+		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	var ext apron.Ext
 	if emoji := s.emojiExt(baseURL); emoji != nil && revealed {

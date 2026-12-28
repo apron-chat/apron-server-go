@@ -19,6 +19,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // Server serves the protocol for a Backend, and the handlers of its
@@ -32,7 +33,7 @@ type Server struct {
 	config  Config
 	// links are the mirrors' links (Config.Links), by the mirror's address;
 	// linkHosts the address of the mirror whose link's member is open, by
-	// its host (apron.IDHost).
+	// its host (remote.IDHost).
 	links, linkHosts sync.Map
 
 	checkOnce sync.Once
@@ -588,8 +589,8 @@ func (s *Server) complete(info apron.ServerInfo) apron.ServerInfo {
 		}
 	}
 	// A server with links has remote users, which ext:remote shows.
-	if s.config.Links != nil && !slices.Contains(info.Capabilities, "ext:"+apron.RemoteExt) {
-		info.Capabilities = append(info.Capabilities, "ext:"+apron.RemoteExt)
+	if s.config.Links != nil && !slices.Contains(info.Capabilities, "ext:"+remote.Key) {
+		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	if !slices.Contains(info.Capabilities, "status") {
 		info.Status = nil // Only servers with capability status send it (§4.5.1).

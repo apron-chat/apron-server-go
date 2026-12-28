@@ -18,6 +18,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -285,7 +286,7 @@ func callID(t *testing.T, conn *client.Conn, id, method string, params any) (jso
 // as is params with ext.remote.user_id, as the mirror sends a write of
 // its user's on its link.
 func as(userID string, params map[string]any) map[string]any {
-	params["ext"] = map[string]any{apron.RemoteExt: map[string]any{"user_id": userID}}
+	params["ext"] = map[string]any{remote.Key: map[string]any{"user_id": userID}}
 	return params
 }
 
@@ -1361,7 +1362,7 @@ func TestMisbehavingMirror(t *testing.T) {
 	t.Run("spoofed ext.remote", func(t *testing.T) {
 		raw, err := callID(t, conn, "spoof:1", "message", map[string]any{
 			"room_id": c.ownerRoom, "body": map[string]any{"text": "spoofed"},
-			"ext": map[string]any{apron.RemoteExt: map[string]any{"server": addressA, "user_id": "carol"}},
+			"ext": map[string]any{remote.Key: map[string]any{"server": addressA, "user_id": "carol"}},
 		})
 		if codeOf(err) != apron.CodeDenied {
 			t.Errorf("a write as A's own carol: %v", err)

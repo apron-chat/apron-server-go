@@ -110,7 +110,7 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	you := member.Identity()
 	// The link's user names its mirror, whatever the backend made of the
 	// member's ext.
-	you.Ext = you.Ext.With(apron.RemoteExt, apron.Remote{Server: mirror})
+	you.Ext = you.Ext.With(remote.Key, remote.Ext{Server: mirror})
 	c.SetIdentity(you)
 	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
 }
@@ -135,7 +135,7 @@ func (l *link) open(c *Conn) (*Local, error) {
 		// Ended, before its goroutine ended the link.
 		l.end(member)
 	}
-	host := apron.IDHost(l.mirror)
+	host := remote.IDHost(l.mirror)
 	if other, held := l.s.linkHosts.LoadOrStore(host, l.mirror); held && other != l.mirror {
 		l.s.logger().Error("apron: Config.Links named two mirrors of one host", "mirror", l.mirror, "other", other)
 		return nil, apron.Denied("Another server of this host is linked here")
@@ -145,7 +145,7 @@ func (l *link) open(c *Conn) (*Local, error) {
 	// to the link's connections, as it is queued (Conn.tee), so that a
 	// request's records are queued to them before its result, as to any
 	// member (Order).
-	member, err := l.local(apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror})})
+	member, err := l.local(apron.User{UserID: host, Name: host, Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: l.mirror})})
 	if err != nil {
 		l.s.linkHosts.CompareAndDelete(host, l.mirror)
 		return nil, err
@@ -187,7 +187,7 @@ func (l *link) end(member *Local) {
 	}
 	conns, users := l.conns, l.users
 	l.member, l.conns, l.users = nil, nil, map[string]*remoteUser{}
-	l.s.linkHosts.CompareAndDelete(apron.IDHost(l.mirror), l.mirror)
+	l.s.linkHosts.CompareAndDelete(remote.IDHost(l.mirror), l.mirror)
 	l.mu.Unlock()
 	for _, c := range conns {
 		// After what is queued, such as the reply to the link's own
@@ -300,12 +300,12 @@ func (l *link) leaveOnly(r *Request, params jsontext.Value, member *Local, user 
 // carries a name that it did not have the user take last: the user's
 // name on the mirror, ext.remote.name, unless the request is a me that
 // names it, named, which wins.
-func (l *link) actAs(ctx context.Context, remote apron.Remote, named apron.Change[string]) (*Local, error) {
-	name := remote.Name
+func (l *link) actAs(ctx context.Context, origin remote.Ext, named apron.Change[string]) (*Local, error) {
+	name := origin.Name
 	if named.Set {
 		name = named.Value
 	}
-	on, stale, err := l.user(remote.UserID, name)
+	on, stale, err := l.user(origin.UserID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +313,7 @@ func (l *link) actAs(ctx context.Context, remote apron.Remote, named apron.Chang
 		// Renamed as me renames, which the backend announces as usual; a
 		// name it refuses leaves the request to go on all the same.
 		if _, err := on.Call(ctx, "me", apron.MeParams{Name: apron.To(name)}); err != nil {
-			l.s.logger().Info("apron: a remote user's name from its link was not applied", "user", remote.UserID, "error", err)
+			l.s.logger().Info("apron: a remote user's name from its link was not applied", "user", origin.UserID, "error", err)
 		}
 	}
 	return on, nil
@@ -367,7 +367,7 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 		return l.local(apron.User{
 			UserID: userID,
 			Name:   cmp.Or(name, id),
-			Ext:    apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror, UserID: id}),
+			Ext:    apron.Ext{}.With(remote.Key, remote.Ext{Server: l.mirror, UserID: id}),
 		})
 	}
 	conn, err = openAs(name)
@@ -407,34 +407,34 @@ func (l *link) leave(id string) {
 
 // takeRemote returns params without ext.remote, which acts as a user on
 // this server alone, and the ext.remote it had.
-func takeRemote(params jsontext.Value) (jsontext.Value, apron.Remote, error) {
+func takeRemote(params jsontext.Value) (jsontext.Value, remote.Ext, error) {
 	if len(params) == 0 {
-		return params, apron.Remote{}, nil
+		return params, remote.Ext{}, nil
 	}
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(params, &fields); err != nil {
-		return nil, apron.Remote{}, err
+		return nil, remote.Ext{}, err
 	}
 	var ext apron.Ext
 	if raw, ok := fields["ext"]; ok {
 		if err := json.Unmarshal(raw, &ext); err != nil {
-			return nil, apron.Remote{}, err
+			return nil, remote.Ext{}, err
 		}
 	}
-	raw, ok := ext[apron.RemoteExt]
+	raw, ok := ext[remote.Key]
 	if !ok {
-		return params, apron.Remote{}, nil
+		return params, remote.Ext{}, nil
 	}
-	var remote apron.Remote
-	if err := json.Unmarshal(raw, &remote); err != nil {
-		return nil, apron.Remote{}, err
+	var origin remote.Ext
+	if err := json.Unmarshal(raw, &origin); err != nil {
+		return nil, remote.Ext{}, err
 	}
-	delete(ext, apron.RemoteExt)
+	delete(ext, remote.Key)
 	if len(ext) == 0 {
 		delete(fields, "ext")
 	} else {
 		fields["ext"], _ = json.Marshal(ext)
 	}
 	out, err := json.Marshal(fields)
-	return out, remote, err
+	return out, origin, err
 }

@@ -486,7 +486,7 @@ func (b *Bridge) post(ctx context.Context, team string, e slackEvent) error {
 	if err != nil {
 		return err
 	}
-	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: e.Channel, MessageID: e.TS, At: apron.LogID(tsMillis(e.TS))})}
+	options := []aprond.PostOption{aprond.WithRemote(remote.Ext{RoomID: e.Channel, MessageID: e.TS, At: apron.LogID(tsMillis(e.TS))})}
 	if e.ThreadTS != "" && e.ThreadTS != e.TS {
 		if parent, ok := b.link.Find(e.Channel, e.ThreadTS); ok && !parent.Deleted {
 			options = append(options, aprond.ReplyTo(parent.MessageID))
@@ -688,9 +688,9 @@ func (b *Bridge) mention(team, user string, person bool) (token, userID string) 
 	}
 	// The ID on Slack, the origin, of the remote user: what its user_id
 	// starts with.
-	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+apron.IDHost(address)), id)
+	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+remote.IDHost(address)), id)
 	if owner, ok := b.claims.Owner(id); ok && b.link.Delegated(owner) {
-		switch here := apron.IDHost(b.Settings.RedirectURL); {
+		switch here := remote.IDHost(b.Settings.RedirectURL); {
 		case person:
 			token = "@" + owner
 		case here != "":

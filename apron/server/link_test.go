@@ -13,6 +13,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
@@ -173,7 +174,7 @@ func TestLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := result.You.Ext.Remote(); r.Server != mirror || r.UserID != "" {
+	if r, _ := remote.Of(result.You.Ext); r.Server != mirror || r.UserID != "" {
 		t.Errorf("link's you: %+v, want ext.remote.server %s", result.You, mirror)
 	}
 	if got, want := b.memberIDs(), []string{"ada", "mirror.example"}; !slices.Equal(got, want) {
@@ -201,13 +202,13 @@ func TestLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := messageFrom(t, link)
-	if r, _ := from.Ext.Remote(); from.UserID != "bob@mirror.example" || from.Name != "Bob" || r.Server != mirror || r.UserID != "bob" {
+	if r, _ := remote.Of(from.Ext); from.UserID != "bob@mirror.example" || from.Name != "Bob" || r.Server != mirror || r.UserID != "bob" {
 		t.Errorf("message from %+v, want bob@mirror.example, Bob, ext.remote bob of %s", from, mirror)
 	}
 	b.mu.Lock()
 	ext := b.exts[len(b.exts)-1]
 	b.mu.Unlock()
-	if _, ok := ext[apron.RemoteExt]; ok || ext["x"] == nil {
+	if _, ok := ext[remote.Key]; ok || ext["x"] == nil {
 		t.Errorf("the backend got ext %v, want x without remote", ext)
 	}
 	if got, want := b.memberIDs(), []string{"ada", "bob@mirror.example", "mirror.example"}; !slices.Equal(got, want) {
@@ -434,7 +435,7 @@ func TestLinkSuffixedUserID(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := messageFrom(t, link)
-	if r, _ := from.Ext.Remote(); from.UserID != "foo_bar-aahtrx@mirror.example" || from.Name != "foo[bar" || r.UserID != "foo[bar" {
+	if r, _ := remote.Of(from.Ext); from.UserID != "foo_bar-aahtrx@mirror.example" || from.Name != "foo[bar" || r.UserID != "foo[bar" {
 		t.Errorf("message from %+v, want foo_bar-aahtrx@mirror.example, foo[bar, ext.remote.user_id foo[bar", from)
 	}
 	_, err := link.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "hi"}, "ext": map[string]any{"remote": map[string]string{"user_id": strings.Repeat("a", 257)}}})

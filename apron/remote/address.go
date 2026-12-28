@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/apron-chat/apron-server-go/apron/internal/core"
+	"github.com/apron-chat/apron-server-go/apron/internal/extremote"
 )
 
 // NormalizeAddress normalizes a remote server's address as ext:remote
@@ -42,7 +42,7 @@ func NormalizeAddress(address string) (string, error) {
 	if !validPort(u) {
 		return "", fmt.Errorf("apron: %q is no address: its port is not 1 to 65535", address)
 	}
-	normalized := strings.ToLower(scheme) + "://" + core.LowerHost(host)
+	normalized := strings.ToLower(scheme) + "://" + extremote.LowerHost(host)
 	if hasPath {
 		normalized += "/" + path
 	}

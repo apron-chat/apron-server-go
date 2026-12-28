@@ -1,16 +1,20 @@
-// Package remote holds the rules that linked servers apply alike under the
-// draft extension ext:remote and the trusted federation recipe
-// (recipes/trusted_federation.md):
+// Package remote is the draft extension ext:remote, which the trusted
+// federation recipe defines (recipes/trusted_federation.md), for clients
+// and servers alike:
 //
-//   - addresses: [NormalizeAddress], and [DisplayHost] for showing one;
-//   - remote user ids: [CheckID] refuses an exact ID, and [DeriveUserID]
-//     gives its user_id, the same every time: [UserID] when the ID fits
-//     as it is, else [SuffixedUserID].
+//   - its vocabulary: [Ext], the object under ext.remote ([Key]) of a
+//     remote user, a copy of a message, or a mirror room, which [Of] and
+//     [Links] read; and [IDHost], the host that a remote server's users'
+//     user_ids end with;
+//   - the rules that linked servers apply alike: addresses,
+//     [NormalizeAddress], and [DisplayHost] for showing one; and remote
+//     user ids, [CheckID] refuses an exact ID, and [DeriveUserID] gives its
+//     user_id, the same every time: [UserID] when the ID fits as it is,
+//     else [SuffixedUserID].
 //
-// Servers use it; clients don't. What clients read of ext:remote is in
-// package apron: [github.com/apron-chat/apron-server-go/apron.Remote],
-// [github.com/apron-chat/apron-server-go/apron.IDHost] and
-// [github.com/apron-chat/apron-server-go/apron.Message.Mentioned].
+// [github.com/apron-chat/apron-server-go/apron.Message.Mentioned] reads a
+// remote user's text as the extension says, without this package.
 //
-// It imports nothing of apron/server.
+// It imports nothing of apron/server, so that a client, a bridge, or a
+// gateway without the engine imports it too.
 package remote

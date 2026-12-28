@@ -20,10 +20,10 @@
 //     client of any Apron server, on which a bot runs over the network too;
 //   - [github.com/apron-chat/apron-server-go/apron/archive]: archives, a
 //     chat saved as one file of the results of room_list and history;
-//   - [github.com/apron-chat/apron-server-go/apron/remote]: the rules
-//     that servers linked by the trusted federation recipe apply alike to
-//     remote servers' addresses and remote users' user_ids; ext.remote
-//     itself, which clients read, is this package's ([Remote]);
+//   - [github.com/apron-chat/apron-server-go/apron/remote]: the draft
+//     extension ext:remote of the trusted federation recipe: what clients
+//     read of ext.remote, and the rules that linked servers apply alike to
+//     remote servers' addresses and remote users' user_ids;
 //   - [github.com/apron-chat/apron-server-go/apron/aprontest]: tests of a
 //     backend of apron/server, a handler at a time or a whole server as a
 //     client sees it;
@@ -59,8 +59,9 @@
 //     the wait a retry_after asks for, with its ext:limits category; and
 //     [ErrClosed], a call on a connection that has ended, on either side;
 //   - the checks of what the protocol defines of a value: [ParseBody],
-//     [ValidID], room_list's filters ([RoomFilter]), and what a server
-//     frame offers ([ServerInfo.Has], [ServerInfo.Offers]);
+//     [ValidID], room_list's filters ([RoomFilter]), what a server frame
+//     offers ([ServerInfo.Has], [ServerInfo.Offers]), and who an @id in a
+//     message's text mentions ([Message.Mentioned]);
 //   - a client's connection ([Conn]), network or in-process, which a
 //     [Dialer] opens, for code that works on either, as packages bot and
 //     feed do;

@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -628,9 +629,9 @@ func TestOwnerRefusesSignIn(t *testing.T) {
 		}
 		var auth apron.AuthParams
 		_ = json.Unmarshal(params, &auth)
-		remote, _ := auth.Ext.Remote()
+		origin, _ := remote.Of(auth.Ext)
 		mu.Lock()
-		named = remote.Server
+		named = origin.Server
 		mu.Unlock()
 		return apron.Unsupported("Invalid invite")
 	})

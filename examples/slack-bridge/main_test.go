@@ -21,6 +21,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -347,11 +348,11 @@ func TestBridge(t *testing.T) {
 	}
 	events.event(message("U2", "1700000001.000100", "hello from <#C1|general> &amp; <https://example.com|a link>"), 2)
 	hello := ada.Message(newFrom("T1:U2@slack.com"))
-	if remote, _ := hello.Ext.Remote(); hello.Body.Text != "hello from #general & a link (https://example.com)" || hello.From.Name != "Carol" ||
-		!remote.Equal(apron.Remote{Server: address, UserID: "T1:U2", RoomID: "C1", MessageID: "1700000001.000100", At: 1700000001000}) {
+	if origin, _ := remote.Of(hello.Ext); hello.Body.Text != "hello from #general & a link (https://example.com)" || hello.From.Name != "Carol" ||
+		!origin.Equal(remote.Ext{Server: address, UserID: "T1:U2", RoomID: "C1", MessageID: "1700000001.000100", At: 1700000001000}) {
 		t.Fatalf("relayed %+v, ext %s", hello, hello.Ext["remote"])
 	}
-	if remote, _ := hello.From.Ext.Remote(); remote.UserID != "T1:U2" {
+	if origin, _ := remote.Of(hello.From.Ext); origin.UserID != "T1:U2" {
 		t.Fatalf("from %+v", hello.From)
 	}
 	// Another app's bot user posts as a remote user that holds the role
@@ -510,7 +511,7 @@ func TestBridge(t *testing.T) {
 	}
 	events.event(message("U3", "1700000006.000100", "as ada"), 0)
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "as ada" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "C1", MessageID: "1700000006.000100", At: 1700000006000}) {
+	if origin, _ := remote.Of(puppeted.Ext); puppeted.From.UserID != "ada" || !origin.Equal(remote.Ext{Server: address, RoomID: "C1", MessageID: "1700000006.000100", At: 1700000006000}) {
 		t.Fatalf("as ada: %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 	slack.quiet(t) // what came from Slack as Ada does not go back
@@ -549,7 +550,7 @@ func TestPuppet(t *testing.T) {
 	b, slack, server, ada, events := start(t, config)
 	bob := server.Member("bob")
 	fromSlack := func(m apron.Message) bool {
-		_, ok := m.Ext.Remote()
+		_, ok := remote.Of(m.Ext)
 		return ok && m.PrevLogID == 0
 	}
 	events.event(message("U2", "1700000001.000100", "hello"), 0)

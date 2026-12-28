@@ -32,15 +32,18 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   `examples/notify`, `examples/tail`, `examples/remote-bot`, and
   `examples/aproncli` show; `apron/archive` reads and writes archives
   (apron-web's ARCHIVE.md), as `aproncli export` does; `apron/remote` is
-  the rules of the trusted federation recipe that servers apply alike to
-  remote servers' addresses and remote users' user_ids, which the engine,
-  `aprond/federation`, and the bridges use; `apron/aprontest`
+  the trusted federation recipe's draft extension `ext:remote`: what
+  clients read of `ext.remote` (`remote.Ext`, `remote.Of`), the rules that
+  servers apply alike to remote servers' addresses and remote users'
+  user_ids, which the engine, `aprond/federation`, and the bridges use; `apron/aprontest`
   tests a backend, a handler at a time or a whole server as a client sees
   it, as `examples/minimal`'s test does; and `apron/conformance` runs the
   protocol's core conformance checks, a port of `conform.py`, as Go tests
   against any backend in process, as `aprond`'s and `examples/minimal`'s
   tests do. `apron/internal/core` is the connection runtime and request
-  parsing. Packages `apron`, `apron/archive`, `apron/bot`, `apron/client`, `apron/feed`, and `apron/remote` import nothing of
+  parsing, and `apron/internal/extremote` what of `ext:remote` package
+  `apron` reads too (`Message.Mentioned`), which cannot import
+  `apron/remote`. Packages `apron`, `apron/archive`, `apron/bot`, `apron/client`, `apron/feed`, and `apron/remote` import nothing of
   `apron/server`, which a test of the module (`TestBoundary`) checks, so
   that a client imports them without the engine. It is all one module,
   released as one: a program that embeds the protocol requires

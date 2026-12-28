@@ -332,8 +332,8 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		return fail(err)
 	}
 	copied, err := d.Bob.await(ctx, d.Mirror, func(m apron.Message) bool {
-		remote, _ := m.Ext.Remote()
-		return remote.MessageID == posted.MessageID.String()
+		origin, _ := remote.Of(m.Ext)
+		return origin.MessageID == posted.MessageID.String()
 	})
 	if err != nil {
 		return fail(fmt.Errorf("the copy of Carol's message on B: %w", err))
@@ -369,16 +369,16 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		if err != nil {
 			return fail(err)
 		}
-		remote, _ := room.Ext.Remote()
+		roomRemote, _ := remote.Of(room.Ext)
 		fmt.Fprintf(out, "\nOn %s, room %s (%q), as %s sees it:\n", side.s.Name, room.RoomID, room.Title, side.p.UserID())
-		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(remote), sharedLabel(remote))
+		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(roomRemote), sharedLabel(roomRemote))
 		for _, m := range messages {
 			fmt.Fprintf(out, "  %-24s %s\n", m.From.UserID, m.Body.Text)
 			if len(m.Body.Mentions) > 0 {
 				fmt.Fprintf(out, "  %-24s mentions %s\n", "", jsonOf(m.Body.Mentions))
 			}
-			if remote, ok := m.Ext.Remote(); ok {
-				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(remote))
+			if origin, ok := remote.Of(m.Ext); ok {
+				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(origin))
 			}
 		}
 	}
@@ -401,7 +401,7 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 // sharedLabel is how a client labels a room by its ext.remote, in the
 // recipe's suggested wording: a room another server hosts names its
 // server, and one shared with other servers, or networks, their hosts.
-func sharedLabel(r apron.Remote) string {
+func sharedLabel(r remote.Ext) string {
 	var hosts []string
 	for _, link := range r.Links {
 		hosts = append(hosts, remote.DisplayHost(link))

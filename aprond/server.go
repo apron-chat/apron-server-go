@@ -23,6 +23,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/devices"
@@ -377,7 +378,7 @@ type Server struct {
 	// hostedRooms are the rooms that mirror a room a link's server hosts
 	// (LinkRoom.Hosted), with that server and room, by room_id
 	// (roomRemoteLocked).
-	hostedRooms   map[string]apron.Remote
+	hostedRooms   map[string]remote.Ext
 	sharedVersion int64
 	// grants are what the links may apply as the people here in the rooms
 	// they mirror (apply.go), by the link's address, loaded as each is

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
@@ -119,11 +120,11 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
 	room := r.CachedRecord(roomOf)
-	if remote := s.roomRemoteLocked(r.ID()); !remote.Equal(apron.Remote{}) {
+	if roomRemote := s.roomRemoteLocked(r.ID()); !roomRemote.Equal(remote.Ext{}) {
 		// With copies the cached record's ext, which is shared, once for
 		// the record and the links' bindings.
 		room = r.CachedShared(s.sharedVersion, roomOf, func(room apron.Room) apron.Room {
-			room.Ext = room.Ext.With(apron.RemoteExt, remote)
+			room.Ext = room.Ext.With(remote.Key, roomRemote)
 			return room
 		})
 	}

@@ -384,7 +384,7 @@ func signIn(self string, you apron.User, err error) signInOutcome {
 	case err != nil:
 		return signInRetry
 	}
-	origin, _ := you.Ext.Remote()
+	origin, _ := remote.Of(you.Ext)
 	bound, err := remote.NormalizeAddress(origin.Server)
 	if normalized, selfErr := remote.NormalizeAddress(self); err != nil || selfErr != nil || bound != normalized || origin.UserID != "" {
 		return signInRefused

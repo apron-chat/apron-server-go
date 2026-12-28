@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -270,9 +271,9 @@ func (m *mirror) skipRefusal(err error, what string) error {
 // ext.remote, or, for a user object without it, by the form of its
 // user_id.
 func (m *mirror) ownUser(u apron.User) (string, bool) {
-	if remote, _ := u.Ext.Remote(); remote.Server != "" {
-		if remote.Server == m.f.self && remote.Via == "" && remote.UserID != "" {
-			return remote.UserID, true
+	if origin, _ := remote.Of(u.Ext); origin.Server != "" {
+		if origin.Server == m.f.self && origin.Via == "" && origin.UserID != "" {
+			return origin.UserID, true
 		}
 		return "", false
 	}
@@ -285,8 +286,8 @@ func (m *mirror) ownUser(u apron.User) (string, bool) {
 // isLink reports whether a user object of the owner's is a link's
 // account, whose ext.remote names a server alone.
 func isLink(u apron.User) bool {
-	remote, _ := u.Ext.Remote()
-	return remote.Server != "" && remote.UserID == ""
+	origin, _ := remote.Of(u.Ext)
+	return origin.Server != "" && origin.UserID == ""
 }
 
 // remoteUser is the Actor here of the owner's user u, and its user_id
@@ -337,10 +338,10 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 // name.
 func (m *mirror) userKey(u apron.User) (aprond.RemoteUserKey, bool) {
 	key := aprond.RemoteUserKey{ID: u.UserID}
-	if remote, _ := u.Ext.Remote(); remote.Server != "" && remote.UserID != "" {
-		key.ID = remote.UserID
-		if remote.Server != m.p.address {
-			key.Server = remote.Server
+	if origin, _ := remote.Of(u.Ext); origin.Server != "" && origin.UserID != "" {
+		key.ID = origin.UserID
+		if origin.Server != m.p.address {
+			key.Server = origin.Server
 		}
 	} else if strings.Contains(u.UserID, "@") {
 		return aprond.RemoteUserKey{}, false
@@ -525,7 +526,7 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 		// snapshot that completes it.
 		return errLeftOut
 	}
-	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID})}
+	options := []aprond.PostOption{aprond.WithRemote(remote.Ext{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID})}
 	for _, embed := range embeds {
 		options = append(options, aprond.WithEmbed(embed))
 	}
@@ -601,7 +602,7 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 	}
 	params := map[string]any{
 		"message_id": linked.MessageID, "room_id": dest.MirrorRoom, "body": body,
-		"ext": map[string]any{apron.RemoteExt: apron.Remote{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID}},
+		"ext": map[string]any{remote.Key: remote.Ext{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID}},
 	}
 	if !msg.ReplyTo.IsZero() {
 		if replied, ok := m.findCopy(msg.ReplyTo.MessageID, msg.RoomID); ok && replied.MessageID != linked.MessageID {

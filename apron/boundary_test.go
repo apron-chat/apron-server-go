@@ -10,8 +10,9 @@ import (
 // The packages both sides use, which a client imports, import nothing of
 // the server's: only the standard library, package apron, its internal
 // packages, packages sharecheck and feed, and the WebSocket package.
-// Package remote is the servers', but imports nothing of the engine, so
-// that a bridge or a gateway without it imports it too.
+// Package remote, the extension ext:remote, which a client reads and
+// linked servers apply, is one, so that a bridge or a gateway without the
+// engine imports it too.
 var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed", "./remote"}
 
 // No package a program is built with imports package testing, which

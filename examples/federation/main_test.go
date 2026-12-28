@@ -53,11 +53,11 @@ func TestShare(t *testing.T) {
 		!slices.Equal(bob.Body.Mentions, []string{"carol"}) || bob.ReplyTo.MessageID != carol.MessageID {
 		t.Fatalf("on A: %+v", onA)
 	}
-	if remote, _ := bob.Ext.Remote(); remote.Server != b.Address || remote.UserID != "bob" {
-		t.Fatalf("Bob's message's ext.remote on A: %+v", remote)
+	if origin, _ := remote.Of(bob.Ext); origin.Server != b.Address || origin.UserID != "bob" {
+		t.Fatalf("Bob's message's ext.remote on A: %+v", origin)
 	}
-	if remote, ok := mustRoom(t, d.Carol, d.Ops).Ext.Remote(); !ok || !remote.Equal(apron.Remote{Links: []string{b.Address}}) {
-		t.Fatalf("Ops's ext.remote on A: %+v, %v", remote, ok)
+	if roomRemote, ok := remote.Of(mustRoom(t, d.Carol, d.Ops).Ext); !ok || !roomRemote.Equal(remote.Ext{Links: []string{b.Address}}) {
+		t.Fatalf("Ops's ext.remote on A: %+v, %v", roomRemote, ok)
 	}
 
 	// B: copies of both, which name A's room and messages, Carol's as her
@@ -70,12 +70,12 @@ func TestShare(t *testing.T) {
 		t.Fatalf("B has %d messages: %+v", len(onB), onB)
 	}
 	for i, m := range onB {
-		remote, _ := m.Ext.Remote()
-		if remote.Server != a.Address || remote.RoomID != d.Ops || remote.MessageID != onA[i].MessageID.String() || remote.At != onA[i].MessageID {
-			t.Fatalf("the copy of %q on B: %+v", onA[i].Body.Text, remote)
+		origin, _ := remote.Of(m.Ext)
+		if origin.Server != a.Address || origin.RoomID != d.Ops || origin.MessageID != onA[i].MessageID.String() || origin.At != onA[i].MessageID {
+			t.Fatalf("the copy of %q on B: %+v", onA[i].Body.Text, origin)
 		}
 	}
-	if from, _ := onB[0].Ext.Remote(); onB[0].From.UserID != "carol@"+hostA || from.UserID != "carol" || onB[0].Body.Text != carol.Body.Text {
+	if from, _ := remote.Of(onB[0].Ext); onB[0].From.UserID != "carol@"+hostA || from.UserID != "carol" || onB[0].Body.Text != carol.Body.Text {
 		t.Fatalf("Carol's copy on B: %+v", onB[0])
 	}
 	if onB[1].From.UserID != "bob" || onB[1].Body.Text != "Thanks @carol@"+hostA+", it looks good here." ||
@@ -83,7 +83,7 @@ func TestShare(t *testing.T) {
 		t.Fatalf("Bob's message on B: %+v", onB[1])
 	}
 	room := mustRoom(t, d.Bob, d.Mirror)
-	if remote, _ := room.Ext.Remote(); !remote.Equal(apron.Remote{Server: a.Address, RoomID: d.Ops}) || room.Title != "Ops" {
+	if roomRemote, _ := remote.Of(room.Ext); !roomRemote.Equal(remote.Ext{Server: a.Address, RoomID: d.Ops}) || room.Title != "Ops" {
 		t.Fatalf("the mirror room on B: %+v", room)
 	}
 
@@ -101,8 +101,8 @@ func TestShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := d.Bob.await(ctx, d.Mirror, func(m apron.Message) bool {
-		remote, _ := m.Ext.Remote()
-		return remote.MessageID == posted.MessageID.String()
+		origin, _ := remote.Of(m.Ext)
+		return origin.MessageID == posted.MessageID.String()
 	}); err != nil {
 		t.Fatalf("Carol's message after B slept: %v", err)
 	}

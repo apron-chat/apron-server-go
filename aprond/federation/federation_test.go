@@ -18,6 +18,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -206,9 +207,9 @@ func withText(text string) func(apron.Message) bool {
 }
 
 // remoteOf is a message's or a user's ext.remote.
-func remoteOf(ext apron.Ext) apron.Remote {
-	remote, _ := ext.Remote()
-	return remote
+func remoteOf(ext apron.Ext) remote.Ext {
+	origin, _ := remote.Of(ext)
+	return origin
 }
 
 func testContext(t *testing.T) context.Context {
@@ -229,9 +230,9 @@ func TestOwnerToMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied := find(t, w.bob, w.mirrorRoom, withText("hello from A"))
-	remote := remoteOf(copied.Ext)
-	if copied.From.UserID != "carol@a.example" || remote.Server != addressA || remote.RoomID != w.ownerRoom || remote.MessageID != id.String() || remote.At != id {
-		t.Fatalf("the copy: %+v, %+v", copied, remote)
+	origin := remoteOf(copied.Ext)
+	if copied.From.UserID != "carol@a.example" || origin.Server != addressA || origin.RoomID != w.ownerRoom || origin.MessageID != id.String() || origin.At != id {
+		t.Fatalf("the copy: %+v, %+v", copied, origin)
 	}
 	if from := remoteOf(copied.From.Ext); from.Server != addressA || from.UserID != "carol" {
 		t.Fatalf("the copy's author: %+v", copied.From)
@@ -518,7 +519,8 @@ func TestThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	onA := find(t, w.carol, ownerThread, withText("first question"))
-	if find(t, w.bob, bobs.RoomID, func(m apron.Message) bool { return m.MessageID == posted }).Ext.Remote(); remoteOf(onA.Ext).UserID != "bob" {
+	find(t, w.bob, bobs.RoomID, func(m apron.Message) bool { return m.MessageID == posted })
+	if remoteOf(onA.Ext).UserID != "bob" {
 		t.Fatalf("Bob's post on A: %+v", onA)
 	}
 	if err := w.bob.Call("room_set", map[string]any{"room_id": bobs.RoomID, "title": "Questions (renamed)"}, nil); err != nil {
@@ -734,7 +736,7 @@ func TestPrivateRooms(t *testing.T) {
 	if room := roomOf(t, w.dave, w.mirrorRoom); !room.Private || room.Title != "Ops" || room.Description != "Where ops happen" {
 		t.Fatalf("the mirror room: %+v", room)
 	}
-	if links := roomOf(t, w.carol, w.ownerRoom).Ext.RemoteLinks(); !slices.Equal(links, []string{addressB}) {
+	if links := remote.Links(roomOf(t, w.carol, w.ownerRoom).Ext); !slices.Equal(links, []string{addressB}) {
 		t.Fatalf("the owner's room's links: %v", links)
 	}
 	id, _ := w.carol.Post(w.ownerRoom, "secret")

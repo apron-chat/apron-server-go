@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
@@ -903,7 +904,7 @@ type User struct {
 	// whole, and read nothing from it beyond what this says.
 	Owner  string
 	Bot    bool
-	Remote apron.Remote
+	Remote remote.Ext
 	// Email is the account's sign-in address, if any.
 	Email string
 	// Created is when the user was made, zero if not known, as for

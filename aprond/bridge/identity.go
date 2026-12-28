@@ -73,7 +73,7 @@ func (ids Identities) Of(u apron.User) Identity {
 // Label is where u is from: the host of its network, for a remote user,
 // as ext.remote says, which only the server writes, or else Local.
 func (ids Identities) Label(u apron.User) string {
-	if origin, _ := u.Ext.Remote(); origin.Server != "" {
+	if origin, _ := remote.Of(u.Ext); origin.Server != "" {
 		if host := remote.DisplayHost(origin.Server); host != "" {
 			return host
 		}

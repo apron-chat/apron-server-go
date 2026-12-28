@@ -629,10 +629,10 @@ func (l *Link) ownLocked(address string) bool {
 // links that share it (roomLinksLocked), and, for a room that mirrors one
 // a link's server hosts (LinkRoom.Hosted), that server and room; zero for
 // most rooms.
-func (s *Server) roomRemoteLocked(roomID string) apron.Remote {
-	remote := s.hostedRooms[roomID]
-	remote.Links = s.roomLinksLocked(roomID)
-	return remote
+func (s *Server) roomRemoteLocked(roomID string) remote.Ext {
+	r := s.hostedRooms[roomID]
+	r.Links = s.roomLinksLocked(roomID)
+	return r
 }
 
 // roomLinksLocked are the addresses of the links that share the room
@@ -696,8 +696,8 @@ func (s *Server) shareLocked(l *Link, changed map[string]bool) {
 // hosted rooms mirrors its remote room on l's server, and a room it hosted
 // before, and no longer does, mirrors nothing.
 func (s *Server) hostLocked(l *Link) {
-	for id, remote := range s.hostedRooms {
-		if remote.Server == l.address {
+	for id, hosted := range s.hostedRooms {
+		if hosted.Server == l.address {
 			if room, ok := l.rooms[id]; !ok || !room.Hosted {
 				delete(s.hostedRooms, id)
 			}
@@ -706,9 +706,9 @@ func (s *Server) hostLocked(l *Link) {
 	for id, room := range l.rooms {
 		if room.Hosted {
 			if s.hostedRooms == nil {
-				s.hostedRooms = make(map[string]apron.Remote)
+				s.hostedRooms = make(map[string]remote.Ext)
 			}
-			s.hostedRooms[id] = apron.Remote{Server: l.address, RoomID: room.Remote}
+			s.hostedRooms[id] = remote.Ext{Server: l.address, RoomID: room.Remote}
 		}
 	}
 	s.sharedVersion++
@@ -729,8 +729,8 @@ func (l *Link) hostsLocked() bool {
 // it is otherwise, without decoding it: a logged record, as history and
 // a webhook's call send it.
 func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext.Value {
-	remote := s.roomRemoteLocked(roomID)
-	if remote.Equal(apron.Remote{}) {
+	roomRemote := s.roomRemoteLocked(roomID)
+	if roomRemote.Equal(remote.Ext{}) {
 		return raw
 	}
 	var room map[string]jsontext.Value
@@ -741,7 +741,7 @@ func (s *Server) withRoomLinksLocked(roomID string, raw jsontext.Value) jsontext
 	if value, ok := room["ext"]; ok && json.Unmarshal(value, &ext) != nil {
 		return raw
 	}
-	room["ext"] = encodeJSON(ext.With(apron.RemoteExt, remote))
+	room["ext"] = encodeJSON(ext.With(remote.Key, roomRemote))
 	return encodeJSON(room)
 }
 
@@ -1905,15 +1905,15 @@ func (s *Server) mayDelegateFormLocked(c *client) bool {
 
 // remote is u's ext.remote, as its user objects and messages carry it,
 // or zero for a user that is no remote user.
-func (u *userState) remote() apron.Remote {
+func (u *userState) remote() remote.Ext {
 	if u.Link != "" {
 		// A link's account: its server alone.
-		return apron.Remote{Server: u.Link}
+		return remote.Ext{Server: u.Link}
 	}
 	if !u.IsRemote() {
-		return apron.Remote{}
+		return remote.Ext{}
 	}
-	return apron.Remote{Server: u.Remote.Server, Via: u.Remote.Via, UserID: u.Remote.UserID}
+	return remote.Ext{Server: u.Remote.Server, Via: u.Remote.Via, UserID: u.Remote.UserID}
 }
 
 // userExt is the ext of u's current user objects: its own, but remote,
@@ -1921,15 +1921,15 @@ func (u *userState) remote() apron.Remote {
 // (ext:remote), whatever a client wrote there before the server kept the
 // key for itself.
 func (u *userState) userExt() extObject {
-	_, stale := u.Ext[apron.RemoteExt]
+	_, stale := u.Ext[remote.Key]
 	marked := u.IsRemote() || u.Link != ""
 	if !marked && !stale {
 		return maps.Clone(u.Ext)
 	}
 	ext := maps.Clone(u.Ext)
-	delete(ext, apron.RemoteExt)
+	delete(ext, remote.Key)
 	if marked {
-		ext = ext.With(apron.RemoteExt, u.remote())
+		ext = ext.With(remote.Key, u.remote())
 	}
 	if len(ext) == 0 {
 		return nil
@@ -1943,7 +1943,7 @@ func (u *userState) recordedExt() extObject {
 	if !u.IsRemote() && u.Link == "" {
 		return nil
 	}
-	return extObject{}.With(apron.RemoteExt, u.remote())
+	return extObject{}.With(remote.Key, u.remote())
 }
 
 // remoteOf is the ext.remote that a save by c as u stamps on what it
@@ -1957,57 +1957,57 @@ func (u *userState) recordedExt() extObject {
 // leaves it theirs, not a copy. A save onto a tombstone, which has no
 // ext, is stamped as a new message is. The server, not the request, sets
 // server and user_id. Nothing is stamped on anyone else's save.
-func remoteOf(c *client, u *userState, previous *roomlog.Message, named apron.Remote) (apron.Remote, bool) {
-	var remote apron.Remote
+func remoteOf(c *client, u *userState, previous *roomlog.Message, named remote.Ext) (remote.Ext, bool) {
+	var origin remote.Ext
 	switch {
 	case previous != nil && !previous.Deleted:
-		stored, _ := previous.Ext.Remote()
+		stored, _ := remote.Of(previous.Ext)
 		if stored.Server == "" || c.delegation.link() == "" {
-			return apron.Remote{}, false
+			return remote.Ext{}, false
 		}
-		remote = stored
+		origin = stored
 	case u.IsRemote():
-		remote = u.remote()
+		origin = u.remote()
 	case c.delegation.link() != "":
-		remote = apron.Remote{Server: c.delegation.link()}
+		origin = remote.Ext{Server: c.delegation.link()}
 	default:
-		return apron.Remote{}, false
+		return remote.Ext{}, false
 	}
 	if named.RoomID != "" {
-		remote.RoomID = named.RoomID
+		origin.RoomID = named.RoomID
 	}
 	if named.MessageID != "" {
-		remote.MessageID = named.MessageID
+		origin.MessageID = named.MessageID
 	}
 	if named.At != 0 {
-		remote.At = named.At
+		origin.At = named.At
 	}
-	return remote, true
+	return origin, true
 }
 
 // namedRemote is the remote that a save by c names, as its request's own
 // ext carries it under remote (WithRemote), when c is a link's act, and
 // the link's index key of the remote message, when it has an ID: the
 // room_id, message_id, and at alone, as the server sets the rest.
-func namedRemote(c *client, write extObject) (apron.Remote, rooms.RemoteID) {
+func namedRemote(c *client, write extObject) (remote.Ext, rooms.RemoteID) {
 	link := c.delegation.link()
 	if link == "" {
-		return apron.Remote{}, rooms.RemoteID{}
+		return remote.Ext{}, rooms.RemoteID{}
 	}
 	var fields struct {
 		RoomID    string         `json:"room_id"`
 		MessageID string         `json:"message_id"`
 		At        jsontext.Value `json:"at"`
 	}
-	if raw, ok := write[apron.RemoteExt]; !ok || json.Unmarshal(raw, &fields) != nil {
-		return apron.Remote{}, rooms.RemoteID{}
+	if raw, ok := write[remote.Key]; !ok || json.Unmarshal(raw, &fields) != nil {
+		return remote.Ext{}, rooms.RemoteID{}
 	}
 	// An at that is no time in log_id form is left out, and the rest kept.
 	var at apron.LogID
 	if len(fields.At) > 0 && json.Unmarshal(fields.At, &at) != nil {
 		at = 0
 	}
-	named := apron.Remote{RoomID: fields.RoomID, MessageID: fields.MessageID, At: at}
+	named := remote.Ext{RoomID: fields.RoomID, MessageID: fields.MessageID, At: at}
 	if named.MessageID == "" {
 		return named, rooms.RemoteID{}
 	}
@@ -2191,7 +2191,7 @@ func removedError(roomID string) *Error {
 	return &Error{
 		Code:    CodeDenied,
 		Message: fmt.Sprintf("This remote user was removed from room %q", roomID),
-		Data:    map[string]any{"ext": map[string]any{apron.RemoteExt: "removed"}},
+		Data:    map[string]any{"ext": map[string]any{remote.Key: "removed"}},
 	}
 }
 
@@ -2265,8 +2265,8 @@ func withoutPush(ctx context.Context) bool {
 }
 
 // stampRemote is ext with remote under ext.remote; ext is not changed.
-func stampRemote(ext extObject, remote apron.Remote) extObject {
-	return ext.With(apron.RemoteExt, remote)
+func stampRemote(ext extObject, origin remote.Ext) extObject {
+	return ext.With(remote.Key, origin)
 }
 
 // Scope. A link acts only in its rooms (LinkOptions.Rooms), and by a
@@ -2287,7 +2287,7 @@ func notJoined(roomID string) *Error {
 	return &Error{
 		Code:    CodeDenied,
 		Message: fmt.Sprintf("The link does not act in room %q", roomID),
-		Data:    map[string]any{"ext": map[string]any{apron.RemoteExt: "not_joined"}},
+		Data:    map[string]any{"ext": map[string]any{remote.Key: "not_joined"}},
 	}
 }
 

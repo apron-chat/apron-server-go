@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
 )
 
@@ -51,7 +52,7 @@ func TestQuoteAndEdits(t *testing.T) {
 }
 
 func TestIdentities(t *testing.T) {
-	remote := apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "ircs://irc.example:6697", UserID: "alice"})
+	fromIRC := apron.Ext{}.With(remote.Key, remote.Ext{Server: "ircs://irc.example:6697", UserID: "alice"})
 	ids := bridge.Identities{Local: "chat.example", MaxName: 20}
 	for _, test := range []struct {
 		u    apron.User
@@ -60,8 +61,8 @@ func TestIdentities(t *testing.T) {
 		{apron.User{UserID: "ada", Name: "Ada", Avatar: "https://chat.example/ada.png"}, bridge.Identity{Name: "Ada (chat.example)", Avatar: "https://chat.example/ada.png"}},
 		{apron.User{UserID: "bob", Avatar: "data:image/png;base64,AAAA"}, bridge.Identity{Name: "bob (chat.example)"}},
 		{apron.User{UserID: "eve", Name: "@here\u200b \u202e\tEve", Avatar: "http://insecure.example/eve.png"}, bridge.Identity{Name: "here Eve (chat.examp"}},
-		{apron.User{UserID: "alice@irc.example:6697", Name: "alice", Ext: remote}, bridge.Identity{Name: "alice (irc.example)"}},
-		{apron.User{UserID: "dan@b.example:8443", Name: "Dan", Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: "wss://B.example:8443/ws", UserID: "dan"})}, bridge.Identity{Name: "Dan (b.example:8443)"}},
+		{apron.User{UserID: "alice@irc.example:6697", Name: "alice", Ext: fromIRC}, bridge.Identity{Name: "alice (irc.example)"}},
+		{apron.User{UserID: "dan@b.example:8443", Name: "Dan", Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: "wss://B.example:8443/ws", UserID: "dan"})}, bridge.Identity{Name: "Dan (b.example:8443)"}},
 	} {
 		if got := ids.Of(test.u); got != test.want {
 			t.Errorf("Of(%+v) = %+v, want %+v", test.u, got, test.want)

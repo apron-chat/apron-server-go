@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/names"
@@ -109,7 +110,7 @@ type userState struct {
 // recordedFrom is a remote user's recorded object, and the remote it
 // was made of.
 type recordedFrom struct {
-	remote apron.Remote
+	remote remote.Ext
 	author roomlog.Author
 }
 
@@ -249,12 +250,12 @@ func (u *userState) from() roomlog.Author {
 	if !u.IsRemote() && u.Link == "" {
 		return roomlog.Author{UserID: u.id, Name: u.Name}
 	}
-	remote := u.remote()
-	if r := u.recorded.Load(); r != nil && r.remote.Equal(remote) && r.author.Name == u.Name {
+	origin := u.remote()
+	if r := u.recorded.Load(); r != nil && r.remote.Equal(origin) && r.author.Name == u.Name {
 		return r.author
 	}
 	author := roomlog.Author{UserID: u.id, Name: u.Name, Ext: u.recordedExt()}
-	u.recorded.Store(&recordedFrom{remote: remote, author: author})
+	u.recorded.Store(&recordedFrom{remote: origin, author: author})
 	return author
 }
 
@@ -615,11 +616,11 @@ func (s *Server) publishUserLocked(u *userState, except *client, before userView
 		// so a change is told as if remote were new.
 		if _, changed := now.shown.Patch(before.shown); changed {
 			before.shown = before.shown.Clone()
-			delete(before.shown.Ext, apron.RemoteExt)
+			delete(before.shown.Ext, remote.Key)
 		}
 		if _, changed := now.you.Patch(before.you); changed {
 			before.you = before.you.Clone()
-			delete(before.you.Ext, apron.RemoteExt)
+			delete(before.you.Ext, remote.Key)
 		}
 	}
 	change := server.UserChange{Before: before.you, After: now.you, ShownBefore: before.shown, ShownAfter: now.shown}

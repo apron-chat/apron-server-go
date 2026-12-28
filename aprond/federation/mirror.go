@@ -979,7 +979,7 @@ func (m *mirror) session(ctx context.Context) error {
 	}
 	q := newFrameQueue()
 	// The auth names this server, as the link's user does in its result.
-	auth := apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: m.f.self})}
+	auth := apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: m.f.self})}
 	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), auth, client.OnFrame(q.push))
 	var you apron.User
 	if err == nil {

@@ -9,6 +9,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -202,7 +203,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// An edit that names a remote ID alone keeps the remote room the
 		// message has.
 		if key != (rooms.RemoteID{}) && named.RoomID == "" {
-			if stored, _ := current.Current().Ext.Remote(); stored.Server != "" {
+			if stored, _ := remote.Of(current.Current().Ext); stored.Server != "" {
 				key.Room = stored.RoomID
 			}
 		}
@@ -261,8 +262,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 			ext = withEditedBy(ext, u.id)
 		} else {
 			ext = withEditedBy(ext, "")
-			if remote, ok := remoteOf(c, u, previous, named); ok {
-				ext = stampRemote(ext, remote)
+			if origin, ok := remoteOf(c, u, previous, named); ok {
+				ext = stampRemote(ext, origin)
 			}
 		}
 		if err := messages.CheckExt(ext); err != nil {

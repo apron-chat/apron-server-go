@@ -5,7 +5,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
@@ -66,8 +65,8 @@ func TestTrustedFederationVectors(t *testing.T) {
 			case c.Want.Refused:
 			case err != nil:
 				t.Errorf("%q: %v", c.Input, err)
-			case address != c.Want.Address || apron.IDHost(address) != c.Want.IDHost:
-				t.Errorf("%q: %q, host %q; want %q, host %q", c.Input, address, apron.IDHost(address), c.Want.Address, c.Want.IDHost)
+			case address != c.Want.Address || remote.IDHost(address) != c.Want.IDHost:
+				t.Errorf("%q: %q, host %q; want %q, host %q", c.Input, address, remote.IDHost(address), c.Want.Address, c.Want.IDHost)
 			}
 		})
 	}

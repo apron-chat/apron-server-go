@@ -190,11 +190,11 @@ func await[T any](ctx context.Context, find func() (T, bool)) (T, bool) {
 // names it sent: an owner that forgot the user, or never had its name,
 // has it with the user's next request.
 func (m *mirror) asUser(userID string) apron.Ext {
-	remote := apron.Remote{UserID: userID}
+	origin := remote.Ext{UserID: userID}
 	if u, ok := m.f.host.User(userID); ok {
-		remote.Name = u.Name
+		origin.Name = u.Name
 	}
-	return apron.Ext{}.With(apron.RemoteExt, remote)
+	return apron.Ext{}.With(remote.Key, origin)
 }
 
 // ownerParams are the params of a write of this server's user on the

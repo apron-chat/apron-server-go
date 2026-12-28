@@ -60,6 +60,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -197,7 +198,7 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	var messageID apron.LogID
 	if err == nil {
-		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}), aprond.Mention(mentions...))
+		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(remote.Ext{RoomID: b.Settings.Channel, MessageID: m.ID}), aprond.Mention(mentions...))
 	}
 	if err != nil {
 		b.host.Logger().Error("posting from the network", "user", m.User, "error", err)
@@ -216,7 +217,7 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 // remote user's @id is the network's, @carol for carol@hooks.example,
 // and a person's, this server's, @carol@hooks.example.
 func (b *Bridge) mentions(text string, person bool) []string {
-	host := apron.IDHost(b.link.Address())
+	host := remote.IDHost(b.link.Address())
 	return bridge.AtMentions(text, func(id string) (string, bool) {
 		userID := id
 		if !person && !strings.Contains(id, "@") {

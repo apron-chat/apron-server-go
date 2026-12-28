@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/aprond/internal/embeds"
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -499,10 +500,10 @@ func (s *Server) liveCommand(c *client, r *roomState, body *apron.Body, kind, te
 	}
 	e := s.newWriteLocked(c, c.user, s.embeds.NewID(), kind, "")
 	e.post = &pendingPost{user: c.user, roomID: r.ID(), replyTo: replyTo, text: text, link: c.delegation.link()}
-	if remote, ok := remoteOf(c, c.user, nil, apron.Remote{}); ok {
+	if origin, ok := remoteOf(c, c.user, nil, remote.Ext{}); ok {
 		// A link's live text is written for the remote server, and
 		// marked so as its posts are (ext:remote).
-		e.post.ext = stampRemote(nil, remote)
+		e.post.ext = stampRemote(nil, origin)
 	}
 	if kind == kindTerminal {
 		e.Title = text

@@ -3668,7 +3668,7 @@ in every room.
 remote user, is owned by it: the user names the principal's ID as its
 owner (`User.Owner`, such as `~ext:irc-bridge`, whose forms may grow,
 such as a principal of a link's own, so an extension reads nothing more
-from it than this), `Bot` tells a bot, and `Remote` (an `apron.Remote`) a
+from it than this), `Bot` tells a bot, and `Remote` (a `remote.Ext`) a
 remote user. People and guests have no owner. An owned user is an account, never retired; a server whose sign-in
 an extension restricts admits it, as the operator let the extension in;
 and no other principal acts as it.
@@ -3795,7 +3795,7 @@ writes as a person who granted it is a
 copy of what they wrote on the remote network, and carries the copy's
 form, `{"server", "room_id", "message_id"}`, without `user_id`: its author
 is in `from`. The extension names the remote room and message with
-`WithRemote(apron.Remote{RoomID, MessageID, At})`, which a remote user's
+`WithRemote(remote.Ext{RoomID, MessageID, At})`, which a remote user's
 message carries beside its `user_id` too: the room and the message where
 it was copied from, on `via` when it is set, else on `server`, which the
 index keys by the link, the remote room, and the remote message; the
@@ -3825,8 +3825,8 @@ not by a link that hosts it (`LinkRoom.Hosted`): a mirror room carries
 its owner's `server` and `room_id`, and the links of others that share
 it on. A thread carries its room's links, but a private one, which no
 link acts in. The server computes it from its links as it
-sends the record (Go clients read it with `apron.Ext.Remote`, which
-reports a room's `remote` with links alone too, as `apron.Remote.Links`), so a
+sends the record (Go clients read it with `remote.Of`, which reports a
+room's `remote` with links alone too, as `remote.Ext.Links`), so a
 room record of the log, in `history` or a webhook's call, carries the
 links of now, not of when it was logged; it drops `remote` from a
 client's `room_set` as ever, and announces the room again, and its
@@ -4402,7 +4402,7 @@ has the parts the examples share.
 2. **Post the network's users as remote users.** For each message from
    the network, `Link.User` the sender's exact ID
    (`RemoteUserKey{ID: <id>}`, of the link's own network), one the network
-   authenticates, and post as it, with `WithRemote(apron.Remote{RoomID:
+   authenticates, and post as it, with `WithRemote(remote.Ext{RoomID:
    <channel>, MessageID: <the network's id, if any>, At: <its time>})`:
    its first post joins it to the room, and a message the network sends
    again is posted once. A Slack user's ID is their workspace's and

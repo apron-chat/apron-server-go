@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -796,16 +797,16 @@ func WithExt(value any) PostOption {
 // room, and the ID (Link.Find). Only a link's Actor writes them: the
 // server drops remote from everyone else's writes, and ignores
 // remote.Server, Via, and UserID here.
-func WithRemote(remote apron.Remote) ReplyOption { return withRemote(remote) }
+func WithRemote(origin remote.Ext) ReplyOption { return withRemote(origin) }
 
-type withRemote apron.Remote
+type withRemote remote.Ext
 
 func (r withRemote) applyPost(p *postRequest) {
-	remote := apron.Remote{RoomID: r.RoomID, MessageID: r.MessageID, At: r.At}
-	if remote.Equal(apron.Remote{}) {
+	origin := remote.Ext{RoomID: r.RoomID, MessageID: r.MessageID, At: r.At}
+	if origin.Equal(remote.Ext{}) {
 		return
 	}
-	p.params.Ext = p.params.Ext.With(apron.RemoteExt, remote)
+	p.params.Ext = p.params.Ext.With(remote.Key, origin)
 }
 
 func (r withRemote) applyStream(p *postRequest) { r.applyPost(p) }
