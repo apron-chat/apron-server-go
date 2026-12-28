@@ -986,6 +986,23 @@ func (h *Host) Rooms() []Room {
 	return views
 }
 
+// MemberIDs returns the user_ids of the room's members, sorted, and false
+// when there is no such room.
+func (h *Host) MemberIDs(roomID string) ([]string, bool) {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	r := h.s.rooms.Get(roomID)
+	if r == nil {
+		return nil, false
+	}
+	ids := make([]string, 0, r.MemberCount())
+	for id := range r.Members() {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, true
+}
+
 // Visible reports whether u may see the room and its messages: a room that
 // is not restricted, or whose private rooms all have u as a member, in u's
 // scope, and that the access policy shows u (Config.Access). An extension
