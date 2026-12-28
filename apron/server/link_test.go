@@ -27,13 +27,25 @@ type linkRoom struct {
 	members map[*server.Conn]string
 	exts    []apron.Ext
 	renames int
+	// hold, if set, holds up the opening of bob@mirror.example's
+	// connection until it is closed, once holding is; opened is closed
+	// once bob is a member.
+	hold, holding, opened chan struct{}
 }
 
 func (b *linkRoom) connected(_ context.Context, c *server.Conn) error {
+	held := b.hold != nil && c.UserID() == "bob@mirror.example"
+	if held {
+		close(b.holding)
+		<-b.hold
+	}
 	if c.Local() {
 		b.mu.Lock()
 		b.members[c] = c.UserID()
 		b.mu.Unlock()
+	}
+	if held {
+		close(b.opened)
 	}
 	return nil
 }
@@ -436,4 +448,23 @@ func TestLinkActsAsItself(t *testing.T) {
 	if len(b.exts) != 0 || b.renames != 0 {
 		t.Errorf("the backend saw %d messages and %d renames", len(b.exts), b.renames)
 	}
+}
+
+// A remote user whose connection opens as the link ends goes with the
+// link, though the backend's OnConnect took a while.
+func TestLinkEndsAsUserOpens(t *testing.T) {
+	b, s := newLinkRoom(t)
+	link := signInLink(t, s, "secret")
+	b.hold, b.holding, b.opened = make(chan struct{}), make(chan struct{}), make(chan struct{})
+	send(t, link, `{"method":"me","id":"bob","params":{"ext":{"remote":{"user_id":"bob"}}}}`)
+	<-b.holding
+	for _, c := range s.Conns() {
+		if c.Local() && c.UserID() == "mirror.example" {
+			c.Close()
+		}
+	}
+	waitFor(t, func() bool { return !slices.Contains(b.memberIDs(), "mirror.example") })
+	close(b.hold)
+	<-b.opened
+	waitFor(t, func() bool { return len(b.memberIDs()) == 0 })
 }

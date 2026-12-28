@@ -88,8 +88,12 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	// (§3.2.2), as for any sign-in.
 	c.hold()
 	defer func() { c.release(r.failed()) }()
-	member, err := l.open()
+	// Before open, which adds c to the link's connections, so that a
+	// connection that ends at once is detached.
+	c.link.Store(l)
+	member, err := l.open(c)
 	if err != nil {
+		c.link.Store(nil)
 		r.fail(s.protocolError(ctx, "auth", err))
 		return
 	}
@@ -98,23 +102,26 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 	// member's ext.
 	you.Ext = you.Ext.With(apron.RemoteExt, apron.Remote{Server: mirror})
 	c.SetIdentity(you)
-	c.link.Store(l)
-	if !l.attach(member, c) {
-		r.fail(s.protocolError(ctx, "auth", apron.ErrClosed))
-		return
-	}
 	r.reply(apron.AuthResult{You: apron.CurrentUser{User: you}})
 }
 
-// open returns the link's member, which it opens unless it is open.
-func (l *link) open() (*Local, error) {
+// open returns the link's member, which it opens unless it is open, and
+// adds c to the connections its frames go to, at once, so that the
+// member's end, from then on, ends c too.
+func (l *link) open(c *Conn) (*Local, error) {
 	l.opening.Lock()
 	defer l.opening.Unlock()
 	l.mu.Lock()
 	member := l.member
-	l.mu.Unlock()
 	if member != nil && !closed(member) {
+		l.setConns(append(slices.Clip(l.conns), c))
+		l.mu.Unlock()
 		return member, nil
+	}
+	l.mu.Unlock()
+	if member != nil {
+		// Ended, before its goroutine ended the link.
+		l.end(member)
 	}
 	host := apron.IDHost(l.mirror)
 	// The member's own frames, its server frame and the replies to its
@@ -129,32 +136,37 @@ func (l *link) open() (*Local, error) {
 		return nil, err
 	}
 	l.mu.Lock()
-	l.member, l.conns = member, nil
-	member.Conn().tee.Store(&[]*Conn{})
+	l.member = member
+	l.setConns([]*Conn{c})
 	l.mu.Unlock()
 	go func() {
 		// A member that ends, such as one removed from the room, ends the
-		// link's connections and its remote users', who leave with it;
-		// the next sign-in opens another.
+		// link; the next sign-in opens another.
 		<-member.Done()
-		l.mu.Lock()
-		if l.member != member {
-			l.mu.Unlock()
-			return
-		}
-		conns, users := l.conns, l.users
-		l.member, l.conns, l.users = nil, nil, map[string]*remoteUser{}
-		l.mu.Unlock()
-		for _, c := range conns {
-			// After what is queued, such as the reply to the link's
-			// own room_leave.
-			c.CloseWithError(apron.Denied("This link is no longer in the room"))
-		}
-		for _, u := range users {
-			u.conn.Close()
-		}
+		l.end(member)
 	}()
 	return member, nil
+}
+
+// end ends the link, if member is still its member: its connections and
+// its remote users' end, and the users leave with it.
+func (l *link) end(member *Local) {
+	l.mu.Lock()
+	if l.member != member {
+		l.mu.Unlock()
+		return
+	}
+	conns, users := l.conns, l.users
+	l.member, l.conns, l.users = nil, nil, map[string]*remoteUser{}
+	l.mu.Unlock()
+	for _, c := range conns {
+		// After what is queued, such as the reply to the link's own
+		// room_leave.
+		c.CloseWithError(apron.Denied("This link is no longer in the room"))
+	}
+	for _, u := range users {
+		u.conn.Close()
+	}
 }
 
 // closed reports whether a Local connection ended.
@@ -165,18 +177,6 @@ func closed(c *Local) bool {
 	default:
 		return false
 	}
-}
-
-// attach adds c to the connections that member's frames go to, and
-// reports false when member is no longer the link's.
-func (l *link) attach(member *Local, c *Conn) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.member != member {
-		return false
-	}
-	l.setConns(append(slices.Clip(l.conns), c))
-	return true
 }
 
 // detach forgets a connection of the link that ended.
@@ -326,7 +326,8 @@ func (l *link) found(id, name string) (conn *Local, stale, ok bool) {
 // user returns the connection of the mirror's user id, which it opens as
 // the remote user id@host, named name, or id, unless it is open; and
 // whether the open one is to take name, which is not "" and not the name
-// its link last had it take, which it notes as taken.
+// its link last had it take, which it notes as taken. A new user is
+// refused while the link ends.
 func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	l.opening.Lock()
 	defer l.opening.Unlock()
@@ -356,6 +357,12 @@ func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	// too. Replies to its calls are its own.
 	conn.Conn().tee.Store(&[]*Conn{})
 	l.mu.Lock()
+	if l.member == nil || closed(l.member) {
+		// The link ended as the user opened: the user goes with it.
+		l.mu.Unlock()
+		conn.Close()
+		return nil, false, apron.Denied("This link is no longer in the room")
+	}
 	l.users[id] = &remoteUser{conn: conn, name: name}
 	l.mu.Unlock()
 	return conn, false, nil
