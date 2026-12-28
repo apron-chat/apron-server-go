@@ -112,14 +112,17 @@ type Conn struct {
 	options Options
 	// queue is the batches waiting to be written, a ring that grows to
 	// Options.Queue, from head, of n of them, under qmu. idle is set while
-	// the writer waits for a batch, which whoever queues the next wakes
-	// it for, with a token on wake.
+	// no writer runs, once started: whoever queues the next batch starts
+	// one (Wake), which writes until the queue is empty, so that an idle
+	// connection, as most are, keeps no goroutine for it.
 	qmu   sync.Mutex
 	queue []batch
 	head  int
 	n     int
 	idle  bool
-	wake  chan struct{}
+	// writer is writeLoop, made once, which a go statement starts without
+	// allocating.
+	writer func()
 	// paced is set while Serve's worker waits for the queue to drain below
 	// half (paceAt), for a token on room, which is made the first time it
 	// waits.
@@ -158,7 +161,8 @@ type Conn struct {
 
 // NewConn returns the runtime of a connection on t. Start starts it.
 func NewConn(t Writer, options Options) *Conn {
-	c := &Conn{t: t, options: options, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	c := &Conn{t: t, options: options, done: make(chan struct{})}
+	c.writer = c.writeLoop
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.lastFrame.Store(time.Now().UnixNano())
 	if options.WriteTimeout > 0 {
@@ -170,7 +174,15 @@ func NewConn(t Writer, options Options) *Conn {
 
 // Start starts the writer and, with ping, the pinger.
 func (c *Conn) Start(ping bool) {
-	go c.writeLoop()
+	// What was queued before is written now; until then, nobody started a
+	// writer for it, as idle was not set.
+	c.qmu.Lock()
+	run := c.n > 0
+	c.idle = !run
+	c.qmu.Unlock()
+	if run {
+		go c.writer()
+	}
 	if ping && c.options.PingInterval > 0 {
 		// A timer, not a goroutine, waits for each ping: an idle
 		// connection keeps no goroutine for its pings.
@@ -239,12 +251,10 @@ func (c *Conn) SendFrameDeferred(frame []byte) (queued, wake bool) {
 	return c.enqueueDeferred(batch{one: frame})
 }
 
-// Wake wakes the writer for what SendFrameDeferred queued.
+// Wake starts the writer for what SendFrameDeferred queued; only the
+// caller told to wake it does, so that one writer runs at a time.
 func (c *Conn) Wake() {
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
+	go c.writer()
 }
 
 func (c *Conn) enqueueDeferred(b batch) (queued, wake bool) {
@@ -297,37 +307,31 @@ func (c *Conn) grow() bool {
 	return true
 }
 
-// next returns the next batch to write, waiting for one, or reports false
-// once the connection stopped.
+// next returns the next batch to write, or reports false once the queue is
+// empty, when the writer ends and whoever queues the next batch starts
+// another, or the connection stopped.
 func (c *Conn) next() (batch, bool) {
-	for {
-		if c.stopped.Load() {
-			return batch{}, false
-		}
-		c.qmu.Lock()
-		if c.n > 0 {
-			b := c.queue[c.head]
-			c.queue[c.head] = batch{}
-			c.head = (c.head + 1) % len(c.queue)
-			c.n--
-			if c.paced && c.n < c.paceAt() {
-				c.paced = false
-				select {
-				case c.room <- struct{}{}:
-				default:
-				}
-			}
-			c.qmu.Unlock()
-			return b, true
-		}
+	if c.stopped.Load() {
+		return batch{}, false
+	}
+	c.qmu.Lock()
+	defer c.qmu.Unlock()
+	if c.n == 0 {
 		c.idle = true
-		c.qmu.Unlock()
+		return batch{}, false
+	}
+	b := c.queue[c.head]
+	c.queue[c.head] = batch{}
+	c.head = (c.head + 1) % len(c.queue)
+	c.n--
+	if c.paced && c.n < c.paceAt() {
+		c.paced = false
 		select {
-		case <-c.done:
-			return batch{}, false
-		case <-c.wake:
+		case c.room <- struct{}{}:
+		default:
 		}
 	}
+	return b, true
 }
 
 // paceAt is how many batches waiting hold up Serve's worker: half the
