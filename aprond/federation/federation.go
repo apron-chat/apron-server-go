@@ -359,6 +359,38 @@ func remoteReason(err error) string {
 // refusal reports whether err is an error reply that the same request
 // would get again: an Apron error but retry_after and internal_error, and
 // not the error of a connection that ended.
+// signInOutcome is what a sign-in as this server's link came to (signIn).
+type signInOutcome string
+
+const (
+	signedIn      signInOutcome = "signed_in"
+	signInRefused signInOutcome = "refusal"
+	signInRetry   signInOutcome = "retry"
+)
+
+// signIn is what the owner's reply to a sign-in as the link of the mirror
+// at self came to: you, the user of its result, or err, its error. It
+// signed in when you is the link's own user, bound to self, as its
+// ext.remote.server says, the two compared once normalized (ext:remote,
+// "Addresses"); it is refused when the owner refused it (refusal), or
+// bound the link to another server; and it is to be tried again after any
+// other error, such as retry_after, internal_error, or a connection that
+// failed.
+func signIn(self string, you apron.User, err error) signInOutcome {
+	switch {
+	case err != nil && refusal(err):
+		return signInRefused
+	case err != nil:
+		return signInRetry
+	}
+	remote, _ := you.Ext.Remote()
+	bound, err := apron.NormalizeAddress(remote.Server)
+	if normalized, selfErr := apron.NormalizeAddress(self); err != nil || selfErr != nil || bound != normalized || remote.UserID != "" {
+		return signInRefused
+	}
+	return signedIn
+}
+
 func refusal(err error) bool {
 	e, ok := errors.AsType[*apron.Error](err)
 	return ok && e.Code != apron.CodeRetryAfter && e.Code != apron.CodeInternalError && !errors.Is(err, apron.ErrClosed)

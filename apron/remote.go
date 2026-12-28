@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -159,11 +160,28 @@ func NormalizeAddress(address string) (string, error) {
 		// scheme without //.
 		return "", fmt.Errorf("apron: %q is no address: it needs scheme://host", address)
 	}
+	if !validPort(u) {
+		return "", fmt.Errorf("apron: %q is no address: its port is not 1 to 65535", address)
+	}
 	normalized := strings.ToLower(scheme) + "://" + lowerHost(host)
 	if hasPath {
 		normalized += "/" + path
 	}
 	return normalized, nil
+}
+
+// validPort reports whether a URL's host has no port, or one of 1 to
+// 65535: url.Parse takes any digits, and a host such as b.example:8443:1,
+// whose port it reads as 1.
+func validPort(u *url.URL) bool {
+	if !strings.HasPrefix(u.Host, "[") && strings.Contains(u.Hostname(), ":") {
+		return false
+	}
+	if !strings.Contains(strings.TrimPrefix(u.Host, "["+u.Hostname()+"]"), ":") {
+		return true
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && 1 <= port && port <= 65535
 }
 
 // DisplayHost is the host of address as clients show it beside a remote

@@ -26,6 +26,7 @@ func TestNormalizeAddress(t *testing.T) {
 	for _, address := range []string{
 		"", "b.example", "wss:b.example", "wss://", "wss:///ws", "wss://bob@b.example/ws",
 		"wss://b.example/ws?x=1", "wss://b.example/ws#top", "wss://b.example/a b", "/ws",
+		"wss://b.example:99999/ws", "wss://b.example:8443:1/ws", "wss://b.example:0/ws", "wss://b.example:/ws",
 	} {
 		if got, err := apron.NormalizeAddress(address); err == nil {
 			t.Errorf("NormalizeAddress(%q) = %q", address, got)

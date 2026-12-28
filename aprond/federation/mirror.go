@@ -531,7 +531,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	}
 	defer conn.Close()
 	you := conn.Identity()
-	if remote, _ := you.Ext.Remote(); remote.Server != f.self || remote.UserID != "" {
+	if signIn(f.self, you, nil) != signedIn {
 		return aprond.InvalidParams(fmt.Sprintf("The invite signs in as %s, which is no link of this server's (%s) on %s", you.UserID, f.self, p.host))
 	}
 	// What the owner logged by now, of every room of the link's, before it
@@ -980,15 +980,19 @@ func (m *mirror) session(ctx context.Context) error {
 	// The auth names this server, as the link's user does in its result.
 	auth := apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: m.f.self})}
 	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), auth, client.OnFrame(q.push))
-	if refusal(err) {
-		return fmt.Errorf("%w: %v", errRefused, err)
+	var you apron.User
+	if err == nil {
+		defer conn.Close()
+		you = conn.Identity()
 	}
-	if err != nil {
+	switch signIn(m.f.self, you, err) {
+	case signInRetry:
 		return err
-	}
-	defer conn.Close()
-	if remote, _ := conn.Identity().Ext.Remote(); remote.Server != m.f.self || remote.UserID != "" {
-		return fmt.Errorf("%w: %s is no link of this server's", errRefused, conn.UserID())
+	case signInRefused:
+		if err == nil {
+			err = fmt.Errorf("%s is no link of this server's", you.UserID)
+		}
+		return fmt.Errorf("%w: %v", errRefused, err)
 	}
 	// The work beside the session ends with it, before the next begins.
 	var beside sync.WaitGroup
