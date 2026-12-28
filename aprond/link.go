@@ -1077,6 +1077,16 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 		return nil, fmt.Errorf("apron: a remote user's avatar is an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes)
 	}
 	s := l.host.s
+	// The link's user, which exists for most calls, is found under the
+	// read lock, so that a link's writes, each of which finds its user
+	// first, do not take turns at the write lock for it.
+	s.mu.RLock()
+	u := s.remoteUserLocked(remoteKey{server: origin, id: id}, false)
+	if !s.closed && u != nil && l.ownsLocked(u) && !u.Forgotten && (origin == l.address || s.links[origin] == nil) {
+		s.mu.RUnlock()
+		return l.acting.actor(u.id), nil
+	}
+	s.mu.RUnlock()
 	owner := l.acting.principal.id()
 	s.mu.Lock()
 	if s.closed {
@@ -1087,7 +1097,7 @@ func (l *Link) User(ctx context.Context, key RemoteUserKey, options RemoteUserOp
 		s.unlock()
 		return nil, fmt.Errorf("%w: this server links to %s itself, which extension %s holds", ErrRemoteUserTaken, origin, other.host.name)
 	}
-	u := s.remoteUserLocked(remoteKey{server: origin, id: id}, true)
+	u = s.remoteUserLocked(remoteKey{server: origin, id: id}, true)
 	takeOver := u != nil && !l.ownsLocked(u) && origin == l.address && u.Remote.Via != ""
 	switch {
 	case u != nil && !l.ownsLocked(u) && !takeOver:
