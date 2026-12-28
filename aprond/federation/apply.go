@@ -411,28 +411,10 @@ func (m *mirror) rename(ctx context.Context, u apron.User) {
 
 // ---- Messages ----
 
-// seenKey keeps the log_id of the latest snapshot applied of an owner's
-// message, and reactionsKey of its latest reactions record.
-func (m *mirror) seenKey(ownerMessage apron.LogID) string {
-	return m.key("seen", ownerMessage.String())
-}
-
-func (m *mirror) reactionsKey(ownerMessage apron.LogID) string {
-	return m.key("reactions", ownerMessage.String())
-}
-
-// hideKey keeps a copy here that an admin or a moderator hid.
-func hideKey(id apron.LogID) string { return "hide " + id.String() }
-
 // hidden reports whether a copy here is hidden.
 func (f *Federation) hidden(id apron.LogID) bool {
 	found, _ := f.host.Store().Get(hideKey(id), new(bool))
 	return found
-}
-
-// copyKey keeps a copied, of the copy of an owner's message.
-func (m *mirror) copyKey(ownerMessage apron.LogID) string {
-	return m.key("copy", ownerMessage.String())
 }
 
 // copied is what the mirror keeps of a copy: the owner's room that the

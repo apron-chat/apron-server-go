@@ -153,7 +153,7 @@ func TestMirrorRaces(t *testing.T) {
 		eventually(t, "the join is about to be sent", func() bool {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			return m.busy > 0 && len(w.fb.host.Store().Keys(m.key("pending", ""))) > 0
+			return m.busy > 0 && len(w.fb.host.Store().Keys(m.prefix(kindPending))) > 0
 		})
 		conn, err := m.connection(testContext(t))
 		if err != nil {
@@ -489,14 +489,14 @@ func TestConnectRaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		var state map[string]any
-		if _, err := kv.Get(keyMirror+addressA, &state); err != nil {
+		if _, err := kv.Get(mirrorKey(addressA), &state); err != nil {
 			t.Fatal(err)
 		}
 		state["rewinds"] = []any{map[string]any{"room": "", "from": from}}
-		if err := kv.Put(keyMirror+addressA, state); err != nil {
+		if err := kv.Put(mirrorKey(addressA), state); err != nil {
 			t.Fatal(err)
 		}
-		if err := kv.Put(c.mirror().key("cursor"), last); err != nil {
+		if err := kv.Put(c.mirror().cursorKey(), last); err != nil {
 			t.Fatal(err)
 		}
 		c.restartMirror(func() { c.relay.set(func(r *relay) { r.down = false }) })

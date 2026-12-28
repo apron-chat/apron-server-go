@@ -135,12 +135,6 @@ type peer struct {
 	mirror  *mirror
 }
 
-// Store keys. Addresses hold no space.
-const (
-	keyLink   = "link "   // + address: the owner role's link to a mirror
-	keyMirror = "mirror " // + address: the mirror role's state for an owner
-)
-
 func (f *Federation) Init(r *aprond.Registrar) error {
 	if f.Settings.Self == "" {
 		return nil

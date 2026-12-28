@@ -289,7 +289,7 @@ func TestOwnerRefuses(t *testing.T) {
 		}
 		eventually(t, "Fay's join on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "fay@b.example") })
 		m := w.mirror()
-		eventually(t, "the mirror gives up on Ann's join", func() bool { return len(w.fb.host.Store().Keys(m.key("pending", ""))) == 0 })
+		eventually(t, "the mirror gives up on Ann's join", func() bool { return len(w.fb.host.Store().Keys(m.prefix(kindPending))) == 0 })
 		owner.set(nil)
 		if failed != mostTries || history > 0 {
 			t.Fatalf("%d joins of Ann's sent, and %d history pages read", failed, history)
@@ -719,9 +719,9 @@ func TestRejoinPassesOverRemoved(t *testing.T) {
 
 	// The mark goes with the rest of the owner's state once it revokes.
 	kv, m := w.fb.host.Store(), w.mirror()
-	eventually(t, "the owner refuses frank's join again", func() bool { return len(kv.Keys(m.key("removed", ""))) == 1 })
+	eventually(t, "the owner refuses frank's join again", func() bool { return len(kv.Keys(m.prefix(kindRemoved))) == 1 })
 	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the mirror forgets the removal", func() bool { return len(kv.Keys(m.key("removed", ""))) == 0 })
+	eventually(t, "the mirror forgets the removal", func() bool { return len(kv.Keys(m.prefix(kindRemoved))) == 0 })
 }

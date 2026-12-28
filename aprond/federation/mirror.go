@@ -230,30 +230,24 @@ func (m *mirror) setState(state MirrorState) {
 	m.mu.Unlock()
 }
 
-// key is a store key of the mirror's: kind, the owner's address, and the
-// parts.
-func (m *mirror) key(kind string, parts ...string) string {
-	return strings.Join(append([]string{kind, m.p.address}, parts...), " ")
-}
-
 // loadMirror reads the mirror of p's from the store.
 func loadMirror(f *Federation, p *peer) (*mirror, error) {
 	m := newMirror(f, p)
 	kv := f.host.Store()
 	var state mirrorState
-	if _, err := kv.Get(keyMirror+p.address, &state); err != nil {
+	if _, err := kv.Get(mirrorKey(p.address), &state); err != nil {
 		return nil, err
 	}
-	if _, err := kv.Get(m.key("cursor"), &m.cursor); err != nil {
+	if _, err := kv.Get(m.cursorKey(), &m.cursor); err != nil {
 		return nil, err
 	}
-	if _, err := kv.Get(m.key("look"), &m.look); err != nil {
+	if _, err := kv.Get(m.lookKey(), &m.look); err != nil {
 		return nil, err
 	}
 	m.token, m.unlisted = state.Token, m.look != 0
 	// A version that sent each user's name once kept which it sent; each
 	// request carries the name now (asUser).
-	for _, key := range kv.Keys(m.key("own", "")) {
+	for _, key := range kv.Keys(m.prefix(kindOwn)) {
 		if err := kv.Delete(key); err != nil {
 			return nil, err
 		}
@@ -287,7 +281,7 @@ func (m *mirror) saveLocked() error {
 	for _, s := range m.listLocked() {
 		state.Shares = append(state.Shares, storedShare{s, s.stopped()})
 	}
-	return m.f.host.Store().Put(keyMirror+m.p.address, state)
+	return m.f.host.Store().Put(mirrorKey(m.p.address), state)
 }
 
 // listLocked is a copy of the mirror's shares, stopped ones too; f.mu is
@@ -354,7 +348,7 @@ func (m *mirror) advance(id apron.LogID) error {
 	}
 	m.cursor = id
 	m.f.mu.Unlock()
-	return m.f.host.Store().Put(m.key("cursor"), id)
+	return m.f.host.Store().Put(m.cursorKey(), id)
 }
 
 // position is the mirror's place.
@@ -443,8 +437,8 @@ func (m *mirror) leave(ctx context.Context, conn *client.Conn, shares []share) {
 // they are made again.
 func (m *mirror) forgetIDs() error {
 	kv := m.f.host.Store()
-	for _, kind := range []string{"user", "local", "removed"} {
-		for _, key := range kv.Keys(m.key(kind, "")) {
+	for _, kind := range []string{kindOwnerUser, kindLocalUser, kindRemoved} {
+		for _, key := range kv.Keys(m.prefix(kind)) {
 			if err := kv.Delete(key); err != nil {
 				return err
 			}
@@ -592,7 +586,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 		// Kept first, so that a crash in between leaves no share whose owner's
 		// log is read from its start.
 		m.cursor = s.Start
-		err = f.host.Store().Put(m.key("cursor"), m.cursor)
+		err = f.host.Store().Put(m.cursorKey(), m.cursor)
 	}
 	if m.look == 0 {
 		// What is said in its threads from now on finds no mirror thread, until
@@ -1574,7 +1568,7 @@ func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
 		}
 		if waiting == nil {
 			waiting = make(map[[2]string]bool)
-			for _, key := range kv.Keys(m.key("pending", "")) {
+			for _, key := range kv.Keys(m.prefix(kindPending)) {
 				var change pending
 				if found, err := kv.Get(key, &change); err == nil && found {
 					waiting[[2]string{change.User, change.Room}] = true
@@ -1585,7 +1579,7 @@ func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
 			if there[id] || waiting[[2]string{id, s.OwnerRoom}] {
 				continue
 			}
-			if removed, err := kv.Get(m.key("removed", id, s.OwnerRoom), new(bool)); err != nil || removed {
+			if removed, err := kv.Get(m.removedKey(id, s.OwnerRoom), new(bool)); err != nil || removed {
 				continue
 			}
 			if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: true, LogID: m.f.host.LastLogID()}); err != nil {
@@ -1608,7 +1602,7 @@ func (m *mirror) setLookLocked(place apron.LogID) error {
 		return nil
 	}
 	m.look = place
-	return m.f.host.Store().Put(m.key("look"), place)
+	return m.f.host.Store().Put(m.lookKey(), place)
 }
 
 // checkPrivate stops a public mirror room whose owner's room is private:

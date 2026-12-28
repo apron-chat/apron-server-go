@@ -101,7 +101,7 @@ func (f *Federation) makeAccount(ctx context.Context, p *peer) (*aprond.Bot, err
 	if err != nil {
 		return nil, err
 	}
-	if err := f.host.Store().Put(keyLink+p.address, true); err != nil {
+	if err := f.host.Store().Put(linkKey(p.address), true); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()

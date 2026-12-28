@@ -346,21 +346,21 @@ func (m *mirror) noteUser(ownerID, localID string) {
 		return
 	}
 	kv := m.f.host.Store()
-	_ = kv.Put(m.key("user", ownerID), localID)
-	_ = kv.Put(m.key("local", localID), ownerID)
+	_ = kv.Put(m.ownerUserKey(ownerID), localID)
+	_ = kv.Put(m.localUserKey(localID), ownerID)
 }
 
 // localOf is the user here the owner's user ownerID is, as noted.
 func (m *mirror) localOf(ownerID string) (string, bool) {
 	var local string
-	found, _ := m.f.host.Store().Get(m.key("user", ownerID), &local)
+	found, _ := m.f.host.Store().Get(m.ownerUserKey(ownerID), &local)
 	return local, found && local != ""
 }
 
 // ownerOf is the owner's user_id of the user here localID, as noted.
 func (m *mirror) ownerOf(localID string) (string, bool) {
 	var owner string
-	found, _ := m.f.host.Store().Get(m.key("local", localID), &owner)
+	found, _ := m.f.host.Store().Get(m.localUserKey(localID), &owner)
 	return owner, found && owner != ""
 }
 
@@ -375,7 +375,7 @@ func (m *mirror) sendRename(ctx context.Context, conn *client.Conn, localID stri
 	for {
 		u, ok := m.f.host.User(localID)
 		if !ok {
-			return kv.Delete(m.key("dirty", localID))
+			return kv.Delete(m.dirtyKey(localID))
 		}
 		asking, cancel := context.WithTimeout(ctx, m.f.within)
 		_, _, err := m.call(asking, conn, "", "me", map[string]any{"ext": m.asUser(localID)}, false)
@@ -385,7 +385,7 @@ func (m *mirror) sendRename(ctx context.Context, conn *client.Conn, localID stri
 		}
 		// A change of the name while it was sent is seen here, or marks it
 		// again after this (profileChanged).
-		if err := kv.Delete(m.key("dirty", localID)); err != nil {
+		if err := kv.Delete(m.dirtyKey(localID)); err != nil {
 			return err
 		}
 		if now, ok := m.f.host.User(localID); !ok || now.Name == u.Name {
@@ -433,7 +433,7 @@ func (m *mirror) hasMember(userID string) bool {
 
 // renamed marks the name of this server's user to go to the owner.
 func (m *mirror) renamed(userID string) error {
-	if err := m.f.host.Store().Put(m.key("dirty", userID), true); err != nil {
+	if err := m.f.host.Store().Put(m.dirtyKey(userID), true); err != nil {
 		return err
 	}
 	m.wakeUp()
@@ -491,11 +491,11 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 func (m *mirror) queueMembership(change pending) error {
 	kv := m.f.host.Store()
 	if change.Joined {
-		if err := kv.Delete(m.key("removed", change.User, change.Room)); err != nil {
+		if err := kv.Delete(m.removedKey(change.User, change.Room)); err != nil {
 			return err
 		}
 	}
-	return kv.Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User, change.Room), change)
+	return kv.Put(m.pendingKey(change), change)
 }
 
 // ---- The work beside a session ----
@@ -569,16 +569,14 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 	kv := m.f.host.Store()
 	// waiting are the keys of what waits, by what it is of (mirror.later).
 	waiting := map[string][]string{listKey: nil}
-	pending := m.key("pending", "")
-	keys := kv.Keys(pending)
+	keys := kv.Keys(m.prefix(kindPending))
 	slices.Sort(keys)
 	for _, key := range keys {
-		_, rest, _ := strings.Cut(strings.TrimPrefix(key, pending), " ")
-		userID, _, _ := strings.Cut(rest, " ")
+		userID := m.pendingUser(key)
 		waiting[userID+membershipsKey] = append(waiting[userID+membershipsKey], key)
 	}
-	for _, key := range kv.Keys(m.key("dirty", "")) {
-		waiting[strings.TrimPrefix(key, m.key("dirty", ""))] = []string{key}
+	for _, key := range kv.Keys(m.prefix(kindDirty)) {
+		waiting[strings.TrimPrefix(key, m.prefix(kindDirty))] = []string{key}
 	}
 	maps.DeleteFunc(m.later, func(who string, _ putOff) bool { _, ok := waiting[who]; return !ok })
 	// Those never put off first: the list, then each user's rename, and
@@ -642,14 +640,10 @@ func (m *mirror) sendMemberships(ctx context.Context, conn *client.Conn, userID 
 		if found, err := kv.Get(key, &change); err != nil || !found {
 			continue
 		}
-		method := "room_leave"
-		if change.Joined {
-			method = "room_join"
-		}
 		s, shared := m.share(change.Room)
 		params := map[string]any{"room_id": change.Room, "ext": m.asUser(change.User)}
 		asking, cancel := context.WithTimeout(ctx, m.f.within)
-		_, _, err := m.call(asking, conn, requestID(change.User, method+":"+change.Room+":"+change.LogID.String()), method, params, false)
+		_, _, err := m.call(asking, conn, change.requestID(), change.method(), params, false)
 		cancel()
 		if err != nil {
 			if !m.givesUp(ctx, userID+membershipsKey, err) {
@@ -664,7 +658,7 @@ func (m *mirror) sendMemberships(ctx context.Context, conn *client.Conn, userID 
 			case "removed":
 				// rejoin joins the user to the room no more, until the
 				// user joins the mirror room again (queueMembership).
-				if err := kv.Put(m.key("removed", change.User, change.Room), true); err != nil {
+				if err := kv.Put(m.removedKey(change.User, change.Room), true); err != nil {
 					return err
 				}
 			}

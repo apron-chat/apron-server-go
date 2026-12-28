@@ -945,7 +945,7 @@ func TestRevokeForgetsUsers(t *testing.T) {
 	}
 	// Nor what the mirror noted of which user is which.
 	kv, m := w.fb.host.Store(), w.mirror()
-	if ids := append(kv.Keys(m.key("user", "")), kv.Keys(m.key("local", ""))...); len(ids) > 0 {
+	if ids := append(kv.Keys(m.prefix(kindOwnerUser)), kv.Keys(m.prefix(kindLocalUser))...); len(ids) > 0 {
 		t.Fatalf("B keeps the ID map %v", ids)
 	}
 	if m := find(t, w.carol, w.ownerRoom, withText("from bob")); m.From.UserID != "bob@b.example" || m.From.Name == "" {
