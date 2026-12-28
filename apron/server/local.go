@@ -211,15 +211,17 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 		s.serving.Done()
 		return nil, err
 	}
-	go func() {
+	// ctx ends as the connection stops (newConn): no goroutine waits for
+	// it meanwhile, so that an idle Local, such as a linked server's
+	// user's, keeps none.
+	context.AfterFunc(ctx, func() {
 		defer s.serving.Done()
-		<-c.Done()
 		l.shut(apron.ErrClosed)
 		s.mu.Lock()
 		s.forgetConn(c)
 		s.mu.Unlock()
 		s.disconnected(c)
-	}()
+	})
 	return l, nil
 }
 
