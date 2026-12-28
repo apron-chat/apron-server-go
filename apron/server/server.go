@@ -229,7 +229,8 @@ type Config struct {
 	// user's room_leave ends its connection. As accounts do, the link's
 	// member and its remote users stay while no connection of the link is
 	// open, and the mirror reads what it missed with history; the member's
-	// end, as when the backend removes it, ends the link's connections.
+	// end, as when the backend removes it, ends the link's connections and
+	// its remote users'.
 	// DialLink opens a connection of a link from this side.
 	Links func(ctx context.Context, token, stated string) (mirror string, ok bool)
 	// Address is this server's own address (§1) as other servers reach

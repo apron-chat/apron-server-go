@@ -26,7 +26,9 @@ import (
 // connection asks for in the user objects it makes of it, so that its
 // records carry ext.remote, is an owner as it is. Like an account, the
 // link and its remote users stay in the room while no connection of the
-// link is open: the mirror reads what it missed with history.
+// link is open: the mirror reads what it missed with history. The
+// member's end, as when the backend removes the link, ends its remote
+// users too.
 type link struct {
 	s      *Server
 	mirror string
@@ -150,18 +152,22 @@ func (l *link) open() (*Local, error) {
 	l.mu.Unlock()
 	go func() {
 		// A member that ends, such as one removed from the room, ends the
-		// link's connections; the next sign-in opens another.
+		// link's connections and its remote users', who leave with it;
+		// the next sign-in opens another.
 		<-member.Done()
 		l.mu.Lock()
 		if l.member != member {
 			l.mu.Unlock()
 			return
 		}
-		conns := l.conns
-		l.member, l.conns = nil, nil
+		conns, users := l.conns, l.users
+		l.member, l.conns, l.users = nil, nil, map[string]*Local{}
 		l.mu.Unlock()
 		for _, c := range conns {
 			c.Close()
+		}
+		for _, u := range users {
+			u.Close()
 		}
 	}()
 	return member, nil
