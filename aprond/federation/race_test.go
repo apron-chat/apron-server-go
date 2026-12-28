@@ -680,6 +680,9 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	// whose threads it may lack, the mirror's look stays.
 	c.fb.mu.Lock()
 	m.shares[room].State, m.look = shareListing, 1
+	// Short enough that 500 members take more than one, as members are
+	// made fast.
+	c.fb.piece = time.Millisecond
 	c.fb.mu.Unlock()
 	view.RoomID = "a-large-thread"
 	for i := range 500 {

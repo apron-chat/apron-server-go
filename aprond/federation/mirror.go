@@ -1255,7 +1255,9 @@ const listPiece = 50 * time.Millisecond
 // piece of that (listPiece), and reports whether it is the last: each begins
 // anew, with what is left to do.
 func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whole bool, err error) {
-	until := time.Now().Add(listPiece)
+	m.f.mu.Lock()
+	until := time.Now().Add(m.f.piece)
+	m.f.mu.Unlock()
 	joined := make(map[string]*apron.RoomView)
 	for i := range l.joined {
 		view := &l.joined[i]

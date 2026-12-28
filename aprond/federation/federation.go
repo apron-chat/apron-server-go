@@ -77,6 +77,9 @@ type Federation struct {
 	// long a write sent to an owner waits for the owner's record, and
 	// waitConn for a connection.
 	least, within, waitConn time.Duration
+	// piece is how long the mirror applies an owner's list for at a time
+	// (listPiece), guarded by mu.
+	piece time.Duration
 
 	mu sync.Mutex
 	// peers are the servers this one links to, by address; rooms the
@@ -157,6 +160,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	f.least = cmp.Or(f.least, time.Second)
 	f.within = cmp.Or(f.within, 10*time.Second)
 	f.waitConn = cmp.Or(f.waitConn, 5*time.Second)
+	f.piece = cmp.Or(f.piece, listPiece)
 	f.peers, f.rooms = make(map[string]*peer), make(map[string]*share)
 	kv := r.Store()
 	for _, key := range kv.Keys(keyMirror) {
