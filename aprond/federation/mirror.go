@@ -982,8 +982,10 @@ func (m *mirror) session(ctx context.Context) error {
 		return errRevoked
 	}
 	q := newFrameQueue()
-	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), apron.AuthParams{Scheme: "token", Token: token}, client.OnFrame(q.push))
-	if e, ok := errors.AsType[*apron.Error](err); ok && e.Code == apron.CodeDenied {
+	// The auth names this server, as the link's user does in its result.
+	auth := apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: m.f.self})}
+	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), auth, client.OnFrame(q.push))
+	if refusal(err) {
 		return fmt.Errorf("%w: %v", errRefused, err)
 	}
 	if err != nil {

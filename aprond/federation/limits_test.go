@@ -611,3 +611,38 @@ func TestRecordPastLimits(t *testing.T) {
 		t.Fatalf("the session ends, and the next one at the same record: %v", err)
 	}
 }
+
+// A mirror whose sign-in the owner refuses, with any error it would get
+// again, such as ssh-chat's unsupported Invalid invite, stops dialing, as
+// for denied; its auth names it in ext.remote.server.
+func TestOwnerRefusesSignIn(t *testing.T) {
+	t.Parallel()
+	w, owner := setUpRefusing(t)
+	var mu sync.Mutex
+	var named string
+	owner.set(func(method string, params jsontext.Value) *apron.Error {
+		if method != "auth" {
+			return nil
+		}
+		var auth apron.AuthParams
+		_ = json.Unmarshal(params, &auth)
+		remote, _ := auth.Ext.Remote()
+		mu.Lock()
+		named = remote.Server
+		mu.Unlock()
+		return apron.Unsupported("Invalid invite")
+	})
+	m := w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	eventually(t, "the mirror is refused", func() bool {
+		state, _ := w.fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if named != addressB {
+		t.Errorf("the auth's ext.remote.server: %q, want %s", named, addressB)
+	}
+}
