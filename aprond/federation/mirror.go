@@ -436,13 +436,14 @@ func (m *mirror) leave(ctx context.Context, conn *client.Conn, shares []share) {
 }
 
 // forgetIDs forgets what the mirror noted of which user here each of the
-// owner's users is, and of the user_ids of this server's users there
-// (noteUser), as the owner's users here go (Federation.retire): the users
-// are gone, and the owner's answers and records note them again as they
-// are made again.
+// owner's users is, of the user_ids of this server's users there
+// (noteUser), and of which the owner removed from its rooms
+// (sendMemberships), as the owner's users here go (Federation.retire): the
+// users are gone, and the owner's answers and records note them again as
+// they are made again.
 func (m *mirror) forgetIDs() error {
 	kv := m.f.host.Store()
-	for _, kind := range []string{"user", "local"} {
+	for _, kind := range []string{"user", "local", "removed"} {
 		for _, key := range kv.Keys(m.key(kind, "")) {
 			if err := kv.Delete(key); err != nil {
 				return err

@@ -714,4 +714,12 @@ func TestRejoinPassesOverRemoved(t *testing.T) {
 	}
 	join("frank")
 	eventually(t, "frank's own join goes", func() bool { return joinsOf("frank") == 3 })
+
+	// The mark goes with the rest of the owner's state once it revokes.
+	kv, m := w.fb.host.Store(), w.mirror()
+	eventually(t, "the owner refuses frank's join again", func() bool { return len(kv.Keys(m.key("removed", ""))) == 1 })
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror forgets the removal", func() bool { return len(kv.Keys(m.key("removed", ""))) == 0 })
 }
