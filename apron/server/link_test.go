@@ -24,6 +24,7 @@ type linkRoom struct {
 	mu      sync.Mutex
 	members map[*server.Conn]string
 	exts    []apron.Ext
+	renames int
 }
 
 func (b *linkRoom) connected(_ context.Context, c *server.Conn) error {
@@ -60,8 +61,16 @@ func (b *linkRoom) Message(_ context.Context, c *server.Conn, p apron.MessagePar
 	return reply.Send(apron.MessageResult{MessageID: id})
 }
 
-func (b *linkRoom) Me(_ context.Context, c *server.Conn, _ apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
-	return reply.Send(apron.CurrentUser{User: c.Identity()})
+func (b *linkRoom) Me(_ context.Context, c *server.Conn, p apron.MeParams, reply server.Reply[apron.CurrentUser]) error {
+	you := c.Identity()
+	if p.Name.Set {
+		you.Name = p.Name.Value
+		c.SetIdentity(you)
+		b.mu.Lock()
+		b.renames++
+		b.mu.Unlock()
+	}
+	return reply.Send(apron.CurrentUser{User: you})
 }
 
 const mirror = "wss://mirror.example"
@@ -196,6 +205,59 @@ func TestLinks(t *testing.T) {
 	}
 	if from := messageFrom(t, again); from.UserID != "ada" {
 		t.Errorf("message from %+v, want ada", from)
+	}
+}
+
+// A link's request names its remote user with ext.remote.name: a new
+// user takes it, and one whose name differs is renamed first, as me
+// renames, once; a user made again, after its connection ended, takes it
+// from its next request; and an explicit me's name wins.
+func TestLinkRemoteNames(t *testing.T) {
+	b, s := newLinkRoom(t)
+	link := aprontest.Connect(t, s)
+	if _, err := link.Auth(wait(t), map[string]string{"scheme": "token", "token": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	post := func(remote map[string]string) apron.User {
+		t.Helper()
+		if _, err := link.Call(wait(t), "message", map[string]any{"body": map[string]string{"text": "x"}, "ext": map[string]any{"remote": remote}}); err != nil {
+			t.Fatal(err)
+		}
+		return messageFrom(t, link)
+	}
+	renames := func() int {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.renames
+	}
+	if from := post(map[string]string{"user_id": "bob"}); from.Name != "bob" {
+		t.Fatalf("a user made without a name: %+v", from)
+	}
+	if from := post(map[string]string{"user_id": "bob", "name": "Bob"}); from.Name != "Bob" || renames() != 1 {
+		t.Fatalf("renamed by ext.remote.name: %+v, %d renames", from, renames())
+	}
+	if from := post(map[string]string{"user_id": "bob", "name": "Bob"}); from.Name != "Bob" || renames() != 1 {
+		t.Fatalf("the same name again: %+v, %d renames", from, renames())
+	}
+	if from := post(map[string]string{"user_id": "carol", "name": "Carol"}); from.Name != "Carol" || renames() != 1 {
+		t.Fatalf("a user made with a name: %+v, %d renames", from, renames())
+	}
+	// An explicit me wins over ext.remote.name.
+	if _, err := link.Call(wait(t), "me", map[string]any{"name": "Robert", "ext": map[string]any{"remote": map[string]string{"user_id": "bob", "name": "Bob"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if from := post(map[string]string{"user_id": "bob"}); from.Name != "Robert" {
+		t.Fatalf("after me: %+v", from)
+	}
+	// A user made again takes the name from its next request.
+	for _, c := range s.Conns() {
+		if c.Local() && c.UserID() == "bob@mirror.example" {
+			c.Close()
+		}
+	}
+	waitFor(t, func() bool { return !slices.Contains(b.memberIDs(), "bob@mirror.example") })
+	if from := post(map[string]string{"user_id": "bob", "name": "Bob"}); from.Name != "Bob" {
+		t.Fatalf("made again: %+v", from)
 	}
 }
 

@@ -54,6 +54,13 @@ type Remote struct {
 	// UserID is the user's exact ID on Server; absent on a link and on a
 	// copy.
 	UserID string `json:"user_id,omitempty"`
+	// Name is, only in a link's request that acts as a remote user (with
+	// UserID), the user's display name on the link's server now, which
+	// the server applies before the request when it differs, as me would,
+	// and gives a user it makes; absent leaves the name as it is. A mirror
+	// sends it with each such request, and keeps no record of it. No
+	// user object, record, or other Remote carries it.
+	Name string `json:"name,omitzero"`
 	// RoomID is, on a copy or a mirror room, its room on the server it
 	// was copied from: Via when set, else Server.
 	RoomID string `json:"room_id,omitempty"`
@@ -80,7 +87,7 @@ type Remote struct {
 // Equal reports whether r and o are the same: each field equal, and the
 // same links in the same order.
 func (r Remote) Equal(o Remote) bool {
-	return r.Server == o.Server && r.Via == o.Via && r.UserID == o.UserID && r.RoomID == o.RoomID &&
+	return r.Server == o.Server && r.Via == o.Via && r.UserID == o.UserID && r.Name == o.Name && r.RoomID == o.RoomID &&
 		r.MessageID == o.MessageID && r.At == o.At && slices.Equal(r.Links, o.Links)
 }
 

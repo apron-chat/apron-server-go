@@ -20,7 +20,10 @@ import (
 //   - the link's member, which is in the room as the link is, and whose
 //     frames, but its server frame, the link's connections are sent;
 //   - a remote user's, opened for the first request that acts as the user
-//     (ext.remote.user_id), on which the user's requests are then made.
+//     (ext.remote.user_id), on which the user's requests are then made,
+//     named by its ext.remote.name; a later request whose ext.remote.name
+//     differs renames the user first, with me on its connection, which
+//     the backend announces as any rename.
 //
 // So a backend that admits Local connections, and keeps the Ext a Local
 // connection asks for in the user objects it makes of it, so that its
@@ -43,8 +46,16 @@ type link struct {
 	// conns are the link's open connections, which the member's frames
 	// go to as they are queued (Conn.tee): replaced, never changed.
 	conns []*Conn
-	// users are the remote users' connections, by the mirror's user_id.
-	users map[string]*Local
+	// users are the remote users, by the mirror's user_id.
+	users map[string]*remoteUser
+}
+
+// remoteUser is a remote user's connection, and the name its link last
+// had it take, from ext.remote.name or me, "" for none yet: a request
+// whose ext.remote.name differs renames it first (link.serve).
+type remoteUser struct {
+	conn *Local
+	name string
 }
 
 // actsAs are the methods a link's request acts as a remote user in, with
@@ -66,7 +77,7 @@ func (s *Server) signInLink(ctx context.Context, c *Conn, r *Request, mirror str
 		r.fail(internalError())
 		return
 	}
-	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, users: map[string]*Local{}})
+	v, _ := s.links.LoadOrStore(mirror, &link{s: s, mirror: mirror, users: map[string]*remoteUser{}})
 	l := v.(*link)
 	// What the member is sent from now on goes after the auth result
 	// (§3.2.2), as for any sign-in.
@@ -127,7 +138,7 @@ func (l *link) open() (*Local, error) {
 			return
 		}
 		conns, users := l.conns, l.users
-		l.member, l.conns, l.users = nil, nil, map[string]*Local{}
+		l.member, l.conns, l.users = nil, nil, map[string]*remoteUser{}
 		l.mu.Unlock()
 		for _, c := range conns {
 			// After what is queued, such as the reply to the link's
@@ -135,7 +146,7 @@ func (l *link) open() (*Local, error) {
 			c.CloseWithError(apron.Denied("This link is no longer in the room"))
 		}
 		for _, u := range users {
-			u.Close()
+			u.conn.Close()
 		}
 	}()
 	return member, nil
@@ -224,15 +235,27 @@ func (l *link) serve(ctx context.Context, r *Request) {
 		r.fail(apron.Unsupported("This server takes no users that a link relays from another server"))
 		return
 	default:
-		var name string
+		// The user's name on the mirror, which ext.remote.name carries,
+		// unless the request is a me that names it, which wins.
+		name, renames := remote.Name, false
 		if r.Method == "me" {
 			var me apron.MeParams
 			_ = json.Unmarshal(params, &me)
-			name = me.Name.Value
+			if me.Name.Set {
+				name, renames = me.Name.Value, true
+			}
 		}
-		if on, err = l.user(remote.UserID, name); err != nil {
+		var stale bool
+		if on, stale, err = l.user(remote.UserID, name); err != nil {
 			r.fail(l.s.protocolError(ctx, r.Method, err))
 			return
+		}
+		if stale && !renames {
+			// Renamed as me renames, which the backend announces as usual;
+			// a name it refuses leaves the request to go on all the same.
+			if _, err := on.Call(ctx, "me", apron.MeParams{Name: apron.To(name)}); err != nil {
+				l.s.logger().Info("apron: a remote user's name from its link was not applied", "user", remote.UserID, "error", err)
+			}
 		}
 	}
 	result, err := on.Call(ctx, r.Method, params)
@@ -244,45 +267,53 @@ func (l *link) serve(ctx context.Context, r *Request) {
 }
 
 // user returns the connection of the mirror's user id, which it opens as
-// the remote user id@host, named name, or id, unless it is open.
-func (l *link) user(id, name string) (*Local, error) {
+// the remote user id@host, named name, or id, unless it is open; and
+// whether the open one is to take name, which is not "" and not the name
+// its link last had it take, which it notes as taken.
+func (l *link) user(id, name string) (conn *Local, stale bool, err error) {
 	l.opening.Lock()
 	defer l.opening.Unlock()
 	l.mu.Lock()
 	u := l.users[id]
-	l.mu.Unlock()
-	if u != nil && !closed(u) {
-		return u, nil
+	if u != nil && !closed(u.conn) {
+		stale = name != "" && name != u.name
+		if stale {
+			u.name = name
+		}
+		l.mu.Unlock()
+		return u.conn, stale, nil
 	}
+	l.mu.Unlock()
 	userID, err := apron.RemoteUserID(id, l.mirror)
 	if err != nil {
-		return nil, apron.InvalidParams(err.Error())
+		return nil, false, apron.InvalidParams(err.Error())
 	}
-	u, err = l.s.Local(LocalOptions{User: apron.User{
+	conn, err = l.s.Local(LocalOptions{User: apron.User{
 		UserID: userID,
 		Name:   cmp.Or(name, id),
 		Ext:    apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: l.mirror, UserID: id}),
 	}})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// What the room sends the user goes nowhere: the member is sent it
 	// too. Replies to its calls are its own.
-	u.Conn().tee.Store(&[]*Conn{})
+	conn.Conn().tee.Store(&[]*Conn{})
 	l.mu.Lock()
-	l.users[id] = u
+	l.users[id] = &remoteUser{conn: conn, name: name}
 	l.mu.Unlock()
-	return u, nil
+	return conn, false, nil
 }
 
-// leave ends the connection of the mirror's user id, if open.
+// leave ends the connection of the mirror's user id, if open, and forgets
+// its name.
 func (l *link) leave(id string) {
 	l.mu.Lock()
 	u := l.users[id]
 	delete(l.users, id)
 	l.mu.Unlock()
 	if u != nil {
-		u.Close()
+		u.conn.Close()
 	}
 }
 
