@@ -20,17 +20,19 @@
 //     client of any Apron server, on which a bot runs over the network too;
 //   - [github.com/apron-chat/apron-server-go/apron/archive]: archives, a
 //     chat saved as one file of the results of room_list and history;
-//   - [github.com/apron-chat/apron-server-go/apron/ext/remote]: the draft
-//     extension ext:remote of the trusted federation recipe: what clients
-//     read of ext.remote, and the rules that linked servers apply alike to
-//     remote servers' addresses and remote users' user_ids;
+//   - [github.com/apron-chat/apron-server-go/apron/ext]: the optional
+//     extensions, a package each, which follow its convention (Key, Ext,
+//     and Of): [github.com/apron-chat/apron-server-go/apron/ext/remote],
+//     the draft extension ext:remote of the trusted federation recipe,
+//     what clients read of ext.remote, and the rules that linked servers
+//     apply alike to remote servers' addresses and remote users' user_ids;
 //   - [github.com/apron-chat/apron-server-go/apron/aprontest]: tests of a
 //     backend of apron/server, a handler at a time or a whole server as a
 //     client sees it;
 //   - [github.com/apron-chat/apron-server-go/apron/conformance]: the
 //     protocol's core conformance checks, as Go tests against any server.
 //
-// Packages apron, archive, bot, client, feed, and ext/remote import
+// Packages apron, archive, bot, client, feed, and the extensions import
 // nothing of apron/server, so that a client imports them without the
 // engine.
 //
