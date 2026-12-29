@@ -1204,6 +1204,23 @@ func TestSecondShare(t *testing.T) {
 	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == first.String() })
 }
 
+// The mirror room of a room without a title starts with the owner's host
+// as its title.
+func TestUntitledShare(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	var created apron.RoomSetResult
+	if err := w.carol.Call("room_set", map[string]any{"description": "no title"}, &created); err != nil {
+		t.Fatal(err)
+	}
+	if room := roomOf(t, w.carol, created.RoomID); room.Title != "" {
+		t.Fatalf("the owner's room has the title %q", room.Title)
+	}
+	if room := roomOf(t, w.dave, w.share(created.RoomID)); room.Title != "a.example" || room.Description != "no title" {
+		t.Fatalf("the mirror room: title %q, description %q", room.Title, room.Description)
+	}
+}
+
 // A mirror with a linger closes its connection once it has nothing to do,
 // and the owner's webhook call wakes it for the owner's next record; its
 // users' writes wake it too.

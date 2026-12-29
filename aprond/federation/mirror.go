@@ -574,8 +574,10 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	if err := f.bind(p); err != nil {
 		return err
 	}
+	// A room without a title starts as the owner's host, rather than a
+	// bare room_id on this server.
 	mirrorRoom, err := p.link.CreateRoom(ctx, aprond.LinkRoomOptions{
-		Title: room.Title, Description: room.Description, Private: room.Private, Members: []string{call.User.ID},
+		Title: cmp.Or(room.Title, p.host), Description: room.Description, Private: room.Private, Members: []string{call.User.ID},
 	})
 	if err != nil {
 		return err
