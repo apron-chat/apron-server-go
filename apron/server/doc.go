@@ -158,7 +158,11 @@
 //
 // A connection's frames are handled one at a time, in order, each to its
 // end before the next: a handler that waits holds up its own connection,
-// and only it. One whose answer takes long, such as a gateway's that waits
+// and only it. The connection goes on reading meanwhile, which keeps its
+// pings and close answered: a request that a client sends while as many
+// bytes wait to be handled as 64 frames of Config.ReadLimit hold is
+// answered retry_after at once, and is not handled. One whose answer takes
+// long, such as a gateway's that waits
 // for a slow upstream, answers later instead: it calls [Reply.Later] and
 // returns, and the connection goes on to its next frame, while a goroutine
 // of the backend's sends the reply once it has it, with [Reply.Send] or

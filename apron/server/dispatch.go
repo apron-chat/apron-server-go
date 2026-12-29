@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
@@ -320,6 +321,25 @@ func (s *Server) afterReply(ctx context.Context, method string, err error) {
 // (Local.CallAs, NotifyAs); dedupID, the id of a link's request it relays
 // (Local.relay), which deduplicates it in place of its own.
 type sender struct{ as, dedupID string }
+
+// overflow answers a frame that came while as many frames as the
+// connection holds waited for its worker (core.Conn.Serve), at once, on the
+// reader's goroutine, so that the reader goes on reading, and the
+// transport's pings and close stay answered: a request gets retry_after,
+// unprocessed, and a notification is dropped, but a ping, which is
+// answered (§1).
+func (s *Server) overflow(c *Conn, payload []byte) {
+	parsed, _ := core.ParseRequest(payload)
+	if parsed.Method == "ping" {
+		c.pong()
+		return
+	}
+	if m, found := s.method(parsed.Method); !parsed.HasID || core.NotificationOnly[parsed.Method] || found && m.notify != nil {
+		return
+	}
+	r := &Request{Method: parsed.Method, ID: parsed.ID, c: c, hasID: true}
+	r.fail(apron.RetryAfter("Too many requests at once; wait for their replies", time.Second))
+}
 
 // processFrame handles one frame from a connection, with ctx as its
 // requests' context, sent by from. A panic while it does is logged, and

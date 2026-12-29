@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,51 @@ func TestHandlerPanics(t *testing.T) {
 	send(t, c, `{"method":"boom","id":"b"}`)
 	if f := next(t, c); f.ID != "b" || fields(f)["ok"] != true {
 		t.Fatalf("retry: got %s", f.Raw)
+	}
+}
+
+// A client that sends many more slow requests at once than the connection
+// holds, 64 frames of ReadLimit, keeps its connection, past the server's
+// ping timeout, as the reader goes on reading, and answering the
+// transport's pings: each request is answered, those held by their
+// handler, and the rest at once with retry_after.
+func TestPipelinedPastTheQueue(t *testing.T) {
+	s := wired(&backend{}, server.Config{ReadLimit: 1024, PingInterval: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond})
+	s.Handle("slow", server.Handler{Serve: func(_ context.Context, _ *server.Conn, _ *server.Request, reply server.Reply[any]) error {
+		time.Sleep(5 * time.Millisecond)
+		return reply.Send(nil)
+	}})
+	h := httptest.NewServer(s)
+	t.Cleanup(h.Close)
+	c, err := aprontest.Dial(wait(t), "ws"+strings.TrimPrefix(h.URL, "http"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	signIn(t, c)
+	const requests = 300
+	padding := strings.Repeat("x", 900)
+	for i := range requests {
+		send(t, c, fmt.Sprintf(`{"method":"slow","id":"%d","params":{"padding":"%s"}}`, i, padding))
+	}
+	answered, limited := map[string]bool{}, 0
+	for len(answered) < requests {
+		f := next(t, c)
+		switch code(f) {
+		case 0:
+		case apron.CodeRetryAfter:
+			limited++
+		default:
+			t.Fatalf("got %s", f.Raw)
+		}
+		answered[f.ID] = true
+	}
+	if limited == 0 || limited == requests {
+		t.Fatalf("%d of %d requests put off", limited, requests)
+	}
+	send(t, c, `{"method":"slow","id":"after"}`)
+	if f := next(t, c); f.ID != "after" || code(f) != 0 {
+		t.Fatalf("after: got %s", f.Raw)
 	}
 }
 

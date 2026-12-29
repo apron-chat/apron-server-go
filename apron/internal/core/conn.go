@@ -50,6 +50,10 @@ type Options struct {
 	// how long a client that sent liveness pings may fall silent.
 	PingInterval time.Duration
 	PingTimeout  time.Duration
+	// Inbound bounds the frames that wait for Serve's worker, in bytes, a
+	// frame counting frameCost more than its own; a frame past it goes to
+	// Serve's overflow. One frame waits whatever its size.
+	Inbound int
 	// FenceFailed is the frame written in place of the frames behind a
 	// fence that failed, before the connection closes.
 	FenceFailed []byte
@@ -571,17 +575,25 @@ func (c *Conn) ping() {
 	c.pingMu.Unlock()
 }
 
-// InboundQueue bounds the frames read from a connection and waiting for
-// its worker; a client that sends more waits for them.
-const InboundQueue = 64
+// InboundQueue is how many frames of the largest size a client may send
+// wait for a connection's worker at most (Options.Inbound); frameCost is
+// what each frame counts beside its bytes, so that tiny ones are bounded
+// too.
+const (
+	InboundQueue = 64
+	frameCost    = 64
+)
 
 // Serve reads frames with read until it fails or the connection stops.
 // The exact liveness ping is answered at once, without waiting for the
 // frames before it (§1). Every other frame goes to process, in order, each
 // to completion before the next, on a worker goroutine of the
-// connection's own, which makes auth a barrier (§3.2.2); the reader goes
-// on reading meanwhile, which keeps the transport's pings answered while
-// process works. Frames read before reading ended are still processed,
+// connection's own, which makes auth a barrier (§3.2.2). The reader never
+// waits for the worker, so that the transport's pings and close stay
+// answered however far ahead of it a client sends: the frames wait for
+// the worker up to Options.Inbound bytes, and one past them goes to
+// overflow instead, on the reader's goroutine, which answers it at once
+// without blocking. Frames read before reading ended are still processed,
 // unless the connection is closing. Once reading ends, readDone runs, if
 // set, and Serve returns when the worker has finished.
 //
@@ -594,12 +606,40 @@ const InboundQueue = 64
 // other half is room for what others queue for it meanwhile, such as
 // their broadcasts, which a client that stops reading still falls behind
 // on.
-func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), readDone func()) {
-	frames := make(chan []byte, InboundQueue)
+func (c *Conn) Serve(read func() ([]byte, error), process, overflow func(payload []byte), readDone func()) {
+	// waiting are the frames read and not yet taken by the worker, from
+	// head on, which take held bytes (frameCost each more); ended is set
+	// once reading ended. All under mu, which wake waits on.
+	var (
+		mu      sync.Mutex
+		wake    = sync.NewCond(&mu)
+		waiting [][]byte
+		head    int
+		held    int
+		ended   bool
+	)
 	worked := make(chan struct{})
 	go func() {
 		defer close(worked)
-		for payload := range frames {
+		for {
+			mu.Lock()
+			for head == len(waiting) && !ended {
+				wake.Wait()
+			}
+			if head == len(waiting) {
+				mu.Unlock()
+				return
+			}
+			payload := waiting[head]
+			waiting[head], head, held = nil, head+1, held-len(payload)-frameCost
+			if head == len(waiting) {
+				// Emptied: kept for the next frames, unless a burst grew it.
+				waiting, head = waiting[:0], 0
+				if cap(waiting) > InboundQueue {
+					waiting = nil
+				}
+			}
+			mu.Unlock()
 			if !c.waitRoom() {
 				continue
 			}
@@ -612,12 +652,15 @@ func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), 
 		if readDone != nil {
 			readDone()
 		}
-		close(frames)
+		mu.Lock()
+		ended = true
+		wake.Signal()
+		mu.Unlock()
 		<-worked
 	}()
 	for {
 		payload, err := read()
-		if err != nil {
+		if err != nil || c.stopped.Load() {
 			return
 		}
 		c.lastFrame.Store(time.Now().UnixNano())
@@ -625,10 +668,18 @@ func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), 
 			c.Pong()
 			continue
 		}
-		select {
-		case frames <- payload:
-		case <-c.done:
-			return
+		mu.Lock()
+		// One frame waits however large: it is no larger than a client may
+		// send.
+		fits := head == len(waiting) || held+len(payload)+frameCost <= c.options.Inbound
+		if fits {
+			waiting = append(waiting, payload)
+			held += len(payload) + frameCost
+			wake.Signal()
+		}
+		mu.Unlock()
+		if !fits && !c.closing.Load() {
+			overflow(payload)
 		}
 	}
 }

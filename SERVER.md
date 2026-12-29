@@ -3455,7 +3455,9 @@ rest of the server does:
 - A connection's frames are processed one at a time, in order, apart from
   its reads: while an extension's command, method, or filter runs, the
   connection keeps answering pings, and a connection that closes cancels
-  the request's context.
+  the request's context. A request that comes while as many bytes wait as
+  64 frames of the largest size hold is answered `retry_after` at once,
+  unprocessed.
 - Its message filters see each `message` a person or bot saves to a room
   they may see, except a deletion, and the opening text of `/embed-append`.
   They may change the body, which is checked again, and the extension's own

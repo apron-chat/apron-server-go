@@ -522,10 +522,13 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	c.release(false)
 	// Frames are processed in order, each to completion before the next,
 	// which makes auth a barrier (§3.2.2), by a worker of the connection's
-	// own; the reader goes on reading meanwhile, which keeps the
-	// transport's pings answered while the backend works. Frames read
-	// before the client closed the connection are still processed, so that
-	// a request sent just before, such as a sign-out's, takes effect.
+	// own. The reader never waits for it, which keeps the transport's pings
+	// and close answered however far ahead of the worker a client sends:
+	// a request past the frames that wait, up to core.InboundQueue frames
+	// of ReadLimit bytes, is answered retry_after at once (overflow). Frames
+	// read before the client closed
+	// the connection are still processed, so that a request sent just
+	// before, such as a sign-out's, takes effect.
 	read := func() ([]byte, error) {
 		frame, err := t.Read(ctx)
 		return bytes.Clone(frame), err
@@ -533,13 +536,14 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	if _, owned := t.(ownedFrames); owned {
 		read = func() ([]byte, error) { return t.Read(ctx) }
 	}
-	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload, sender{}) }, cancel)
+	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload, sender{}) }, func(payload []byte) { s.overflow(c, payload) }, cancel)
 }
 
 func (s *Server) newConn(ctx context.Context, cancel context.CancelFunc, w core.Writer, queue int, fellBehind func()) *Conn {
 	c := &Conn{server: s, ctx: ctx, cancel: cancel}
 	c.rt = core.NewConn(w, core.Options{
 		Queue:        queue,
+		Inbound:      core.InboundQueue * int(s.ReadLimit()),
 		WriteTimeout: s.writeTimeout(),
 		PingInterval: s.pingInterval(),
 		PingTimeout:  s.pingTimeout(),
