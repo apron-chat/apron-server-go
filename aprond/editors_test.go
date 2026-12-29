@@ -1,12 +1,16 @@
 package aprond
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/coder/websocket"
 )
 
 // ext:editors (apron's EXTENSIONS.md): a sender who sets ext.editors
@@ -213,5 +217,44 @@ func TestEditorsSenderSaveOvertaken(t *testing.T) {
 	want := map[string]any{"editors": map[string]any{"body.text": "mentioned"}}
 	if text := last["body"].(map[string]any)["text"]; text != "alice's text" || !reflect.DeepEqual(last["ext"], any(want)) {
 		t.Fatalf("after alice's save: text %q, ext %#v, want %#v", text, last["ext"], want)
+	}
+}
+
+// A sender's request that spells edited_by with an escape sets it no more
+// than one that spells it plainly.
+func TestEditorsEscapedEditedBy(t *testing.T) {
+	_, httpServer := newTestServer(t, DefaultConfig())
+	clients := dialGroup(t, httpServer, 2)
+	alice, bob := clients[0], clients[1]
+	bob.drain(t)
+	// saveRaw sends a message request whose encoding spells edited_by
+	// edited\u005fby, and returns the snapshot it makes.
+	saveRaw := func(id string, params map[string]any) map[string]any {
+		t.Helper()
+		params["room_id"] = "general"
+		frame, err := json.Marshal(map[string]any{"method": "message", "id": id, "params": params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame = bytes.ReplaceAll(frame, []byte(`"edited_by"`), []byte(`"edited\u005fby"`))
+		ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+		defer cancel()
+		if err := alice.ws.Write(ctx, websocket.MessageText, frame); err != nil {
+			t.Fatal(err)
+		}
+		return bob.notification(t, "message")
+	}
+	forged := map[string]any{"body.text": "mentioned", "edited_by": bob.userID}
+	created := saveRaw("create", map[string]any{
+		"body": map[string]any{"text": "Lunch, @bob", "mentions": []any{bob.userID}},
+		"ext":  map[string]any{"editors": forged},
+	})
+	want := map[string]any{"editors": map[string]any{"body.text": "mentioned"}}
+	if !reflect.DeepEqual(created["ext"], any(want)) {
+		t.Fatalf("created ext %#v, want %#v", created["ext"], want)
+	}
+	edited := saveRaw("edit", map[string]any{"message_id": created["message_id"], "body": map[string]any{"text": "Lunch?", "mentions": []any{bob.userID}}, "ext": map[string]any{"editors": forged}})
+	if !reflect.DeepEqual(edited["ext"], any(want)) {
+		t.Fatalf("edited ext %#v, want %#v", edited["ext"], want)
 	}
 }

@@ -139,9 +139,13 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 		return false, nil
 	}
 	if !deleted {
-		// The draft's own body and ext, which the filters may change in
-		// place: a save made again starts from the request's.
-		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: cloneBody(*body), ext: maps.Clone(extWrite)}
+		// The draft's own body, which the filters may change in place, and
+		// which runFilters compares with the request's; and, for an edit,
+		// which may be made again from the request, its own ext.
+		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: cloneBody(*body), ext: extWrite}
+		if replacing {
+			draft.ext = maps.Clone(extWrite)
+		}
 		filters, other = s.draftLocked(u, draft)
 	}
 	s.mu.RUnlock()
@@ -150,14 +154,20 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 	// text.
 	decided, edits := draft != nil && draft.record != nil && (other || len(filters) > 0), false
 	if draft != nil {
+		request := body
 		if other {
-			if m, ok := draft.Current(); ok && s.editor.CanEdit(s.requestContext(c), draft.By, m) {
-				edits = true
-			} else {
-				filters = nil
+			request, filters = nil, nil
+			if m, ok := decodeMessageRecord(draft.current); ok && !m.Deleted {
+				// The message's room, reply, and body, with the request's
+				// text alone, and no ext write.
+				draft.ReplyTo, draft.ext = m.ReplyTo.MessageID, nil
+				draft.Body = withText(cloneBody(m.Body), draft.Body)
+				if s.editor.CanEdit(s.requestContext(c), draft.By, m) {
+					edits, filters = true, s.filters
+				}
 			}
 		}
-		if err := s.runFilters(c, filters, draft); err != nil {
+		if err := s.runFilters(c, filters, draft, request); err != nil {
 			return false, err
 		}
 		body, extWrite = &draft.Body, draft.ext

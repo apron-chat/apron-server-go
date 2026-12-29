@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
@@ -837,6 +838,14 @@ func (d *Draft) Current() (apron.Message, bool) {
 	return decodeMessageRecord(d.current)
 }
 
+// CurrentExt is the value under name in the ext of the message as the save
+// found it (Current), the caller's own, or nil for none and for a new
+// message. It reads that value alone, so a filter that needs only its own
+// key of the message reads it without decoding the rest.
+func (d *Draft) CurrentExt(name string) jsontext.Value {
+	return recordExt(d.current, name)
+}
+
 // Text is the body's text.
 func (d *Draft) Text() string { return d.Body.Text }
 
@@ -907,7 +916,7 @@ func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	s.mu.RLock()
 	filters, _ := s.draftLocked(c.user, d)
 	s.mu.RUnlock()
-	return s.runFilters(c, filters, d)
+	return s.runFilters(c, filters, d, nil)
 }
 
 type profileFilter struct {
@@ -1014,26 +1023,31 @@ func (s *Server) draftLocked(u *userState, d *Draft) (filters []extensionFilter,
 	if m.Owner() == u.id {
 		return s.filters, false
 	}
-	snapshot := m.Current()
-	if s.editor == nil || snapshot.Deleted {
+	if s.editor == nil {
 		return nil, false
 	}
 	if d.From = userViewOf(s.users.Get(m.Owner())); d.From.ID == "" {
 		d.From.ID = m.Owner()
 	}
-	d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
-	d.Body = sharedTextBody(snapshot, d.Body)
-	return s.filters, true
+	// The rest of the draft is the snapshot's, which the save decodes
+	// outside s.mu, before the Editor decides on it.
+	d.RoomID = m.RoomID()
+	return nil, true
 }
 
 // sharedTextBody is the body of a save of only body.text: the current
-// snapshot's body, with the text that the request carries, or none when it
-// carries none.
+// snapshot's body, with the text that the request carries (withText).
 func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
 	var body apron.Body
 	if current.Body != nil {
 		body = cloneBody(current.Body.Body)
 	}
+	return withText(body, request)
+}
+
+// withText is body, a snapshot's own, with the text that the request
+// carries, or none when it carries none.
+func withText(body apron.Body, request apron.Body) apron.Body {
 	if request.Has(apron.BodyText) {
 		body.Text = request.Text
 		body.Include(apron.BodyText)
@@ -1044,8 +1058,10 @@ func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
 }
 
 // runFilters runs filters on d, outside s.mu, and checks what they leave:
-// the body must still be one, and is normalized to decoded JSON.
-func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Error {
+// the body must still be one, and is normalized to decoded JSON. A body
+// that encodes as request, the body the server checked already, if any,
+// needs no check.
+func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft, request *apron.Body) *Error {
 	if len(filters) == 0 {
 		return nil
 	}
@@ -1055,6 +1071,9 @@ func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Err
 		if err := filter.fn(ctx, d); err != nil {
 			return filter.host.protocolError(err)
 		}
+	}
+	if request != nil && sameBody(&d.Body, request) {
+		return nil
 	}
 	// What the filters left is checked as a client's body is, by
 	// encoding it and reading it again, which also leaves it as one read.
@@ -1068,6 +1087,18 @@ func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Err
 	}
 	d.Body = body
 	return nil
+}
+
+// sameBody reports whether a and b encode alike: the members each sends,
+// and their values.
+func sameBody(a, b *apron.Body) bool {
+	for _, name := range [...]string{apron.BodyText, apron.BodyFormat, apron.BodyMentions, apron.BodyEmbeds} {
+		if a.Has(name) != b.Has(name) {
+			return false
+		}
+	}
+	return a.Text == b.Text && a.Format == b.Format && slices.Equal(a.Mentions, b.Mentions) &&
+		slices.EqualFunc(a.Embeds, b.Embeds, func(x, y jsontext.Value) bool { return bytes.Equal(x, y) }) && bytes.Equal(a.Unknown, b.Unknown)
 }
 
 // User is a user as extensions see it: a copy, which does not change.

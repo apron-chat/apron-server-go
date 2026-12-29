@@ -18,6 +18,7 @@
 package editors
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/apron-chat/apron-server-go/apron"
@@ -50,34 +51,33 @@ func (*Extension) CanEdit(_ context.Context, by aprond.User, m apron.Message) bo
 // with edited_by naming who saved it when that is not its sender, and
 // without edited_by when it is. What the sender's request writes there is
 // the grant; what another's request writes is ignored (aprond.Editor), and
-// edited_by is never a request's. It writes nothing where that leaves the
-// value as the save would.
+// edited_by is never a request's. The sender's saves, most of them, read
+// only the grant, and write nothing when it has no edited_by.
 func stamp(_ context.Context, d *aprond.Draft) error {
-	by, write := "", d.Ext(editorsext.Key)
 	if d.By.ID != d.From.ID {
-		by = d.By.ID
+		grant := d.CurrentExt(editorsext.Key)
+		if grant == nil {
+			// A message without a grant, which an Editor that embeds this
+			// one let another save.
+			return d.SetExt(editorsext.Ext{EditedBy: d.By.ID})
+		}
+		return set(d, editorsext.WithEditedBy(apron.Ext{editorsext.Key: grant}, d.By.ID))
 	}
-	var ext apron.Ext
-	if by == "" && write != nil {
-		ext = apron.Ext{editorsext.Key: write}
-	} else {
-		// The grant is the message's, as the save found it.
-		current, _ := d.Current()
-		ext = current.Ext
+	grant := d.Ext(editorsext.Key)
+	if grant == nil {
+		grant = d.CurrentExt(editorsext.Key)
 	}
-	stamped := editorsext.WithEditedBy(ext, by)
-	if by != "" && ext[editorsext.Key] == nil {
-		// Another's save of a message without a grant, which an Editor
-		// that embeds this one let them make.
-		stamped = apron.Ext{}.With(editorsext.Key, editorsext.Ext{EditedBy: by})
-	}
-	switch value := stamped[editorsext.Key]; {
-	case by == "" && string(value) == string(ext[editorsext.Key]):
-		// What the sender saves has no edited_by already.
+	if !bytes.Contains(grant, []byte(`"edited_by"`)) && bytes.IndexByte(grant, '\\') < 0 {
+		// No edited_by, which a name with an escape might spell.
 		return nil
-	case value == nil:
-		return d.SetExt(nil)
-	default:
+	}
+	return set(d, editorsext.WithEditedBy(apron.Ext{editorsext.Key: grant}, ""))
+}
+
+// set writes ext.editors of ext, clearing it where ext has none.
+func set(d *aprond.Draft, ext apron.Ext) error {
+	if value := ext[editorsext.Key]; value != nil {
 		return d.SetExt(value)
 	}
+	return d.SetExt(nil)
 }
