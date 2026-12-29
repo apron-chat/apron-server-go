@@ -156,17 +156,26 @@ func (s *Server) deliverLocked(frame any, rooms ...*roomState) {
 // membersConnsLocked yields the connections of the members of rooms but
 // except, each member's once: those of one room are each one member, and
 // only several rooms' are told apart. It walks the rooms' members, or the
-// users online when they are fewer, as for a room that a link brought
-// thousands of remote users into, which have no connection.
+// users online when that costs less, as for a room that a link brought
+// thousands of remote users into, which have no connection: a walk of the
+// members looks each up once, and one of the users online looks each up in
+// the rooms, or the rooms up in what it joined, whichever are fewer
+// (joinedAny), which allocates nothing.
 func (s *Server) membersConnsLocked(rooms []*roomState, except *userState) iter.Seq[*server.Conn] {
 	members := 0
 	for _, r := range rooms {
 		members += r.MemberCount()
 	}
-	if len(s.online) < members {
+	online := 0
+	for u := range s.online {
+		if online += min(len(u.joined), len(rooms)); online >= members {
+			break
+		}
+	}
+	if online < members {
 		return func(yield func(*server.Conn) bool) {
 			for u := range s.online {
-				if u == except || !slices.ContainsFunc(rooms, func(r *roomState) bool { return r.Member(u.id) != nil }) {
+				if u == except || !joinedAny(u, rooms) {
 					continue
 				}
 				for c := range u.clients {
@@ -201,6 +210,21 @@ func (s *Server) membersConnsLocked(rooms []*roomState, except *userState) iter.
 			}
 		}
 	}
+}
+
+// joinedAny reports whether u is a member of one of rooms, looking each
+// room up in what u joined, or what u joined up in rooms, when that is
+// less.
+func joinedAny(u *userState, rooms []*roomState) bool {
+	if len(u.joined) < len(rooms) {
+		for _, r := range u.joined {
+			if slices.Contains(rooms, r) {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(rooms, func(r *roomState) bool { return u.joined[r.ID()] == r })
 }
 
 // render encodes a frame once for sending to many connections.
