@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -907,8 +908,71 @@ func TestRemoteList(t *testing.T) {
 		t.Fatal(err)
 	}
 	mirroring(MirrorRefused)
-	list(w.dave, "of a.example: mirroring, not connected: a.example refused its token")
+	list(w.dave, "of a.example: stopped: a.example refused its token, until a new /remote connect")
 	list(w.carol, "Ops (`"+w.ownerRoom+"`); not connected")
+}
+
+// A mirror whose token the owner refuses forgets it, and dials the owner
+// no more, across a restart too: its mirror rooms keep their copies, are
+// told why they stopped, and refuse writes, until a /remote connect with a
+// new invite, from which they go on from where they stopped.
+func TestRefusedMirrorStops(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.bob.Post(w.mirrorRoom, "before the refusal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror is refused", func() bool {
+		state, _ := w.fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	if !w.mirror().revoked() {
+		t.Fatal("the mirror keeps the token the owner refused")
+	}
+	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool {
+		return m.From.UserID == "~room" && strings.Contains(m.Body.Text, "which refused this server's link")
+	})
+	refused := func(c *aprondtest.Client) {
+		t.Helper()
+		_, err := c.Post(w.mirrorRoom, "after the refusal")
+		if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied || !strings.Contains(e.Message, "a.example refused this server's link") {
+			t.Fatalf("a write in a stopped mirror room: %v", err)
+		}
+	}
+	refused(w.bob)
+	find(t, w.bob, w.mirrorRoom, withText("before the refusal"))
+
+	// A restart keeps it stopped.
+	_ = w.b.Shutdown(testContext(t))
+	if _, err := w.carol.Post(w.ownerRoom, "while stopped"); err != nil {
+		t.Fatal(err)
+	}
+	b, fb := serve(t, addressB, w.storeB, addressA+"="+w.a.WebSocketURL())
+	w.b, w.fb = b, fb
+	w.fa.dial[addressB] = b.WebSocketURL()
+	eventually(t, "the mirror is refused after a restart", func() bool {
+		state, _ := fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	dave := b.Member("dave2", aprond.RoleAdmin)
+	if err := dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused(dave)
+
+	// A new invite: the room goes on from where it stopped.
+	if notices, err := dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "from where it stopped") {
+		t.Fatalf("connect after the refusal: %q, %v", notices, err)
+	}
+	w.connected()
+	find(t, dave, w.mirrorRoom, withText("while stopped"))
+	if _, err := dave.Post(w.mirrorRoom, "after the new invite"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.carol, w.ownerRoom, withText("after the new invite"))
 }
 
 // The users of a server whose link ended for good go, on both sides:

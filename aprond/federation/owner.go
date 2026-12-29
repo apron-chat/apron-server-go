@@ -179,7 +179,7 @@ func (f *Federation) list() string {
 				if s.Parent != "" {
 					continue
 				}
-				state := "mirroring, " + m.describeState()
+				state := m.describeState()
 				if s.stopped() {
 					state = "stopped"
 				}
@@ -213,19 +213,20 @@ func (f *Federation) mirrorState(p *peer) string {
 	return "not connected"
 }
 
-// describeState says whether the mirror is connected to its owner.
+// describeState says whether the mirror's rooms that did not stop mirror,
+// and whether it is connected to its owner.
 func (m *mirror) describeState() string {
 	switch m.connState() {
 	case MirrorConnected:
-		return "connected"
+		return "mirroring, connected"
 	case MirrorAsleep:
-		return "asleep, until " + m.p.host + " wakes it"
+		return "mirroring, asleep, until " + m.p.host + " wakes it"
 	case MirrorRefused:
-		return "not connected: " + m.p.host + " refused its token"
+		return "stopped: " + m.p.host + " refused its token, until a new /remote connect"
 	case MirrorRevoked:
-		return "revoked: /remote revoke forgot its token, until a new /remote connect"
+		return "mirroring, revoked: /remote revoke forgot its token, until a new /remote connect"
 	}
-	return "connecting"
+	return "mirroring, connecting"
 }
 
 // revoke is /remote revoke <address>: as an owner, the tokens of the

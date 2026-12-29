@@ -55,6 +55,14 @@ func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (result apro
 			return aprond.WriteResult{}, false, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s, and takes no more writes", m.p.host))
 		}
 	}
+	if m.revoked() {
+		// Its rooms stopped for now, until a /remote connect.
+		why := "/remote revoke forgot its token here"
+		if m.tokenless() == MirrorRefused {
+			why = m.p.host + " refused this server's link"
+		}
+		return aprond.WriteResult{}, false, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s: %s. It takes no more writes until a new /remote connect", m.p.host, why))
+	}
 	if w.Method == "message" && w.Message.Deleted && w.Author != w.UserID {
 		// An admin or a moderator hides a copy here, which the server
 		// deletes, and the owner's later snapshots leave deleted.

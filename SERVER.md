@@ -4217,9 +4217,9 @@ rooms with `/remote`, which only they may run:
   mirror is connected, asleep, with a webhook that wakes it, or not
   connected (`Link.AccountConnected`); and the rooms mirrored of each,
   with whether they still mirror, and whether this server is connected
-  to the owner, connecting, asleep until the owner wakes it, refused,
-  its token revoked there, or revoked, its token forgotten here by
-  `/remote revoke`, which connects no more until a new `/remote connect`
+  to the owner, connecting, asleep until the owner wakes it, stopped as
+  the owner refused its token, or revoked, its token forgotten here by
+  `/remote revoke`; either connects no more until a new `/remote connect`
   (`Federation.Mirroring`).
 - `/remote revoke <address>` revokes the tokens of the link's account for
   that server, which then connects no more until a new invite; and, for an
@@ -4366,7 +4366,12 @@ description are saved here, and so is a delete of another's copy by an
 admin or a moderator here: a hide, which is not sent, which the mirror
 keeps apart from the owner's deletes, so that the owner's later
 snapshots leave the copy hidden. A stopped mirror room, or thread, takes
-no more writes, and keeps its copies. Uploads and live text are not
+no more writes, and keeps its copies. When the owner refuses the
+mirror's token, the mirror forgets it and dials the owner no more: its
+mirror rooms stop, each told so in a `~room` notice, and refuse writes,
+until a `/remote connect` with a new invite, from which they go on from
+where they stopped; after `/remote revoke` here they refuse writes too.
+Uploads and live text are not
 sent to the owner: a message with them is refused, so that its user
 posts a link instead.
 

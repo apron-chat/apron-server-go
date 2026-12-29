@@ -78,8 +78,11 @@ func (s share) stopped() bool { return s.State == shareStopped }
 
 // mirrorState is what the store keeps of a mirror, but its places.
 type mirrorState struct {
-	Token  string        `json:"token"`
-	Shares []storedShare `json:"shares"`
+	Token string `json:"token"`
+	// Refused is set when the owner refused the token, which the mirror
+	// then forgot (refuse).
+	Refused bool          `json:"refused,omitempty"`
+	Shares  []storedShare `json:"shares"`
 	// Rewinds are what a version before shareState left to read again: the
 	// records after From of the owner's room Room, or of every one.
 	Rewinds []struct {
@@ -100,7 +103,9 @@ type mirror struct {
 	f *Federation
 	p *peer
 
-	// Guarded by f.mu: the token the mirror signs in with; the shares that
+	// Guarded by f.mu: the token the mirror signs in with, "" once /remote
+	// revoke forgot it, or once the owner refused it, when refused is set; the
+	// shares that
 	// have not stopped, by the owner's room_id (f.rooms has those that did
 	// too); the owner's rooms that a /remote connect under way connects; its
 	// place in the owner's log, up to which it applied every record; and
@@ -109,6 +114,7 @@ type mirror struct {
 	// or 0 once one is applied whole (applyList): a thread that the list shows
 	// may have been shared since then.
 	token      string
+	refused    bool
 	shares     map[string]*share
 	connecting map[string]bool
 	cursor     apron.LogID
@@ -187,9 +193,11 @@ const (
 	// nothing to do. It connects again when the owner calls its webhook,
 	// for its users' writes, and every ten minutes.
 	MirrorAsleep MirrorState = "asleep"
-	// MirrorRefused is one whose token the owner refused. It tries again
-	// as one asleep does, and connects once a /remote connect gives it a
-	// token the owner takes.
+	// MirrorRefused is one whose token the owner refused, which it
+	// forgot. Its mirror rooms stop, for now: they keep their copies, and
+	// take no more writes. It does not connect until a /remote connect
+	// gives it another token, and then the rooms go on from where they
+	// stopped.
 	MirrorRefused MirrorState = "refused"
 	// MirrorRevoked is one whose token /remote revoke forgot here. It
 	// does not connect until a /remote connect gives it another.
@@ -245,7 +253,7 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 	if _, err := kv.Get(m.lookKey(), &m.look); err != nil {
 		return nil, err
 	}
-	m.token, m.unlisted = state.Token, m.look != 0
+	m.token, m.refused, m.unlisted = state.Token, state.Refused, m.look != 0
 	// A version that sent each user's name once kept which it sent; each
 	// request carries the name now (asUser).
 	for _, key := range kv.Keys(m.prefix(kindOwn)) {
@@ -278,7 +286,7 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 
 // saveLocked keeps the mirror's state in the store; f.mu is held.
 func (m *mirror) saveLocked() error {
-	state := mirrorState{Token: m.token}
+	state := mirrorState{Token: m.token, Refused: m.refused}
 	for _, s := range m.listLocked() {
 		state.Shares = append(state.Shares, storedShare{s, s.stopped()})
 	}
@@ -374,7 +382,7 @@ func (m *mirror) wakeUp() {
 // owner's it mirrors (leave), in the background, and then closes.
 func (m *mirror) forgetToken() error {
 	m.f.mu.Lock()
-	m.token = ""
+	m.token, m.refused = "", false
 	err := m.saveLocked()
 	m.f.mu.Unlock()
 	m.setState(MirrorRevoked)
@@ -394,12 +402,54 @@ func (m *mirror) forgetToken() error {
 	return err
 }
 
-// revoked reports whether /remote revoke forgot the mirror's token, which a
-// /remote connect has not replaced since.
+// revoked reports whether the mirror has no token, which /remote revoke
+// forgot, or the owner refused (refuse), and which a /remote connect has
+// not replaced since.
 func (m *mirror) revoked() bool {
 	m.f.mu.Lock()
 	defer m.f.mu.Unlock()
 	return m.token == ""
+}
+
+// tokenless is the state of a mirror without a token: MirrorRefused or
+// MirrorRevoked.
+func (m *mirror) tokenless() MirrorState {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	if m.refused {
+		return MirrorRefused
+	}
+	return MirrorRevoked
+}
+
+// refuse forgets token, which the owner refused, unless a /remote connect
+// gave the mirror another meanwhile: the mirror tries it no more, and its
+// mirror rooms stop until a /remote connect gives it a token the owner
+// takes (MirrorRefused). Each is told so.
+func (m *mirror) refuse(token string) error {
+	m.f.mu.Lock()
+	if m.token != token {
+		m.f.mu.Unlock()
+		return nil
+	}
+	m.token, m.refused = "", true
+	err := m.saveLocked()
+	var rooms []string
+	for _, s := range m.shares {
+		if s.Parent == "" {
+			rooms = append(rooms, s.MirrorRoom)
+		}
+	}
+	m.f.mu.Unlock()
+	m.setState(MirrorRefused)
+	slices.Sort(rooms)
+	why := "This room no longer mirrors " + m.p.host + ", which refused this server's link: it keeps its copies, and takes no more writes until a new invite from " + m.p.host + " is connected with /remote connect."
+	for _, room := range rooms {
+		if err := m.f.host.RoomNotice(room, why); err != nil {
+			m.f.host.Logger().Warn("telling a mirror room it stopped", "room", room, "error", err)
+		}
+	}
+	return err
 }
 
 // leave has the link leave the owner's rooms and threads of shares that
@@ -449,13 +499,12 @@ func (m *mirror) forgetIDs() error {
 }
 
 // ended reports whether the mirror mirrors nothing of its owner's any
-// more, for now: it has no token, the owner refused it, or every mirror
+// more, for now: it has no token, as the owner refused it, or every mirror
 // room stopped (Federation.retire).
 func (m *mirror) ended() bool {
 	m.f.mu.Lock()
-	ended := m.token == "" || len(m.shares) == 0
-	m.f.mu.Unlock()
-	return ended || m.connState() == MirrorRefused || m.connState() == MirrorRevoked
+	defer m.f.mu.Unlock()
+	return m.token == "" || len(m.shares) == 0
 }
 
 // relist has the mirror rooms and threads that did not stop take their
@@ -509,7 +558,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	}
 	m := p.mirror
 	mirrored, again := m.shares[ownerRoom]
-	if s := mirrored; again && m.token != "" && m.connState() != MirrorRefused {
+	if s := mirrored; again && m.token != "" {
 		f.mu.Unlock()
 		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is mirrored here already, in `%s`", ownerRoom, p.host, s.MirrorRoom))
 	}
@@ -558,7 +607,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	title := cmp.Or(room.Title, "room `"+ownerRoom+"`")
 	f.mu.Lock()
 	if again = again && !mirrored.stopped(); again {
-		m.token = token
+		m.token, m.refused = token, false
 		err = m.saveLocked()
 	}
 	f.mu.Unlock()
@@ -584,7 +633,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	}
 	s := &share{OwnerRoom: ownerRoom, MirrorRoom: mirrorRoom, Start: max(latest.LatestLogID, room.LatestLogID), State: shareListing, m: m}
 	f.mu.Lock()
-	m.token = token
+	m.token, m.refused = token, false
 	if m.cursor == 0 {
 		// Kept first, so that a crash in between leaves no share whose owner's
 		// log is read from its start.
@@ -798,6 +847,12 @@ func (m *mirror) unshare(ctx context.Context, s share) error {
 	if s.stopped() {
 		return aprond.InvalidParams("This room no longer mirrors " + m.p.host)
 	}
+	if m.revoked() {
+		// Without a token there is no link to leave with: the room stops
+		// here alone.
+		m.stop(s, "This room no longer mirrors "+m.p.host+": it was unshared here.")
+		return nil
+	}
 	conn, err := m.connection(ctx)
 	if err != nil {
 		return unreachable(m.p.host)
@@ -897,16 +952,16 @@ func (m *mirror) start() {
 
 // run keeps the mirror's connection: it connects at once, and again after
 // an end, after a wait that grows to 30 seconds, or when woken; after an
-// idle end or a refused token, when woken, or every pollEvery; and
-// without a token, which /remote revoke forgot, not until a /remote
-// connect gives it one, and wakes it.
+// idle end, when woken, or every pollEvery; and without a token, which
+// /remote revoke forgot, or the owner refused, not until a /remote connect
+// gives it one, and wakes it.
 func (m *mirror) run(ctx context.Context) {
 	logger := m.f.host.Logger()
 	backoff := m.f.least
 	asleep := false
 	for ctx.Err() == nil {
 		if m.revoked() {
-			m.setState(MirrorRevoked)
+			m.setState(m.tokenless())
 			select {
 			case <-ctx.Done():
 			case <-m.wake:
@@ -935,21 +990,18 @@ func (m *mirror) run(ctx context.Context) {
 			m.setState(MirrorAsleep)
 			asleep, backoff = true, m.f.least
 			continue
-		case errors.Is(err, errRevoked) || m.revoked():
-			// Revoked here: waits for a /remote connect, above.
-			continue
-		case errors.Is(err, errRefused):
+		case errors.Is(err, errRefused) && m.revoked():
+			// The session forgot the token (refuse), and the mirror waits for
+			// a /remote connect, above. Its users here go, once this server
+			// shares nothing with the owner either.
 			logger.Warn("the owner refuses the mirror's link", "owner", m.p.address, "error", err)
-			refused := m.connState() == MirrorRefused
-			m.setState(MirrorRefused)
-			if !refused {
-				// Its users here go, once this server shares nothing with
-				// the owner either.
-				if _, err := m.f.retire(ctx, m.p); err != nil && ctx.Err() == nil {
-					logger.Warn("forgetting the users of an owner that refuses the mirror", "owner", m.p.address, "error", err)
-				}
+			if _, err := m.f.retire(ctx, m.p); err != nil && ctx.Err() == nil {
+				logger.Warn("forgetting the users of an owner that refuses the mirror", "owner", m.p.address, "error", err)
 			}
-			asleep = true
+			continue
+		case errors.Is(err, errRevoked) || errors.Is(err, errRefused) || m.revoked():
+			// Revoked here, which waits for a /remote connect, above; or a
+			// token refused that one replaced since, which connects at once.
 			continue
 		}
 		m.setState(MirrorConnecting)
@@ -994,6 +1046,9 @@ func (m *mirror) session(ctx context.Context) error {
 	case signInRefused:
 		if err == nil {
 			err = fmt.Errorf("%s is no link of this server's", you.UserID)
+		}
+		if forgetErr := m.refuse(token); forgetErr != nil {
+			m.f.host.Logger().Warn("forgetting a token the owner refused", "owner", m.p.address, "error", forgetErr)
 		}
 		return fmt.Errorf("%w: %v", errRefused, err)
 	}
