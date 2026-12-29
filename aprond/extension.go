@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
@@ -339,23 +340,25 @@ type Form struct {
 
 // The fields of a `command` request, besides body.text, that a command
 // form may use or require (Form.Uses): room_id, when it acts on the room it
-// runs in, and the arguments of §4.1.
+// runs in, and the arguments of §4.1; ext:command_list's (package
+// commandlist).
 const (
-	FieldRoom     = "room_id"
-	FieldReplyTo  = "reply_to"
-	FieldMentions = "body.mentions"
-	FieldEmbeds   = "body.embeds"
+	FieldRoom     = commandlist.FieldRoom
+	FieldReplyTo  = commandlist.FieldReplyTo
+	FieldMentions = commandlist.FieldMentions
+	FieldEmbeds   = commandlist.FieldEmbeds
 )
 
 // The groups a command form may name (Form.Group), from the widest to the
-// narrowest: who may use it, for display in ext:command_list only.
+// narrowest: who may use it, for display in ext:command_list only (package
+// commandlist).
 const (
-	GroupAll    = "all"
-	GroupGuest  = "guest"
-	GroupMember = "member"
-	GroupRoom   = "room"
-	GroupRole   = "role"
-	GroupAdmin  = "admin"
+	GroupAll    = commandlist.GroupAll
+	GroupGuest  = commandlist.GroupGuest
+	GroupMember = commandlist.GroupMember
+	GroupRoom   = commandlist.GroupRoom
+	GroupRole   = commandlist.GroupRole
+	GroupAdmin  = commandlist.GroupAdmin
 )
 
 // CommandCall is one run of an extension's command: who ran it, where, and

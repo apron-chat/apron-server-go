@@ -45,7 +45,8 @@ lines on package [`apron/server`](../apron/server), which speaks the
 protocol for a program that keeps its own state, such as a gateway in front
 of another chat system. Its commands are an
 [`apron/server/commands`](../apron/server/commands) Router, which answers
-`/help` and lists them, and its bot, which answers when someone mentions
+`/help` and lists them (`ext:command_list`, whose vocabulary is
+[`apron/ext/commandlist`](../apron/ext/commandlist)), and its bot, which answers when someone mentions
 `@echo`, an [`apron/bot`](../apron/bot) Bot. It takes only `--addr`. Its
 tests use package [`aprontest`](../apron/aprontest), and run the protocol's
 core conformance checks in process

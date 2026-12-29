@@ -9,7 +9,8 @@
 //     that serves the protocol for a backend, the program that decides who
 //     everyone is, which rooms exist, and what was said;
 //   - [github.com/apron-chat/apron-server-go/apron/server/commands]: the
-//     command capability (§4.1) for any backend of apron/server;
+//     command capability (§4.1) for any backend of apron/server, and its
+//     listing, ext:command_list;
 //   - [github.com/apron-chat/apron-server-go/apron/bot]: bots and agents,
 //     on any connection a [Dialer] opens, such as an in-process one of
 //     apron/server, which pick up what they missed;

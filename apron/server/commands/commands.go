@@ -5,7 +5,8 @@
 // command line, picks the command and its form, refuses one sent without a field it requires
 // or by someone it is not for, runs it, and answers /help with a ~private
 // notice that lists what the sender can use (§4.1); and the same list as
-// data for a command listing (apron's ext:command_list, [ListMethod]).
+// data for a command listing (apron's ext:command_list, whose vocabulary
+// is package [github.com/apron-chat/apron-server-go/apron/ext/commandlist]).
 // It keeps no chat state: who may use what is the backend's, asked
 // through each form's May.
 //
@@ -19,7 +20,7 @@
 //		},
 //	})
 //	srv := server.New(chat, server.Config{Messages: chat, Profiles: chat, Commands: &router})
-//	srv.Handle(commands.ListMethod, router.ListHandler()) // optional
+//	srv.Handle(commandlist.Method, router.ListHandler()) // optional
 //
 // # Command lines
 //
@@ -31,7 +32,7 @@
 // selects is the one with the most fixed words that start its arguments
 // ([Router.Find]). The command's other fields, mentions, reply_to, embeds,
 // and ext, are its arguments (§4.1), which a form says it uses or
-// requires (Form.Uses, Form.Requires).
+// requires (Form.Uses, Form.Requires): commandlist's Field constants.
 //
 // # Replies
 //
@@ -95,40 +96,19 @@ import (
 	"unicode"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
-// The fields of a command request, besides body.text, that a form may use
-// or require (Form.Uses): room_id, when it acts on the room it is sent in,
-// and the arguments of §4.1. A command's ext is an argument too, but one
-// no listing names.
-const (
-	FieldRoom     = "room_id"
-	FieldReplyTo  = "reply_to"
-	FieldMentions = "body.mentions"
-	FieldEmbeds   = "body.embeds"
-)
+// fields are the fields of a command request, besides body.text, that a
+// form may use or require (Form.Uses): room_id, when it acts on the room
+// it is sent in, and the arguments of §4.1. A command's ext is an argument
+// too, but one no listing names.
+var fields = []string{commandlist.FieldRoom, commandlist.FieldReplyTo, commandlist.FieldMentions, commandlist.FieldEmbeds}
 
-var fields = []string{FieldRoom, FieldReplyTo, FieldMentions, FieldEmbeds}
-
-// The groups a form may name (Form.Group), from the widest to the
-// narrowest: who may use it, for display only.
-const (
-	GroupAll    = "all"
-	GroupGuest  = "guest"
-	GroupMember = "member"
-	GroupRoom   = "room"
-	GroupRole   = "role"
-	GroupAdmin  = "admin"
-)
-
-var groups = []string{GroupAll, GroupGuest, GroupMember, GroupRoom, GroupRole, GroupAdmin}
-
-// ListMethod is apron's command listing, ext:command_list, as a request
-// and its capability: it answers a [ListResult], {"commands": [...]}, an
-// [Entry] for each form the sender may use in at least one room
-// (Router.ListHandler).
-const ListMethod = "ext:command_list"
+// groups are the groups a form may name (Form.Group), from the widest to
+// the narrowest: who may use it, for display only.
+var groups = []string{commandlist.GroupAll, commandlist.GroupGuest, commandlist.GroupMember, commandlist.GroupRoom, commandlist.GroupRole, commandlist.GroupAdmin}
 
 // Command is a command people run by sending /Name as a command request.
 type Command struct {
@@ -212,14 +192,15 @@ type Form struct {
 	// alone.
 	Help string
 	// Uses are the fields of the command request, besides body.text, that
-	// the form reads: FieldRoom when it acts on the room it is sent in,
-	// and the arguments it takes. Requires are those of them it fails
-	// without, which Router.Command refuses it without, as
-	// invalid_params: with FieldRoom, the form acts only on a room the
-	// client names, not on the default room.
+	// the form reads, commandlist's Field constants: FieldRoom when it
+	// acts on the room it is sent in, and the arguments it takes. Requires
+	// are those of them it fails without, which Router.Command refuses it
+	// without, as invalid_params: with FieldRoom, the form acts only on a
+	// room the client names, not on the default room.
 	Uses, Requires []string
 	// Group says who may use the form, for display: the narrowest group
-	// that holds everyone May lets use it, or "".
+	// that holds everyone May lets use it, one of commandlist's Group
+	// constants, or "".
 	Group string
 	// May reports whether the connection may use the form in the room
 	// roomID, or, for "", in a room it can see, as a listing asks. nil
@@ -256,8 +237,8 @@ func (f Form) HelpLine() string {
 }
 
 // Entry is the form as a listing lists it.
-func (f Form) Entry() Entry {
-	return Entry{
+func (f Form) Entry() commandlist.Command {
+	return commandlist.Command{
 		Name: f.Name, Description: f.Help, Group: f.Group, Hint: f.Hint,
 		Uses: slices.Clone(f.Uses), Requires: slices.Clone(f.Requires),
 	}
@@ -265,25 +246,6 @@ func (f Form) Entry() Entry {
 
 // fixed returns the fixed words of the form, after the command's name.
 func (f *Form) fixed() []string { return strings.Fields(f.Name)[1:] }
-
-// Entry is a form in a command listing: a Command object of apron's
-// ext:command_list. Its fields are in the order of their JSON names, as
-// apron.Marshal encodes an object's keys.
-type Entry struct {
-	Description string   `json:"description,omitempty"`
-	Group       string   `json:"group,omitempty"`
-	Hint        string   `json:"hint,omitempty"`
-	Name        string   `json:"name"`
-	Requires    []string `json:"requires,omitempty"`
-	Uses        []string `json:"uses,omitempty"`
-}
-
-// ListResult is the result of ListMethod: an Entry for each form the
-// sender may use, [] for none (Router.ListHandler). A client decodes a
-// listing into one.
-type ListResult struct {
-	Commands []Entry `json:"commands"`
-}
 
 // Help is the text of /help that lists forms: Markdown, a HelpLine for
 // each, one to a line.
@@ -296,8 +258,8 @@ func Help(forms []Form) string {
 }
 
 // Entries are the forms as a listing lists them, [] for none.
-func Entries(forms []Form) []Entry {
-	entries := make([]Entry, len(forms))
+func Entries(forms []Form) []commandlist.Command {
+	entries := make([]commandlist.Command, len(forms))
 	for i, f := range forms {
 		entries[i] = f.Entry()
 	}
@@ -347,7 +309,7 @@ func collapse(text string) string { return strings.Join(strings.Fields(text), " 
 
 // helpForm is how a Router lists /help when no command named help was
 // added.
-var helpForm = Form{Name: "help", Group: GroupAll, Help: "list the commands you can use here"}
+var helpForm = Form{Name: "help", Group: commandlist.GroupAll, Help: "list the commands you can use here"}
 
 // Router is a set of commands, in the order they were added, and the
 // Server's CommandHandler (Config.Commands) that runs them. Its zero
@@ -405,9 +367,9 @@ type Router struct {
 // in that order. /help is listed first unless a command named help is
 // added, which takes its place. It returns an error, and adds nothing,
 // for a command whose name is taken or not one word, or a form that is
-// not of the command, names a field that is none of the Field constants,
+// not of the command, names a field that is none of commandlist's Field constants,
 // or more than once, requires a field it does not use, or names a group
-// that is none of the Group constants, so that a typo does not reach
+// that is none of its Group constants, so that a typo does not reach
 // clients.
 func (r *Router) Add(command Command) error {
 	name := command.Name
@@ -465,7 +427,7 @@ func (r *Router) MustAdd(commands ...Command) {
 	}
 }
 
-// checkFields checks a form's Uses and Requires: Field constants, each
+// checkFields checks a form's Uses and Requires: commandlist's Field constants, each
 // once, and every field it requires among those it uses.
 func checkFields(uses, requires []string) error {
 	for i, field := range uses {
@@ -536,21 +498,21 @@ func (r *Router) Usable(ctx context.Context, c *server.Conn, roomID string) []Fo
 
 // List is what a listing lists for c: an Entry for each form c may use in
 // a room it can see.
-func (r *Router) List(ctx context.Context, c *server.Conn) []Entry {
+func (r *Router) List(ctx context.Context, c *server.Conn) []commandlist.Command {
 	return Entries(r.Usable(ctx, c, ""))
 }
 
-// ListHandler answers ListMethod, a ListResult, with List, and
-// lists its capability: registered with Server.Handle under ListMethod,
+// ListHandler answers commandlist.Method, a commandlist.Result, with List,
+// and lists its capability: registered with Server.Handle under the method,
 // it gives clients that know apron's ext:command_list, such as to
 // complete what people type, the commands of any backend. It takes no
 // params, and ignores any.
 func (r *Router) ListHandler() server.Handler {
 	return server.Handler{
-		Capability: ListMethod,
+		Capability: commandlist.Method,
 		NoDedup:    true,
 		Serve: func(ctx context.Context, c *server.Conn, req *server.Request, reply server.Reply[any]) error {
-			return reply.Send(ListResult{Commands: r.List(ctx, c)})
+			return reply.Send(commandlist.Result{Commands: r.List(ctx, c)})
 		},
 	}
 }
@@ -571,8 +533,8 @@ func (r *Router) Command(ctx context.Context, c *server.Conn, p apron.CommandPar
 	if form != nil {
 		// A form that requires room_id acts only on a room the client
 		// names, not on one Before settles for it.
-		if slices.Contains(form.Requires, FieldRoom) && p.RoomID == "" {
-			return missingField(form, FieldRoom)
+		if slices.Contains(form.Requires, commandlist.FieldRoom) && p.RoomID == "" {
+			return missingField(form, commandlist.FieldRoom)
 		}
 		f := *form
 		call.Form = &f
@@ -623,11 +585,11 @@ func missing(f *Form, p apron.CommandParams) error {
 	for _, field := range f.Requires {
 		var absent bool
 		switch field {
-		case FieldReplyTo:
+		case commandlist.FieldReplyTo:
 			absent = p.ReplyTo.IsZero()
-		case FieldMentions:
+		case commandlist.FieldMentions:
 			absent = len(p.Body.Mentions) == 0
-		case FieldEmbeds:
+		case commandlist.FieldEmbeds:
 			absent = len(p.Body.Embeds) == 0
 		}
 		if absent {
@@ -639,10 +601,10 @@ func missing(f *Form, p apron.CommandParams) error {
 
 // missingMessages say what to do about a field a form requires.
 var missingMessages = map[string]string{
-	FieldRoom:     "Send /%s from a room: it needs room_id",
-	FieldReplyTo:  "Send /%s as a reply to a message: it needs reply_to",
-	FieldMentions: "Mention someone in /%s: it needs body.mentions",
-	FieldEmbeds:   "Attach something to /%s: it needs body.embeds",
+	commandlist.FieldRoom:     "Send /%s from a room: it needs room_id",
+	commandlist.FieldReplyTo:  "Send /%s as a reply to a message: it needs reply_to",
+	commandlist.FieldMentions: "Mention someone in /%s: it needs body.mentions",
+	commandlist.FieldEmbeds:   "Attach something to /%s: it needs body.embeds",
 }
 
 // missingField is the error of a command without a field its form

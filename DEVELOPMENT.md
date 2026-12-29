@@ -24,7 +24,8 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   connections, with a Backend that answers. `aprond` is a Backend of it,
   and so is any server built on it, such as a gateway in front of another
   chat system, or `examples/minimal`. `apron/server/commands` gives any
-  backend the command capability (§4.1); `apron/bot` runs a bot on any
+  backend the command capability (§4.1), and lists its commands
+  (`apron/ext/commandlist`, `ext:command_list`); `apron/bot` runs a bot on any
   connection it is given, such as an in-process one; `apron/feed` reads
   the log of every room a user joined from where its reader left off,
   across reconnects and runs, on the same connections; `apron/client` is a

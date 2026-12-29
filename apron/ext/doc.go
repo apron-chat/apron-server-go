@@ -26,6 +26,9 @@
 // reads, each where a client, a bot, or a bridge reads or writes its
 // vocabulary:
 //
+//   - [github.com/apron-chat/apron-server-go/apron/ext/commandlist],
+//     ext:command_list: the request that lists the commands a user can
+//     use, and its result, which apron/server/commands' Router answers;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/limits],
 //     ext:limits: the category of limit of a retry_after error, and which
 //     requests it counts;

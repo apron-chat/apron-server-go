@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apron-chat/apron-server-go/apron/server/commands"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 )
 
 // A command of more forms: each runs its own Run, with the arguments after
@@ -94,10 +94,10 @@ func TestExtensionCommandForms(t *testing.T) {
 // them.
 func TestCommandConstants(t *testing.T) {
 	for ours, theirs := range map[string]string{
-		FieldRoom: commands.FieldRoom, FieldReplyTo: commands.FieldReplyTo,
-		FieldMentions: commands.FieldMentions, FieldEmbeds: commands.FieldEmbeds,
-		GroupAll: commands.GroupAll, GroupGuest: commands.GroupGuest, GroupMember: commands.GroupMember,
-		GroupRoom: commands.GroupRoom, GroupRole: commands.GroupRole, GroupAdmin: commands.GroupAdmin,
+		FieldRoom: commandlist.FieldRoom, FieldReplyTo: commandlist.FieldReplyTo,
+		FieldMentions: commandlist.FieldMentions, FieldEmbeds: commandlist.FieldEmbeds,
+		GroupAll: commandlist.GroupAll, GroupGuest: commandlist.GroupGuest, GroupMember: commandlist.GroupMember,
+		GroupRoom: commandlist.GroupRoom, GroupRole: commandlist.GroupRole, GroupAdmin: commandlist.GroupAdmin,
 	} {
 		if ours != theirs {
 			t.Errorf("%q is %q in package commands", ours, theirs)

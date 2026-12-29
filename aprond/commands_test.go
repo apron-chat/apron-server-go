@@ -10,12 +10,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 )
 
 // commandList sends ext:command_list and returns its commands.
 func commandList(t *testing.T, c *testClient) []map[string]any {
 	t.Helper()
-	result := c.result(t, commandListMethod, c.nextID("commands"), map[string]any{})
+	result := c.result(t, commandlist.Method, c.nextID("commands"), map[string]any{})
 	if len(result) != 1 {
 		t.Fatalf("ext:command_list result: %#v", result)
 	}
@@ -132,7 +134,7 @@ func TestCommandList(t *testing.T) {
 		}}}
 	})
 	_, frame := dialRaw(t, httpServer)
-	if !slices.Contains(asList(frame["params"].(map[string]any)["capabilities"]), any(commandListMethod)) {
+	if !slices.Contains(asList(frame["params"].(map[string]any)["capabilities"]), any(commandlist.Method)) {
 		t.Fatalf("capabilities without ext:command_list: %#v", frame["params"])
 	}
 
@@ -160,10 +162,10 @@ func TestCommandList(t *testing.T) {
 	// a room made in between lets the retry's sender /kick.
 	retrier := dialTestClient(t, httpServer)
 	params := map[string]any{"room_id": "general"}
-	first := commandNames(asMaps(retrier.result(t, commandListMethod, "same", params)["commands"]))
+	first := commandNames(asMaps(retrier.result(t, commandlist.Method, "same", params)["commands"]))
 	saveRoom(t, retrier, "own", map[string]any{"title": "Own"})
 	retrier.drain(t)
-	again := commandNames(asMaps(retrier.result(t, commandListMethod, "same", params)["commands"]))
+	again := commandNames(asMaps(retrier.result(t, commandlist.Method, "same", params)["commands"]))
 	if slices.Contains(first, "kick") || !slices.Contains(again, "kick") {
 		t.Fatalf("before a room of one's own: %q; after: %q", first, again)
 	}
@@ -218,7 +220,7 @@ func TestCommandList(t *testing.T) {
 
 	// Before sign-in it is refused, as every request is.
 	anonymous, _ := dialRaw(t, httpServer)
-	anonymous.expectError(t, commandListMethod, "early", map[string]any{}, CodeDenied)
+	anonymous.expectError(t, commandlist.Method, "early", map[string]any{}, CodeDenied)
 }
 
 // A command's Usage gives its hint, on one line, when it starts with /name
@@ -315,7 +317,7 @@ func TestCommandListAsksAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	user.drain(t)
-	if result := user.result(t, commandListMethod, user.nextID("commands"), map[string]any{}); !reflect.DeepEqual(result, map[string]any{"commands": []any{}}) {
+	if result := user.result(t, commandlist.Method, user.nextID("commands"), map[string]any{}); !reflect.DeepEqual(result, map[string]any{"commands": []any{}}) {
 		t.Fatalf("a user who sees no room: %#v", result)
 	}
 }

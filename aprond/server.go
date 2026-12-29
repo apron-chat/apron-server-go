@@ -23,6 +23,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
@@ -975,7 +976,7 @@ type operation func(s *Server, c *client, r *server.Request, reply server.Reply[
 func (s *Server) operations() map[string]operation {
 	ops := map[string]operation{
 		// ext:command_list (apron's extensions/ext_command_list.md).
-		commandListMethod: (*Server).listCommands,
+		commandlist.Method: (*Server).listCommands,
 	}
 	accountOps(ops)
 	if !s.config.DisablePush {
@@ -987,7 +988,7 @@ func (s *Server) operations() map[string]operation {
 
 // readOnlyOps change nothing, so their results are not kept for
 // deduplication (§1.2): a duplicate after the original finished runs again.
-var readOnlyOps = map[string]bool{commandListMethod: true}
+var readOnlyOps = map[string]bool{commandlist.Method: true}
 
 // methodCapabilities are the capabilities of the server's own methods,
 // which package apron/server lists in the server frame as it does its handlers'
@@ -997,7 +998,7 @@ var readOnlyOps = map[string]bool{commandListMethod: true}
 var methodCapabilities = map[string]string{
 	// ext:command_list (apron's extensions/ext_command_list.md) lists the
 	// commands that `command` runs.
-	commandListMethod: commandListMethod,
+	commandlist.Method: commandlist.Method,
 }
 
 // featureCapabilities are the capabilities of what the server does beyond

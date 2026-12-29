@@ -1935,7 +1935,8 @@ The request `ext:command_list`
 under capability `ext:command_list`, returns the commands the sender may
 use on the connection in at least one room it can see, as data, in
 `/help`'s order: `{"commands": [{name, group?, description?, hint?,
-uses?, requires?}]}`. It takes no params, and ignores any. Each form of a command
+uses?, requires?}]}`, which a Go client decodes into package
+`apron/ext/commandlist`'s `Result`. It takes no params, and ignores any. Each form of a command
 is an entry of its own: `avatar` and `avatar override`, `emoji add` and `emoji remove`, and `server`,
 `server title`, `server description`, and `server avatar`. `hint` is the
 text after the name, absent for none, following the extension's suggested

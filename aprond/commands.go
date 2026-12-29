@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
@@ -103,8 +104,8 @@ var avatarOverrideForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool
 // coreCommands lists the server's own commands in the order /help shows
 // them. Open adds the extensions' commands after them.
 func coreCommands() *serverCommands {
-	embeds := []string{commands.FieldEmbeds}
-	embedsAndMentions := []string{commands.FieldMentions, commands.FieldEmbeds}
+	embeds := []string{commandlist.FieldEmbeds}
+	embedsAndMentions := []string{commandlist.FieldMentions, commandlist.FieldEmbeds}
 	sc := &serverCommands{}
 	sc.router.Before = beforeCommand
 	sc.router.NoticeFrom = privateNoticeFrom
@@ -115,7 +116,7 @@ func coreCommands() *serverCommands {
 		{
 			command: commands.Command{
 				Name:  "help",
-				Forms: []commands.Form{{Group: commands.GroupAll, Help: "list the commands you can use here"}},
+				Forms: []commands.Form{{Group: commandlist.GroupAll, Help: "list the commands you can use here"}},
 				Run:   runHelp,
 			},
 		},
@@ -124,11 +125,11 @@ func coreCommands() *serverCommands {
 				Name: "avatar",
 				Forms: []commands.Form{
 					{
-						Name: "avatar", Group: commands.GroupAll, Help: "with one image attached: set your avatar",
+						Name: "avatar", Group: commandlist.GroupAll, Help: "with one image attached: set your avatar",
 						Uses: embeds, Requires: embeds, May: capabilityForm(CapAvatar),
 					},
 					{
-						Name: "avatar override", Group: commands.GroupAdmin, Hint: "@user", Help: "with one image attached: set the avatar of the user mentioned",
+						Name: "avatar override", Group: commandlist.GroupAdmin, Hint: "@user", Help: "with one image attached: set the avatar of the user mentioned",
 						Uses: embedsAndMentions, Requires: embedsAndMentions, May: avatarOverrideForm,
 					},
 				},
@@ -139,8 +140,8 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "embed-terminal",
 				Forms: []commands.Form{{
-					Group: commands.GroupAll, Hint: "[<title>]", Help: "get a URL to stream a program's output into this room, shown as an 80×40 terminal",
-					Uses: []string{commands.FieldRoom, commands.FieldReplyTo}, Requires: []string{commands.FieldRoom},
+					Group: commandlist.GroupAll, Hint: "[<title>]", Help: "get a URL to stream a program's output into this room, shown as an 80×40 terminal",
+					Uses: []string{commandlist.FieldRoom, commandlist.FieldReplyTo}, Requires: []string{commandlist.FieldRoom},
 				}},
 			},
 			run: (*Server).embedTerminalCommand,
@@ -149,8 +150,8 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "embed-append",
 				Forms: []commands.Form{{
-					Group: commands.GroupAll, Hint: "[<markdown>]", Help: "get a URL to stream text into this room, as a message that starts with the Markdown given, if any, and grows as the text arrives",
-					Uses: []string{commands.FieldRoom, commands.FieldReplyTo}, Requires: []string{commands.FieldRoom},
+					Group: commandlist.GroupAll, Hint: "[<markdown>]", Help: "get a URL to stream text into this room, as a message that starts with the Markdown given, if any, and grows as the text arrives",
+					Uses: []string{commandlist.FieldRoom, commandlist.FieldReplyTo}, Requires: []string{commandlist.FieldRoom},
 				}},
 			},
 			run: (*Server).embedAppendCommand,
@@ -159,7 +160,7 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "invite-code",
 				Forms: []commands.Form{{
-					Group: commands.GroupRole, Hint: "<uses>", Help: fmt.Sprintf("get a token that signs up to <uses> new users (at most %d) for a week, replacing the last one; 0 revokes it", maxInviteCodeUses),
+					Group: commandlist.GroupRole, Hint: "<uses>", Help: fmt.Sprintf("get a token that signs up to <uses> new users (at most %d) for a week, replacing the last one; 0 revokes it", maxInviteCodeUses),
 					May: mayLocked(func(_ *Server, c *client, _ *roomState) bool { return mayInviteLocked(c) }),
 				}},
 			},
@@ -169,7 +170,7 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "invite-device",
 				Forms: []commands.Form{{
-					Group: commands.GroupMember, Hint: "<name>", Help: fmt.Sprintf("get a token that signs in as you on another device, named <name>; at most %d names, and a name again replaces its token", maxDeviceTokens),
+					Group: commandlist.GroupMember, Hint: "<name>", Help: fmt.Sprintf("get a token that signs in as you on another device, named <name>; at most %d names, and a name again replaces its token", maxDeviceTokens),
 					May: mayLocked(func(_ *Server, c *client, _ *roomState) bool {
 						return c.user.Account() && !c.restrictedService() && c.delegation.manages()
 					}),
@@ -181,7 +182,7 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "delegate",
 				Forms: []commands.Form{{
-					Group: commands.GroupMember, Hint: "[<address>]", Help: "let the link to a remote network, such as a bridge's, act as you; without an address, list the links you let",
+					Group: commandlist.GroupMember, Hint: "[<address>]", Help: "let the link to a remote network, such as a bridge's, act as you; without an address, list the links you let",
 					May: mayLocked(func(s *Server, c *client, _ *roomState) bool { return s.mayDelegateFormLocked(c) }),
 				}},
 			},
@@ -191,7 +192,7 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "undelegate",
 				Forms: []commands.Form{{
-					Group: commands.GroupMember, Hint: "<address>", Help: "stop the link to a remote network acting as you, at once",
+					Group: commandlist.GroupMember, Hint: "<address>", Help: "stop the link to a remote network acting as you, at once",
 					May: mayLocked(func(s *Server, c *client, _ *roomState) bool {
 						return s.mayDelegateLocked(c) == nil && len(c.user.Delegations) > 0
 					}),
@@ -204,7 +205,7 @@ func coreCommands() *serverCommands {
 				Name: "emoji",
 				Forms: []commands.Form{
 					{
-						Name: "emoji add", Group: commands.GroupAll, Hint: ":<name>:", Help: "with one image attached, add a custom emoji or replace one you added",
+						Name: "emoji add", Group: commandlist.GroupAll, Hint: ":<name>:", Help: "with one image attached, add a custom emoji or replace one you added",
 						Uses: embeds, Requires: embeds,
 						// A connection not offered ext:emoji may not add one.
 						May: mayLocked(func(s *Server, c *client, _ *roomState) bool {
@@ -212,7 +213,7 @@ func coreCommands() *serverCommands {
 						}),
 					},
 					{
-						Name: "emoji remove", Group: commands.GroupAdmin, Hint: ":<name>:", Help: "remove a custom emoji",
+						Name: "emoji remove", Group: commandlist.GroupAdmin, Hint: ":<name>:", Help: "remove a custom emoji",
 						May: capabilityForm(CapManageEmoji),
 					},
 				},
@@ -223,12 +224,12 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "server",
 				Forms: []commands.Form{
-					{Name: "server", Group: commands.GroupAdmin, Help: "show the server's title, description, and avatar", May: capabilityForm(CapServerProfile)},
-					{Name: "server title", Group: commands.GroupAdmin, Hint: "[<text>]", Help: "set the server's title, or without the text clear it back to its flag's", May: capabilityForm(CapServerProfile)},
-					{Name: "server description", Group: commands.GroupAdmin, Hint: "[<text>]", Help: "set the server's description, or without the text clear it back to its flag's", May: capabilityForm(CapServerProfile)},
+					{Name: "server", Group: commandlist.GroupAdmin, Help: "show the server's title, description, and avatar", May: capabilityForm(CapServerProfile)},
+					{Name: "server title", Group: commandlist.GroupAdmin, Hint: "[<text>]", Help: "set the server's title, or without the text clear it back to its flag's", May: capabilityForm(CapServerProfile)},
+					{Name: "server description", Group: commandlist.GroupAdmin, Hint: "[<text>]", Help: "set the server's description, or without the text clear it back to its flag's", May: capabilityForm(CapServerProfile)},
 					{
 						// Without an image it clears the avatar: it requires none.
-						Name: "server avatar", Group: commands.GroupAdmin, Help: "with one image attached, set the server's avatar, or without one clear it back to its flag's",
+						Name: "server avatar", Group: commandlist.GroupAdmin, Help: "with one image attached, set the server's avatar, or without one clear it back to its flag's",
 						Uses: embeds, May: capabilityForm(CapServerProfile),
 					},
 				},
@@ -241,8 +242,8 @@ func coreCommands() *serverCommands {
 				Forms: []commands.Form{{
 					// A room's creator, a guest too, may kick in it; admins and
 					// moderators anywhere.
-					Group: commands.GroupRoom, Hint: "@user [<reason>]", Help: "remove someone from this room (its creator or a moderator)",
-					Uses: []string{commands.FieldRoom, commands.FieldMentions}, Requires: []string{commands.FieldRoom, commands.FieldMentions},
+					Group: commandlist.GroupRoom, Hint: "@user [<reason>]", Help: "remove someone from this room (its creator or a moderator)",
+					Uses: []string{commandlist.FieldRoom, commandlist.FieldMentions}, Requires: []string{commandlist.FieldRoom, commandlist.FieldMentions},
 					May: mayLocked((*Server).mayKickLocked),
 				}},
 			},
@@ -254,10 +255,10 @@ func coreCommands() *serverCommands {
 				Forms: []commands.Form{
 					// A bot's own webhooks, or, for an admin, any account's
 					// (bot.md's owner controls).
-					{Name: "webhook", Group: commands.GroupMember, Hint: "[@bot]", Help: "show the webhooks of a bot: yours, or, for an admin, the one mentioned", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
-					{Name: "webhook pause", Group: commands.GroupMember, Hint: "[@bot]", Help: "pause the calls to a bot's webhooks, keeping their settings", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
-					{Name: "webhook resume", Group: commands.GroupMember, Hint: "[@bot]", Help: "resume the calls to a bot's paused webhooks", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
-					{Name: "webhook remove", Group: commands.GroupMember, Hint: "[@bot]", Help: "remove a bot's webhooks", Uses: []string{commands.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook", Group: commandlist.GroupMember, Hint: "[@bot]", Help: "show the webhooks of a bot: yours, or, for an admin, the one mentioned", Uses: []string{commandlist.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook pause", Group: commandlist.GroupMember, Hint: "[@bot]", Help: "pause the calls to a bot's webhooks, keeping their settings", Uses: []string{commandlist.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook resume", Group: commandlist.GroupMember, Hint: "[@bot]", Help: "resume the calls to a bot's paused webhooks", Uses: []string{commandlist.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
+					{Name: "webhook remove", Group: commandlist.GroupMember, Hint: "[@bot]", Help: "remove a bot's webhooks", Uses: []string{commandlist.FieldMentions}, May: mayLocked((*Server).mayWebhookLocked)},
 				},
 			},
 			run: (*Server).webhookCommand,
@@ -266,8 +267,8 @@ func coreCommands() *serverCommands {
 			command: commands.Command{
 				Name: "users",
 				Forms: []commands.Form{{
-					Name: "users online", Group: commands.GroupAdmin, Help: "list this room's members connected now, and each connection's client, origin, sign-in, and age",
-					Uses: []string{commands.FieldRoom}, Requires: []string{commands.FieldRoom}, May: adminForm,
+					Name: "users online", Group: commandlist.GroupAdmin, Help: "list this room's members connected now, and each connection's client, origin, sign-in, and age",
+					Uses: []string{commandlist.FieldRoom}, Requires: []string{commandlist.FieldRoom}, May: adminForm,
 				}},
 			},
 			run: (*Server).usersCommand,
@@ -504,16 +505,12 @@ func runHelp(ctx context.Context, call *commands.Call) error {
 	return nil
 }
 
-// commandListMethod is ext:command_list's capability and its request
-// (apron's extensions/ext_command_list.md).
-const commandListMethod = commands.ListMethod
-
 // listCommands answers ext:command_list with the commands c's user may use
 // on this connection, in at least one room it can see: what /help lists in
 // each room, as data, one Command object for each form. It takes no params,
 // and ignores any.
 func (s *Server) listCommands(c *client, r *server.Request, reply server.Reply[any]) *Error {
-	_ = reply.Send(commands.ListResult{Commands: s.commands.router.List(s.requestContext(c), c.conn)})
+	_ = reply.Send(commandlist.Result{Commands: s.commands.router.List(s.requestContext(c), c.conn)})
 	return nil
 }
 

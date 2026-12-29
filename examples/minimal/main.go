@@ -20,6 +20,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/bot"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 )
@@ -71,7 +72,7 @@ func NewChat() *Chat {
 		// to use, so it lets in any.
 		CheckOrigin: server.AnyOrigin,
 	})
-	c.Server.Handle(commands.ListMethod, c.commands.ListHandler())
+	c.Server.Handle(commandlist.Method, c.commands.ListHandler())
 	// The bot is a user on a connection of its own, in process: what it
 	// posts goes through Message, as anyone's does. Its connection opens
 	// at once, so it starts once c.Server is set, for the handlers its
