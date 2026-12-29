@@ -476,7 +476,7 @@ func Open(config Config) (*Server, error) {
 		return fail(fmt.Errorf("the server avatar must be an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes))
 	}
 	if err := config.Extensions.Err(); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("aprond: Config.Extensions: %w", err))
 	}
 	extensions := config.Extensions.Extensions()
 	if ext, ok := config.Access.(Extension); ok && !slices.ContainsFunc(extensions, func(e Extension) bool { return sameExtension(e, ext) }) {

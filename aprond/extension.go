@@ -70,6 +70,21 @@ func fusedError(name string) error {
 	return fmt.Errorf("extension %q is fused with the core of aprond, so every server has it, and no extension takes its name", name)
 }
 
+// nameError says why no extension may be named name, or is nil.
+func nameError(name string) error {
+	switch {
+	case !extensionNamePattern.MatchString(name):
+		return fmt.Errorf("extension %q: a name is lowercase letters, digits, and dashes, starting with a letter", name)
+	case name == "oauth":
+		// ext:oauth is external sign-in's, whose routes the server serves
+		// with the scheme.
+		return fmt.Errorf("extension %q: the server's external sign-in implements ext:oauth", name)
+	case fused(name):
+		return fusedError(name)
+	}
+	return nil
+}
+
 // Values of an extension's settings for Go, where a setting's zero means
 // its default (Extension), that say what zero says on the command line or
 // in the config file. An extension reads them as it reads zero, such as
@@ -185,15 +200,10 @@ func (s *Server) initExtensions(extensions []Extension) error {
 	names := make(map[string]bool)
 	for _, extension := range extensions {
 		name := extension.Name()
+		if err := nameError(name); err != nil {
+			return err
+		}
 		switch {
-		case !extensionNamePattern.MatchString(name):
-			return fmt.Errorf("extension %q: a name is lowercase letters, digits, and dashes, starting with a letter", name)
-		case name == "oauth":
-			// ext:oauth is external sign-in's, whose routes the server
-			// serves with the scheme.
-			return fmt.Errorf("extension %q: the server's external sign-in implements ext:oauth", name)
-		case fused(name):
-			return fusedError(name)
 		case names[name]:
 			return fmt.Errorf("extension %q is added twice", name)
 		}

@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -150,6 +151,9 @@ type Configurable = aprond.Configurable
 // which New makes: Main parses the command line and serves.
 type Command struct {
 	extensions aprond.Set
+	// defaults is set for the package's Main and Run, whose extensions
+	// are ext.Defaults(), so that their mistakes say so.
+	defaults bool
 }
 
 // New returns the command that runs extensions, such as ext.Defaults()
@@ -166,19 +170,43 @@ func New(extensions aprond.Set) *Command { return &Command{extensions: extension
 //	func main() { aproncmd.Main(weather.New()) }
 //
 // It is New(ext.Defaults()).Main(extensions...).
-func Main(extensions ...aprond.Extension) { New(ext.Defaults()).Main(extensions...) }
+func Main(extensions ...aprond.Extension) { defaults().Main(extensions...) }
 
 // Run is New(ext.Defaults()).Run(logger, options, extensions...).
 func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) error {
-	return New(ext.Defaults()).Run(logger, options, extensions...)
+	return defaults().Run(logger, options, extensions...)
+}
+
+func defaults() *Command { return &Command{extensions: ext.Defaults(), defaults: true} }
+
+// set returns c's extensions with extensions after them, or their
+// mistakes, worded for the caller of Main or Run.
+func (c *Command) set(extensions []aprond.Extension) (aprond.Set, error) {
+	set := c.extensions
+	var errs []error
+	for _, e := range extensions {
+		if e != nil && slices.ContainsFunc(c.extensions.Extensions(), func(have aprond.Extension) bool { return have.Name() == e.Name() }) {
+			fix := "the Set given to aproncmd.New; put yours in its place with Set.Replace"
+			if c.defaults {
+				fix = "the defaults; put yours in its place with aproncmd.New(ext.Defaults().Replace(...))"
+			}
+			errs = append(errs, fmt.Errorf("extension %q is already in %s", e.Name(), fix))
+			continue
+		}
+		set = set.Add(e)
+	}
+	if err := errors.Join(append(errs, set.Err())...); err != nil {
+		return set, fmt.Errorf("aproncmd: the extensions: %w", err)
+	}
+	return set, nil
 }
 
 // Main runs aprond with c's extensions, and extensions after them: it
-// parses the command line and the config file, serves until SIGINT or
-// SIGTERM, and exits.
+// checks them, parses the command line and the config file, serves until
+// SIGINT or SIGTERM, and exits.
 func (c *Command) Main(extensions ...aprond.Extension) {
-	set := c.extensions.Add(extensions...)
-	if err := set.Err(); err != nil {
+	set, err := c.set(extensions)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -415,9 +443,13 @@ func serverConfig(options Options, extensions aprond.Set) (aprond.Config, error)
 
 // Run serves with options, c's extensions, and extensions after them,
 // until SIGINT or SIGTERM, or until any listener fails, then shuts every
-// server down.
+// server down. It checks the extensions first.
 func (c *Command) Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) error {
-	return run(logger, options, c.extensions.Add(extensions...))
+	set, err := c.set(extensions)
+	if err != nil {
+		return err
+	}
+	return run(logger, options, set)
 }
 
 func run(logger *slog.Logger, options Options, extensions aprond.Set) error {

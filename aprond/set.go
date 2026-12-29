@@ -20,8 +20,8 @@ import (
 //	ext.Defaults().Replace(&MyEditors{})
 //
 // A mistake, such as a name added twice or one the Set does not have, is
-// kept with the Set, and Open reports each of them, so a chain of changes
-// needs no checks of its own. The zero Set is not valid: Open refuses it,
+// kept with the Set, and Open reports each of them (Err), so a chain of
+// changes needs no checks of its own. The zero Set is not valid: Open refuses it,
 // so a server runs without the defaults only when its program asks for
 // that.
 type Set struct {
@@ -46,8 +46,8 @@ func (s Set) Add(extensions ...Extension) Set {
 		switch name := nameOf(e); {
 		case e == nil:
 			s = s.fail("Add: a nil extension")
-		case fused(name):
-			s = s.fail("Add(%q): %v", name, fusedError(name))
+		case nameError(name) != nil:
+			s = s.fail("Add(%q): %v", name, nameError(name))
 		case s.index(name) >= 0:
 			s = s.fail("Add(%q): the set has an extension named %q already; Replace puts one in its place", name, name)
 		default:
@@ -101,17 +101,18 @@ func (s Set) Replace(extensions ...Extension) Set {
 func (s Set) Extensions() []Extension { return slices.Clone(s.extensions) }
 
 // Err returns the Set's mistakes, which Open refuses the Set for, each
-// one, or nil for none: those of Add, Without, and Replace, and a Set
-// that NewSet did not make, such as the zero Set.
+// one, or nil for none: those of Add, Without, and Replace, two
+// extensions that are both an Editor, and a Set that NewSet did not make,
+// such as the zero Set.
 func (s Set) Err() error {
-	errs := s.errs
+	errs := slices.Clip(s.errs)
 	if !s.made {
 		errs = append([]error{errors.New("it is the zero Set, which is not valid: set it to ext.Defaults() of package aprond/ext, the extensions stock aprond runs, or to ext.Minimal() for none of them")}, errs...)
 	}
-	if len(errs) == 0 {
-		return nil
+	if _, err := editorOf(s.extensions); err != nil {
+		errs = append(errs, err)
 	}
-	return fmt.Errorf("aprond: Config.Extensions: %w", errors.Join(errs...))
+	return errors.Join(errs...)
 }
 
 func (s Set) index(name string) int {

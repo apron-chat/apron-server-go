@@ -2,6 +2,8 @@ package aproncmd
 
 import (
 	"bytes"
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 
 	flags "github.com/jessevdk/go-flags"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/aprond/lobby"
@@ -442,5 +445,41 @@ func TestAccessOptions(t *testing.T) {
 	}
 	if options.Access.Mode != "lobby" || options.Access.LobbyRoom != "welcome" {
 		t.Fatalf("[access] = %#v", options.Access)
+	}
+}
+
+// named is an extension of any name.
+type named string
+
+func (n named) Name() string               { return string(n) }
+func (named) Init(*aprond.Registrar) error { return nil }
+
+// editor is an Editor besides the defaults' editors.
+type editor struct{ named }
+
+func (editor) CanEdit(context.Context, aprond.User, apron.Message) bool { return true }
+
+// Run checks the extensions before it opens a store, each mistake worded
+// for its caller, the defaults' Run's own way.
+func TestRunChecksExtensions(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	// No such store: an extension Run did not refuse fails on it.
+	options := Options{Store: "nope:"}
+	for _, c := range []struct {
+		run  func() error
+		want string
+	}{
+		{func() error { return Run(logger, options, named("editors")) }, `extension "editors" is already in the defaults; put yours in its place with aproncmd.New(ext.Defaults().Replace(...))`},
+		{func() error { return New(ext.Minimal().Add(named("a"))).Run(logger, options, named("a")) }, `extension "a" is already in the Set given to aproncmd.New`},
+		{func() error { return Run(logger, options, named("Emoji")) }, `Add("Emoji"): extension "Emoji": a name is lowercase`},
+		{func() error { return Run(logger, options, named("oauth")) }, `Add("oauth"): extension "oauth": the server's external sign-in`},
+		{func() error { return Run(logger, options, editor{"mine"}) }, `extensions editors and mine both decide who may edit`},
+		{func() error { return New(ext.Defaults().Without("remtoe")).Run(logger, options) }, `Without("remtoe")`},
+		{func() error { return New(aprond.Set{}).Run(logger, options) }, `the zero Set`},
+	} {
+		err := c.run()
+		if err == nil || !strings.HasPrefix(err.Error(), "aproncmd: the extensions: ") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("Run: %v, want %q", err, c.want)
+		}
 	}
 }
