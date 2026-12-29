@@ -323,7 +323,7 @@ func TestExtensionFilter(t *testing.T) {
 			filtered.Add(1)
 			switch {
 			case strings.Contains(d.Text(), "spam"):
-				return Denied("No spam, " + d.From.ID)
+				return Denied("No spam, " + d.From().ID)
 			case strings.Contains(d.Text(), "break the body"):
 				// An embed that is not JSON cannot be encoded.
 				d.Body.Embeds = []jsontext.Value{jsontext.Value("{")}
@@ -611,7 +611,7 @@ func TestSessionRefusesReentrantCalls(t *testing.T) {
 		// same session: that waits on itself, so it is refused. The bot's
 		// own Post takes a connection of its own, so it is not.
 		r.FilterMessage(func(ctx context.Context, d *Draft) error {
-			if d.From.ID == "loop" && d.Text() == "first" {
+			if d.From().ID == "loop" && d.Text() == "first" {
 				_, err := session.Post(ctx, "general", "second")
 				reentrant <- err
 				_, err = bot.Post(ctx, "general", "third")

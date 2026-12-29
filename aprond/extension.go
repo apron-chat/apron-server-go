@@ -801,9 +801,9 @@ func (r *Registrar) Handle(pattern string, handler http.Handler) {
 // rest of its body, whatever the request says, and the server saves only
 // the text of what the filters leave, and their ext writes (SetExt).
 type Draft struct {
-	// By is the user who saves the message, and From the message's sender:
-	// By, but for an edit of another's message (Editor).
-	By, From User
+	// By is the user who saves the message, who is its sender (From) but
+	// for an edit of another's message (Editor).
+	By User
 	// RoomID is the room the message is saved to, MessageID the message an
 	// edit saves, 0 for a new message, and ReplyTo the message it replies
 	// to, 0 for none.
@@ -822,6 +822,17 @@ type Draft struct {
 	ext     extObject
 	filter  string
 	current jsontext.Value
+	// from is the message's sender, when it is not By.
+	from *User
+}
+
+// From returns the message's sender: By, but for an edit of another's
+// message (Editor).
+func (d *Draft) From() User {
+	if d.from != nil {
+		return *d.from
+	}
+	return d.By
 }
 
 // Current returns the message as the save found it, the snapshot that an
@@ -1005,7 +1016,6 @@ func editorOf(extensions []Extension) (Editor, error) {
 // server refuses unfiltered, and whether the Editor decides on it first.
 func (s *Server) draftLocked(u *userState, d *Draft) (filters []extensionFilter, other bool) {
 	d.By = userViewOf(u)
-	d.From = d.By
 	if s.visibleRoomLocked(u, d.RoomID) == nil {
 		return nil, false
 	}
@@ -1024,9 +1034,11 @@ func (s *Server) draftLocked(u *userState, d *Draft) (filters []extensionFilter,
 	if s.editor == nil {
 		return nil, false
 	}
-	if d.From = userViewOf(s.users.Get(m.Owner())); d.From.ID == "" {
-		d.From.ID = m.Owner()
+	from := userViewOf(s.users.Get(m.Owner()))
+	if from.ID == "" {
+		from.ID = m.Owner()
 	}
+	d.from = &from
 	// The rest of the draft is the snapshot's, which the save decodes
 	// outside s.mu, before the Editor decides on it.
 	d.RoomID = m.RoomID()

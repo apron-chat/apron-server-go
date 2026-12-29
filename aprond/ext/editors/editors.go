@@ -54,7 +54,7 @@ func (*Extension) CanEdit(_ context.Context, by aprond.User, m apron.Message) bo
 // edited_by is never a request's. The sender's saves, most of them, read
 // only the grant, and write nothing when it has no edited_by.
 func stamp(_ context.Context, d *aprond.Draft) error {
-	if d.By.ID != d.From.ID {
+	if d.By.ID != d.From().ID {
 		grant := d.CurrentExt(editorsext.Key)
 		if grant == nil {
 			// A message without a grant, which an Editor that embeds this

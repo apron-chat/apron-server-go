@@ -1256,7 +1256,7 @@ func TestActorPool(t *testing.T) {
 				gateMu.Lock()
 				wait := gate
 				gateMu.Unlock()
-				entered <- d.From.ID
+				entered <- d.From().ID
 				select {
 				case <-wait:
 				case <-ctx.Done():
