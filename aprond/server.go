@@ -336,9 +336,9 @@ type Server struct {
 	// commands are the core commands, then the extensions' (§4.1).
 	commands *serverCommands
 	// The extensions' state (extension.go): the capabilities and ext they
-	// advertise, their HTTP routes, message filters, and kept
-	// values by entry kind and key. Registration takes s.mu.
-	advertised map[string]advertised
+	// advertise, sorted by name, their HTTP routes, message filters, and
+	// kept values by entry kind and key. Registration takes s.mu.
+	advertised []advertised
 	routes     []route
 	filters    []extensionFilter
 	// editor is the extension that lets users save the text of others'
@@ -515,11 +515,10 @@ func Open(config Config) (*Server, error) {
 		proposals:   proposals.NewTable(),
 		stopped:     make(chan struct{}),
 
-		commands:   coreCommands(),
-		editor:     editor,
-		advertised: make(map[string]advertised),
-		extData:    kv.New(),
-		logger:     logger,
+		commands: coreCommands(),
+		editor:   editor,
+		extData:  kv.New(),
+		logger:   logger,
 	}
 	s.services = services.New(s.serviceExpired)
 	s.pushes = push.NewTable(s.logger)

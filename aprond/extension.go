@@ -739,14 +739,21 @@ func (h *Host) advertise(value any, public bool) error {
 	s := h.s
 	s.mu.Lock()
 	defer s.unlock()
-	s.advertised[h.name] = advertised{encoded, public}
+	entry := advertised{h.name, encoded, public}
+	if i, found := slices.BinarySearchFunc(s.advertised, h.name, func(a advertised, name string) int { return strings.Compare(a.name, name) }); found {
+		s.advertised[i] = entry
+	} else {
+		s.advertised = slices.Insert(s.advertised, i, entry)
+	}
 	s.announceServerLocked()
 	return nil
 }
 
-// advertised is what an extension advertises (Host.Advertise): its value,
-// encoded, and whether connections that have not signed in are told.
+// advertised is what an extension advertises (Host.Advertise): its name,
+// its value, encoded, and whether connections that have not signed in are
+// told.
 type advertised struct {
+	name   string
 	value  jsontext.Value
 	public bool
 }

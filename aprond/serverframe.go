@@ -2,7 +2,6 @@ package aprond
 
 import (
 	"encoding/json/jsontext"
-	"maps"
 	"slices"
 	"strconv"
 
@@ -190,16 +189,16 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	}
 	// Each extension that advertises (Host.Advertise) adds its capability,
 	// ext:<name>, and its data under its name in ext (EXTENSIONS.md).
-	for _, name := range slices.Sorted(maps.Keys(s.advertised)) {
-		if !revealed && !s.advertised[name].public {
+	for _, a := range s.advertised {
+		if !revealed && !a.public {
 			continue
 		}
-		info.Capabilities = append(info.Capabilities, "ext:"+name)
-		if value := s.advertised[name].value; len(value) > 0 {
+		info.Capabilities = append(info.Capabilities, "ext:"+a.name)
+		if len(a.value) > 0 {
 			if ext == nil {
 				ext = make(apron.Ext)
 			}
-			ext[name] = value
+			ext[a.name] = a.value
 		}
 	}
 	info.Ext = ext
