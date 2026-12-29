@@ -19,6 +19,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
@@ -825,6 +826,40 @@ func TestOwnerDown(t *testing.T) {
 	}
 	if len(messages(t, w.bob, w.mirrorRoom)) == 0 && false {
 		t.Fatal("no reads")
+	}
+}
+
+// Shared editing (ext:editors) does not cross the link: a mirror user's
+// message or save in a mirror room that carries ext.editors is refused
+// here, and so is a save of another's copy, with A down, so that neither
+// reached the owner; ext.editors in a local room is the server's.
+func TestEditorsStayHere(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	mine, err := w.bob.Post(w.mirrorRoom, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "carol's"); err != nil {
+		t.Fatal(err)
+	}
+	carols := find(t, w.bob, w.mirrorRoom, withText("carol's"))
+	_ = w.a.Shutdown(testContext(t))
+	grant := map[string]any{editors.Key: map[string]any{"body.text": editors.Mentioned}}
+	body := map[string]any{"text": "shared"}
+	for _, params := range []map[string]any{
+		{"room_id": w.mirrorRoom, "body": body, "ext": grant},
+		{"room_id": w.mirrorRoom, "message_id": mine, "body": body, "ext": grant},
+	} {
+		if e, ok := w.bob.Call("message", params, nil).(*apron.Error); !ok || e.Code != apron.CodeInvalidParams {
+			t.Fatalf("%v: %v", params, e)
+		}
+	}
+	if e, ok := w.bob.Edit(w.mirrorRoom, carols.MessageID, "bob's").(*apron.Error); !ok || e.Code != apron.CodeDenied {
+		t.Fatalf("a save of carol's: %v", e)
+	}
+	if err := w.bob.Call("message", map[string]any{"room_id": "general", "body": body, "ext": grant}, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

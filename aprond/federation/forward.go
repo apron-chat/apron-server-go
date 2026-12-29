@@ -14,6 +14,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
@@ -72,6 +73,14 @@ func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (result apro
 			}
 		}
 		return aprond.WriteResult{}, false, nil
+	}
+	// Shared editing (ext:editors) does not cross the link: a grant is
+	// refused, and so is a save of another's copy, here.
+	if _, ok := w.Message.Ext[editors.Key]; ok {
+		return aprond.WriteResult{}, false, aprond.InvalidParams("Shared editing does not reach other servers yet")
+	}
+	if w.Method == "message" && w.Author != "" && w.Author != w.UserID {
+		return aprond.WriteResult{}, false, aprond.Denied("Only the author may edit, move, or delete this message")
 	}
 	result, err = m.forward(ctx, w, shares)
 	return result, true, err
