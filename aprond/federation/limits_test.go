@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -294,6 +295,23 @@ func TestOwnerRefuses(t *testing.T) {
 		owner.set(nil)
 		if failed != mostTries || history > 0 {
 			t.Fatalf("%d joins of Ann's sent, and %d history pages read", failed, history)
+		}
+	})
+
+	// A write that the owner puts off, as by its rate limit, is put off for
+	// the user as the owner says, not as one that could not reach it.
+	t.Run("write put off", func(t *testing.T) {
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "message" {
+				return apron.RetryAfter("Too many messages; slow down", 7*time.Second)
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		_, err := w.dave.Post(w.mirrorRoom, "too soon")
+		e, _ := errors.AsType[*apron.Error](err)
+		if delay, ok := apron.RetryDelay(err); !ok || delay != 7*time.Second || e.Message != "Too many messages; slow down" {
+			t.Fatalf("a write that the owner put off: %v", err)
 		}
 	})
 

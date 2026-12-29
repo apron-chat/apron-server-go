@@ -4359,7 +4359,8 @@ on for up to ten seconds, past which it answers `retry_after`, which is
 safe, as a resend is a duplicate there, also after the owner restarts;
 or with the owner's error, its
 `code`, `message`, and `data` (`removed`, `not_joined`, which also stops
-the mirror room, or thread). When the owner cannot be reached within a
+the mirror room, or thread); the owner's `retry_after` is the user's, with
+its message and delay. When the owner cannot be reached within a
 few seconds, the user gets `retry_after`. A mirror room's own title and
 description are saved here, and so is a delete of another's copy by an
 admin or a moderator here: a hide, which is not sent, which the mirror

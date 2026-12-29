@@ -82,6 +82,12 @@ func (m *mirror) forward(ctx context.Context, w *aprond.Write, shares []share) (
 	}
 	conn, raw, mark, err := m.send(ctx, w.UserID, requestID(w.UserID, id), w.Method, params)
 	if err != nil {
+		if delay, limited := apron.RetryDelay(err); limited {
+			// The owner puts the write off, as by its rate limit: the user
+			// waits as long as it says, told what it said.
+			e, _ := errors.AsType[*apron.Error](err)
+			return aprond.WriteResult{}, aprond.RetryAfter(e.Message, delay)
+		}
 		if !refusal(err) {
 			m.f.host.Logger().Info("a write could not reach the owner", "owner", m.p.address, "error", err)
 			return aprond.WriteResult{}, unreachable(m.p.host)
