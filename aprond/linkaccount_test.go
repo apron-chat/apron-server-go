@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
 )
 
 // linkB is the address of the remote server the tests' link is bound to.
