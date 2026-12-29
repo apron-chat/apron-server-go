@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apron-chat/apron-server-go/apron/ext/pushfilters"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
@@ -248,7 +249,7 @@ func parsePushFilters(r *server.Request, chosen triggers) (push.Filters, *Error)
 		// ignores it, as it does any other field it does not read.
 		return push.Filters{}, nil
 	}
-	rawFilters, has := ext[push.FiltersExt]
+	rawFilters, has := ext[pushfilters.Key]
 	if !has {
 		return push.Filters{}, nil
 	}

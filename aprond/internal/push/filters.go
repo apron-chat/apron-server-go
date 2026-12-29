@@ -8,14 +8,11 @@ import (
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/pushfilters"
 )
 
-// FiltersExt is the name of the extension that filters a registration's
-// triggers (apron's extensions/ext_push_filters.md), its capability
-// ext:push_filters, and its key in push_register's params.ext.
-const FiltersExt = "push_filters"
-
-// Filters are a registration's filters of its triggers (ext:push_filters):
+// Filters are a registration's filters of its triggers (ext:push_filters,
+// apron's extensions/ext_push_filters.md, package apron/ext/pushfilters):
 // each narrows or widens what one trigger selects, and applies only while
 // the registration has that trigger. A registration depends on each of
 // its filters: one that this server does not apply fails the
@@ -75,24 +72,13 @@ func changesAny(emojis, before, after []string) bool {
 // withoutVS16 is an emoji without U+FE0F, as §4.7 compares them.
 func withoutVS16(emoji string) string { return strings.ReplaceAll(emoji, "\uFE0F", "") }
 
-// wireFilters are Filters as push_register's params.ext.push_filters has
-// them, and as the store keeps them.
-type wireFilters struct {
-	Reactions *wireReactionFilters `json:"reactions,omitzero"`
-}
-
-type wireReactionFilters struct {
-	AllPublicRooms bool     `json:"all_public_rooms,omitzero"`
-	Emojis         []string `json:"emojis,omitzero"`
-	EmojisOnMine   []string `json:"emojis_on_mine,omitzero"`
-}
-
-// Encode is f as params.ext.push_filters has it, nil for no filter.
+// Encode is f as params.ext.push_filters has it, a pushfilters.Ext, and
+// as the store keeps it; nil for no filter.
 func (f Filters) Encode() jsontext.Value {
 	if f.IsZero() {
 		return nil
 	}
-	value, _ := apron.Marshal(wireFilters{Reactions: &wireReactionFilters{AllPublicRooms: f.AllPublicRooms, Emojis: f.Emojis, EmojisOnMine: f.EmojisOnMine}})
+	value, _ := apron.Marshal(pushfilters.Ext{Reactions: pushfilters.Reactions{AllPublicRooms: f.AllPublicRooms, Emojis: f.Emojis, EmojisOnMine: f.EmojisOnMine}})
 	return value
 }
 
@@ -106,7 +92,7 @@ func (f Filters) Encode() jsontext.Value {
 // has a key of, even one with no filter in it, such as {"reactions":{}}:
 // the registration must have each (ext:push_filters).
 func ParseFilters(raw jsontext.Value) (f Filters, keyed Triggers, problem string) {
-	const name = "ext." + FiltersExt
+	const name = "ext." + pushfilters.Key
 	triggers, problem := members(raw, name)
 	if problem != "" {
 		return f, 0, problem

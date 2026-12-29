@@ -8,6 +8,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
+	"github.com/apron-chat/apron-server-go/apron/ext/pushfilters"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/ext/settings"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -160,7 +161,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 			// ext:push_filters (apron's extensions/ext_push_filters.md):
 			// the filters of the trigger reactions, which only webhooks
 			// support.
-			info.Capabilities = append(info.Capabilities, "ext:"+push.FiltersExt)
+			info.Capabilities = append(info.Capabilities, "ext:"+pushfilters.Key)
 		}
 		if len(kinds) > 0 {
 			info.Push = kinds

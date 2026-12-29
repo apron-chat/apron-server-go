@@ -2133,7 +2133,8 @@ supports (§4.9.2): `webpush`, with the server's VAPID public key as
 and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four,
 `reactions`, and `records`, and `modes`: `full` and `thin`. With
 `webhook`, the server also offers `ext:push_filters`, the filters of the
-trigger `reactions` ([Webhooks](#webhooks)).
+trigger `reactions` ([Webhooks](#webhooks)), which a Go client writes with
+package `apron/ext/pushfilters`.
 
 `push_register` takes `{kind, url, triggers?, ext?}`, and the fields of its
 kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for

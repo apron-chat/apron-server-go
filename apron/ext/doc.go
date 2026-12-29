@@ -41,6 +41,9 @@
 //   - [github.com/apron-chat/apron-server-go/apron/ext/media], ext:media:
 //     the server's media origins and file limits, which aproncli export
 //     reads;
+//   - [github.com/apron-chat/apron-server-go/apron/ext/pushfilters],
+//     ext:push_filters: the filters of a push registration's triggers,
+//     which a bot that registers a webhook writes;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/remote],
 //     ext:remote, the trusted federation recipe's draft extension: the
 //     origin of a remote user, a copy, or a mirror room;
