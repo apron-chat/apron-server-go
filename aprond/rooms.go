@@ -166,13 +166,19 @@ func (s *Server) membersConnsLocked(rooms []*roomState, except *userState) iter.
 	for _, r := range rooms {
 		members += r.MemberCount()
 	}
-	online := 0
-	for u := range s.online {
-		if online += min(len(u.joined), len(rooms)); online >= members {
-			break
+	// A user online costs one lookup per room, up to what it joined: for
+	// one room, one.
+	walkOnline := len(s.online) < members
+	if len(rooms) > 1 {
+		online := 0
+		for u := range s.online {
+			if online += min(len(u.joined), len(rooms)); online >= members {
+				break
+			}
 		}
+		walkOnline = online < members
 	}
-	if online < members {
+	if walkOnline {
 		return func(yield func(*server.Conn) bool) {
 			for u := range s.online {
 				if u == except || !joinedAny(u, rooms) {
