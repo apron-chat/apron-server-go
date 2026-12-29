@@ -242,8 +242,9 @@ type Config struct {
 	// MaxPrivateRooms bounds the top-level private rooms (§4.2.4) one user
 	// is in at once, whether they created them or were added: past it,
 	// creating one or being added to one is denied, so nobody can be pulled
-	// into private rooms without end, as on a public deployment. It is
-	// advertised as ext:settings private_rooms. 0, the default, is unlimited.
+	// into private rooms without end, as on a public deployment. Extensions
+	// read it with Host.Limits, as ext:settings (package aprond/ext/settings)
+	// does to advertise it as private_rooms. 0, the default, is unlimited.
 	MaxPrivateRooms int
 	// Welcome is server.welcome (§3.2): Markdown shown on the sign-in
 	// screen. Empty omits it.

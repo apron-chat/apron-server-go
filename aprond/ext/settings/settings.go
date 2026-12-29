@@ -21,7 +21,7 @@ func (*Extension) Name() string { return settingsext.Key }
 // Init advertises the settings, to every connection, where there are any
 // to tell: on a server without a bound of private rooms, none.
 func (*Extension) Init(r *aprond.Registrar) error {
-	if limit := r.Config().MaxPrivateRooms; limit > 0 {
+	if limit := r.Limits().MaxPrivateRooms; limit > 0 {
 		return r.AdvertisePublic(settingsext.Ext{PrivateRooms: limit})
 	}
 	return nil

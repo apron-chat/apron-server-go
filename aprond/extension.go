@@ -726,11 +726,17 @@ type advertised struct {
 	public bool
 }
 
-// Config is the server's configuration, as Open completed it with its
-// defaults: what Config.Extensions read of it, such as MaxPrivateRooms. It
-// is a copy, whose changes do nothing; read the slices and maps it holds,
-// which are the server's, without changing them.
-func (h *Host) Config() Config { return h.s.config }
+// Limits are the server's limits that clients may be told of, as an
+// extension advertises them, such as ext:settings (package
+// aprond/ext/settings).
+type Limits struct {
+	// MaxPrivateRooms is Config.MaxPrivateRooms: the most top-level
+	// private rooms one user is in at once, 0 for no bound.
+	MaxPrivateRooms int
+}
+
+// Limits returns the server's limits.
+func (h *Host) Limits() Limits { return Limits{MaxPrivateRooms: h.s.config.MaxPrivateRooms} }
 
 // route is an HTTP route an extension serves.
 type route struct {
