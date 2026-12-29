@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +14,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/archive"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	mediaext "github.com/apron-chat/apron-server-go/apron/ext/media"
 )
 
 // roomFlag is a flag of room_ids, which may be repeated.
@@ -315,37 +314,14 @@ func media(address string, hello apron.ServerInfo) []string {
 		}
 		origins = append(origins, scheme+"://"+u.Host)
 	}
-	if hello.Has("ext:media") {
-		var m struct {
-			Origins []jsontext.Value `json:"origins"`
-		}
-		if hello.Ext.Get("media", &m) {
-			for _, raw := range m.Origins {
-				var origin string
-				if json.Unmarshal(raw, &origin) == nil && validOrigin(origin) && !slices.Contains(origins, origin) {
-					origins = append(origins, origin)
-				}
+	if m, ok := mediaext.Of(hello.Ext); ok && hello.Has("ext:"+mediaext.Key) {
+		for _, origin := range m.Origins {
+			if !slices.Contains(origins, origin) {
+				origins = append(origins, origin)
 			}
 		}
 	}
 	return origins
-}
-
-// validOrigin reports whether s is an ext:media origin: scheme://host[:port],
-// https, or http on a loopback host.
-func validOrigin(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil {
-		return false
-	}
-	switch u.Scheme {
-	case "https":
-		return true
-	case "http":
-		host := u.Hostname()
-		return host == "localhost" || host == "127.0.0.1" || host == "::1"
-	}
-	return false
 }
 
 // readArchive reads an archive's file.

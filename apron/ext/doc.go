@@ -35,6 +35,9 @@
 //   - [github.com/apron-chat/apron-server-go/apron/ext/limits],
 //     ext:limits: the category of limit of a retry_after error, and which
 //     requests it counts;
+//   - [github.com/apron-chat/apron-server-go/apron/ext/media], ext:media:
+//     the server's media origins and file limits, which aproncli export
+//     reads;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/remote],
 //     ext:remote, the trusted federation recipe's draft extension: the
 //     origin of a remote user, a copy, or a mirror room.
