@@ -3461,10 +3461,14 @@ rest of the server does:
   key in `ext`, or refuse the message with any error. The server's checks
   follow, so a message a filter passed may still be refused. Live text,
   terminal titles, uploads, reactions, and room titles are not filtered.
-  Before the filters, its save hooks (`PrepareSave`) may let someone other
-  than the sender save a message's text, as `ext:editors` does, and set
-  its key in the saved `ext`; its profile filters (`FilterProfile`) see
-  each `me` before it is applied, and may refuse it.
+  One extension may be the server's `Editor`, as `ext:editors` is: its
+  `CanEdit` decides, before the filters, whether someone other than the
+  sender may save a message's text, which changes only `body.text` and
+  what filters write in `ext`. The filters and `CanEdit` decide on the
+  message as the save found it, and if it changes meanwhile they decide
+  again on the new snapshot, so a filter may run more than once for an
+  edit. Its profile filters (`FilterProfile`) see each `me` before it is
+  applied, and may refuse it.
 - Its bots are accounts with role `bot` (§3.3.4) that one extension owns,
   on connections in the server's process that send requests as clients do,
   with the same checks and limits. A bot's `user_id` follows the rules for

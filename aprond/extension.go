@@ -121,7 +121,7 @@ const (
 // Each callback an extension registers runs either in the path of the
 // request it is for, which waits for it, with a context canceled when the
 // request's connection closes (Command, Method, FilterMessage,
-// PrepareSave, FilterProfile, Handle, ExternalSignIn), or on a goroutine
+// Editor.CanEdit, FilterProfile, Handle, ExternalSignIn), or on a goroutine
 // of its own, which never runs two of its calls at once, with a context
 // canceled at Shutdown (OnEvent, OnEventFrom, Follow, OnHistory, Host.Go).
 type Host struct {
@@ -764,9 +764,15 @@ func (r *Registrar) Handle(pattern string, handler http.Handler) {
 // server keeps: the body starts as the request's own decoded copy, and the
 // server saves what the filters left read again from its encoding, and
 // their ext writes merged into the message's ext.
+//
+// A user who did not send a message saves only its body.text, where an
+// Editor lets them: such a draft has the message's room, reply, and the
+// rest of its body, whatever the request says, and the server saves only
+// the text of what the filters leave, and their ext writes (SetExt).
 type Draft struct {
-	// From is the author.
-	From User
+	// By is the user who saves the message, and From the message's sender:
+	// By, but for an edit of another's message (Editor).
+	By, From User
 	// RoomID is the room the message is saved to, MessageID the message an
 	// edit saves, 0 for a new message, and ReplyTo the message it replies
 	// to, 0 for none.
@@ -780,9 +786,25 @@ type Draft struct {
 	Body apron.Body
 
 	// ext is what the request writes to the message's ext (§4.12), and
-	// filter the extension whose filter runs.
-	ext    extObject
-	filter string
+	// filter the extension whose filter runs. record is the snapshot an
+	// edit replaces, and current its encoding as the save found it.
+	ext     extObject
+	filter  string
+	record  *roomlog.Record
+	current jsontext.Value
+}
+
+// Current returns the message as the save found it, the snapshot that an
+// edit replaces, which may be a deletion's tombstone, or false for a new
+// message. Each call decodes it, into a copy of the caller's own. The
+// server saves the draft only onto that snapshot: if the message changes
+// meanwhile, it makes the draft again from the new one, and runs the
+// filters on that once more.
+func (d *Draft) Current() (apron.Message, bool) {
+	if d.current == nil {
+		return apron.Message{}, false
+	}
+	return decodeMessageRecord(d.current)
 }
 
 // Text is the body's text.
@@ -829,9 +851,11 @@ type extensionFilter struct {
 // other as an internal error. Filters run in the order they were added, on
 // messages to rooms their authors may see. The server checks the message
 // after them, so a message a filter passes may still be refused: a filter
-// that counts messages counts them from OnEvent instead. The sender waits
-// for filters, which run in the path of the save's request, so they need
-// to be quick.
+// that counts messages counts them from OnEvent instead, as a filter may
+// also run more than once for one edit: the server makes the draft again,
+// and filters it again, if the message changes while the filters run
+// (Draft.Current). The sender waits for filters, which run in the path of
+// the save's request, so they need to be quick.
 //
 // What filters do not see: the text that live text (§4.8.3) appends, a
 // terminal's output and title, uploads, reactions, and room titles; a
@@ -851,91 +875,9 @@ func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) 
 // see its room, which the server refuses unfiltered.
 func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	s.mu.RLock()
-	d.From = userViewOf(c.user)
-	filters := s.filters
-	if s.visibleRoomLocked(c.user, d.RoomID) == nil {
-		filters = nil
-	}
+	filters, _ := s.draftLocked(c.user, d)
 	s.mu.RUnlock()
 	return s.runFilters(c, filters, d)
-}
-
-// Save is a save of a message as PrepareSave sees it: a new message, or an
-// edit or a move of one, before the filters (FilterMessage) and the
-// server's checks. Deletions are none. A Save is the hook's for its call:
-// it keeps nothing of it past it.
-type Save struct {
-	// By saves the message, and Sender is the user_id of the message's
-	// sender: By.ID for a new message.
-	By     User
-	Sender string
-	// Ext and Mentions are the ext and body.mentions of the message as the
-	// save found it, the snapshot it replaces: none for a new message, or
-	// one deleted.
-	Ext      apron.Ext
-	Mentions []string
-
-	// write is what the request writes to the message's ext, set what the
-	// hooks write instead, and name the extension whose hook runs. shared
-	// is set by Share.
-	write, set extObject
-	name       string
-	shared     bool
-}
-
-// Write is what the request writes to the message's ext under the
-// extension's name (§4.12), nil for nothing.
-func (s *Save) Write() jsontext.Value { return slices.Clone(s.write[s.name]) }
-
-// SetExt writes value under the extension's name in the message's ext, in
-// place of what the request writes there, encoded now; nil clears it. A
-// value that does not encode as JSON is an error, and changes nothing.
-func (s *Save) SetExt(value any) error {
-	encoded := jsontext.Value(`{}`) // an empty value clears the key (§4.12)
-	if value != nil {
-		var err error
-		if encoded, err = apron.Marshal(value); err != nil {
-			return fmt.Errorf("apron: ext value: %w", err)
-		}
-	}
-	if s.set == nil {
-		s.set = make(extObject)
-	}
-	s.set[s.name] = encoded
-	return nil
-}
-
-// Share lets By, who is not the message's sender, save its text, as
-// ext:editors lets the users a message mentions (package
-// aprond/ext/editors). Such a save changes only body.text: the server
-// keeps the message's room, its reply, the rest of its body, and its ext,
-// but for what the hooks write with SetExt, and it ignores the rest of the
-// request. The filters see it as it will be saved. Without Share, only the
-// sender may edit or move a message.
-func (s *Save) Share() { s.shared = true }
-
-type extensionSaver struct {
-	host *Host
-	fn   func(ctx context.Context, s *Save)
-}
-
-// PrepareSave calls fn with each save of a message, new or an edit or a
-// move, before the filters (FilterMessage), in the order the hooks were
-// added, on messages to rooms their savers may see. fn may let someone other
-// than the sender save the text (Save.Share), and set what the save writes
-// under the extension's name in the message's ext (Save.SetExt), such as
-// who saved it. It decides on the message as the save found it: an edit by
-// someone other than the sender that it shares is refused, to try again,
-// if the message changes before the save. Like filters, fn runs in the path
-// of the save's request.
-func (r *Registrar) PrepareSave(fn func(ctx context.Context, s *Save)) {
-	r.register("a save hook", func() error {
-		if fn == nil {
-			return errors.New("a save hook needs a function")
-		}
-		r.s.savers = append(r.s.savers, extensionSaver{r.Host, fn})
-		return nil
-	})
 }
 
 type profileFilter struct {
@@ -980,88 +922,78 @@ func (s *Server) filterProfile(c *client, p apron.MeParams) *Error {
 	return nil
 }
 
-// prepared is what saveMessage takes of a message before it saves it,
-// under s.mu, for the hooks and filters it runs outside it.
-type prepared struct {
-	// allowed is false for a save the server refuses unfiltered: of a
-	// message to a room the saver may not see, or of a message it does not
-	// see.
-	allowed bool
-	save    *Save
-	// shared is the record of the snapshot of another's message that the
-	// save shares (Save.Share), and body, roomID, and replyTo what the save
-	// of its text saves (sharedTextBody).
-	shared  *roomlog.Record
-	body    apron.Body
-	roomID  string
-	replyTo apron.LogID
+// Editor is an optional interface for an extension: the server lets a
+// user who did not send a message edit its body.text when CanEdit
+// reports true. Without one, only the sender may edit. At most one
+// extension may implement it.
+//
+// m is the message as the save found it (Draft.Current), never a
+// deletion's tombstone, and by the user who saves it. CanEdit runs in the
+// path of the save's request, outside the server's lock, before the
+// filters (Registrar.FilterMessage), which see the draft as it will be
+// saved. Such a save changes only the text: the server keeps the room,
+// the reply, the rest of the body, and the ext of the message, but for
+// what the filters write with Draft.SetExt, and refuses it while live
+// text still writes into the text (§4.8.5). If the message changes before
+// the save, the server asks again about the new snapshot.
+//
+// Open finds the Editor by its method, so an extension that wraps
+// another in a struct of its own implements Editor only when the struct
+// embeds the other, or has a CanEdit of its own: package aprond/ext/editors
+// shows both.
+type Editor interface {
+	CanEdit(ctx context.Context, by User, m apron.Message) bool
 }
 
-// prepareLocked takes what the hooks and filters of d's save, by u, need.
-func (s *Server) prepareLocked(u *userState, d *Draft) prepared {
-	p := prepared{allowed: s.visibleRoomLocked(u, d.RoomID) != nil}
-	d.From = userViewOf(u)
-	var m *messageState
-	if d.MessageID != 0 {
-		if m = s.visibleMessageLocked(u, d.MessageID.String()); m == nil {
-			p.allowed = false
+// editorOf is the one extension of extensions that is an Editor, if any.
+func editorOf(extensions []Extension) (Editor, error) {
+	var editor Editor
+	var name string
+	for _, e := range extensions {
+		if next, ok := e.(Editor); ok {
+			if editor != nil {
+				return nil, fmt.Errorf("extensions %s and %s both decide who may edit others' messages (aprond.Editor), which one extension does: put one in the other's place with Set.Replace, or leave one out with Set.Without(%q)", name, e.Name(), name)
+			}
+			editor, name = next, e.Name()
 		}
 	}
-	switch {
-	case !p.allowed:
-		return p
-	case len(s.savers) == 0:
-		// Only the sender saves a message.
-		p.allowed = m == nil || m.Owner() == u.id
-		return p
+	return editor, nil
+}
+
+// draftLocked makes d u's save as the hooks see it: who saves it, the
+// snapshot an edit replaces, and, for an edit of another's message, the
+// message's room, reply, and body with the request's text alone, and no
+// ext write. It returns the filters to run on it, none for a save the
+// server refuses unfiltered, and whether the Editor decides on it first.
+func (s *Server) draftLocked(u *userState, d *Draft) (filters []extensionFilter, other bool) {
+	d.By = userViewOf(u)
+	d.From = d.By
+	if s.visibleRoomLocked(u, d.RoomID) == nil {
+		return nil, false
 	}
-	p.save = &Save{By: d.From, Sender: u.id, write: d.ext}
+	if d.MessageID == 0 {
+		return s.filters, false
+	}
+	m := s.visibleMessageLocked(u, d.MessageID.String())
 	if m == nil {
-		return p
+		return nil, false
+	}
+	records := m.Records()
+	d.record = records[len(records)-1]
+	d.current = d.record.Raw
+	if m.Owner() == u.id {
+		return s.filters, false
 	}
 	snapshot := m.Current()
-	p.save.Sender = m.Owner()
-	if !snapshot.Deleted {
-		p.save.Ext, p.save.Mentions = maps.Clone(snapshot.Ext), slices.Clone(snapshot.Mentions())
+	if s.editor == nil || snapshot.Deleted {
+		return nil, false
 	}
-	if m.Owner() != u.id && !snapshot.Deleted {
-		records := m.Records()
-		p.shared, p.body = records[len(records)-1], sharedTextBody(snapshot, d.Body)
-		p.roomID, p.replyTo = m.RoomID(), logIDOf(snapshot.ReplyID())
+	if d.From = userViewOf(s.users.Get(m.Owner())); d.From.ID == "" {
+		d.From.ID = m.Owner()
 	}
-	return p
-}
-
-// prepare runs the save hooks on d's save, outside s.mu, and returns the
-// filters to run on it, and the record of the snapshot of another's
-// message whose text it saves, if any. A save of shared text is filtered as it will be saved:
-// in the message's room, with its reply and the rest of its body, and only
-// the request's text.
-func (s *Server) prepare(c *client, p prepared, d *Draft) ([]extensionFilter, *roomlog.Record) {
-	if p.save != nil {
-		ctx := s.requestContext(c)
-		for _, saver := range s.savers {
-			p.save.name = saver.host.name
-			saver.fn(ctx, p.save)
-		}
-	}
-	var shared *roomlog.Record
-	switch {
-	case p.save == nil:
-	case p.shared != nil && p.save.shared:
-		shared = p.shared
-		d.RoomID, d.ReplyTo, d.Body, d.ext = p.roomID, p.replyTo, p.body, p.save.set
-	case p.save.Sender != p.save.By.ID:
-		// Another's message, which only its sender saves: the server
-		// refuses the save unfiltered.
-		p.allowed = false
-	case p.save.set != nil:
-		d.ext = mergeWrite(d.ext, p.save.set)
-	}
-	if !p.allowed {
-		return nil, shared
-	}
-	return s.filters, shared
+	d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
+	d.Body = sharedTextBody(snapshot, d.Body)
+	return s.filters, true
 }
 
 // sharedTextBody is the body of a save of only body.text: the current
@@ -1079,17 +1011,6 @@ func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
 		body.Omit(apron.BodyText)
 	}
 	return body
-}
-
-// mergeWrite is the ext write of a request, with the keys of set in place
-// of its own.
-func mergeWrite(write, set extObject) extObject {
-	merged := maps.Clone(write)
-	if merged == nil {
-		merged = make(extObject, len(set))
-	}
-	maps.Copy(merged, set)
-	return merged
 }
 
 // runFilters runs filters on d, outside s.mu, and checks what they leave:

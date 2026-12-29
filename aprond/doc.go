@@ -48,8 +48,8 @@
 //     ([Registrar.Method]);
 //   - HTTP routes ([Registrar.Handle]);
 //   - filters that change or refuse messages before they are saved
-//     ([Registrar.FilterMessage]), hooks that let others save a message's
-//     text ([Registrar.PrepareSave]), and filters of profile changes
+//     ([Registrar.FilterMessage]), who besides its sender may save a
+//     message's text ([Editor]), and filters of profile changes
 //     ([Registrar.FilterProfile]);
 //   - bots ([Registrar.Bot]): accounts the extension speaks through, whose
 //     requests get the same checks as a client's, and which can stream live

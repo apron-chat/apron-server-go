@@ -161,3 +161,57 @@ func TestEditorsFilteredAsSaved(t *testing.T) {
 	quiet()
 	bob.expectError(t, "message", "append-save", map[string]any{"message_id": appended, "room_id": "general", "body": map[string]any{"text": "mine"}}, CodeDenied)
 }
+
+// A sender's save that an editor's save overtakes while the sender's
+// filters run is filtered again on the editor's snapshot: edited_by never
+// names the editor on the sender's text.
+func TestEditorsSenderSaveOvertaken(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"slow", func(r *Registrar) error {
+		r.FilterMessage(func(_ context.Context, d *Draft) error {
+			if d.Text() == "alice's text" {
+				once.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+			return nil
+		})
+		return nil
+	}}))
+	clients := dialGroup(t, httpServer, 2)
+	alice, bob := clients[0], clients[1]
+	id, _ := save(t, alice, "create", map[string]any{
+		"body": map[string]any{"text": "@bob", "mentions": []any{bob.userID}},
+		"ext":  map[string]any{"editors": map[string]any{"body.text": "mentioned"}},
+	})
+	alice.drain(t)
+	bob.drain(t)
+
+	// Alice's save waits in her filters while Bob's lands.
+	alice.write(t, map[string]any{"method": "message", "id": "alice-save", "params": map[string]any{
+		"room_id": "general", "message_id": id, "body": map[string]any{"text": "alice's text", "mentions": []any{bob.userID}},
+	}})
+	<-entered
+	_, saved := save(t, bob, "bob-save", map[string]any{"message_id": id, "body": map[string]any{"text": "bob's text"}})
+	if editors := saved["ext"].(map[string]any)["editors"].(map[string]any); editors["edited_by"] != bob.userID {
+		t.Fatalf("editors after bob's save %#v", editors)
+	}
+	close(release)
+
+	var last map[string]any
+	reply := alice.readUntil(t, func(frame map[string]any) bool {
+		if params, _ := frame["params"].(map[string]any); frame["method"] == "message" && params["message_id"] == id {
+			last = params
+		}
+		return frame["id"] == "alice-save"
+	})
+	if reply["result"] == nil || last == nil {
+		t.Fatalf("alice's save: %#v, snapshot %#v", reply, last)
+	}
+	want := map[string]any{"editors": map[string]any{"body.text": "mentioned"}}
+	if text := last["body"].(map[string]any)["text"]; text != "alice's text" || !reflect.DeepEqual(last["ext"], any(want)) {
+		t.Fatalf("after alice's save: text %q, ext %#v, want %#v", text, last["ext"], want)
+	}
+}

@@ -338,7 +338,9 @@ type Server struct {
 	advertised map[string]advertised
 	routes     []route
 	filters    []extensionFilter
-	savers     []extensionSaver
+	// editor is the extension that lets users save the text of others'
+	// messages (Editor), nil for none.
+	editor Editor
 	// profileFilters are the extensions' FilterProfile functions.
 	profileFilters []profileFilter
 	// takeovers are the extensions' TakeOver functions, in order, and
@@ -479,6 +481,10 @@ func Open(config Config) (*Server, error) {
 		// its own, starts first, before the extensions it decides for.
 		extensions = append([]Extension{ext}, extensions...)
 	}
+	editor, err := editorOf(extensions)
+	if err != nil {
+		return fail(err)
+	}
 	for _, extension := range extensions {
 		if configurable, ok := extension.(interface{ Flags() any }); ok {
 			if err := settings.ApplyDefaults(configurable.Flags()); err != nil {
@@ -507,6 +513,7 @@ func Open(config Config) (*Server, error) {
 		stopped:     make(chan struct{}),
 
 		commands:   coreCommands(),
+		editor:     editor,
 		advertised: make(map[string]advertised),
 		extData:    kv.New(),
 		logger:     logger,
