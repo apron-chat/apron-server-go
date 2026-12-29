@@ -169,7 +169,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// author's.
 		moderating := deleted && s.permitsLocked(u, CapDeleteMessages)
 		if current.Owner() != u.id && !moderating {
-			if deleted || !sharesText(current.Current(), u.id) {
+			if deleted || !s.sharesText(current.Current(), u.id) {
 				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
 			}
 			// Live text is still writing into body.text (§4.8.5).
@@ -255,15 +255,18 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		ext = mergeExt(kept, extWrite)
 		// ext:editors: edited_by names who saved the snapshot, when not
-		// the sender, and requests do not set it. ext:remote: what a link
-		// saves of its own, as a remote user or as a person who granted
-		// it, carries the remote it is from, which the server sets
-		// (remoteOf); its save of another's shared text is told by
-		// edited_by, and leaves the author's remote as it was.
+		// the sender, and requests do not set it, unless an extension
+		// replaces ext:editors. ext:remote: what a link saves of its own,
+		// as a remote user or as a person who granted it, carries the
+		// remote it is from, which the server sets (remoteOf); its save
+		// of another's shared text is told by edited_by, and leaves the
+		// author's remote as it was.
 		if editor {
 			ext = editors.WithEditedBy(ext, u.id)
 		} else {
-			ext = editors.WithEditedBy(ext, "")
+			if s.builtin(editors.Key) {
+				ext = editors.WithEditedBy(ext, "")
+			}
 			if origin, ok := remoteOf(c, u, previous, named); ok {
 				ext = stampRemote(ext, origin)
 			}
@@ -491,9 +494,9 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	}
 	// A key must be a custom emoji (ext:emoji), unless the set has it
 	// already, so that a removed one does not keep the user from changing
-	// the rest of their set.
+	// the rest of their set, or an extension replaces ext:emoji.
 	for _, emoji := range emojis {
-		if emojiext.ValidKey(emoji) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
+		if emojiext.ValidKey(emoji) && s.builtin(emojiext.Key) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
 			return invalidParams("Unknown custom emoji %s", emoji)
 		}
 	}

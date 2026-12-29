@@ -19,6 +19,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/ext/settings"
@@ -58,7 +59,11 @@ type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
 	// capability (ext:weather), its data in ext (EXTENSIONS.md), its
-	// request methods (weather.forecast), and the values it keeps.
+	// request methods (weather.forecast), and the values it keeps. An
+	// extension named after one the server implements itself, account,
+	// editors, emoji, or settings, replaces it: the server turns its own
+	// off, its capability, data, methods, commands, and routes, and Open
+	// logs that it did. "oauth", external sign-in's, is refused.
 	Name() string
 	// Init registers the extension's features.
 	Init(r *Registrar) error
@@ -66,8 +71,25 @@ type Extension interface {
 
 var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// reservedExtensionNames are the extensions the server implements itself.
-var reservedExtensionNames = []string{emojiext.Key, settings.Key, accountExt}
+// builtinExtensions are the extensions the server implements itself, each
+// unless an extension of the same name replaces it (Extension.Name).
+var builtinExtensions = []string{accountExt, editors.Key, emojiext.Key, settings.Key}
+
+// replacedBuiltins are the names of builtinExtensions that extensions
+// take.
+func replacedBuiltins(extensions []Extension) map[string]bool {
+	replaced := make(map[string]bool)
+	for _, extension := range extensions {
+		if name := extension.Name(); slices.Contains(builtinExtensions, name) {
+			replaced[name] = true
+		}
+	}
+	return replaced
+}
+
+// builtin reports whether the server implements ext:name itself: name is
+// one of builtinExtensions, and no extension replaces it.
+func (s *Server) builtin(name string) bool { return !s.replaced[name] }
 
 // Values of an extension's settings for Go, where a setting's zero means
 // its default (Extension), that say what zero says on the command line or
@@ -154,12 +176,17 @@ func (s *Server) initExtensions(extensions []Extension) error {
 		switch {
 		case !extensionNamePattern.MatchString(name):
 			return fmt.Errorf("extension %q: a name is lowercase letters, digits, and dashes, starting with a letter", name)
-		case slices.Contains(reservedExtensionNames, name):
-			return fmt.Errorf("extension %q: the server implements ext:%s itself", name, name)
+		case name == "oauth":
+			// ext:oauth is external sign-in's, whose routes the server
+			// serves with the scheme.
+			return fmt.Errorf("extension %q: the server's external sign-in implements ext:oauth", name)
 		case names[name]:
 			return fmt.Errorf("extension %q is added twice", name)
 		}
 		names[name] = true
+		if s.replaced[name] {
+			s.logger.Info("extension "+name+" replaces the server's own ext:"+name, "extension", name)
+		}
 		h := &Host{s: s, name: name, logger: s.logger.With("extension", name)}
 		h.acting = newActingPool(h, extensionPrincipal(name))
 		r := &Registrar{Host: h}
@@ -839,7 +866,7 @@ func (s *Server) filtersLocked(u *userState, d *Draft) []extensionFilter {
 		case m == nil:
 			allowed = false
 		case m.Owner() == u.id:
-		case sharesText(m.Current(), u.id):
+		case s.sharesText(m.Current(), u.id):
 			snapshot := m.Current()
 			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
 			d.Body = sharedTextBody(snapshot, d.Body)

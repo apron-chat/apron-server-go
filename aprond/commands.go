@@ -102,8 +102,9 @@ var adminForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return
 var avatarOverrideForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return mayOverrideAvatar(c.user) })
 
 // coreCommands lists the server's own commands in the order /help shows
-// them. Open adds the extensions' commands after them.
-func coreCommands() *serverCommands {
+// them, but those of a replaced extension of the server's, such as /emoji
+// (builtinExtensions). Open adds the extensions' commands after them.
+func coreCommands(replaced map[string]bool) *serverCommands {
 	embeds := []string{commandlist.FieldEmbeds}
 	embedsAndMentions := []string{commandlist.FieldMentions, commandlist.FieldEmbeds}
 	sc := &serverCommands{}
@@ -274,6 +275,9 @@ func coreCommands() *serverCommands {
 			run: (*Server).usersCommand,
 		},
 	} {
+		if replaced[core.command.Name] {
+			continue
+		}
 		command := core.command
 		// The server's own commands check the command line, the fields
 		// they need, and who may use them themselves, with errors that say

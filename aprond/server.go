@@ -24,7 +24,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
-	"github.com/apron-chat/apron-server-go/apron/ext/editors"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
@@ -333,6 +333,9 @@ type Server struct {
 
 	// commands are the core commands, then the extensions' (§4.1).
 	commands *serverCommands
+	// replaced are the builtinExtensions that extensions replace
+	// (builtin), which Open sets first, and then never change.
+	replaced map[string]bool
 	// The extensions' state (extension.go): the capabilities and ext they
 	// advertise, their HTTP routes, message filters, and kept
 	// values by entry kind and key. Registration takes s.mu.
@@ -483,6 +486,7 @@ func Open(config Config) (*Server, error) {
 		config.Store = store.NewMemory()
 	}
 	log := roomlog.NewLog()
+	replaced := replacedBuiltins(config.Extensions)
 	s := &Server{
 		config:      config,
 		log:         log,
@@ -499,7 +503,8 @@ func Open(config Config) (*Server, error) {
 		proposals:   proposals.NewTable(),
 		stopped:     make(chan struct{}),
 
-		commands:   coreCommands(),
+		commands:   coreCommands(replaced),
+		replaced:   replaced,
 		advertised: make(map[string]jsontext.Value),
 		extData:    kv.New(),
 		logger:     logger,
@@ -672,7 +677,9 @@ func (s *Server) buildHandler(routes []route) (handler http.Handler, err error) 
 	mux.HandleFunc(writePath, s.handleWrite)
 	mux.HandleFunc(filePath, s.handleFile)
 	mux.HandleFunc(livePath, s.handleLive)
-	mux.HandleFunc(emojiPath, s.handleEmoji)
+	if s.builtin(emojiext.Key) {
+		mux.HandleFunc(emojiPath, s.handleEmoji)
+	}
 	for _, scheme := range s.schemes {
 		if router, ok := scheme.(authn.Router); ok {
 			router.Routes(mux)
@@ -979,7 +986,9 @@ func (s *Server) operations() map[string]operation {
 		// ext:command_list (apron's extensions/ext_command_list.md).
 		commandlist.Method: (*Server).listCommands,
 	}
-	accountOps(ops)
+	if s.builtin(accountExt) {
+		accountOps(ops)
+	}
 	if !s.config.DisablePush {
 		ops["push_register"] = (*Server).registerPush
 		ops["push_unregister"] = (*Server).unregisterPush
@@ -1004,8 +1013,7 @@ var methodCapabilities = map[string]string{
 
 // featureCapabilities are the capabilities of what the server does beyond
 // its requests, which every connection is told of: the embeds it makes
-// (§4.8), the ext it keeps (§4.12), and ext:editors (apron's
-// EXTENSIONS.md), which needs no method or data of its own.
-var featureCapabilities = []string{"embed:upload", "embed:append", "embed:terminal", "ext", "ext:" + editors.Key}
+// (§4.8), and the ext it keeps (§4.12).
+var featureCapabilities = []string{"embed:upload", "embed:append", "embed:terminal", "ext"}
 
 var _ http.Handler = (*Server)(nil)

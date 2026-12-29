@@ -15,9 +15,10 @@ import (
 // (editors.WithEditedBy).
 
 // sharesText reports whether userID, who is not its sender, may save the
-// body.text of the message whose current snapshot is snapshot.
-func sharesText(snapshot *roomlog.Message, userID string) bool {
-	if snapshot.Deleted {
+// body.text of the message whose current snapshot is snapshot: never
+// where an extension replaces ext:editors.
+func (s *Server) sharesText(snapshot *roomlog.Message, userID string) bool {
+	if snapshot.Deleted || !s.builtin(editors.Key) {
 		return false
 	}
 	grant, _ := editors.Of(snapshot.Ext)

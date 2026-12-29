@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/pushfilters"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
@@ -119,6 +120,10 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// always are, and are not listed.
 		Status: optionalStatuses,
 	}
+	if s.builtin(editors.Key) {
+		// ext:editors (editors.go) needs no method or data of its own.
+		info.Capabilities = append(info.Capabilities, "ext:"+editors.Key)
+	}
 	if slices.Contains(authSchemes, external.Name) {
 		// ext:oauth: external sign-in's OAuth extras (SERVER.md), the
 		// server's own authorization server metadata and token endpoint,
@@ -126,7 +131,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// client needs it to sign in, so it is listed before.
 		info.Capabilities = append(info.Capabilities, "ext:oauth")
 	}
-	if revealed && (len(s.config.Delegation) > 0 || slices.ContainsFunc(s.schemes, func(scheme authn.Scheme) bool {
+	if revealed && s.builtin(accountExt) && (len(s.config.Delegation) > 0 || slices.ContainsFunc(s.schemes, func(scheme authn.Scheme) bool {
 		_, ok := scheme.(authn.Credentials)
 		return ok
 	})) {
@@ -144,7 +149,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	var ext apron.Ext
-	if catalog, offered := s.emojiExt(baseURL); offered && revealed {
+	if catalog, offered := s.emojiExt(baseURL); offered && revealed && s.builtin(emojiext.Key) {
 		info.Capabilities = append(info.Capabilities, "ext:"+emojiext.Key)
 		ext = ext.With(emojiext.Key, catalog)
 	}
@@ -189,7 +194,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	case !roomDescribes:
 		info.Welcome = s.access.offered.welcome
 	}
-	if s.config.MaxPrivateRooms > 0 {
+	if s.config.MaxPrivateRooms > 0 && s.builtin(settings.Key) {
 		// ext:settings (apron's extensions/ext_settings.md): read_cursors
 		// is absent, so true, since the server keeps read_message_id
 		// (§4.6).

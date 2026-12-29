@@ -3413,8 +3413,13 @@ rest of the server does:
   with its data in `server.ext.weather`, and add request methods named
   `weather.<name>`, which only signed-in users may send; any other method
   is still `unsupported`. Its flags are `--weather.<flag>`, and its config
-  file table `[weather]`. `emoji`, `settings`, and `account` are the
-  server's own.
+  file table `[weather]`. An extension named `account`, `editors`,
+  `emoji`, or `settings` replaces the server's own: the server stops
+  offering it, its capability, `server.ext` data, methods, `/emoji`, and
+  the catalog's path, and leaves them to the extension, and logs that it
+  did. Without `ext:editors`, it applies no grant, and neither sets nor
+  drops `edited_by`; without `ext:emoji`, a reaction may be any `:name:`.
+  `oauth`, external sign-in's, may not be replaced.
 - Its commands follow the server's in `/help`, which lists one where the
   extension says (`Available`) the sender may use it in the command's room,
   and in `ext:command_list`, which lists one the extension says the sender
