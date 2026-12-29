@@ -9,6 +9,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -260,9 +261,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// (remoteOf); its save of another's shared text is told by
 		// edited_by, and leaves the author's remote as it was.
 		if editor {
-			ext = withEditedBy(ext, u.id)
+			ext = editors.WithEditedBy(ext, u.id)
 		} else {
-			ext = withEditedBy(ext, "")
+			ext = editors.WithEditedBy(ext, "")
 			if origin, ok := remoteOf(c, u, previous, named); ok {
 				ext = stampRemote(ext, origin)
 			}

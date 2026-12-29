@@ -1733,7 +1733,9 @@ the sender's saves, and from what any request writes. Extensions'
 message filters see such a save as it will be saved: in the message's room,
 with its reply and the rest of its body. A save that the filters skipped
 because the grant or the mention arrived meanwhile is `denied`, to be sent
-again.
+again. Package `apron/ext/editors` is the extension's vocabulary for Go
+clients and servers: `editors.Ext`, its grant and `edited_by`, and
+`WithEditedBy`, which the server applies.
 
 ## Commands
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
@@ -1005,6 +1006,6 @@ var methodCapabilities = map[string]string{
 // its requests, which every connection is told of: the embeds it makes
 // (§4.8), the ext it keeps (§4.12), and ext:editors (apron's
 // EXTENSIONS.md), which needs no method or data of its own.
-var featureCapabilities = []string{"embed:upload", "embed:append", "embed:terminal", "ext", "ext:editors"}
+var featureCapabilities = []string{"embed:upload", "embed:append", "embed:terminal", "ext", "ext:" + editors.Key}
 
 var _ http.Handler = (*Server)(nil)

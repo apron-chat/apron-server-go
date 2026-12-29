@@ -29,6 +29,9 @@
 //   - [github.com/apron-chat/apron-server-go/apron/ext/commandlist],
 //     ext:command_list: the request that lists the commands a user can
 //     use, and its result, which apron/server/commands' Router answers;
+//   - [github.com/apron-chat/apron-server-go/apron/ext/editors],
+//     ext:editors: a message's grant of the editing of its text to the
+//     users it mentions, and who saved a snapshot, which aprond sets;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/emoji], ext:emoji:
 //     the URL of the custom emoji's catalog in the server frame, the
 //     catalog, and the form of a key;
