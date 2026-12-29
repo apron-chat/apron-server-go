@@ -55,7 +55,7 @@ func BenchmarkEventFollowers(b *testing.B) {
 			for i := range followers {
 				extensions = append(extensions, &namedIndexer{name: fmt.Sprintf("indexer%d", i)})
 			}
-			bs := newBenchServer(b, Config{Extensions: extensions, OutgoingQueue: 1024})
+			bs := newBenchServer(b, Config{Extensions: defaults().Add(extensions...), OutgoingQueue: 1024})
 			poster := bs.guest()
 			params := map[string]any{"body": map[string]any{"text": "the quick brown fox jumps over the lazy dog"}}
 			runtime.GC()

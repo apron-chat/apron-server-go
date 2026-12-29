@@ -130,7 +130,6 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
 type Hello struct{}
@@ -148,7 +147,7 @@ func (Hello) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-func main() { aproncmd.Main(append(ext.Defaults(), Hello{})...) }
+func main() { aproncmd.Main(Hello{}) }
 ```
 
 A program that already keeps its own chat state, such as a gateway in front

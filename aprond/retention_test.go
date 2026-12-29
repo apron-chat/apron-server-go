@@ -125,7 +125,7 @@ func TestHistoryRetention(t *testing.T) {
 	})
 	snapshot := store.NewMemory()
 	_ = snapshot.Apply(entries)
-	restored, err := Open(Config{Store: snapshot})
+	restored, err := openTest(Config{Store: snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestRetentionPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The restart retires the guest; then retention starts.
-	s, err := Open(Config{Store: st, HistoryRecords: 5, pace: retentionPace{Budget: 10, Interval: time.Hour, Pause: time.Millisecond}})
+	s, err := openTest(Config{Store: st, HistoryRecords: 5, pace: retentionPace{Budget: 10, Interval: time.Hour, Pause: time.Millisecond}})
 	if err != nil {
 		t.Fatal(err)
 	}

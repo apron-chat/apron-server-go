@@ -13,7 +13,6 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/aprond/ext"
-	"github.com/apron-chat/apron-server-go/aprond/federation"
 	"github.com/apron-chat/apron-server-go/aprond/lobby"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -40,8 +39,8 @@ func serve(t *testing.T, mode lobby.Mode, configure ...func(*aprond.Config)) *se
 	config := aprond.DefaultConfig()
 	config.EmailSender = s.mail
 	config.Roles = map[string][]string{aprond.RoleAdmin: {"ada@example.com"}, aprond.RoleModerator: {"mo@example.com"}}
-	// aprond's defaults, as stock aprond runs, but federation.
-	config.Extensions = ext.DefaultsWithout(federation.Name)
+	// aprond's defaults, as stock aprond runs.
+	config.Extensions = ext.Defaults()
 	if mode != public {
 		config.Access = policy(t, lobby.Config{Mode: mode})
 	}
@@ -71,7 +70,7 @@ func keptIn(memory *store.Memory) func(*aprond.Config) {
 // with adds an extension to a server, whose Init is init.
 func with(name string, init func(*aprond.Registrar) error) func(*aprond.Config) {
 	return func(config *aprond.Config) {
-		config.Extensions = append(config.Extensions, extensionFunc{name, init})
+		config.Extensions = config.Extensions.Add(extensionFunc{name, init})
 	}
 }
 

@@ -35,13 +35,18 @@ func (u *Uptime) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-// A server of your own is aprond with extensions: this is all of its main
-// function.
+// A server of your own is aprond, its default extensions, and yours:
+// this is all of its main function.
 func ExampleMain() {
 	aproncmd.Main(&Uptime{})
 }
 
 // Stock aprond with an extension of your own, and without federation.
-func ExampleMain_defaults() {
-	aproncmd.Main(append(ext.DefaultsWithout("remote"), &Uptime{})...)
+func ExampleNew() {
+	aproncmd.New(ext.Defaults().Without("remote")).Main(&Uptime{})
+}
+
+// A server that runs your extension, and none of aprond's defaults.
+func ExampleNew_minimal() {
+	aproncmd.New(ext.Minimal()).Main(&Uptime{})
 }

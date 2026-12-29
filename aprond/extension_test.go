@@ -34,7 +34,7 @@ func (e testExtension) Init(r *Registrar) error { return e.init(r) }
 
 func extensionConfig(extensions ...Extension) Config {
 	config := DefaultConfig()
-	config.Extensions = extensions
+	config.Extensions = defaults().Add(extensions...)
 	return config
 }
 
@@ -194,7 +194,7 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 			counted := &closeCounter{Store: store.NewMemory()}
 			config := extensionConfig(testExtension{"demo", init})
 			config.Store = counted
-			if app, err := Open(config); err == nil {
+			if app, err := openTest(config); err == nil {
 				_ = app.Shutdown(context.Background())
 				t.Fatal("Open succeeded")
 			}
@@ -204,7 +204,7 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 		})
 	}
 	for _, name := range []string{"oauth", "Bad", ""} {
-		if app, err := Open(extensionConfig(testExtension{name, func(*Registrar) error { return nil }})); err == nil {
+		if app, err := openTest(extensionConfig(testExtension{name, func(*Registrar) error { return nil }})); err == nil {
 			_ = app.Shutdown(context.Background())
 			t.Fatalf("Open with extension %q succeeded", name)
 		}
@@ -216,14 +216,14 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 		return nil
 	}})
 	config.StaticDir = t.TempDir()
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("a route on / beside StaticDir was accepted")
 	}
 
 	// Registering after Init panics.
 	var kept *Registrar
-	app, err := Open(extensionConfig(testExtension{"demo", func(r *Registrar) error { kept = r; return nil }}))
+	app, err := openTest(extensionConfig(testExtension{"demo", func(r *Registrar) error { kept = r; return nil }}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 // extension takes their names.
 func TestFusedExtensionNames(t *testing.T) {
 	for _, name := range []string{"account", "emoji"} {
-		app, err := Open(extensionConfig(testExtension{name, func(*Registrar) error { return nil }}))
+		app, err := openTest(extensionConfig(testExtension{name, func(*Registrar) error { return nil }}))
 		if err == nil {
 			app.Shutdown(t.Context())
 			t.Fatalf("an extension named %s opened", name)
@@ -550,7 +550,7 @@ func TestBotIDs(t *testing.T) {
 		return err
 	}})
 	config.Store = memory
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("a bot took a guest's user_id")
 	}

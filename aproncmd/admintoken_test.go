@@ -13,6 +13,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -22,15 +23,16 @@ import (
 func TestAdminTokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "admin-token")
 	options, _ := parse(t, "--admin-token-file", path, "--store", "memory")
-	config, err := serverConfig(*options)
+	config, err := ServerConfig(*options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(config.Roles[aprond.RoleAdmin], adminTokenUser) || len(config.Extensions) != 1 {
-		t.Fatalf("roles %v, extensions %v", config.Roles, config.Extensions)
+	extensions := config.Extensions.Extensions()
+	if !slices.Contains(config.Roles[aprond.RoleAdmin], adminTokenUser) || len(extensions) != len(ext.Defaults().Extensions())+1 {
+		t.Fatalf("roles %v, extensions %v", config.Roles, extensions)
 	}
-	if admin, ok := config.Extensions[0].(*AdminToken); !ok || admin.File != path {
-		t.Fatalf("extension %#v", config.Extensions[0])
+	if admin, ok := extensions[len(extensions)-1].(*AdminToken); !ok || admin.File != path {
+		t.Fatalf("extension %#v", extensions[len(extensions)-1])
 	}
 	url, _ := serveAdmin(t, config)
 	token, err := os.ReadFile(path)
@@ -60,12 +62,13 @@ func TestAdminTokenAddTo(t *testing.T) {
 	start := func() (*AdminToken, string, func()) {
 		config := aprond.DefaultConfig()
 		config.Store = db
+		config.Extensions = ext.Minimal()
 		config.Roles = map[string][]string{aprond.RoleAdmin: {"ada"}, aprond.RoleModerator: {"mo"}}
 		admin := &AdminToken{UserID: "ops"}
 		admin.AddTo(&config)
-		if !slices.Equal(config.Roles[aprond.RoleAdmin], []string{"ada", "ops"}) || !slices.Equal(config.Roles[aprond.RoleModerator], []string{"mo"}) ||
-			len(config.Extensions) != 1 || config.Extensions[0] != admin {
-			t.Fatalf("roles %v, extensions %v", config.Roles, config.Extensions)
+		if extensions := config.Extensions.Extensions(); !slices.Equal(config.Roles[aprond.RoleAdmin], []string{"ada", "ops"}) || !slices.Equal(config.Roles[aprond.RoleModerator], []string{"mo"}) ||
+			len(extensions) != 1 || extensions[0] != admin {
+			t.Fatalf("roles %v, extensions %v", config.Roles, extensions)
 		}
 		url, stop := serveAdmin(t, config)
 		return admin, url, stop
@@ -93,7 +96,7 @@ func TestAdminTokenAddTo(t *testing.T) {
 func TestAdminTokenWithoutRole(t *testing.T) {
 	config := aprond.DefaultConfig()
 	config.Store = store.NewMemory()
-	config.Extensions = []aprond.Extension{&AdminToken{}}
+	config.Extensions = ext.Minimal().Add(&AdminToken{})
 	if _, err := aprond.Open(config); err == nil || !strings.Contains(err.Error(), "an admin") {
 		t.Fatalf("Open = %v", err)
 	}

@@ -227,7 +227,7 @@ func TestActorWrites(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	config.AllowInsecurePush = true
 	config.MaxUploadBytes = 64
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -568,7 +568,7 @@ func TestLinkCapabilities(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1328,7 +1328,7 @@ func TestOutboundMoves(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"hooks", []string{hooksAddress}})
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1540,7 +1540,7 @@ func TestLinkPrivateThreads(t *testing.T) {
 	config.Delegation = []string{"irc"}
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1719,7 +1719,7 @@ func TestLinkRooms(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1836,7 +1836,7 @@ func TestRelayedUsers(t *testing.T) {
 	var events []Event
 	var eventsMu sync.Mutex
 	var helper *Bot
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -2146,7 +2146,7 @@ func TestOutboundOwnWrites(t *testing.T) {
 	config.Delegation = []string{"irc"}
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)

@@ -1009,7 +1009,7 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 		t.Fatal("the configured VAPID key is not used")
 	}
 	config.VAPIDPrivateKey = "nope"
-	if _, err := Open(config); err == nil {
+	if _, err := openTest(config); err == nil {
 		t.Fatal("a malformed VAPID key was accepted")
 	}
 }

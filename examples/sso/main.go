@@ -36,10 +36,9 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
-func main() { aproncmd.Main(append(ext.Defaults(), &SSO{})...) }
+func main() { aproncmd.Main(&SSO{}) }
 
 // SSO signs people in with GitHub.
 type SSO struct {

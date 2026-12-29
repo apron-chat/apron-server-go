@@ -19,6 +19,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
 // aproncli runs a command line against server, with stdin, and returns
@@ -186,6 +187,7 @@ func TestMessageRetryAfter(t *testing.T) {
 		config := aprond.DefaultConfig()
 		config.MessagesPerMinute = 60 // a burst of 60, then one a second
 		config.EmailSender = mail
+		config.Extensions = ext.Minimal()
 		app, err := aprond.Open(config)
 		if err != nil {
 			t.Fatal(err)

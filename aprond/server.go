@@ -440,10 +440,11 @@ type Server struct {
 }
 
 // Open starts a server with the state in config.Store, or an empty memory
-// store when it is nil, then runs each extension's Init in order. It fails
-// when the configuration is invalid, the stored state cannot be read, or an
-// extension fails to start. The server owns config.Store: it closes it on
-// Shutdown, or when Open fails.
+// store when it is nil, then runs the Init of each extension in
+// config.Extensions in order, which it logs. It fails when the
+// configuration is invalid, Config.Extensions included (Set.Err), the
+// stored state cannot be read, or an extension fails to start. The server
+// owns config.Store: it closes it on Shutdown, or when Open fails.
 //
 // An extension with settings, whose Flags method returns a pointer to them
 // (aproncmd.Configurable), has each setting that is zero and has a default
@@ -469,12 +470,16 @@ func Open(config Config) (*Server, error) {
 	if config.Avatar != "" && !validAvatar(config.Avatar) {
 		return fail(fmt.Errorf("the server avatar must be an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes))
 	}
-	if ext, ok := config.Access.(Extension); ok && !slices.ContainsFunc(config.Extensions, func(e Extension) bool { return sameExtension(e, ext) }) {
+	if err := config.Extensions.Err(); err != nil {
+		return fail(err)
+	}
+	extensions := config.Extensions.Extensions()
+	if ext, ok := config.Access.(Extension); ok && !slices.ContainsFunc(extensions, func(e Extension) bool { return sameExtension(e, ext) }) {
 		// A policy that is an extension too, such as one with commands of
 		// its own, starts first, before the extensions it decides for.
-		config.Extensions = append([]Extension{ext}, config.Extensions...)
+		extensions = append([]Extension{ext}, extensions...)
 	}
-	for _, extension := range config.Extensions {
+	for _, extension := range extensions {
 		if configurable, ok := extension.(interface{ Flags() any }); ok {
 			if err := settings.ApplyDefaults(configurable.Flags()); err != nil {
 				return fail(fmt.Errorf("extension %s: its settings: %w", extension.Name(), err))
@@ -630,7 +635,12 @@ func Open(config Config) (*Server, error) {
 		s.sweeping.Add(1)
 		go s.sweepHistory(s.nextPass(backlog))
 	}
-	err = s.initExtensions(config.Extensions)
+	names := make([]string, 0, len(extensions))
+	for _, e := range config.Extensions.Extensions() {
+		names = append(names, e.Name())
+	}
+	logger.Info("starting the extensions", "names", names)
+	err = s.initExtensions(extensions)
 	if err == nil {
 		s.handler, err = s.buildHandler(s.routes)
 	}

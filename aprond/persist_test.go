@@ -36,9 +36,9 @@ func startWith(t *testing.T, s store.Store, uploadDir string, configure func(*Co
 	config.WebAuthn = testWebAuthn(t)
 	config.Store = s
 	config.UploadDir = uploadDir
-	config.Extensions = withTestDefaults(nil)
+	config.Extensions = defaults()
 	configure(&config)
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestLargeRoomEntryLags(t *testing.T) {
 		t.Skip("the room's entry was stored before it could be seen lagging")
 	}
 	_ = snapshot.Apply(entries)
-	restored, err := Open(Config{Store: snapshot})
+	restored, err := openTest(Config{Store: snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestLargeRoomMembershipLags(t *testing.T) {
 	}
 	snapshot := store.NewMemory()
 	_ = snapshot.Apply(entries)
-	restored, err := Open(Config{Store: snapshot})
+	restored, err := openTest(Config{Store: snapshot})
 	if err != nil {
 		t.Fatal(err)
 	}

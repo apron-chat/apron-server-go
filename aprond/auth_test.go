@@ -27,7 +27,7 @@ func TestStoredIdentitiesConvert(t *testing.T) {
 	config.Store = memory
 	config.EmailSender = LogEmailSender{}
 	config.Roles = map[string][]string{RoleAdmin: {"ada@example.com"}, RoleModerator: {"external:github:7"}}
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 		"admin":     {"ada", "Boss@Example.com"},
 		"moderator": {"external:github:7"},
 	}
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestRolesNameHoldersByPrincipal(t *testing.T) {
 
 	for _, holder := range []string{"not a holder", "sso:ada", "Email:ada@example.com", "email:", "external:"} {
 		config.Roles = map[string][]string{"admin": {holder}}
-		if bad, err := Open(config); err == nil {
+		if bad, err := openTest(config); err == nil {
 			_ = bad.Shutdown(context.Background())
 			t.Errorf("Open accepted the role holder %q, which names nobody", holder)
 		}
@@ -123,7 +123,7 @@ func TestReservedRolesAreNotGranted(t *testing.T) {
 	config := DefaultConfig()
 	config.Access = newTestPolicy(Tiers{Others: []Tier{NewTier("waiting", EveryRoom(""), TierOptions{Capabilities: []Capability{CapWrite}, Roles: []string{"Waiting"}})}})
 	config.Roles = map[string][]string{" Waiting ": {"ada"}}
-	if bad, err := Open(config); err == nil {
+	if bad, err := openTest(config); err == nil {
 		_ = bad.Shutdown(context.Background())
 		t.Fatal("Open granted a reserved role")
 	}
@@ -197,7 +197,7 @@ func TestEmailLimitsHoldForProposalsMadeAtOnce(t *testing.T) {
 
 // A scheme's name is its own: reserved and repeated names are refused.
 func TestSchemeNamesAreChecked(t *testing.T) {
-	app, err := Open(DefaultConfig())
+	app, err := openTest(DefaultConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

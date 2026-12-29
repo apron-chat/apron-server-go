@@ -154,7 +154,7 @@ func newBridgeWorld(b *testing.B, x *bridgeExt, st store.Store, links, rooms int
 		st = store.NewMemory()
 	}
 	cs := &countingStore{Store: st}
-	config := Config{Store: cs, Extensions: []Extension{x}, OutgoingQueue: 8192}
+	config := Config{Store: cs, Extensions: defaults().Add(x), OutgoingQueue: 8192}
 	if x.delegation {
 		config.Delegation = []string{x.Name()}
 	}
@@ -573,7 +573,7 @@ func BenchmarkBridgeRestore(b *testing.B) {
 				base := heapInUse()
 				start := time.Now()
 				x2 := &bridgeExt{}
-				s, err := Open(Config{Store: memory, Extensions: []Extension{x2}})
+				s, err := openTest(Config{Store: memory, Extensions: defaults().Add(x2)})
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -45,7 +45,7 @@ func TestSecrets(t *testing.T) {
 	}
 	config := DefaultConfig()
 	config.SecretKeys = []string{"short"}
-	if _, err := Open(config); err == nil || !strings.Contains(err.Error(), "32 bytes") {
+	if _, err := openTest(config); err == nil || !strings.Contains(err.Error(), "32 bytes") {
 		t.Fatalf("a short key: %v", err)
 	}
 

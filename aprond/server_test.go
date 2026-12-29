@@ -129,7 +129,7 @@ func TestServerFrame(t *testing.T) {
 	// The avatar follows the rules for user avatars (§4.8.6).
 	invalid := DefaultConfig()
 	invalid.Avatar = "javascript:alert(1)"
-	if _, err := Open(invalid); err == nil {
+	if _, err := openTest(invalid); err == nil {
 		t.Fatal("Open accepted an avatar that is not an https: or data:image URL")
 	}
 
@@ -162,10 +162,10 @@ func TestSignupWithoutGuests(t *testing.T) {
 	for name, configure := range map[string]func(*Config){
 		"guests disabled": func(c *Config) { c.DisableGuests = true },
 		"sign-in restricted": func(c *Config) {
-			c.Extensions = []Extension{testExtension{"private", func(r *Registrar) error {
+			c.Extensions = defaults().Add(testExtension{"private", func(r *Registrar) error {
 				r.RestrictSignIn()
 				return nil
-			}}}
+			}})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

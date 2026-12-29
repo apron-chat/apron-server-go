@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/aprond/lobby"
 	"github.com/apron-chat/apron-server-go/internal/settings"
 	"github.com/apron-chat/apron-server-go/store"
@@ -173,20 +174,48 @@ type Configurable interface {
 	Flags() any
 }
 
-// Main runs aprond with extensions added to the server: it parses the
-// command line and the config file, serves until SIGINT or SIGTERM, and
-// exits. It runs only the extensions it is given; a server of your own
-// is a main package that calls it with aprond's defaults (package
-// aprond/ext) and its own:
+// Command is the aprond command with a Set of extensions (aprond.Set),
+// which New makes: Main parses the command line and serves.
+type Command struct {
+	extensions aprond.Set
+}
+
+// New returns the command that runs extensions, such as ext.Defaults()
+// with one left out, or ext.Minimal() with only your own (package
+// aprond/ext):
 //
-//	func main() { aproncmd.Main(append(ext.Defaults(), weather.New())...) }
-func Main(extensions ...aprond.Extension) {
+//	func main() { aproncmd.New(ext.Defaults().Without("remote")).Main(weather.New()) }
+func New(extensions aprond.Set) *Command { return &Command{extensions: extensions} }
+
+// Main runs aprond with the extensions of the defaults, ext.Defaults()
+// (package aprond/ext), and extensions after them: a server of your own
+// is a main package that calls it with its own.
+//
+//	func main() { aproncmd.Main(weather.New()) }
+//
+// It is New(ext.Defaults()).Main(extensions...).
+func Main(extensions ...aprond.Extension) { New(ext.Defaults()).Main(extensions...) }
+
+// Run is New(ext.Defaults()).Run(logger, options, extensions...).
+func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) error {
+	return New(ext.Defaults()).Run(logger, options, extensions...)
+}
+
+// Main runs aprond with c's extensions, and extensions after them: it
+// parses the command line and the config file, serves until SIGINT or
+// SIGTERM, and exits.
+func (c *Command) Main(extensions ...aprond.Extension) {
+	set := c.extensions.Add(extensions...)
+	if err := set.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	var options Options
 	options.Store = "sqlite:" + filepath.Join(userDataDir(), "aprond.db")
 	options.Upload.Dir = filepath.Join(userDataDir(), "uploads")
 	options.TLS.CacheDir = userCacheDir("autocert")
 	parser := flags.NewParser(&options, flags.Default)
-	targets, err := addExtensionFlags(parser, extensions)
+	targets, err := addExtensionFlags(parser, set.Extensions())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -213,7 +242,7 @@ func Main(extensions ...aprond.Extension) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := Run(logger, options, extensions...); err != nil {
+	if err := run(logger, options, set); err != nil {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
@@ -251,14 +280,15 @@ func markParsed(targets []configTarget) {
 // ServerConfig converts parsed runner options into a server configuration, using
 // the same conversion and validation as Run. It does not open a store or start
 // listeners. Custom runners can adjust the returned configuration before calling
-// aprond.Open and manage their own listener and shutdown lifecycle. With
-// --admin-token-file, its Extensions hold the AdminToken that makes the account
-// the flag signs in as: add others after it.
+// aprond.Open and manage their own listener and shutdown lifecycle. Its
+// Extensions are ext.Defaults() (package aprond/ext), and with
+// --admin-token-file the AdminToken that makes the account the flag signs
+// in as: add others with Add.
 //
 // Options should first be populated with flag defaults, just as they are for Run.
 // This conversion does not apply those defaults to a zero-valued Options.
 func ServerConfig(options Options) (aprond.Config, error) {
-	return serverConfig(options)
+	return serverConfig(options, ext.Defaults())
 }
 
 // accessPolicy is the policy --access.mode names: nil for public, which
@@ -278,8 +308,9 @@ func accessPolicy(options Options) (aprond.Access, error) {
 
 // serverConfig turns options into the server's configuration.
 // The caller closes config.Store unless it hands it to a server.
-func serverConfig(options Options) (aprond.Config, error) {
+func serverConfig(options Options, extensions aprond.Set) (aprond.Config, error) {
 	config := aprond.DefaultConfig()
+	config.Extensions = extensions
 	config.StaticDir = options.StaticDir
 	config.ClientURL = strings.TrimSpace(options.ClientURL)
 	config.ClientOrigins = nil
@@ -410,16 +441,19 @@ func serverConfig(options Options) (aprond.Config, error) {
 	return config, nil
 }
 
-// Run serves with options and extensions until SIGINT or SIGTERM, or until
-// any listener fails, then shuts every server down.
-func Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) error {
-	config, err := serverConfig(options)
+// Run serves with options, c's extensions, and extensions after them,
+// until SIGINT or SIGTERM, or until any listener fails, then shuts every
+// server down.
+func (c *Command) Run(logger *slog.Logger, options Options, extensions ...aprond.Extension) error {
+	return run(logger, options, c.extensions.Add(extensions...))
+}
+
+func run(logger *slog.Logger, options Options, extensions aprond.Set) error {
+	config, err := serverConfig(options, extensions)
 	if err != nil {
 		return err
 	}
 	config.Logger = logger
-	// After --admin-token-file's, if any.
-	config.Extensions = append(config.Extensions, extensions...)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	group, ctx := errgroup.WithContext(ctx)

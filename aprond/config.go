@@ -250,7 +250,10 @@ type Config struct {
 	Welcome string
 	// Extensions add features to the server (Extension), in order. Open
 	// calls their Init after restoring the state, and fails if one fails.
-	Extensions []Extension
+	// Start from package aprond/ext's ext.Defaults(), the extensions stock
+	// aprond runs, or ext.Minimal(), for none of them: Open refuses the
+	// zero Set.
+	Extensions Set
 	// Logger receives the server's and the extensions' logs; nil uses
 	// slog.Default().
 	Logger *slog.Logger

@@ -114,7 +114,7 @@ func commandNamed(t *testing.T, commands []map[string]any, name string) map[stri
 func TestCommandList(t *testing.T) {
 	_, mailbox, httpServer := emailTestServer(t, func(config *Config) {
 		config.Roles = map[string][]string{"admin": {"ada@example.com"}}
-		config.Extensions = []Extension{testExtension{"demo", func(r *Registrar) error {
+		config.Extensions = defaults().Add(testExtension{"demo", func(r *Registrar) error {
 			run := func(context.Context, *CommandCall) (map[string]any, error) { return nil, nil }
 			r.Command(Command{Name: "echo", Usage: "/echo <text>", Help: "say it back", Group: "member", Uses: []string{"room_id", "reply_to"}, Requires: []string{"reply_to"}, Run: run})
 			// No Help: no description, and no colon in /help.
@@ -131,7 +131,7 @@ func TestCommandList(t *testing.T) {
 				Run:       run,
 			})
 			return nil
-		}}}
+		}})
 	})
 	_, frame := dialRaw(t, httpServer)
 	if !slices.Contains(asList(frame["params"].(map[string]any)["capabilities"]), any(commandlist.Method)) {

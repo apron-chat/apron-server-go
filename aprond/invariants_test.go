@@ -178,7 +178,7 @@ func TestRetentionInvariants(t *testing.T) {
 			_ = st.Load(func(e store.Entry) error { entries = append(entries, e); return nil })
 			snapshot := store.NewMemory()
 			_ = snapshot.Apply(entries)
-			restored, err := Open(Config{Store: snapshot})
+			restored, err := openTest(Config{Store: snapshot})
 			if err != nil {
 				t.Fatal(err)
 			}

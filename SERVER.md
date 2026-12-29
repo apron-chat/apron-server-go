@@ -3415,23 +3415,22 @@ rest of the server does:
   `weather.<name>`, which only signed-in users may send; any other method
   is still `unsupported`. Its flags are `--weather.<flag>`, and its config
   file table `[weather]`. Two extensions of a name fail `Open`.
-- `ext.Defaults()` (package `aprond/ext`) are the extensions stock aprond
-  runs, each an ordinary extension in a package of its own:
-  `ext:account` (`aprond/ext/account`), `ext:editors`
-  (`aprond/ext/editors`), `ext:emoji` (`aprond/ext/emoji`),
-  `ext:settings` (`aprond/ext/settings`), and trusted federation
-  (`remote`, off until `--remote.self`). Turning one off or replacing it
-  is editing the list: `aproncmd.Main(append(ext.Defaults(), &Weather{})...)`
-  adds one, `ext.DefaultsWithout("remote")` leaves federation out, and
-  `append(ext.DefaultsWithout("emoji"), &MyEmoji{})` puts your own in its
-  place. The server implements `ext:account` and `ext:emoji` itself, with
-  their storage, uploads, and limits, and their extensions turn that on:
-  without `aprond/ext/account` it has no `account.*` method and no
-  `ext:account`; without `aprond/ext/emoji` it has no `ext:emoji`,
-  catalog path, or `/emoji`, a reaction may be any `:name:`, and the
-  custom emoji it keeps stay in its store, to come back with the
-  extension. Without `ext:editors`, the server applies no grant, and
-  neither sets nor drops `edited_by`.
+- A server runs a set of extensions (`aprond.Set`, `Config.Extensions`).
+  `ext.Defaults()` (package `aprond/ext`) is the set stock aprond runs,
+  each an ordinary extension in a package of its own: `ext:editors`
+  (`aprond/ext/editors`), `ext:settings` (`aprond/ext/settings`), and
+  trusted federation (`remote`, off until `--remote.self`).
+  `ext.Minimal()` is the set of none of them. A set changes by returning
+  another: `aproncmd.Main(&Weather{})` runs the defaults and one more,
+  `aproncmd.New(ext.Defaults().Without("remote")).Main()` leaves
+  federation out, and `ext.Defaults().Replace(&MyEditors{})` puts your
+  own in the place of the extension of its name. A name added twice, or
+  one the set does not have, fails `Open`, which reports each mistake of
+  the set, and so does the zero set, so that a server without the
+  defaults has asked for that. `ext:account` and `ext:emoji` are fused
+  with the server's core: every server has them, and no extension takes
+  their names. Without `ext:editors`, only a message's sender saves it,
+  and nothing sets or drops `edited_by`.
 - Its commands follow the server's in `/help`, which lists one where the
   extension says (`Available`) the sender may use it in the command's room,
   and in `ext:command_list`, which lists one the extension says the sender

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -16,6 +17,7 @@ func ExampleOpen() {
 	config := aprond.DefaultConfig()
 	config.PublicURL = "https://chat.example"
 	config.OriginPatterns = []string{"https://chat.example"}
+	config.Extensions = ext.Defaults()
 	var err error
 	if config.Store, err = store.Open("sqlite:chat.db"); err != nil {
 		log.Fatal(err)
@@ -72,7 +74,7 @@ func (Shout) Init(r *aprond.Registrar) error {
 // An extension goes in Config.Extensions, or to aproncmd.Main.
 func Example_extension() {
 	config := aprond.DefaultConfig()
-	config.Extensions = []aprond.Extension{Shout{}}
+	config.Extensions = ext.Defaults().Add(Shout{})
 	app, err := aprond.Open(config)
 	if err != nil {
 		log.Fatal(err)

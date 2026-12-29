@@ -172,7 +172,7 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 	mail := &mailbox{name: name, logger: config.Logger, waiting: make(map[string]chan string)}
 	config.EmailSender = mail
 	// aprond's defaults, with this federation in place of theirs.
-	config.Extensions = append(ext.DefaultsWithout(federation.Name), remote)
+	config.Extensions = ext.Defaults().Replace(remote)
 	// An account, admin, which Token signs in as, as aprond's
 	// --admin-token-file makes it.
 	admin := &aproncmd.AdminToken{}

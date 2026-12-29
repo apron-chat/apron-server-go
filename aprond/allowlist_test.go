@@ -36,13 +36,13 @@ func TestParsePrincipal(t *testing.T) {
 func TestRestrictedSignIn(t *testing.T) {
 	var allowlist *Allowlist
 	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
-		config.Extensions = []Extension{testExtension{"private", func(r *Registrar) error {
+		config.Extensions = defaults().Add(testExtension{"private", func(r *Registrar) error {
 			allowlist = r.RestrictSignIn()
 			if err := allowlist.Allow(Email("ada@example.com")); err != nil {
 				return err
 			}
 			return r.Advertise(map[string]any{"secret": true})
-		}}}
+		}})
 	})
 	app.mu.Lock()
 	general := app.rooms.Get(defaultRoomID)
@@ -122,12 +122,12 @@ func TestRestrictedSignInAtStart(t *testing.T) {
 		config := DefaultConfig()
 		config.Store = memory
 		config.EmailSender = LogEmailSender{}
-		config.Extensions = []Extension{testExtension{"private", func(r *Registrar) error {
+		config.Extensions = defaults().Add(testExtension{"private", func(r *Registrar) error {
 			return r.RestrictSignIn().Allow(allow...)
-		}}}
+		}})
 		return config
 	}
-	app, err := Open(restricted(UserID("Ada")))
+	app, err := openTest(restricted(UserID("Ada")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestRestrictedSignInAtStart(t *testing.T) {
 	}
 
 	// Started again without Ada on the list, the server signs her out.
-	app, err = Open(restricted(Email("bob@example.com")))
+	app, err = openTest(restricted(Email("bob@example.com")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,14 +163,14 @@ func TestRestrictedSignInAtStart(t *testing.T) {
 func TestSomeoneCanSignIn(t *testing.T) {
 	config := DefaultConfig()
 	config.DisableGuests = true
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("Open accepted a server nobody can sign in to")
 	}
 }
 
 func TestClosingConnectionsDoNothing(t *testing.T) {
-	app, err := Open(DefaultConfig())
+	app, err := openTest(DefaultConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

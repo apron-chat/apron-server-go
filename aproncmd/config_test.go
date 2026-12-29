@@ -12,6 +12,7 @@ import (
 	flags "github.com/jessevdk/go-flags"
 
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/aprond/lobby"
 )
 
@@ -148,7 +149,7 @@ func TestServerConfig(t *testing.T) {
 		{"guest-first passkeys", []string{"--webauthn.guest-first"}, func(c aprond.Config) any { return c.GuestFirstPasskeys }, true},
 	} {
 		options, _ := parse(t, test.args...)
-		config, err := serverConfig(*options)
+		config, err := ServerConfig(*options)
 		if err != nil {
 			t.Errorf("%s: %q: %v", test.name, test.args, err)
 		} else if got := test.got(config); !reflect.DeepEqual(got, test.want) {
@@ -183,7 +184,7 @@ func TestServerConfigRefuses(t *testing.T) {
 		{"--email.enable", "--email.smtp-addr", "smtp.example:587"},
 	} {
 		options, _ := parse(t, args...)
-		if _, err := serverConfig(*options); err == nil {
+		if _, err := ServerConfig(*options); err == nil {
 			t.Errorf("accepted %q", args)
 		}
 	}
@@ -197,7 +198,7 @@ func TestEmailSenders(t *testing.T) {
 		{"--email.sender", "smtp", "--email.smtp-addr", "smtp.example:587", "--email.from", "chat@example.com"},
 	} {
 		options, _ := parse(t, args...)
-		config, err := serverConfig(*options)
+		config, err := ServerConfig(*options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,12 +207,12 @@ func TestEmailSenders(t *testing.T) {
 		}
 	}
 	options, _ := parse(t, "--email.enable", "--email.sender", "log")
-	if config, err := serverConfig(*options); err != nil || config.EmailSender != (aprond.LogEmailSender{}) || config.EmailLinkURL != "" {
+	if config, err := ServerConfig(*options); err != nil || config.EmailSender != (aprond.LogEmailSender{}) || config.EmailLinkURL != "" {
 		t.Fatalf("log sender %T, link %q, error %v", config.EmailSender, config.EmailLinkURL, err)
 	}
 	// smtp is the default sender.
 	options, _ = parse(t, "--email.enable", "--email.smtp-addr", "smtp.example:587", "--email.from", "Apron <chat@example.com>", "--public-url", "https://chat.example/")
-	config, err := serverConfig(*options)
+	config, err := ServerConfig(*options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +273,7 @@ func TestExtensionDefaultsWithoutMain(t *testing.T) {
 	open := func(weather *weatherExtension) {
 		t.Helper()
 		config := aprond.DefaultConfig()
-		config.Extensions = []aprond.Extension{weather}
+		config.Extensions = ext.Minimal().Add(weather)
 		server, err := aprond.Open(config)
 		if err != nil {
 			t.Fatal(err)
@@ -322,7 +323,7 @@ func TestExtensionDefaultsWithoutMain(t *testing.T) {
 
 	bad := &badDefault{}
 	config := aprond.DefaultConfig()
-	config.Extensions = []aprond.Extension{bad}
+	config.Extensions = ext.Minimal().Add(bad)
 	if _, err := aprond.Open(config); err == nil || !strings.Contains(err.Error(), "extension bad") {
 		t.Fatalf("Open with a default that is not a duration = %v", err)
 	}
@@ -359,7 +360,7 @@ func TestExtensionZeroSettings(t *testing.T) {
 		}
 		markParsed(targets)
 		config := aprond.DefaultConfig()
-		config.Extensions = []aprond.Extension{weather}
+		config.Extensions = ext.Minimal().Add(weather)
 		server, err := aprond.Open(config)
 		if err != nil {
 			t.Fatal(err)
@@ -390,7 +391,7 @@ func (b *badDefault) Flags() any                 { return &b.settings }
 // table sets both.
 func TestAccessOptions(t *testing.T) {
 	options, _ := parse(t)
-	config, err := serverConfig(*options)
+	config, err := ServerConfig(*options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,28 +407,28 @@ func TestAccessOptions(t *testing.T) {
 		return policy
 	}
 	options, _ = parse(t, "--access.mode", "lobby", "--access.lobby-room", "hello")
-	if config, err = serverConfig(*options); err != nil {
+	if config, err = ServerConfig(*options); err != nil {
 		t.Fatal(err)
 	}
 	if policy := access(config); policy.Mode() != lobby.ModeLobby || policy.Room() != "hello" {
 		t.Fatalf("lobby access %s in %s", policy.Mode(), policy.Room())
 	}
 	options, _ = parse(t, "--access.mode", "lobby", "--access.lobby-room", "two words")
-	if _, err = serverConfig(*options); err == nil {
+	if _, err = ServerConfig(*options); err == nil {
 		t.Fatal("a bad --access.lobby-room was taken")
 	}
 	// --disable-guests stays what it was, alone or with private mode, and
 	// is refused with lobby mode.
 	options, _ = parse(t, "--disable-guests")
-	if config, err = serverConfig(*options); err != nil || config.Access != nil || !config.DisableGuests {
+	if config, err = ServerConfig(*options); err != nil || config.Access != nil || !config.DisableGuests {
 		t.Fatalf("--disable-guests: %#v, %v", config.Access, err)
 	}
 	options, _ = parse(t, "--disable-guests", "--access.mode", "private")
-	if config, err = serverConfig(*options); err != nil || access(config).Mode() != lobby.ModePrivate || !config.DisableGuests {
+	if config, err = ServerConfig(*options); err != nil || access(config).Mode() != lobby.ModePrivate || !config.DisableGuests {
 		t.Fatalf("--disable-guests with private mode: %#v, %v", config.Access, err)
 	}
 	options, _ = parse(t, "--disable-guests", "--access.mode", "lobby")
-	if _, err = serverConfig(*options); err == nil {
+	if _, err = ServerConfig(*options); err == nil {
 		t.Fatal("--disable-guests was taken with --access.mode lobby")
 	}
 	var bad Options

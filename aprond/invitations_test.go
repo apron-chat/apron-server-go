@@ -287,7 +287,7 @@ func TestInviteCode(t *testing.T) {
 	var bot *Bot
 	var link *Link
 	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
-		config.Extensions = append(config.Extensions, testExtension{"ops", func(r *Registrar) (err error) {
+		config.Extensions = config.Extensions.Add(testExtension{"ops", func(r *Registrar) (err error) {
 			if bot, err = r.Bot("opsbot", BotOptions{Name: "Ops"}); err != nil {
 				return err
 			}

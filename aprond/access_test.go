@@ -158,7 +158,7 @@ func TestTiersAreChecked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			config := DefaultConfig()
 			config.Store, config.Access = kept, bindPolicy(test.tiers)
-			server, err := Open(config)
+			server, err := openTest(config)
 			if err == nil {
 				_ = server.Shutdown(context.Background())
 			}
@@ -170,7 +170,7 @@ func TestTiersAreChecked(t *testing.T) {
 
 	config := DefaultConfig()
 	config.Roles = map[string][]string{RoleGuest: {"ada@example.com"}}
-	if server, err := Open(config); err == nil {
+	if server, err := openTest(config); err == nil {
 		_ = server.Shutdown(context.Background())
 		t.Error("Open granted the role guest")
 	}
@@ -329,10 +329,10 @@ func TestOnlyRooms(t *testing.T) {
 	policy := newTestPolicy(Tiers{Others: []Tier{narrow}})
 	config := DefaultConfig()
 	config.Access = policy
-	config.Extensions = []Extension{testExtension{"faq", func(r *Registrar) error {
+	config.Extensions = defaults().Add(testExtension{"faq", func(r *Registrar) error {
 		_, err := r.Host.SeedRoom(r.Host.Context(), "faq", "FAQ")
 		return err
-	}}}
+	}})
 	app, httpServer := newTestServer(t, config)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -415,10 +415,10 @@ func TestSetTier(t *testing.T) {
 	kept := store.NewMemory()
 	configure := func(config *Config) {
 		config.Access = policy
-		config.Extensions = []Extension{testExtension{"away", func(r *Registrar) error {
+		config.Extensions = defaults().Add(testExtension{"away", func(r *Registrar) error {
 			_, err := r.Host.SeedRoom(r.Host.Context(), "away", "Away")
 			return err
-		}}}
+		}})
 	}
 	app, httpServer, stop := startWith(t, kept, t.TempDir(), configure)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -684,12 +684,12 @@ func (p *visitorPolicy) Arrived(ctx context.Context, u User) {
 func TestVisitorThread(t *testing.T) {
 	policy := &visitorPolicy{}
 	app, mailbox, httpServer := emailTestServer(t, func(config *Config) {
-		config.Extensions = []Extension{testExtension{"support", func(r *Registrar) error {
+		config.Extensions = defaults().Add(testExtension{"support", func(r *Registrar) error {
 			policy.host = r.Host
 			var err error
 			policy.bot, err = r.Bot("support", BotOptions{Name: "Support"})
 			return err
-		}}}
+		}})
 		config.Access = policy
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -817,7 +817,7 @@ func TestSignUpSchemes(t *testing.T) {
 	bad.listed.Store(&[]string{SchemeEmail, "e-mail"})
 	config := DefaultConfig()
 	config.Access = bad
-	if server, err := Open(config); err == nil {
+	if server, err := openTest(config); err == nil {
 		_ = server.Shutdown(context.Background())
 		t.Error("Open took a scheme to sign up with that there is not")
 	}

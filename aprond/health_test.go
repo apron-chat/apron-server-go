@@ -69,7 +69,7 @@ func TestServerHealth(t *testing.T) {
 			})
 			return nil
 		}}
-		bs := newBenchServer(t, Config{Extensions: []Extension{ext}})
+		bs := newBenchServer(t, Config{Extensions: defaults().Add(ext)})
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
 		if got := bs.s.Health(); len(got.Faults) != 1 || got.Faults[0].Code != "follower:stuck.OnEventFrom" {

@@ -399,13 +399,13 @@ func TestExternalForeignIssuerExcludesExtensions(t *testing.T) {
 		return nil
 	}})
 	config.ExternalIssuer = &ExternalIssuer{Issuer: "https://id.example"}
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("Open succeeded")
 	}
 	config = DefaultConfig()
 	config.ExternalIssuer = &ExternalIssuer{Issuer: "http://id.example"}
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("an http issuer was accepted")
 	}

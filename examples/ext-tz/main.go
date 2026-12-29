@@ -23,11 +23,10 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/examples/ext-tz/tz"
 )
 
-func main() { aproncmd.Main(append(ext.Defaults(), &TZ{})...) }
+func main() { aproncmd.Main(&TZ{}) }
 
 // TZ is the server half of ext:tz.
 type TZ struct{}

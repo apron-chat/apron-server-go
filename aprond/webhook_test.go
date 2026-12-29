@@ -512,7 +512,7 @@ func TestWebhookPauseStopsAnAnswer(t *testing.T) {
 		})
 		return nil
 	}}
-	app, httpServer, _, host, token := webhookTestServer(t, func(c *Config) { c.Extensions = append(c.Extensions, hold) })
+	app, httpServer, _, host, token := webhookTestServer(t, func(c *Config) { c.Extensions = c.Extensions.Add(hold) })
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
 	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
@@ -1421,7 +1421,7 @@ func TestWebhookKeysAndRestart(t *testing.T) {
 		t.Fatalf("configured signature_keys: %v", got)
 	}
 	config.WebhookSigningKeys = []string{"whsk_nope"}
-	if _, err := Open(config); err == nil {
+	if _, err := openTest(config); err == nil {
 		t.Fatal("a malformed webhook key was accepted")
 	}
 

@@ -39,7 +39,7 @@ type binding struct {
 func linksConfig(hosts map[string]*Host, links map[string]*Link, bindings ...binding) Config {
 	config := DefaultConfig()
 	for _, b := range bindings {
-		config.Extensions = append(config.Extensions, testExtension{b.name, func(r *Registrar) error {
+		config.Extensions = config.Extensions.Add(testExtension{b.name, func(r *Registrar) error {
 			hosts[b.name] = r.Host
 			for _, address := range b.addresses {
 				l, err := r.Remote(address, generalLink)
@@ -726,7 +726,7 @@ func TestDelegation(t *testing.T) {
 	hosts, links := map[string]*Host{}, map[string]*Link{}
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"other", []string{hooksAddress}})
 	var bot *Bot
-	config.Extensions = append(config.Extensions, testExtension{"helper", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"helper", func(r *Registrar) error {
 		var err error
 		bot, err = r.Bot("helper", BotOptions{})
 		return err
@@ -1057,7 +1057,7 @@ func TestOwnedUsers(t *testing.T) {
 	ctx := testContext(t)
 	hosts, links := map[string]*Host{}, map[string]*Link{}
 	config := linksConfig(hosts, links, binding{"irc-bridge", []string{ircAddress}}, binding{"other", nil})
-	config.Extensions = append(config.Extensions, testExtension{"helper", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"helper", func(r *Registrar) error {
 		_, err := r.Bot("helper", BotOptions{Name: "Helper"})
 		return err
 	}})

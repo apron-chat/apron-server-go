@@ -29,7 +29,7 @@ func storedFormatOf(t *testing.T, st store.Store) string {
 // than the server knows is refused.
 func TestStoreFormat(t *testing.T) {
 	st := store.NewMemory()
-	s, err := Open(Config{Store: st})
+	s, err := openTest(Config{Store: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestStoreFormat(t *testing.T) {
 	if storedFormatOf(t, old) != "" {
 		t.Fatal("the fixture says a format")
 	}
-	s, err = Open(Config{Store: old})
+	s, err = openTest(Config{Store: old})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestStoreFormat(t *testing.T) {
 	// A store of format 1 opens, and says format 3 once opened.
 	one := store.NewMemory()
 	_ = one.Apply(append(loadStoredLog(t), store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)}))
-	s, err = Open(Config{Store: one})
+	s, err = openTest(Config{Store: one})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +73,12 @@ func TestStoreFormat(t *testing.T) {
 
 	newer := store.NewMemory()
 	_ = newer.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":4}`)}})
-	if _, err := Open(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 4, newer than this aprond's 3") {
+	if _, err := openTest(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 4, newer than this aprond's 3") {
 		t.Fatalf("a newer store opened: %v", err)
 	}
 	broken := store.NewMemory()
 	_ = broken.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`"one"`)}})
-	if _, err := Open(Config{Store: broken}); err == nil {
+	if _, err := openTest(Config{Store: broken}); err == nil {
 		t.Fatal("a store with no format version opened")
 	}
 }
@@ -104,12 +104,12 @@ func TestStoreUpgradeOwners(t *testing.T) {
 	memory := store.NewMemory()
 	hosts := map[string]*Host{}
 	config := hostsConfig(hosts, "helper")
-	config.Extensions = append(config.Extensions, testExtension{"maker", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"maker", func(r *Registrar) error {
 		_, err := r.Bot("helper-bot", BotOptions{Name: "Helper"})
 		return err
 	}})
 	config.Store = memory
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestStoreUpgradeOwners(t *testing.T) {
 	})
 
 	for _, when := range []string{"once upgraded", "after a restart"} {
-		app, err := Open(config)
+		app, err := openTest(config)
 		if err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
@@ -159,7 +159,7 @@ func TestStoreUpgradeRemotes(t *testing.T) {
 	hosts, links := map[string]*Host{}, map[string]*Link{}
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	config.Store = memory
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestStoreUpgradeRemotes(t *testing.T) {
 	})
 	want := []RemoteMessage{{Room: "#general", Message: "p0"}, {Room: "#other", Message: "x"}, {Room: "#general", Message: "p1", Part: 1}}
 	for _, when := range []string{"once upgraded", "after a restart"} {
-		app, err := Open(config)
+		app, err := openTest(config)
 		if err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}

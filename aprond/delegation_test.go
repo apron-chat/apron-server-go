@@ -13,10 +13,10 @@ import (
 // a person's account by their grant to the link, which the operator
 // allows too; and nobody else.
 func TestMayActAs(t *testing.T) {
-	app := openServer(t, Config{Delegation: []string{"irc"}, Extensions: []Extension{
+	app := openServer(t, Config{Delegation: []string{"irc"}, Extensions: defaults().Add(
 		testExtension{"irc", func(*Registrar) error { return nil }},
 		testExtension{"other", func(*Registrar) error { return nil }},
-	}}, 10*time.Second)
+	)}, 10*time.Second)
 	irc, other := extensionPrincipal("irc"), extensionPrincipal("other")
 	ircLink, otherLink, hooksLink := irc, other, irc
 	ircLink.server, otherLink.server, hooksLink.server = ircAddress, ircAddress, hooksAddress
