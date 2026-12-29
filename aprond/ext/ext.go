@@ -6,8 +6,8 @@
 //
 //	aproncmd.Main(ext.Defaults()...)                                   // stock aprond
 //	aproncmd.Main(append(ext.Defaults(), &weather.Extension{})...)     // and weather
-//	aproncmd.Main(ext.DefaultsWithout("remote")...)                    // no federation
-//	aproncmd.Main(append(ext.DefaultsWithout("emoji"), &MyEmoji{})...) // emoji of your own
+//	aproncmd.Main(ext.DefaultsWithout("remote")...)                        // no federation
+//	aproncmd.Main(append(ext.DefaultsWithout("editors"), &MyEditors{})...) // editors of your own
 //	aproncmd.Main(&weather.Extension{})                                // weather, and no default
 package ext
 
@@ -15,21 +15,18 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/aprond"
-	"github.com/apron-chat/apron-server-go/aprond/ext/account"
 	"github.com/apron-chat/apron-server-go/aprond/ext/editors"
-	"github.com/apron-chat/apron-server-go/aprond/ext/emoji"
 	"github.com/apron-chat/apron-server-go/aprond/ext/settings"
 	"github.com/apron-chat/apron-server-go/aprond/federation"
 )
 
 // Defaults are aprond's default extensions, new values each call:
-// ext:account (package aprond/ext/account), ext:editors
-// (aprond/ext/editors), ext:emoji (aprond/ext/emoji), ext:settings
+// ext:editors (package aprond/ext/editors), ext:settings
 // (aprond/ext/settings), and trusted federation, named remote
 // (aprond/federation), which is off until its settings name the server's
 // address.
 func Defaults() []aprond.Extension {
-	return []aprond.Extension{&account.Extension{}, &editors.Extension{}, &emoji.Extension{}, &settings.Extension{}, federation.New()}
+	return []aprond.Extension{&editors.Extension{}, &settings.Extension{}, federation.New()}
 }
 
 // DefaultsWithout is Defaults without the extensions named names.

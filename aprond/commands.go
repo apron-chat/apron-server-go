@@ -102,9 +102,8 @@ var adminForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return
 var avatarOverrideForm = mayLocked(func(_ *Server, c *client, _ *roomState) bool { return mayOverrideAvatar(c.user) })
 
 // coreCommands lists the server's own commands in the order /help shows
-// them, /emoji only with emoji, the server's ext:emoji (builtins). Open
-// adds the extensions' commands after them.
-func coreCommands(emoji bool) *serverCommands {
+// them. Open adds the extensions' commands after them.
+func coreCommands() *serverCommands {
 	embeds := []string{commandlist.FieldEmbeds}
 	embedsAndMentions := []string{commandlist.FieldMentions, commandlist.FieldEmbeds}
 	sc := &serverCommands{}
@@ -275,9 +274,6 @@ func coreCommands(emoji bool) *serverCommands {
 			run: (*Server).usersCommand,
 		},
 	} {
-		if core.command.Name == "emoji" && !emoji {
-			continue
-		}
 		command := core.command
 		// The server's own commands check the command line, the fields
 		// they need, and who may use them themselves, with errors that say

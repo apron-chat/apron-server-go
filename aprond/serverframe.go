@@ -125,7 +125,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// client needs it to sign in, so it is listed before.
 		info.Capabilities = append(info.Capabilities, "ext:oauth")
 	}
-	if revealed && s.accountOn && (len(s.config.Delegation) > 0 || slices.ContainsFunc(s.schemes, func(scheme authn.Scheme) bool {
+	if revealed && (len(s.config.Delegation) > 0 || slices.ContainsFunc(s.schemes, func(scheme authn.Scheme) bool {
 		_, ok := scheme.(authn.Credentials)
 		return ok
 	})) {
@@ -143,7 +143,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	var ext apron.Ext
-	if catalog, offered := s.emojiExt(baseURL); offered && revealed && s.emojiOn {
+	if catalog, offered := s.emojiExt(baseURL); offered && revealed {
 		info.Capabilities = append(info.Capabilities, "ext:"+emojiext.Key)
 		ext = ext.With(emojiext.Key, catalog)
 	}

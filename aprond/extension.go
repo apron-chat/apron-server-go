@@ -20,10 +20,10 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
-	"github.com/apron-chat/apron-server-go/aprond/internal/builtin"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
@@ -61,7 +61,8 @@ type Extension interface {
 	// capability (ext:weather), its data in ext (EXTENSIONS.md), its
 	// request methods (weather.forecast), and the values it keeps. Two
 	// extensions of a name are an error, and "oauth", external sign-in's,
-	// is refused.
+	// is refused, as are "account" and "emoji", which are fused with the
+	// core of aprond: every server has them.
 	Name() string
 	// Init registers the extension's features.
 	Init(r *Registrar) error
@@ -69,17 +70,12 @@ type Extension interface {
 
 var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// builtins are the names of the extensions the server implements itself
-// that extensions turn on: each Feature in extensions (package
-// builtin), ext:account and ext:emoji.
-func builtins(extensions []Extension) map[string]bool {
-	on := make(map[string]bool)
-	for _, extension := range extensions {
-		if feature, ok := extension.(builtin.Feature); ok {
-			on[feature.Builtin(builtin.Token{})] = true
-		}
-	}
-	return on
+// fused reports whether name is that of an extension fused with the
+// server's core, ext:account or ext:emoji, which every server has.
+func fused(name string) bool { return name == accountExt || name == emojiext.Key }
+
+func fusedError(name string) error {
+	return fmt.Errorf("extension %q is fused with the core of aprond, so every server has it, and no extension takes its name", name)
 }
 
 // Values of an extension's settings for Go, where a setting's zero means
@@ -171,6 +167,8 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			// ext:oauth is external sign-in's, whose routes the server
 			// serves with the scheme.
 			return fmt.Errorf("extension %q: the server's external sign-in implements ext:oauth", name)
+		case fused(name):
+			return fusedError(name)
 		case names[name]:
 			return fmt.Errorf("extension %q is added twice", name)
 		}

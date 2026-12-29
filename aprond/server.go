@@ -24,7 +24,6 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
-	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
@@ -333,10 +332,6 @@ type Server struct {
 
 	// commands are the core commands, then the extensions' (§4.1).
 	commands *serverCommands
-	// accountOn and emojiOn are set when the server offers its own
-	// ext:account and ext:emoji, which an extension turns on (builtins):
-	// Open sets them first, and they never change.
-	accountOn, emojiOn bool
 	// The extensions' state (extension.go): the capabilities and ext they
 	// advertise, their HTTP routes, message filters, and kept
 	// values by entry kind and key. Registration takes s.mu.
@@ -490,7 +485,6 @@ func Open(config Config) (*Server, error) {
 		config.Store = store.NewMemory()
 	}
 	log := roomlog.NewLog()
-	on := builtins(config.Extensions)
 	s := &Server{
 		config:      config,
 		log:         log,
@@ -507,9 +501,7 @@ func Open(config Config) (*Server, error) {
 		proposals:   proposals.NewTable(),
 		stopped:     make(chan struct{}),
 
-		commands:   coreCommands(on[emojiext.Key]),
-		accountOn:  on[accountExt],
-		emojiOn:    on[emojiext.Key],
+		commands:   coreCommands(),
 		advertised: make(map[string]advertised),
 		extData:    kv.New(),
 		logger:     logger,
@@ -682,9 +674,7 @@ func (s *Server) buildHandler(routes []route) (handler http.Handler, err error) 
 	mux.HandleFunc(writePath, s.handleWrite)
 	mux.HandleFunc(filePath, s.handleFile)
 	mux.HandleFunc(livePath, s.handleLive)
-	if s.emojiOn {
-		mux.HandleFunc(emojiPath, s.handleEmoji)
-	}
+	mux.HandleFunc(emojiPath, s.handleEmoji)
 	for _, scheme := range s.schemes {
 		if router, ok := scheme.(authn.Router); ok {
 			router.Routes(mux)
@@ -991,9 +981,7 @@ func (s *Server) operations() map[string]operation {
 		// ext:command_list (apron's extensions/ext_command_list.md).
 		commandlist.Method: (*Server).listCommands,
 	}
-	if s.accountOn {
-		accountOps(ops)
-	}
+	accountOps(ops)
 	if !s.config.DisablePush {
 		ops["push_register"] = (*Server).registerPush
 		ops["push_unregister"] = (*Server).unregisterPush

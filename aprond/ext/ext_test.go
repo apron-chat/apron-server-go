@@ -18,20 +18,20 @@ func names(extensions []aprond.Extension) []string {
 }
 
 func TestDefaults(t *testing.T) {
-	all := []string{"account", "editors", "emoji", "settings", "remote"}
+	all := []string{"editors", "settings", "remote"}
 	if got := names(ext.Defaults()); !slices.Equal(got, all) {
 		t.Fatalf("Defaults() = %v, want %v", got, all)
 	}
 	// Federation keeps state; the others keep none.
-	if a, b := ext.Defaults(), ext.Defaults(); a[4] == b[4] {
+	if a, b := ext.Defaults(), ext.Defaults(); a[2] == b[2] {
 		t.Fatal("Defaults shares its values between calls")
 	}
 	for _, c := range []struct {
 		without, want []string
 	}{
 		{nil, all},
-		{[]string{"remote"}, []string{"account", "editors", "emoji", "settings"}},
-		{[]string{"emoji", "account", "unknown"}, []string{"editors", "settings", "remote"}},
+		{[]string{"remote"}, []string{"editors", "settings"}},
+		{[]string{"editors", "unknown"}, []string{"settings", "remote"}},
 		{all, nil},
 	} {
 		if got := names(ext.DefaultsWithout(c.without...)); !slices.Equal(got, c.want) {
@@ -50,8 +50,8 @@ func TestDefaultsServe(t *testing.T) {
 			t.Errorf("capabilities = %v, without %s", info.Capabilities, capability)
 		}
 	}
-	info = aprondtest.Serve(t, config, ext.DefaultsWithout("editors", "emoji")...).Guest("Ada").ServerInfo()
-	if info.Has("ext:editors") || info.Has("ext:emoji") || !info.Has("ext:settings") {
-		t.Errorf("capabilities without editors and emoji = %v", info.Capabilities)
+	info = aprondtest.Serve(t, config, ext.DefaultsWithout("editors")...).Guest("Ada").ServerInfo()
+	if info.Has("ext:editors") || !info.Has("ext:emoji") || !info.Has("ext:settings") {
+		t.Errorf("capabilities without editors = %v", info.Capabilities)
 	}
 }

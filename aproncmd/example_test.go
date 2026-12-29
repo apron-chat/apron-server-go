@@ -41,8 +41,7 @@ func ExampleMain() {
 	aproncmd.Main(&Uptime{})
 }
 
-// Stock aprond with an extension of your own, without federation, and with
-// its own emoji turned off.
+// Stock aprond with an extension of your own, and without federation.
 func ExampleMain_defaults() {
-	aproncmd.Main(append(ext.DefaultsWithout("remote", "emoji"), &Uptime{})...)
+	aproncmd.Main(append(ext.DefaultsWithout("remote"), &Uptime{})...)
 }

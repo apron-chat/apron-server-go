@@ -489,9 +489,9 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	}
 	// A key must be a custom emoji (ext:emoji), unless the set has it
 	// already, so that a removed one does not keep the user from changing
-	// the rest of their set, or the server does not offer ext:emoji.
+	// the rest of their set.
 	for _, emoji := range emojis {
-		if emojiext.ValidKey(emoji) && s.emojiOn && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
+		if emojiext.ValidKey(emoji) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
 			return invalidParams("Unknown custom emoji %s", emoji)
 		}
 	}
