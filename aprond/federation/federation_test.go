@@ -446,6 +446,23 @@ func TestMemberships(t *testing.T) {
 	}
 }
 
+// A guest of the mirror's who joined a mirror room leaves it on the owner
+// too as it disconnects, though it is gone by the time its leave is sent.
+func TestGuestLeavesAsItGoes(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	guest := w.b.Guest("Gus")
+	if err := guest.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+		t.Fatal(err)
+	}
+	onOwner := guest.UserID + "@b.example"
+	eventually(t, "the guest's join on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), onOwner) })
+	if err := guest.Conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the guest's leave on A", func() bool { return !slices.Contains(memberIDs(t, w.carol, w.ownerRoom), onOwner) })
+}
+
 // mirrorThread is B's mirror thread of A's thread, waiting for it.
 func (w *world) mirrorThread(ownerThread string) string {
 	w.t.Helper()

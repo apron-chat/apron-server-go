@@ -471,11 +471,13 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 	m := s.m
 	queued := false
 	for _, member := range record.Members {
-		u, ok := f.host.User(member.User.UserID)
-		if !ok || strings.HasPrefix(u.ID, "~") || u.Remote.Server != "" {
+		// The record's user object says whose it is: a guest's leave as it
+		// disconnects comes after the guest is gone.
+		id := member.User.UserID
+		if origin, _ := remote.Of(member.User.Ext); strings.HasPrefix(id, "~") || origin.Server != "" {
 			continue
 		}
-		if err := m.queueMembership(pending{User: u.ID, Room: s.OwnerRoom, Joined: member.Joined, LogID: record.LogID}); err != nil {
+		if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: member.Joined, LogID: record.LogID}); err != nil {
 			return err
 		}
 		queued = true
