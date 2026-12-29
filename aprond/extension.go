@@ -31,7 +31,7 @@ import (
 
 // Extension adds features to a Server without forking it: commands, request
 // methods, HTTP routes, capabilities, message filters, bots, sign-in, and
-// reactions to what is logged. Put extensions in Config.Extensions; Open
+// reactions to what is logged. Add extensions to Config.Extensions (Set); Open
 // calls Init on each, in order, once the stored state is restored and before
 // the server serves anything, and fails if one returns an error.
 //

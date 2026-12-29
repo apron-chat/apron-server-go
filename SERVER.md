@@ -1732,11 +1732,12 @@ larger than a client frame (`ReadLimit`, `too_large`); either of the first two i
 the sender's saves, and from what any request writes. Extensions'
 message filters see such a save as it will be saved: in the message's room,
 with its reply and the rest of its body. A save of a message that changed
-after the grant was checked is `denied`, to be sent again. Package
+after the grant was checked is checked again on the new snapshot, and,
+after a few such tries, `denied`, to be sent again. Package
 `apron/ext/editors` is the extension's vocabulary for Go clients and
 servers: `editors.Ext`, its grant and `edited_by`, and `WithEditedBy`;
 package `aprond/ext/editors` is aprond's extension, one of its defaults
-(see [Extensions](#extensions)), which the server's save hooks run.
+(see [Extensions](#extensions)), and the server's `Editor`.
 
 ## Commands
 

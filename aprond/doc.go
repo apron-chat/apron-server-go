@@ -22,7 +22,7 @@
 //   - [github.com/apron-chat/apron-server-go/aprond/ext] lists aprond's
 //     default extensions, each in a package of its own beside it, such as
 //     aprond/ext/editors.
-//   - cmd/aprond is the aprond binary, which calls aproncmd.Main with them.
+//   - cmd/aprond is the aprond binary: aproncmd.Main(), which runs them.
 //   - [github.com/apron-chat/apron-server-go/apron] is the protocol itself,
 //     what travels over a connection, and
 //     [github.com/apron-chat/apron-server-go/apron/server] the engine that
@@ -39,8 +39,8 @@
 //
 // # Extensions
 //
-// An [Extension] adds features to a server. Put it in [Config].Extensions,
-// and its Init registers what it adds with its [Registrar], which works only
+// An [Extension] adds features to a server. Add it to [Config].Extensions, a
+// [Set], and its Init registers what it adds with its [Registrar], which works only
 // during Init:
 //
 //   - commands ([Registrar.Command]), of one form or more, such as
