@@ -389,16 +389,20 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 	case err != nil:
 		return nil, invalidParams("%s", err.Error())
 	}
+	// Most requests carry the name the user has, which takes no write
+	// lock to tell.
+	name = normalizeName(name)
 	s.mu.RLock()
 	u := s.users.Get(actor.UserID())
 	d, mayAct := s.mayActAsLocked(l.acting.principal, u)
+	renames := mayAct == nil && name != "" && d.changesProfile() && name != u.Name && !u.retired
 	s.mu.RUnlock()
 	if mayAct != nil {
 		return nil, Denied(mayAct.Error())
 	}
 	acting := &client{server: s, conn: c.conn, user: u, baseURL: c.baseURL, address: c.address, delegation: d, viaAccount: true}
 	acting.request = context.WithValue(ctx, actingKey{}, acting)
-	if name != "" && d.changesProfile() {
+	if renames {
 		s.mu.Lock()
 		s.renameRemoteLocked(u, name)
 		s.unlock()
