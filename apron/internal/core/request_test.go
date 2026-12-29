@@ -100,6 +100,23 @@ func TestFingerprintRemoteName(t *testing.T) {
 			t.Errorf("%s has the fingerprint of bob's join", params)
 		}
 	}
+	// The name first, last, alone, or written with an escape or spaces.
+	for plain, named := range map[string][]string{
+		`{"ext":{"remote":{"avatar":"a","user_id":"bob"}}}`: {
+			`{"ext":{"remote":{"avatar":"a","name":"Bob","user_id":"bob"}}}`,
+			`{"ext":{"remote":{"user_id":"bob","avatar":"a","na\u006de":"Bob"}}}`,
+			` { "ext" : { "remote" : { "name" : "Bob" , "avatar" : "a" , "user_id" : "bob" } } } `,
+		},
+		`{"ext":{"remote":{"avatar":"a"}}}`: {`{"ext":{"remote":{"avatar":"a","name":"Bob"}}}`},
+		`{"ext":{"remote":{}}}`:             {`{"ext":{"remote":{"name":"Bob"}}}`},
+	} {
+		want := Fingerprint("message", []byte(plain))
+		for _, params := range named {
+			if Fingerprint("message", []byte(params)) != want {
+				t.Errorf("%s has another fingerprint than %s", params, plain)
+			}
+		}
+	}
 }
 
 // A well-formed frame parses in one pass as it does member by member.

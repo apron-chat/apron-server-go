@@ -110,7 +110,6 @@ func parseAny(payload []byte) (Request, *ParseError) {
 // ext.remote.name is no part of it: a link's request carries it as its
 // user's name now (ext:remote), which a resend may carry newer.
 func Fingerprint(method string, params jsontext.Value) [32]byte {
-	params = withoutRemoteName(params)
 	// One buffer holds the method, a NUL, and the params, canonicalized
 	// in place.
 	buf := make([]byte, 0, len(method)+1+len(params))
@@ -118,36 +117,76 @@ func Fingerprint(method string, params jsontext.Value) [32]byte {
 	canonical := jsontext.Value(append(buf[len(buf):], params...))
 	if canonical.Canonicalize(jsontext.CanonicalizeRawInts(false)) != nil {
 		canonical = append(canonical[:0], params...)
+	} else {
+		canonical = withoutRemoteName(canonical)
 	}
 	return sha256.Sum256(append(buf, canonical...))
 }
 
-// withoutRemoteName is params without ext.remote.name, if they have it,
-// and params as they are otherwise.
-func withoutRemoteName(params jsontext.Value) jsontext.Value {
-	if !bytes.Contains(params, []byte(`"remote"`)) || !bytes.Contains(params, []byte(`"name"`)) {
-		return params
+// withoutRemoteName is canonical params without ext.remote.name, if they
+// have it, cut out of them in place, and as they are otherwise. They stay
+// canonical: their members are written without whitespace or escapes in
+// their names, and in order, which a member's removal keeps.
+func withoutRemoteName(canonical jsontext.Value) jsontext.Value {
+	if !bytes.Contains(canonical, []byte(`"remote"`)) || !bytes.Contains(canonical, []byte(`"name"`)) {
+		return canonical
 	}
-	var fields, ext, remote map[string]jsontext.Value
-	if json.Unmarshal(params, &fields) != nil || json.Unmarshal(fields["ext"], &ext) != nil || json.Unmarshal(ext["remote"], &remote) != nil {
-		return params
+	var start, end int64
+	found := DecodeInPlace(canonical, func(dec *jsontext.Decoder) bool {
+		for _, name := range [...]string{"ext", "remote"} {
+			if !enterMember(dec, name, nil) {
+				return false
+			}
+		}
+		if !enterMember(dec, "name", &start) {
+			return false
+		}
+		if dec.SkipValue() != nil {
+			return false
+		}
+		end = dec.InputOffset()
+		return true
+	})
+	if !found {
+		return canonical
 	}
-	if _, ok := remote["name"]; !ok {
-		return params
+	// The member, and the comma that parts it from the next one, or else
+	// from the one before.
+	switch {
+	case canonical[end] == ',':
+		end++
+	case canonical[start-1] == ',':
+		start--
 	}
-	delete(remote, "name")
-	var err error
-	if ext["remote"], err = json.Marshal(remote); err != nil {
-		return params
+	return append(canonical[:start], canonical[end:]...)
+}
+
+// enterMember reads the start of the object at dec, and its members up to
+// the one of name, before whose value it leaves dec, and reports whether
+// there is one; at, if not nil, is set to the offset of its name.
+func enterMember(dec *jsontext.Decoder, name string, at *int64) bool {
+	if dec.PeekKind() != '{' {
+		return false
 	}
-	if fields["ext"], err = json.Marshal(ext); err != nil {
-		return params
+	if _, err := dec.ReadToken(); err != nil {
+		return false
 	}
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return params
+	for dec.PeekKind() == '"' {
+		quoted, err := dec.ReadValue()
+		if err != nil {
+			return false
+		}
+		if len(quoted) == len(name)+2 && string(quoted[1:len(quoted)-1]) == name {
+			if at != nil {
+				*at = dec.InputOffset() - int64(len(quoted))
+			}
+			return true
+		}
+		if dec.SkipValue() != nil {
+			return false
+		}
 	}
-	return out
+	return false
 }
 
 // decoders are the decoders parseWellFormed reads frames with, each
