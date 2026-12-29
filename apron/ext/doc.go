@@ -51,6 +51,6 @@
 //     ext:settings: server-wide settings in the server frame, such as the
 //     most private rooms a user may be in.
 //
-// examples/ext-pronouns is a custom extension end to end: its package
-// pronouns, a server that offers it, and clients that set and read it.
+// examples/ext-tz is a custom extension end to end: its package tz, a
+// server that offers it, and clients that set and read it.
 package ext

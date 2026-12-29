@@ -34,7 +34,7 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   `examples/aproncli` show; `apron/archive` reads and writes archives
   (apron-web's ARCHIVE.md), as `aproncli export` does; `apron/ext/*` are
   the optional extensions, a package each, which export `Key`, `Ext`, and
-  `Of` (`apron/ext`'s package doc, which lists them; `examples/ext-pronouns`
+  `Of` (`apron/ext`'s package doc, which lists them; `examples/ext-tz`
   makes one of its own): `commandlist`, `editors`, `emoji`, `limits`,
   `media`, `pushfilters`, `remote`, and `settings`, each the vocabulary
   of apron's extension of that name, which aprond and the engine use as
