@@ -18,21 +18,21 @@ func names(extensions []aprond.Extension) []string {
 }
 
 func TestDefaults(t *testing.T) {
-	if got, want := names(ext.Defaults()), []string{"editors", "settings", "remote"}; !slices.Equal(got, want) {
-		t.Fatalf("Defaults() = %v, want %v", got, want)
+	all := []string{"account", "editors", "emoji", "settings", "remote"}
+	if got := names(ext.Defaults()); !slices.Equal(got, all) {
+		t.Fatalf("Defaults() = %v, want %v", got, all)
 	}
-	// Federation keeps state; editors and settings keep none.
-	if a, b := ext.Defaults(), ext.Defaults(); a[2] == b[2] {
+	// Federation keeps state; the others keep none.
+	if a, b := ext.Defaults(), ext.Defaults(); a[4] == b[4] {
 		t.Fatal("Defaults shares its values between calls")
 	}
 	for _, c := range []struct {
 		without, want []string
 	}{
-		{nil, []string{"editors", "settings", "remote"}},
-		{[]string{"remote"}, []string{"editors", "settings"}},
-		{[]string{"editors", "settings", "remote"}, nil},
-		// The server's own are turned off.
-		{[]string{"emoji", "remote"}, []string{"editors", "settings", "emoji"}},
+		{nil, all},
+		{[]string{"remote"}, []string{"account", "editors", "emoji", "settings"}},
+		{[]string{"emoji", "account", "unknown"}, []string{"editors", "settings", "remote"}},
+		{all, nil},
 	} {
 		if got := names(ext.DefaultsWithout(c.without...)); !slices.Equal(got, c.want) {
 			t.Errorf("DefaultsWithout(%v) = %v, want %v", c.without, got, c.want)

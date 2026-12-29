@@ -21,7 +21,7 @@
 // ext.Defaults (package aprond/ext) are the extensions stock aprond runs,
 // and cmd/aprond is that program with them alone. They are a list:
 // ext.DefaultsWithout(name) leaves one out, and an extension of your own
-// takes its place beside them. Main runs only the extensions it is given. A program that has its own
+// of that name, appended, takes its place. Main runs only the extensions it is given. A program that has its own
 // flags, listeners, or lifecycle uses package aprond directly instead, and
 // serves aprond.Server.Handler however it likes.
 package aproncmd

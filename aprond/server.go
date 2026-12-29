@@ -333,9 +333,10 @@ type Server struct {
 
 	// commands are the core commands, then the extensions' (§4.1).
 	commands *serverCommands
-	// replaced are the builtinExtensions that extensions replace
-	// (builtin), which Open sets first, and then never change.
-	replaced map[string]bool
+	// accountOn and emojiOn are set when the server offers its own
+	// ext:account and ext:emoji, which an extension turns on (builtins):
+	// Open sets them first, and they never change.
+	accountOn, emojiOn bool
 	// The extensions' state (extension.go): the capabilities and ext they
 	// advertise, their HTTP routes, message filters, and kept
 	// values by entry kind and key. Registration takes s.mu.
@@ -489,7 +490,7 @@ func Open(config Config) (*Server, error) {
 		config.Store = store.NewMemory()
 	}
 	log := roomlog.NewLog()
-	replaced := replacedBuiltins(config.Extensions)
+	on := builtins(config.Extensions)
 	s := &Server{
 		config:      config,
 		log:         log,
@@ -506,8 +507,9 @@ func Open(config Config) (*Server, error) {
 		proposals:   proposals.NewTable(),
 		stopped:     make(chan struct{}),
 
-		commands:   coreCommands(replaced),
-		replaced:   replaced,
+		commands:   coreCommands(on[emojiext.Key]),
+		accountOn:  on[accountExt],
+		emojiOn:    on[emojiext.Key],
 		advertised: make(map[string]advertised),
 		extData:    kv.New(),
 		logger:     logger,
@@ -680,7 +682,7 @@ func (s *Server) buildHandler(routes []route) (handler http.Handler, err error) 
 	mux.HandleFunc(writePath, s.handleWrite)
 	mux.HandleFunc(filePath, s.handleFile)
 	mux.HandleFunc(livePath, s.handleLive)
-	if s.builtin(emojiext.Key) {
+	if s.emojiOn {
 		mux.HandleFunc(emojiPath, s.handleEmoji)
 	}
 	for _, scheme := range s.schemes {
@@ -989,7 +991,7 @@ func (s *Server) operations() map[string]operation {
 		// ext:command_list (apron's extensions/ext_command_list.md).
 		commandlist.Method: (*Server).listCommands,
 	}
-	if s.builtin(accountExt) {
+	if s.accountOn {
 		accountOps(ops)
 	}
 	if !s.config.DisablePush {

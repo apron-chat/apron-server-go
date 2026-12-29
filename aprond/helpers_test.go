@@ -49,9 +49,9 @@ func newTestServer(t *testing.T, config Config) (*Server, *httptest.Server) {
 	return app, httpServer
 }
 
-// testDefaults are aprond's default extensions that the server once
-// implemented itself, such as ext:editors, which defaults_test.go sets, as
-// a test of package aprond cannot import them. openServer adds each whose
+// testDefaults are aprond's default extensions but federation, such as
+// ext:editors, which defaults_test.go sets, as a test of package aprond
+// cannot import them. openServer adds each whose
 // name none of a test's own extensions takes, so that a test's server is
 // aprond's.
 var testDefaults []func() Extension

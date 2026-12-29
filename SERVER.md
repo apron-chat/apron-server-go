@@ -3417,21 +3417,21 @@ rest of the server does:
   file table `[weather]`. Two extensions of a name fail `Open`.
 - `ext.Defaults()` (package `aprond/ext`) are the extensions stock aprond
   runs, each an ordinary extension in a package of its own:
-  `ext:editors` (`aprond/ext/editors`), `ext:settings`
-  (`aprond/ext/settings`), and trusted federation (`remote`, off until
-  `--remote.self`). Turning one off or replacing it is editing the list:
-  `aproncmd.Main(append(ext.Defaults(), &Weather{})...)` adds one,
-  `ext.DefaultsWithout("remote")` leaves federation out, and
-  `append(ext.DefaultsWithout("editors"), &MyEditors{})` puts your own in
-  its place. Without `ext:editors`, the server applies no grant, and
-  neither sets nor drops `edited_by`. The server itself still implements
-  `ext:account` and `ext:emoji`: an extension named `account` or `emoji`
-  replaces the server's own, which stops offering its capability,
-  `server.ext` data, methods, `/emoji`, and the catalog's path, and logs
-  that it did; `ext.DefaultsWithout` turns them off
-  (`aprond.Without(name)`, an extension that registers nothing). Without
-  `ext:emoji`, a reaction may be any `:name:`. `oauth`, external
-  sign-in's, may not be replaced.
+  `ext:account` (`aprond/ext/account`), `ext:editors`
+  (`aprond/ext/editors`), `ext:emoji` (`aprond/ext/emoji`),
+  `ext:settings` (`aprond/ext/settings`), and trusted federation
+  (`remote`, off until `--remote.self`). Turning one off or replacing it
+  is editing the list: `aproncmd.Main(append(ext.Defaults(), &Weather{})...)`
+  adds one, `ext.DefaultsWithout("remote")` leaves federation out, and
+  `append(ext.DefaultsWithout("emoji"), &MyEmoji{})` puts your own in its
+  place. The server implements `ext:account` and `ext:emoji` itself, with
+  their storage, uploads, and limits, and their extensions turn that on:
+  without `aprond/ext/account` it has no `account.*` method and no
+  `ext:account`; without `aprond/ext/emoji` it has no `ext:emoji`,
+  catalog path, or `/emoji`, a reaction may be any `:name:`, and the
+  custom emoji it keeps stay in its store, to come back with the
+  extension. Without `ext:editors`, the server applies no grant, and
+  neither sets nor drops `edited_by`.
 - Its commands follow the server's in `/help`, which lists one where the
   extension says (`Available`) the sender may use it in the command's room,
   and in `ext:command_list`, which lists one the extension says the sender

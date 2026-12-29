@@ -1,8 +1,9 @@
 // Command aprond is the Apron reference server: package aprond, run with
 // the flags, config file, and listeners of package aproncmd, with its
-// default extensions (package aprond/ext): ext:editors, ext:settings, and
-// trusted federation (package aprond/federation), which is off until
-// --remote.self names the server's address. Run aprond --help for its
+// default extensions (package aprond/ext): ext:account, ext:editors,
+// ext:emoji, ext:settings, and trusted federation (package
+// aprond/federation), which is off until --remote.self names the server's
+// address. Run aprond --help for its
 // flags.
 //
 // To run it with extensions of your own, or without one of its own, write

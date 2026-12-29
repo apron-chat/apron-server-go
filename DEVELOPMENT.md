@@ -39,7 +39,9 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   `media`, `pushfilters`, `remote`, and `settings`, each the vocabulary
   of apron's extension of that name, which aprond and the engine use as
   clients do, and which aprond's extensions of the same name in
-  `aprond/ext/*` implement for it (`aprond/ext` lists its defaults);
+  `aprond/ext/*` implement for it (`aprond/ext` lists its defaults;
+  `aprond/ext/account` and `aprond/ext/emoji` turn on what the server
+  implements itself, which `aprond/internal/builtin` marks);
   `apron/ext/remote` is the trusted federation recipe's
   draft extension `ext:remote`: what clients read of
   `ext.remote` (`remote.Ext`, `remote.Of`, `remote.Mentioned`), the rules that

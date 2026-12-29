@@ -36,6 +36,7 @@ func startWith(t *testing.T, s store.Store, uploadDir string, configure func(*Co
 	config.WebAuthn = testWebAuthn(t)
 	config.Store = s
 	config.UploadDir = uploadDir
+	config.Extensions = withTestDefaults(nil)
 	configure(&config)
 	app, err := Open(config)
 	if err != nil {

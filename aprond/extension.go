@@ -20,10 +20,10 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
-	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
+	"github.com/apron-chat/apron-server-go/aprond/internal/builtin"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
@@ -60,10 +60,7 @@ type Extension interface {
 	// starting with a letter, such as "weather". It names the extension's
 	// capability (ext:weather), its data in ext (EXTENSIONS.md), its
 	// request methods (weather.forecast), and the values it keeps. Two
-	// extensions of a name are an error. An extension named after one the
-	// server still implements itself, account or emoji, replaces it: the
-	// server turns its own off, its capability, data, methods, commands,
-	// and routes, and Open logs that it did. "oauth", external sign-in's,
+	// extensions of a name are an error, and "oauth", external sign-in's,
 	// is refused.
 	Name() string
 	// Init registers the extension's features.
@@ -72,38 +69,18 @@ type Extension interface {
 
 var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// builtinExtensions are the extensions the server implements itself, each
-// unless an extension of the same name replaces it (Extension.Name).
-var builtinExtensions = []string{accountExt, emojiext.Key}
-
-// replacedBuiltins are the names of builtinExtensions that extensions
-// take.
-func replacedBuiltins(extensions []Extension) map[string]bool {
-	replaced := make(map[string]bool)
+// builtins are the names of the extensions the server implements itself
+// that extensions turn on: each Feature in extensions (package
+// builtin), ext:account and ext:emoji.
+func builtins(extensions []Extension) map[string]bool {
+	on := make(map[string]bool)
 	for _, extension := range extensions {
-		if name := extension.Name(); slices.Contains(builtinExtensions, name) {
-			replaced[name] = true
+		if feature, ok := extension.(builtin.Feature); ok {
+			on[feature.Builtin(builtin.Token{})] = true
 		}
 	}
-	return replaced
+	return on
 }
-
-// Without is an extension that registers nothing, named name: put it in
-// Config.Extensions to turn off the extension of that name the server
-// implements itself, such as Without("emoji"), as any extension of that
-// name replaces it (Extension.Name). It gives way to another extension of
-// its name, which replaces the server's own as well.
-// ext.DefaultsWithout (package aprond/ext) adds it for those names.
-func Without(name string) Extension { return without(name) }
-
-type without string
-
-func (w without) Name() string          { return string(w) }
-func (without) Init(r *Registrar) error { return nil }
-
-// builtin reports whether the server implements ext:name itself: name is
-// one of builtinExtensions, and no extension replaces it.
-func (s *Server) builtin(name string) bool { return !s.replaced[name] }
 
 // Values of an extension's settings for Go, where a setting's zero means
 // its default (Extension), that say what zero says on the command line or
@@ -184,14 +161,6 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("Config.Delegation names %q, which is no extension of the server's (aprond --delegation)", name)
 		}
 	}
-	all := extensions
-	extensions = slices.DeleteFunc(slices.Clone(all), func(e Extension) bool {
-		w, ok := e.(without)
-		return ok && slices.ContainsFunc(all, func(other Extension) bool {
-			_, off := other.(without)
-			return !off && other.Name() == string(w)
-		})
-	})
 	names := make(map[string]bool)
 	for _, extension := range extensions {
 		name := extension.Name()
@@ -206,9 +175,6 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("extension %q is added twice", name)
 		}
 		names[name] = true
-		if s.replaced[name] {
-			s.logger.Info("extension "+name+" replaces the server's own ext:"+name, "extension", name)
-		}
 		h := &Host{s: s, name: name, logger: s.logger.With("extension", name)}
 		h.acting = newActingPool(h, extensionPrincipal(name))
 		r := &Registrar{Host: h}

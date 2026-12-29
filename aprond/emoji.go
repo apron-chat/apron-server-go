@@ -116,6 +116,9 @@ func (s *Server) mayReplaceEmojiLocked(existing *customEmoji, userID string) boo
 func (s *Server) refuseEmojiLocked(e *embedState, size int64) (int, string) {
 	existing := s.emoji.Get(e.EmojiKey)
 	switch {
+	case !s.emojiOn:
+		// Only /emoji add, which the server has with ext:emoji, starts one.
+		return http.StatusForbidden, "This server has no custom emoji"
 	case !clientsLoad(e.BaseURL):
 		return http.StatusForbidden, emojiNeedHTTPS
 	case existing != nil && existing.Image != e && !s.mayReplaceEmojiLocked(existing, e.emojiBy):

@@ -239,7 +239,12 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 // An extension named after one the server implements itself replaces it:
 // the server turns its own off, and leaves the name, the capability, and
 // the data to the extension, as any other's.
-func TestExtensionReplacesBuiltin(t *testing.T) {
+// Extensions of their own named account and emoji take the names of
+// aprond/ext/account and aprond/ext/emoji, without which the server offers
+// neither of its own: their methods, routes, and commands are the
+// extensions', and a reaction takes any :name:, as the server keeps no
+// catalog.
+func TestOwnAccountAndEmoji(t *testing.T) {
 	const catalogURL = "https://emoji.example/catalog.json"
 	mine := func(context.Context, *CommandCall) (map[string]any, error) { return map[string]any{"mine": true}, nil }
 	config := extensionConfig(
@@ -253,30 +258,18 @@ func TestExtensionReplacesBuiltin(t *testing.T) {
 			return nil
 		}},
 	)
-	config.MaxPrivateRooms = 3
+	config.WebAuthn = testWebAuthn(t)
 	_, httpServer := newTestServer(t, config)
 	_, frame := dialRaw(t, httpServer)
 	params := frame["params"].(map[string]any)
 	capabilities := asList(params["capabilities"])
-	for _, capability := range []any{"ext:emoji", "ext:editors", "ext:settings"} {
-		if n := len(slices.DeleteFunc(slices.Clone(capabilities), func(c any) bool { return c != capability })); n != 1 {
-			t.Fatalf("capabilities %v list %s %d times, want once", capabilities, capability, n)
-		}
+	if n := len(slices.DeleteFunc(slices.Clone(capabilities), func(c any) bool { return c != "ext:emoji" })); n != 1 || slices.Contains(capabilities, any("ext:account")) {
+		t.Fatalf("capabilities %v, want ext:emoji once, the extension's, and no ext:account", capabilities)
 	}
-	ext := params["ext"].(map[string]any)
-	if got := ext["emoji"].(map[string]any)["catalog_url"]; got != catalogURL {
+	if got := params["ext"].(map[string]any)["emoji"].(map[string]any)["catalog_url"]; got != catalogURL {
 		t.Fatalf("ext.emoji.catalog_url = %v, want the extension's", got)
 	}
-	// ext:settings is its default extension's (aprond/ext/settings).
-	if got := ext["settings"].(map[string]any)["private_rooms"]; got != float64(3) {
-		t.Fatalf("ext.settings.private_rooms = %v, want 3", got)
-	}
-
-	clients := dialGroup(t, httpServer, 2)
-	alice, bob := clients[0], clients[1]
-	// /emoji, the catalog's path, and account.credentials are the
-	// extensions', and a reaction takes any :name:, as the server keeps
-	// no catalog.
+	alice := dialTestClient(t, httpServer)
 	if _, reply := runCommand(t, alice, "/emoji add :party:"); reply["result"].(map[string]any)["mine"] != true {
 		t.Fatalf("/emoji = %#v, want the extension's", reply)
 	}
@@ -286,29 +279,57 @@ func TestExtensionReplacesBuiltin(t *testing.T) {
 	if result := alice.result(t, "account.credentials", "credentials", nil); result["mine"] != true {
 		t.Fatalf("account.credentials = %#v, want the extension's", result)
 	}
-	id, _ := save(t, alice, "create", map[string]any{"body": map[string]any{"text": "@bob", "mentions": []any{bob.userID}}})
+	id, _ := save(t, alice, "create", map[string]any{"body": map[string]any{"text": "hi"}})
 	react(t, alice, "react", id, ":party:")
+	// Another extension of a default's name is a duplicate.
+	if app, err := Open(extensionConfig(testExtension{"emoji", func(*Registrar) error { return nil }}, testExtension{"emoji", func(*Registrar) error { return nil }})); err == nil {
+		app.Shutdown(t.Context())
+		t.Fatal("two extensions named emoji opened")
+	}
 }
 
-// Without turns off one of the server's own extensions, and gives way to
-// another of its name, which replaces it.
-func TestWithoutTurnsOffBuiltin(t *testing.T) {
-	_, httpServer := newTestServer(t, extensionConfig(Without("account"), testExtension{"account", func(r *Registrar) error { return r.Advertise(nil) }}, Without("emoji")))
-	_, frame := dialRaw(t, httpServer)
+// A server without aprond/ext/account and aprond/ext/emoji has no
+// account.* method, ext:account, ext:emoji, catalog, /emoji, or check of a
+// reaction's :name:; the custom emoji it keeps stay in its store, and come
+// back with aprond/ext/emoji.
+func TestWithoutAccountAndEmoji(t *testing.T) {
+	kept, uploads := store.NewMemory(), t.TempDir()
+	_, httpServer, stop := startWithStore(t, kept, uploads)
+	c := dialTestClient(t, httpServer)
+	if status := addEmoji(t, c, ":party:", testPNG(t), "image/png"); status != http.StatusCreated {
+		t.Fatalf("emoji upload: %d", status)
+	}
+	_, catalog := catalogOf(t, c.notification(t, "server"))
+	stop()
+
+	without := func(config *Config) {
+		config.Extensions = slices.DeleteFunc(config.Extensions, func(e Extension) bool { return e.Name() == "account" || e.Name() == "emoji" })
+	}
+	_, httpServer, stop = startWith(t, kept, uploads, without)
+	c, frame := dialRaw(t, httpServer)
 	params := frame["params"].(map[string]any)
+	if capabilities := asList(params["capabilities"]); slices.Contains(capabilities, any("ext:emoji")) || slices.Contains(capabilities, any("ext:account")) || !slices.Contains(capabilities, any("ext:editors")) {
+		t.Fatalf("capabilities = %v, want ext:editors, and no ext:emoji or ext:account", capabilities)
+	}
 	if ext, _ := params["ext"].(map[string]any); ext["emoji"] != nil {
-		t.Fatalf("ext.emoji = %v, want none", params["ext"])
+		t.Fatalf("ext.emoji = %v, want none", ext["emoji"])
 	}
-	if capabilities := asList(params["capabilities"]); slices.Contains(capabilities, any("ext:emoji")) || !slices.Contains(capabilities, any("ext:editors")) {
-		t.Fatalf("capabilities = %v, want ext:editors and no ext:emoji", capabilities)
+	if status, _, _ := httpDo(t, http.MethodGet, httpServer.URL+"/emoji/", nil, ""); status != http.StatusNotFound {
+		t.Fatalf("GET /emoji/: %d, want 404", status)
 	}
-	res, err := http.Get(httpServer.URL + "/emoji/")
-	if err != nil {
-		t.Fatal(err)
+	guestAuth(t, c)
+	c.expectError(t, "account.credentials", "credentials", nil, CodeUnsupported)
+	if _, reply := runCommand(t, c, "/emoji add :cake:"); errorCode(reply) == 0 {
+		t.Fatalf("/emoji add = %#v, want an unknown command", reply)
 	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusNotFound {
-		t.Fatalf("GET /emoji/: %d, want 404", res.StatusCode)
+	id, _ := save(t, c, "create", map[string]any{"body": map[string]any{"text": "hi"}})
+	react(t, c, "react", id, ":unknown:")
+	stop()
+
+	_, httpServer, _ = startWithStore(t, kept, uploads)
+	_, frame = dialRaw(t, httpServer)
+	if _, restored := catalogOf(t, frame["params"].(map[string]any)); !reflect.DeepEqual(restored, catalog) {
+		t.Fatalf("catalog %#v after a run without emoji, want %#v", restored, catalog)
 	}
 }
 
