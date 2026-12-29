@@ -449,7 +449,7 @@ type Server struct {
 // owns config.Store: it closes it on Shutdown, or when Open fails.
 //
 // An extension with settings, whose Flags method returns a pointer to them
-// (aproncmd.Configurable), has each setting that is zero and has a default
+// (Configurable), has each setting that is zero and has a default
 // tag, such as `long:"timeout" default:"30m"`, set to that default first,
 // when a program or a test sets them in Go: so its Init finds every
 // setting with a default set, as when aproncmd parsed them as flags, which
@@ -486,7 +486,7 @@ func Open(config Config) (*Server, error) {
 		return fail(err)
 	}
 	for _, extension := range extensions {
-		if configurable, ok := extension.(interface{ Flags() any }); ok {
+		if configurable, ok := extension.(Configurable); ok {
 			if err := settings.ApplyDefaults(configurable.Flags()); err != nil {
 				return fail(fmt.Errorf("extension %s: its settings: %w", extension.Name(), err))
 			}

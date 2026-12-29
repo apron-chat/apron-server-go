@@ -140,39 +140,11 @@ type Options struct {
 	} `group:"TLS" namespace:"tls"`
 }
 
-// Configurable is an Extension with settings of its own. Flags returns a
-// pointer to a struct of options tagged as github.com/jessevdk/go-flags
-// reads them ("long", "description", "default"), such as
-//
-//	type Settings struct {
-//		APIKey string `long:"api-key" description:"The weather service's key"`
-//	}
-//
-// Main parses them as flags named after the extension, --weather.api-key,
-// and from the config file's table of its name, [weather] api-key = "...",
-// before it starts the server, and so before the extension's Init.
-//
-// Main sets every setting before Init: as given on the command line or in
-// the config file, zero too, as --weather.days 0, or else to its default.
-// A list emptied in the config file stays empty.
-//
-// Settings are plain values, never pointers (a pointer setting is an
-// error). The defaults apply without Main too: aprond.Open sets each
-// setting that is zero and has a default tag to its default, so that an
-// extension opened by a program or a test of its own, with the settings it
-// sets in Go, finds the others' defaults in Init, as with Main. In Go a
-// zero setting so means its default, as Go cannot tell zero from unset,
-// and a setting whose zero is a choice of its own gives that choice a
-// value of its own for Go, such as aprond.Unlimited for a limit or
-// aprond.None for an amount, which the extension reads as it reads zero:
-//
-//	Limit int `long:"limit" default:"100" description:"Most posts an hour; 0 is no limit"`
-//
-//	if limit := settings.Limit; limit > 0 { ... } // 0 from flags, Unlimited from Go
-type Configurable interface {
-	aprond.Extension
-	Flags() any
-}
+// Configurable is aprond.Configurable, an extension with settings, which
+// Main reads as flags named after it, --weather.api-key, and from the
+// config file's table of its name, [weather] api-key = "...", before it
+// starts the server.
+type Configurable = aprond.Configurable
 
 // Command is the aprond command with a Set of extensions (aprond.Set),
 // which New makes: Main parses the command line and serves.

@@ -45,16 +45,7 @@ import (
 // connection until it returns, and gets a context that is canceled when the
 // connection closes; long work belongs in Host.Go.
 //
-// An extension with settings has a method Flags() any that returns a
-// pointer to them: a struct of options tagged as aproncmd reads them
-// (aproncmd.Configurable), such as `long:"days" default:"3"`. Settings are
-// plain values, never pointers. aproncmd sets each from the command line
-// or the config file, zero too, or else to its default; when a program or
-// a test sets them in Go, Open gives each that is zero its default. So in
-// Go a setting's zero is its default, and a setting whose zero is a choice
-// of its own, such as a limit where 0 means none, gives that choice a
-// value of its own for Go, such as Unlimited or None, which the extension
-// reads as it reads zero.
+// An extension with settings is Configurable.
 type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
@@ -105,6 +96,39 @@ const (
 	// shows it.
 	RoleGuest = "guest"
 )
+
+// Configurable is an Extension with settings of its own. Flags returns a
+// pointer to a struct of options tagged as github.com/jessevdk/go-flags
+// reads them ("long", "description", "default"), such as
+//
+//	type Settings struct {
+//		APIKey string `long:"api-key" description:"The weather service's key"`
+//	}
+//
+// aproncmd.Main parses them as flags named after the extension,
+// --weather.api-key, and from the config file's table of its name,
+// [weather] api-key = "...", before it starts the server, and so before
+// the extension's Init. It sets every setting: as given on the command
+// line or in the config file, zero too, as --weather.days 0, or else to
+// its default. A list emptied in the config file stays empty.
+//
+// Settings are plain values, never pointers (a pointer setting is an
+// error). The defaults apply without aproncmd too: Open sets each setting
+// that is zero and has a default tag to its default, so that an extension
+// opened by a program or a test of its own, with the settings it sets in
+// Go, finds the others' defaults in Init. In Go a zero setting so means
+// its default, as Go cannot tell zero from unset, and a setting whose
+// zero is a choice of its own gives that choice a value of its own for
+// Go, such as Unlimited for a limit or None for an amount, which the
+// extension reads as it reads zero:
+//
+//	Limit int `long:"limit" default:"100" description:"Most posts an hour; 0 is no limit"`
+//
+//	if limit := settings.Limit; limit > 0 { ... } // 0 from flags, Unlimited from Go
+type Configurable interface {
+	Extension
+	Flags() any
+}
 
 // Host is an extension's handle on its server, valid for as long as the
 // server runs.
