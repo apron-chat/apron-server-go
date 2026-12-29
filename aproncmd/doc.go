@@ -15,9 +15,13 @@
 //		"example.com/weather"
 //	)
 //
-//	func main() { aproncmd.Main(&weather.Extension{}) }
+//	func main() { aproncmd.Main(aproncmd.Defaults(&weather.Extension{})...) }
 //
-// cmd/aprond is that program with no extensions. A program that has its own
+// [Defaults] are the extensions stock aprond runs, and cmd/aprond is that
+// program with them alone. Defaults takes overrides: an extension of your
+// own replaces the default or built-in one of its name, and
+// aprond.Without(name) turns one off. Main without Defaults runs only the
+// extensions it is given. A program that has its own
 // flags, listeners, or lifecycle uses package aprond directly instead, and
 // serves aprond.Server.Handler however it likes.
 package aproncmd

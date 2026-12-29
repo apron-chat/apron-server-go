@@ -87,6 +87,18 @@ func replacedBuiltins(extensions []Extension) map[string]bool {
 	return replaced
 }
 
+// Without is an extension that registers nothing, named name: put it in
+// Config.Extensions to turn off the extension of that name the server
+// implements itself, such as Without("emoji"), as any extension of that
+// name replaces it (Extension.Name). aproncmd.Defaults takes it too, to
+// leave out one of aprond's default extensions.
+func Without(name string) Extension { return without(name) }
+
+type without string
+
+func (w without) Name() string          { return string(w) }
+func (without) Init(r *Registrar) error { return nil }
+
 // builtin reports whether the server implements ext:name itself: name is
 // one of builtinExtensions, and no extension replaces it.
 func (s *Server) builtin(name string) bool { return !s.replaced[name] }

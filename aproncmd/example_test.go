@@ -39,3 +39,13 @@ func (u *Uptime) Init(r *aprond.Registrar) error {
 func ExampleMain() {
 	aproncmd.Main(&Uptime{})
 }
+
+// Stock aprond with an extension of your own, without one of its defaults,
+// and with its own emoji turned off.
+func ExampleDefaults() {
+	aproncmd.Main(aproncmd.Defaults(
+		&Uptime{},
+		aprond.Without("remote"),
+		aprond.Without("emoji"),
+	)...)
+}

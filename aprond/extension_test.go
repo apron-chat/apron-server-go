@@ -322,6 +322,26 @@ func TestExtensionReplacesOneBuiltin(t *testing.T) {
 	c.expectError(t, "account.credentials", "credentials", nil, CodeDenied)
 }
 
+func TestWithoutTurnsOffBuiltin(t *testing.T) {
+	_, httpServer := newTestServer(t, extensionConfig(Without("emoji")))
+	_, frame := dialRaw(t, httpServer)
+	params := frame["params"].(map[string]any)
+	if ext, _ := params["ext"].(map[string]any); ext["emoji"] != nil {
+		t.Fatalf("ext.emoji = %v, want none", params["ext"])
+	}
+	if capabilities := asList(params["capabilities"]); slices.Contains(capabilities, any("ext:emoji")) || !slices.Contains(capabilities, any("ext:editors")) {
+		t.Fatalf("capabilities = %v, want ext:editors and no ext:emoji", capabilities)
+	}
+	res, err := http.Get(httpServer.URL + "/emoji/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /emoji/: %d, want 404", res.StatusCode)
+	}
+}
+
 // closeCounter is a store that counts its closes.
 type closeCounter struct {
 	store.Store

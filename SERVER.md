@@ -3419,7 +3419,13 @@ rest of the server does:
   the catalog's path, and leaves them to the extension, and logs that it
   did. Without `ext:editors`, it applies no grant, and neither sets nor
   drops `edited_by`; without `ext:emoji`, a reaction may be any `:name:`.
-  `oauth`, external sign-in's, may not be replaced.
+  `oauth`, external sign-in's, may not be replaced. `aprond.Without(name)`
+  is an extension that registers nothing: it turns one of these off.
+- `aproncmd.Defaults()` are the extensions stock aprond runs, today
+  trusted federation (`remote`). `aproncmd.Defaults(overrides...)` puts an
+  override in place of the default of its name, `aprond.Without(name)`
+  leaves that default out, and any other is added:
+  `aproncmd.Main(aproncmd.Defaults(&MyEmoji{}, aprond.Without("remote"))...)`.
 - Its commands follow the server's in `/help`, which lists one where the
   extension says (`Available`) the sender may use it in the command's room,
   and in `ext:command_list`, which lists one the extension says the sender
