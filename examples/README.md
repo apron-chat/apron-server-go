@@ -20,6 +20,16 @@ file sets in a table of that name (`[sso]`). Run one with
 | [`slack-bridge`](slack-bridge) | A room bridged to a Slack channel both ways, with one link for the Slack app (`https://slack.com`): signed Events API callbacks kept and answered at once, each Slack user a remote user (`ext.remote.user_id` `T0123:U0456`, the exact ID, from which the server derives `T0123:U0456@slack.com`) named by `users.info`, mentions written in the IDs of their author's origin, `@T0123:U0456` for a Slack user's, with `mentions`, Slack's resends posted once, threads as replies, edits (but previews), deletions, and reactions; out, `chat.postMessage` as each author by name and avatar, `@id`s of people on Slack as `<@U0456>`, read by the text's origin, in threads, in parts, edits, deletions, and reactions, all throttled and recorded; Sign in with Slack to claim a Slack user and `/delegate` to post as them, which a revocation ends; `/slack connect`, an OAuth v2 user token sealed in `Host.Secrets`, to post on Slack as the person, their edits, deletions, and reactions too, its echoes dropped by message metadata and the index, refreshed when it rotates, dropped with a `Host.Notice` when Slack refuses it, and revoked by `/slack disconnect` or the grant's revocation: `Link.Find`, `Record`, `Remotes`, `Message`, `Moved`, `OnRevoke`, `Host.Secrets`, `Notice`, `remote.Mentioned`, and [`aprond/bridge`](../aprond/bridge)'s `Claims.Begin` and `Complete`, `Outbox`, `Identities`, `Split`, `Quote`, `Unchanged`, `MapMentions`; tested against a fake Slack API. |
 | [`private`](private) | Only invited people may sign in, and nothing is visible to anyone else; admins manage the list with `/allow` and `/disallow`, which signs people out: `RestrictSignIn`, `Allowlist`, `ParsePrincipal`, `Store`. |
 | [`search`](search) | Full-text search as a request and a command, limited to rooms the person may see, and a web archive of public rooms: `Method`, `Advertise`, `OnEventFrom`, `Visible`, `Public`. |
+| [`ext-pronouns`](ext-pronouns) | A custom extension end to end, `ext:pronouns`: its package [`pronouns`](ext-pronouns/pronouns), by the extensions' convention (below), and a server that offers it, on which people set the pronouns they show in their profile's ext with `me`, and everyone reads them on their user objects, text over 40 characters as none: `Advertise`, `apron.Ext.With`, `pronouns.Of` on `apron.Ext.Get`. |
+
+Extensions sit in packages of their own, as those under
+[`apron/ext`](../apron/ext) do, such as
+[`apron/ext/remote`](../apron/ext/remote): each exports `Key`, its ext key,
+whose capability is `ext:` + `Key`; `Ext`, the object under it; and `Of`,
+its reader, while writers use `apron.Ext.With`. It imports
+[`apron`](../apron), never `apron/server`, so that clients use it too.
+`ext-pronouns` makes one of its own, and [`tail`](tail) reads
+`ext:remote`'s.
 
 [`federation`](federation) is a demo of trusted federation, which aprond
 does itself ([`aprond/federation`](../aprond/federation)), on links with
