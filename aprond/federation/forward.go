@@ -606,7 +606,7 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 			return
 		}
 		tries := m.later[who].tries + 1
-		delay, _, limited := apron.RetryDelay(err)
+		delay, limited := apron.RetryDelay(err)
 		if limited {
 			tries--
 			limits++
@@ -626,7 +626,7 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 // givesUp reports whether the mirror asks the owner no more for what it
 // answered with err: it refused it, or failed at it mostTries times in a row.
 func (m *mirror) givesUp(ctx context.Context, who string, err error) bool {
-	_, _, limited := apron.RetryDelay(err)
+	_, limited := apron.RetryDelay(err)
 	last := m.later[who].tries+1 >= mostTries
 	return refusal(err) || last && !limited && ctx.Err() == nil && !errors.Is(err, apron.ErrClosed)
 }

@@ -22,10 +22,11 @@
 //     chat saved as one file of the results of room_list and history;
 //   - [github.com/apron-chat/apron-server-go/apron/ext]: the optional
 //     extensions, a package each, which follow its convention (Key, Ext,
-//     and Of): [github.com/apron-chat/apron-server-go/apron/ext/remote],
-//     the draft extension ext:remote of the trusted federation recipe,
-//     what clients read of ext.remote, and the rules that linked servers
-//     apply alike to remote servers' addresses and remote users' user_ids;
+//     and Of), and which its documentation lists, such as
+//     [github.com/apron-chat/apron-server-go/apron/ext/remote], the draft
+//     extension ext:remote of the trusted federation recipe, what clients
+//     read of ext.remote, and the rules that linked servers apply alike to
+//     remote servers' addresses and remote users' user_ids;
 //   - [github.com/apron-chat/apron-server-go/apron/aprontest]: tests of a
 //     backend of apron/server, a handler at a time or a whole server as a
 //     client sees it;
@@ -58,8 +59,9 @@
 //     [ParseLogID], §2.1);
 //   - the error reply, [Error], with its codes and constructors ([Denied],
 //     [InvalidParams], [Missing], [Unsupported], [TooLarge], [RetryAfter]),
-//     [CodeOf], the code a client is told for any error, and [RetryDelay],
-//     the wait a retry_after asks for, with its ext:limits category; and
+//     [CodeOf], the code a client is told for any error, [RetryDelay],
+//     the wait a retry_after asks for, and [ErrorExt], what extensions
+//     add to an error, such as ext:limits' category; and
 //     [ErrClosed], a call on a connection that has ended, on either side;
 //   - the checks of what the protocol defines of a value: [ParseBody],
 //     [ValidID], room_list's filters ([RoomFilter]), what a server frame

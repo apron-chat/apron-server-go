@@ -18,8 +18,21 @@
 // An extension imports package apron, and never apron/server, so that
 // clients, bridges, and gateways without the engine use it as servers do.
 //
-// [github.com/apron-chat/apron-server-go/apron/ext/remote] is ext:remote,
-// the trusted federation recipe's draft extension. examples/ext-pronouns
-// is a custom extension end to end: its package pronouns, a server that
-// offers it, and clients that set and read it.
+// An extension with no data under its key, such as one that adds only a
+// request, has no Ext and no Of, but its Key, and the rest of its
+// vocabulary, such as the request's params and result.
+//
+// The extensions of apron's extensions/ that this module implements or
+// reads, each where a client, a bot, or a bridge reads or writes its
+// vocabulary:
+//
+//   - [github.com/apron-chat/apron-server-go/apron/ext/limits],
+//     ext:limits: the category of limit of a retry_after error, and which
+//     requests it counts;
+//   - [github.com/apron-chat/apron-server-go/apron/ext/remote],
+//     ext:remote, the trusted federation recipe's draft extension: the
+//     origin of a remote user, a copy, or a mirror room.
+//
+// examples/ext-pronouns is a custom extension end to end: its package
+// pronouns, a server that offers it, and clients that set and read it.
 package ext

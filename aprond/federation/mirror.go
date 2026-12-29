@@ -1211,7 +1211,7 @@ func (m *mirror) get(ctx context.Context, conn *client.Conn, method string, para
 func (m *mirror) read(ctx context.Context, conn *client.Conn, method string, params, result any) error {
 	for {
 		err := m.get(ctx, conn, method, params, result)
-		delay, _, later := apron.RetryDelay(err)
+		delay, later := apron.RetryDelay(err)
 		if !later {
 			return err
 		}
@@ -1359,7 +1359,7 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	for _, view := range need {
 		var one apron.RoomListResult
 		err := m.get(ctx, conn, "room_list", apron.RoomListParams{RoomID: view.RoomID, Members: true}, &one)
-		if _, _, limited := apron.RetryDelay(err); limited || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
+		if _, limited := apron.RetryDelay(err); limited || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
 			failed = err
 			break
 		}
@@ -1693,7 +1693,7 @@ func (m *mirror) readAgain(ctx context.Context, conn *client.Conn, q *frameQueue
 	if from < through {
 		var page apron.HistoryResult
 		if err := m.get(ctx, conn, "history", apron.HistoryParams{After: apron.At(from + 1), Before: apron.At(through), Limit: historyPage}, &page); err != nil {
-			delay, _, later := apron.RetryDelay(err)
+			delay, later := apron.RetryDelay(err)
 			switch {
 			case errors.Is(err, apron.ErrClosed) || ctx.Err() != nil:
 				return false, 0, err

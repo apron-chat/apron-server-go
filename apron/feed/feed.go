@@ -263,7 +263,7 @@ func (f *Feed) Next(ctx context.Context) (Event, error) {
 			f.options.OnError(err)
 		}
 		delay := wait
-		if d, _, ok := apron.RetryDelay(err); ok {
+		if d, ok := apron.RetryDelay(err); ok {
 			delay = max(delay, d)
 		}
 		wait = min(2*wait, maxReopen)
