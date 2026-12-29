@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
 
@@ -74,6 +75,9 @@ type UserChange struct {
 //     {"new": ShownAfter.Patch(ShownBefore)}, or After's patch when
 //     ShownAfter is unset, with the old user as old when the user_id
 //     changed, as when a guest becomes an account.
+//
+// A patch of a remote user carries its ext.remote, changed or not, as each
+// of its user objects does (ext:remote).
 //
 // A backend tells others only of users who share a room with them
 // (§3.3.3): shares says who does. A change of the user's own profile, as
@@ -190,6 +194,8 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 	if !youChanged && !othersChanged {
 		return publication{}, false
 	}
+	keepRemote(&yours, cur)
+	keepRemote(&theirs, curShown)
 	p := publication{change: change, youChanged: youChanged}
 	var err error
 	if youChanged {
@@ -208,6 +214,20 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 		p.you, p.others = nil, nil
 	}
 	return p, true
+}
+
+// keepRemote adds u's ext.remote to patch, a patch of u, when it lacks it:
+// every user object of a remote user carries its remote, a patch too, as
+// of a change of its name alone (ext:remote).
+func keepRemote(patch *apron.CurrentUser, u apron.User) {
+	value, ok := u.Ext[remote.Key]
+	if !ok || patch.Ext[remote.Key] != nil {
+		return
+	}
+	if patch.Ext == nil {
+		patch.Ext = make(apron.Ext, 1)
+	}
+	patch.Ext[remote.Key] = value
 }
 
 // userFrame is a user notification as an apron.UserUpdate encodes it, of

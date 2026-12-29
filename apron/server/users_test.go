@@ -65,6 +65,24 @@ func (v viewer) expect(t *testing.T, want string) {
 	}
 }
 
+// A remote user's patch carries its ext.remote, as each of its user
+// objects does, when only its name changed too (ext:remote).
+func TestPublishUserKeepsRemote(t *testing.T) {
+	s := server.New(helloBackend{}, server.Config{})
+	origin := apron.Ext{"remote": []byte(`{"server":"wss://b.example/ws","user_id":"bob"}`)}
+	before := apron.User{UserID: "bob@b.example", Name: "Bob", Ext: origin}
+	bob := openViewer(t, s, before)
+	ada := openViewer(t, s, apron.User{UserID: "ada"})
+	renamed := before.Clone()
+	renamed.Name = "Robert"
+	if !s.PublishUser(server.UserChange{Before: before, After: renamed}, nil) {
+		t.Fatal("no change")
+	}
+	const patch = `{"user_id":"bob@b.example","name":"Robert","ext":{"remote":{"server":"wss://b.example/ws","user_id":"bob"}}}`
+	bob.expect(t, `{"method":"user","params":{"you":`+patch+`}}`)
+	ada.expect(t, `{"method":"user","params":{"new":`+patch+`}}`)
+}
+
 // PublishUser sends the user's own connections the patch of their
 // view, and others the patch of the shown one, each only when it changed.
 func TestPublishUserViews(t *testing.T) {

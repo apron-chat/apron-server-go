@@ -609,20 +609,6 @@ func (s *Server) readmitLocked(u *userState, except *client, before userViews) {
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
-	if u.IsRemote() || u.Link != "" {
-		// ext:remote: every user object of a remote user carries its
-		// remote, a user notification's new too, also when only its name
-		// changed. The patch of a change leaves out what did not change,
-		// so a change is told as if remote were new.
-		if _, changed := now.shown.Patch(before.shown); changed {
-			before.shown = before.shown.Clone()
-			delete(before.shown.Ext, remote.Key)
-		}
-		if _, changed := now.you.Patch(before.you); changed {
-			before.you = before.you.Clone()
-			delete(before.you.Ext, remote.Key)
-		}
-	}
 	change := server.UserChange{Before: before.you, After: now.you, ShownBefore: before.shown, ShownAfter: now.shown}
 	if except != nil {
 		change.Except = except.conn
