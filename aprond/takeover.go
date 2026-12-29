@@ -50,23 +50,21 @@ type WriteResult struct {
 	RoomID    string
 }
 
-// ErrNotTaken is what a TakeOver function returns for a write it leaves
-// to the server, which saves it as it would without the function.
-var ErrNotTaken = errors.New("apron: the extension leaves the write to the server")
-
 // takeover is an extension's TakeOver function.
 type takeover struct {
 	host *Host
-	fn   func(ctx context.Context, w *Write) (WriteResult, error)
+	fn   func(ctx context.Context, w *Write) (result WriteResult, taken bool, err error)
 }
 
 // TakeOver has fn answer each message, reactions, and room_set request
 // of a person, a guest, or a bot (an extension's Actor) that is about
-// rooms the writer sees, before the server saves it: fn returns the
-// request's result, or its error, an *Error as it is, such as one another
-// server answered with, and any other as an internal error; or
-// ErrNotTaken, for a write the server then saves as usual, which fn may
-// note first, such as which messages a moderator hid. The writes of a
+// rooms the writer sees, before the server saves it. fn takes the write,
+// and the server saves nothing of it, when it reports taken, and answers
+// with result; or refuses it with an error, which the client gets, an
+// *Error as it is, such as one another server answered with, and any
+// other as an internal error. When fn reports neither, the server saves
+// the write as usual, which fn may note first, such as which messages a
+// moderator hid. The writes of a
 // link's Actor, its remote users' and those it makes as people, are never
 // taken over, so that an extension writes what it took over with one.
 // Functions run in the order they were added, the first that takes a
@@ -79,7 +77,7 @@ type takeover struct {
 // once (Link.ApplyAs), when the remote server's record of it arrives,
 // unless fn leaves it to the server, or refuses it with an error other
 // than retry_after or internal_error.
-func (r *Registrar) TakeOver(fn func(ctx context.Context, w *Write) (WriteResult, error)) {
+func (r *Registrar) TakeOver(fn func(ctx context.Context, w *Write) (result WriteResult, taken bool, err error)) {
 	r.register("a takeover", func() error {
 		if fn == nil {
 			return errors.New("TakeOver needs a function")
@@ -129,15 +127,15 @@ func (s *Server) takeOver(c *client, requestID string, w *Write, messageID apron
 		// mirrors: the link may complete it as u, once (Link.ApplyAs),
 		// unless the extension leaves it, or refuses it.
 		g := s.grantFor(ctx, t.host, u, w)
-		result, err := t.fn(ctx, w)
-		if err != nil && grantRefused(err) {
+		result, taken, err := t.fn(ctx, w)
+		if (!taken && err == nil) || grantRefused(err) {
 			s.revokeGrant(g)
 		}
 		switch {
-		case errors.Is(err, ErrNotTaken):
-			continue
 		case err != nil:
 			return WriteResult{}, true, t.host.protocolError(err)
+		case !taken:
+			continue
 		}
 		return result, true, nil
 	}

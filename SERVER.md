@@ -4145,9 +4145,10 @@ bot about rooms they see, before the server saves it: `fn` gets a
 `*Write` (its method, the writer, the request's `id`, the rooms it is in,
 a move's both, the author of the message it saves or reacts to, and its
 params), and returns the result (`WriteResult`'s `MessageID` or
-`RoomID`), an error, an `*Error` passed to the client as it is, such as
-another server's with its `data`, or `ErrNotTaken`, which leaves the
-write to the server. A link's acts are never taken over. The writer
+`RoomID`) with `taken` true, for a write the server then saves nothing
+of; or an error, an `*Error` passed to the client as it is, such as
+another server's with its `data`; or neither, which leaves the write to
+the server. A link's acts are never taken over. The writer
 waits for `fn`, as for any request. `Registrar.OnProfile(fn)` calls `fn`
 with the `user_id` of each user whose profile may have changed, on a
 goroutine of its own.

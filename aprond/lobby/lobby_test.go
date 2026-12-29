@@ -636,9 +636,9 @@ func TestLobbyExtensions(t *testing.T) {
 	taken := make(chan []string, 100)
 	s := serve(t, lobby.ModeLobby, with("helper", func(r *aprond.Registrar) (err error) {
 		host = r.Host
-		r.TakeOver(func(_ context.Context, w *aprond.Write) (aprond.WriteResult, error) {
+		r.TakeOver(func(_ context.Context, w *aprond.Write) (aprond.WriteResult, bool, error) {
 			taken <- w.Rooms
-			return aprond.WriteResult{}, aprond.ErrNotTaken
+			return aprond.WriteResult{}, false, nil
 		})
 		if bot, err = r.Bot("helper", aprond.BotOptions{Name: "Helper"}); err != nil {
 			return err

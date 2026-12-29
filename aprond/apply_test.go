@@ -22,27 +22,27 @@ func TestApplyAs(t *testing.T) {
 	extension := testExtension{"mirror", func(r *Registrar) error {
 		var err error
 		link, err = r.Remote(owner, LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "ops", Direction: LinkIn, Hosted: true}}})
-		r.TakeOver(func(ctx context.Context, w *Write) (WriteResult, error) {
+		r.TakeOver(func(ctx context.Context, w *Write) (WriteResult, bool, error) {
 			text := w.Message.Body.Text
 			switch {
 			case w.Method != "message" || w.Message.MessageID != 0:
-				return WriteResult{}, nil
+				return WriteResult{}, true, nil
 			case text == "mine":
-				return WriteResult{}, ErrNotTaken
+				return WriteResult{}, false, nil
 			case text == "refused":
-				return WriteResult{}, Denied("Refused there")
+				return WriteResult{}, false, Denied("Refused there")
 			case strings.HasPrefix(text, "lost"):
 				// The owner has it; its record comes later.
-				return WriteResult{}, RetryAfter("On its way", 0)
+				return WriteResult{}, false, RetryAfter("On its way", 0)
 			}
 			// The owner's record arrives before its result: the copy.
 			actor, err := link.ApplyAs(ctx, w.UserID)
 			if err != nil {
-				return WriteResult{}, err
+				return WriteResult{}, false, err
 			}
 			n++
 			id, err := actor.Post(ctx, w.Rooms[0], text, WithRemote(remote.Ext{RoomID: "ops", MessageID: "m" + text}))
-			return WriteResult{MessageID: id}, err
+			return WriteResult{MessageID: id}, true, err
 		})
 		return err
 	}}

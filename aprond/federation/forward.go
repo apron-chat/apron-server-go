@@ -30,7 +30,7 @@ import (
 
 // takeOver is the mirror's TakeOver function: it takes the writes in
 // mirror rooms, and leaves the others to the server.
-func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (aprond.WriteResult, error) {
+func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (result aprond.WriteResult, taken bool, err error) {
 	shares := make([]share, len(w.Rooms))
 	mirrored := 0
 	for i, room := range w.Rooms {
@@ -41,18 +41,18 @@ func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (aprond.Writ
 	}
 	switch {
 	case mirrored == 0:
-		return aprond.WriteResult{}, aprond.ErrNotTaken
+		return aprond.WriteResult{}, false, nil
 	case w.Method == "room_set" && w.Room.RoomID != "" && shares[0].Parent == "":
 		// A mirror room's title and description are its own.
-		return aprond.WriteResult{}, aprond.ErrNotTaken
+		return aprond.WriteResult{}, false, nil
 	}
 	m := shares[0].m
 	for _, s := range shares {
 		switch {
 		case s.m != m:
-			return aprond.WriteResult{}, aprond.Denied("A message moves only between rooms that one server hosts")
+			return aprond.WriteResult{}, false, aprond.Denied("A message moves only between rooms that one server hosts")
 		case s.stopped():
-			return aprond.WriteResult{}, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s, and takes no more writes", m.p.host))
+			return aprond.WriteResult{}, false, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s, and takes no more writes", m.p.host))
 		}
 	}
 	if w.Method == "message" && w.Message.Deleted && w.Author != w.UserID {
@@ -60,12 +60,13 @@ func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (aprond.Writ
 		// deletes, and the owner's later snapshots leave deleted.
 		if u, ok := f.host.User(w.UserID); ok && (u.HasRole(aprond.RoleAdmin) || u.HasRole(aprond.RoleModerator)) {
 			if err := f.host.Store().Put(hideKey(w.Message.MessageID), true); err != nil {
-				return aprond.WriteResult{}, err
+				return aprond.WriteResult{}, false, err
 			}
 		}
-		return aprond.WriteResult{}, aprond.ErrNotTaken
+		return aprond.WriteResult{}, false, nil
 	}
-	return m.forward(ctx, w, shares)
+	result, err = m.forward(ctx, w, shares)
+	return result, true, err
 }
 
 // forward sends a write of this server's user to the owner, and answers

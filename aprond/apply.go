@@ -364,12 +364,12 @@ func (s *Server) completeLocked(d delegation, u *userState, method string, field
 }
 
 // grantRefused reports whether err, a takeover's, refuses its write, which
-// then grants nothing: not the errors of a write that may yet be carried
-// out, such as retry_after, which a write that reached the remote server,
-// or may have, is answered with.
+// then grants nothing: not nil, and not the errors of a write that may yet
+// be carried out, such as retry_after, which a write that reached the
+// remote server, or may have, is answered with.
 func grantRefused(err error) bool {
-	if errors.Is(err, ErrNotTaken) {
-		return true
+	if err == nil {
+		return false
 	}
 	var e *Error
 	if !errors.As(err, &e) {
