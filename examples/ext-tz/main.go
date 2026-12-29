@@ -10,16 +10,17 @@
 // the server half, an aprond extension, and it is short, as aprond already
 // keeps the ext a client sets with me on its user, merged (§4.13), up to a
 // bound, and sends it to everyone in the user's objects. What it adds is
-// the capability, so that clients know they may offer the field.
-//
-// aprond has no hook that sees a me request before it is applied, as
-// FilterMessage sees a message, so the server cannot refuse a name that is
-// no time zone; the rule is the reader's: tz.Of reads one as none. A
-// server on apron/server, such as examples/minimal, checks it in its Me
-// handler instead.
+// the capability, so that clients know they may offer the field, and a
+// profile filter (Registrar.FilterProfile), which refuses a me request
+// whose time zone is none, as invalid_params: an empty value clears it.
+// A client still reads with tz.Of, which reads a name that is no zone as
+// none, from a server that does not check.
 package main
 
 import (
+	"context"
+
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/ext"
@@ -34,5 +35,27 @@ type TZ struct{}
 // Name is the extension's name, which names its capability: ext:tz.
 func (*TZ) Name() string { return tz.Key }
 
-// Init lists ext:tz in the server frame, without a value.
-func (*TZ) Init(r *aprond.Registrar) error { return r.Advertise(nil) }
+// Init lists ext:tz in the server frame, without a value, and checks the
+// time zones people set.
+func (*TZ) Init(r *aprond.Registrar) error {
+	r.FilterProfile(checkZone)
+	return r.Advertise(nil)
+}
+
+// checkZone refuses a me request that sets a time zone that is none: a
+// value that is not a string, or a name that is no IANA time zone. ""
+// and {}, the empty values, clear it.
+func checkZone(_ context.Context, _ aprond.User, p apron.MeParams) error {
+	raw, set := p.Ext[tz.Key]
+	if !set || string(raw) == "{}" {
+		return nil
+	}
+	var z tz.Ext
+	if !p.Ext.Get(tz.Key, &z) {
+		return aprond.InvalidParams("ext.tz is an IANA time zone name, such as Europe/Oslo")
+	}
+	if _, err := z.Location(); z != "" && err != nil {
+		return aprond.InvalidParams(string(z) + " is not an IANA time zone, such as Europe/Oslo")
+	}
+	return nil
+}

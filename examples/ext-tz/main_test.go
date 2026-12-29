@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 	// tz.Of loads zones, which a machine without zoneinfo has only so.
@@ -55,12 +56,20 @@ func TestTZ(t *testing.T) {
 	if local := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC).In(loc); local.Hour() != 14 {
 		t.Fatalf("noon UTC in Oslo is %v", local)
 	}
-	// A name that is no zone is kept by aprond, and read as none.
-	for _, name := range []tz.Ext{"Europe/Atlantis", "Local"} {
-		setZone(name)
-		if z, ok := tz.Of(adaExt); ok {
-			t.Fatalf("Bob reads %q as a time zone: %q", name, z)
+	// A name that is no zone, or a value that is no name, is refused,
+	// and Ada keeps her zone.
+	for _, value := range []any{"Europe/Atlantis", "Local", 2} {
+		err := ada.Call("me", apron.MeParams{Ext: apron.Ext{}.With(tz.Key, value)}, nil)
+		if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeInvalidParams {
+			t.Fatalf("me with ext.tz %v: %v, want invalid_params", value, err)
 		}
+	}
+	var me struct{ You apron.CurrentUser }
+	if err := ada.Call("me", apron.MeParams{}, &me); err != nil {
+		t.Fatal(err)
+	}
+	if z, _ := tz.Of(me.You.Ext); z != "Europe/Oslo" {
+		t.Fatalf("Ada's time zone after the refusals is %q", z)
 	}
 	// "", the empty value, clears it.
 	setZone("")
