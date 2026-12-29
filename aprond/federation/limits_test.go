@@ -701,6 +701,9 @@ func TestRejoinPassesOverRemoved(t *testing.T) {
 	join("frank")
 	join("ivy")
 	eventually(t, "frank is a member on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "frank@b.example") })
+	// Ivy's own join, which the owner refuses, reaches it before the first
+	// reconnect, so that reconnect waits for the rejoin's, not for this one.
+	eventually(t, "the mirror sent Ivy's join", func() bool { return joinsOf("ivy") == 1 })
 	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": "frank@b.example"}, nil); err != nil {
 		t.Fatal(err)
 	}
