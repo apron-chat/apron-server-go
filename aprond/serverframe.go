@@ -9,6 +9,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/settings"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
@@ -188,10 +189,11 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Welcome = s.access.offered.welcome
 	}
 	if s.config.MaxPrivateRooms > 0 {
-		// ext:settings (apron's EXTENSIONS.md): read_cursors is absent,
-		// so true, since the server keeps read_message_id (§4.6).
-		info.Capabilities = append(info.Capabilities, "ext:settings")
-		ext = ext.With("settings", map[string]any{"private_rooms": s.config.MaxPrivateRooms})
+		// ext:settings (apron's extensions/ext_settings.md): read_cursors
+		// is absent, so true, since the server keeps read_message_id
+		// (§4.6).
+		info.Capabilities = append(info.Capabilities, "ext:"+settings.Key)
+		ext = ext.With(settings.Key, settings.Ext{PrivateRooms: s.config.MaxPrivateRooms})
 	}
 	// Each extension that advertises (Host.Advertise) adds its capability,
 	// ext:<name>, and its data under its name in ext (EXTENSIONS.md).

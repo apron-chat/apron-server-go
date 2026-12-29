@@ -40,7 +40,10 @@
 //     reads;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/remote],
 //     ext:remote, the trusted federation recipe's draft extension: the
-//     origin of a remote user, a copy, or a mirror room.
+//     origin of a remote user, a copy, or a mirror room;
+//   - [github.com/apron-chat/apron-server-go/apron/ext/settings],
+//     ext:settings: server-wide settings in the server frame, such as the
+//     most private rooms a user may be in.
 //
 // examples/ext-pronouns is a custom extension end to end: its package
 // pronouns, a server that offers it, and clients that set and read it.

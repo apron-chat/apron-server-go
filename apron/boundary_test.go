@@ -14,7 +14,7 @@ import (
 // ext's convention), so that a bridge or a gateway without the engine
 // imports them: remote, ext:remote, which a client reads and linked
 // servers apply; and the others, which ext's package doc lists.
-var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed", "./ext/commandlist", "./ext/emoji", "./ext/limits", "./ext/media", "./ext/remote"}
+var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed", "./ext/commandlist", "./ext/emoji", "./ext/limits", "./ext/media", "./ext/remote", "./ext/settings"}
 
 // No package a program is built with imports package testing, which
 // package sharecheck tells a test binary without.
