@@ -98,9 +98,10 @@ import (
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
-func main() { aproncmd.Main(&Bridge{}) }
+func main() { aproncmd.Main(append(ext.Defaults(), &Bridge{})...) }
 
 // Bridge relays between a room and an IRC channel.
 type Bridge struct {

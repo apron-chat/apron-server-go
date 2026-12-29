@@ -175,9 +175,11 @@ type Configurable interface {
 
 // Main runs aprond with extensions added to the server: it parses the
 // command line and the config file, serves until SIGINT or SIGTERM, and
-// exits. A server of your own is a main package that calls it:
+// exits. It runs only the extensions it is given; a server of your own
+// is a main package that calls it with aprond's defaults (package
+// aprond/ext) and its own:
 //
-//	func main() { aproncmd.Main(weather.New()) }
+//	func main() { aproncmd.Main(append(ext.Defaults(), weather.New())...) }
 func Main(extensions ...aprond.Extension) {
 	var options Options
 	options.Store = "sqlite:" + filepath.Join(userDataDir(), "aprond.db")

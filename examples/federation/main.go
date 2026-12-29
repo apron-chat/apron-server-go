@@ -52,6 +52,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/aprond/federation"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -170,7 +171,8 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 	// Email sign-in, whose codes the demo's sign-ins get from the mailbox.
 	mail := &mailbox{name: name, logger: config.Logger, waiting: make(map[string]chan string)}
 	config.EmailSender = mail
-	config.Extensions = []aprond.Extension{remote}
+	// aprond's defaults, with this federation in place of theirs.
+	config.Extensions = append(ext.DefaultsWithout(federation.Name), remote)
 	// An account, admin, which Token signs in as, as aprond's
 	// --admin-token-file makes it.
 	admin := &aproncmd.AdminToken{}

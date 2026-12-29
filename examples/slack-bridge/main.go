@@ -141,9 +141,10 @@ import (
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
-func main() { aproncmd.Main(&Bridge{}) }
+func main() { aproncmd.Main(append(ext.Defaults(), &Bridge{})...) }
 
 // address is the link's: one for the Slack app, whatever its workspace,
 // which ends its remote users' user_ids, such as T0123:U0456@slack.com.

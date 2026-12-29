@@ -19,9 +19,10 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
-func main() { aproncmd.Main(&Moderation{}) }
+func main() { aproncmd.Main(append(ext.Defaults(), &Moderation{})...) }
 
 // Moderation filters messages and keeps each room's slow mode.
 type Moderation struct {

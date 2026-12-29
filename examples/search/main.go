@@ -26,9 +26,10 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
-func main() { aproncmd.Main(&Search{}) }
+func main() { aproncmd.Main(append(ext.Defaults(), &Search{})...) }
 
 // Search is an in-memory inverted index of the messages' current text.
 type Search struct {

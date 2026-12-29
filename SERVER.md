@@ -1731,11 +1731,12 @@ larger than a client frame (`ReadLimit`, `too_large`); either of the first two i
 `denied`, as is a save by anyone else. The server removes `edited_by` from
 the sender's saves, and from what any request writes. Extensions'
 message filters see such a save as it will be saved: in the message's room,
-with its reply and the rest of its body. A save that the filters skipped
-because the grant or the mention arrived meanwhile is `denied`, to be sent
-again. Package `apron/ext/editors` is the extension's vocabulary for Go
-clients and servers: `editors.Ext`, its grant and `edited_by`, and
-`WithEditedBy`, which the server applies.
+with its reply and the rest of its body. A save of a message that changed
+after the grant was checked is `denied`, to be sent again. Package
+`apron/ext/editors` is the extension's vocabulary for Go clients and
+servers: `editors.Ext`, its grant and `edited_by`, and `WithEditedBy`;
+package `aprond/ext/editors` is aprond's extension, one of its defaults
+(see [Extensions](#extensions)), which the server's save hooks run.
 
 ## Commands
 
@@ -3413,19 +3414,24 @@ rest of the server does:
   with its data in `server.ext.weather`, and add request methods named
   `weather.<name>`, which only signed-in users may send; any other method
   is still `unsupported`. Its flags are `--weather.<flag>`, and its config
-  file table `[weather]`. An extension named `account`, `editors`,
-  `emoji`, or `settings` replaces the server's own: the server stops
-  offering it, its capability, `server.ext` data, methods, `/emoji`, and
-  the catalog's path, and leaves them to the extension, and logs that it
-  did. Without `ext:editors`, it applies no grant, and neither sets nor
-  drops `edited_by`; without `ext:emoji`, a reaction may be any `:name:`.
-  `oauth`, external sign-in's, may not be replaced. `aprond.Without(name)`
-  is an extension that registers nothing: it turns one of these off.
-- `aproncmd.Defaults()` are the extensions stock aprond runs, today
-  trusted federation (`remote`). `aproncmd.Defaults(overrides...)` puts an
-  override in place of the default of its name, `aprond.Without(name)`
-  leaves that default out, and any other is added:
-  `aproncmd.Main(aproncmd.Defaults(&MyEmoji{}, aprond.Without("remote"))...)`.
+  file table `[weather]`. Two extensions of a name fail `Open`.
+- `ext.Defaults()` (package `aprond/ext`) are the extensions stock aprond
+  runs, each an ordinary extension in a package of its own:
+  `ext:editors` (`aprond/ext/editors`), `ext:settings`
+  (`aprond/ext/settings`), and trusted federation (`remote`, off until
+  `--remote.self`). Turning one off or replacing it is editing the list:
+  `aproncmd.Main(append(ext.Defaults(), &Weather{})...)` adds one,
+  `ext.DefaultsWithout("remote")` leaves federation out, and
+  `append(ext.DefaultsWithout("editors"), &MyEditors{})` puts your own in
+  its place. Without `ext:editors`, the server applies no grant, and
+  neither sets nor drops `edited_by`. The server itself still implements
+  `ext:account` and `ext:emoji`: an extension named `account` or `emoji`
+  replaces the server's own, which stops offering its capability,
+  `server.ext` data, methods, `/emoji`, and the catalog's path, and logs
+  that it did; `ext.DefaultsWithout` turns them off
+  (`aprond.Without(name)`, an extension that registers nothing). Without
+  `ext:emoji`, a reaction may be any `:name:`. `oauth`, external
+  sign-in's, may not be replaced.
 - Its commands follow the server's in `/help`, which lists one where the
   extension says (`Available`) the sender may use it in the command's room,
   and in `ext:command_list`, which lists one the extension says the sender
@@ -3455,8 +3461,11 @@ rest of the server does:
   They may change the body, which is checked again, and the extension's own
   key in `ext`, or refuse the message with any error. The server's checks
   follow, so a message a filter passed may still be refused. Live text,
-  terminal titles, uploads, reactions, room titles, and profiles are not
-  filtered.
+  terminal titles, uploads, reactions, and room titles are not filtered.
+  Before the filters, its save hooks (`PrepareSave`) may let someone other
+  than the sender save a message's text, as `ext:editors` does, and set
+  its key in the saved `ext`; its profile filters (`FilterProfile`) see
+  each `me` before it is applied, and may refuse it.
 - Its bots are accounts with role `bot` (§3.3.4) that one extension owns,
   on connections in the server's process that send requests as clients do,
   with the same checks and limits. A bot's `user_id` follows the rules for

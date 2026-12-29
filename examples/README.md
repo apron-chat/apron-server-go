@@ -4,7 +4,8 @@
 
 Most directories are an Apron server of its own: a `main` package that runs
 [`aproncmd.Main`](../aproncmd) with an extension built on package
-[`aprond`](../aprond), and a test that runs it. They take every `aprond` flag,
+[`aprond`](../aprond), beside aprond's defaults
+([`ext.Defaults`](../aprond/ext)), and a test that runs it. They take every `aprond` flag,
 plus their own, named after the extension (`--sso.org`), which a config
 file sets in a table of that name (`[sso]`). Run one with
 `go run ./examples/<name> --help`.

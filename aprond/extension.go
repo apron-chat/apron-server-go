@@ -20,10 +20,8 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
-	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
-	"github.com/apron-chat/apron-server-go/apron/ext/settings"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
@@ -61,11 +59,12 @@ type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
 	// capability (ext:weather), its data in ext (EXTENSIONS.md), its
-	// request methods (weather.forecast), and the values it keeps. An
-	// extension named after one the server implements itself, account,
-	// editors, emoji, or settings, replaces it: the server turns its own
-	// off, its capability, data, methods, commands, and routes, and Open
-	// logs that it did. "oauth", external sign-in's, is refused.
+	// request methods (weather.forecast), and the values it keeps. Two
+	// extensions of a name are an error. An extension named after one the
+	// server still implements itself, account or emoji, replaces it: the
+	// server turns its own off, its capability, data, methods, commands,
+	// and routes, and Open logs that it did. "oauth", external sign-in's,
+	// is refused.
 	Name() string
 	// Init registers the extension's features.
 	Init(r *Registrar) error
@@ -75,7 +74,7 @@ var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // builtinExtensions are the extensions the server implements itself, each
 // unless an extension of the same name replaces it (Extension.Name).
-var builtinExtensions = []string{accountExt, editors.Key, emojiext.Key, settings.Key}
+var builtinExtensions = []string{accountExt, emojiext.Key}
 
 // replacedBuiltins are the names of builtinExtensions that extensions
 // take.
@@ -92,8 +91,9 @@ func replacedBuiltins(extensions []Extension) map[string]bool {
 // Without is an extension that registers nothing, named name: put it in
 // Config.Extensions to turn off the extension of that name the server
 // implements itself, such as Without("emoji"), as any extension of that
-// name replaces it (Extension.Name). aproncmd.Defaults takes it too, to
-// leave out one of aprond's default extensions.
+// name replaces it (Extension.Name). It gives way to another extension of
+// its name, which replaces the server's own as well.
+// ext.DefaultsWithout (package aprond/ext) adds it for those names.
 func Without(name string) Extension { return without(name) }
 
 type without string
@@ -184,6 +184,14 @@ func (s *Server) initExtensions(extensions []Extension) error {
 			return fmt.Errorf("Config.Delegation names %q, which is no extension of the server's (aprond --delegation)", name)
 		}
 	}
+	all := extensions
+	extensions = slices.DeleteFunc(slices.Clone(all), func(e Extension) bool {
+		w, ok := e.(without)
+		return ok && slices.ContainsFunc(all, func(other Extension) bool {
+			_, off := other.(without)
+			return !off && other.Name() == string(w)
+		})
+	})
 	names := make(map[string]bool)
 	for _, extension := range extensions {
 		name := extension.Name()
@@ -1090,6 +1098,23 @@ func (s *Server) prepare(c *client, p prepared, d *Draft) ([]extensionFilter, *r
 		return nil, shared
 	}
 	return s.filters, shared
+}
+
+// sharedTextBody is the body of a save of only body.text: the current
+// snapshot's body, with the text that the request carries, or none when it
+// carries none.
+func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
+	var body apron.Body
+	if current.Body != nil {
+		body = cloneBody(current.Body.Body)
+	}
+	if request.Has(apron.BodyText) {
+		body.Text = request.Text
+		body.Include(apron.BodyText)
+	} else {
+		body.Omit(apron.BodyText)
+	}
+	return body
 }
 
 // mergeWrite is the ext write of a request, with the keys of set in place

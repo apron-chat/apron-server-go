@@ -6,6 +6,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
 // Uptime is an extension with a setting of its own.
@@ -40,12 +41,8 @@ func ExampleMain() {
 	aproncmd.Main(&Uptime{})
 }
 
-// Stock aprond with an extension of your own, without one of its defaults,
-// and with its own emoji turned off.
-func ExampleDefaults() {
-	aproncmd.Main(aproncmd.Defaults(
-		&Uptime{},
-		aprond.Without("remote"),
-		aprond.Without("emoji"),
-	)...)
+// Stock aprond with an extension of your own, without federation, and with
+// its own emoji turned off.
+func ExampleMain_defaults() {
+	aproncmd.Main(append(ext.DefaultsWithout("remote", "emoji"), &Uptime{})...)
 }

@@ -24,7 +24,6 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
-	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -636,9 +635,6 @@ func Open(config Config) (*Server, error) {
 		s.unlock()
 		s.sweeping.Add(1)
 		go s.sweepHistory(s.nextPass(backlog))
-	}
-	if s.builtin(editors.Key) {
-		s.savers = append(s.savers, extensionSaver{&Host{s: s, name: editors.Key}, shareEditors})
 	}
 	err = s.initExtensions(config.Extensions)
 	if err == nil {

@@ -30,9 +30,10 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
-func main() { aproncmd.Main(&Private{}) }
+func main() { aproncmd.Main(append(ext.Defaults(), &Private{})...) }
 
 // Private keeps the server's allowlist: the entries given as flags, and
 // those admins add with /allow, which the store keeps.

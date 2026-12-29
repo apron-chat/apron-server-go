@@ -248,7 +248,6 @@ func TestExtensionReplacesBuiltin(t *testing.T) {
 			r.Handle("GET /emoji/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "mine") }))
 			return r.Advertise(map[string]any{"catalog_url": catalogURL})
 		}},
-		testExtension{"editors", func(r *Registrar) error { return r.Advertise(nil) }},
 		testExtension{"account", func(r *Registrar) error {
 			r.Method("account.credentials", func(context.Context, *MethodCall) (any, error) { return map[string]any{"mine": true}, nil })
 			return nil
@@ -268,9 +267,9 @@ func TestExtensionReplacesBuiltin(t *testing.T) {
 	if got := ext["emoji"].(map[string]any)["catalog_url"]; got != catalogURL {
 		t.Fatalf("ext.emoji.catalog_url = %v, want the extension's", got)
 	}
-	// ext:settings, which no extension replaces, is still the server's.
+	// ext:settings is its default extension's (aprond/ext/settings).
 	if got := ext["settings"].(map[string]any)["private_rooms"]; got != float64(3) {
-		t.Fatalf("ext.settings.private_rooms = %v, want the server's 3", got)
+		t.Fatalf("ext.settings.private_rooms = %v, want 3", got)
 	}
 
 	clients := dialGroup(t, httpServer, 2)
@@ -287,44 +286,14 @@ func TestExtensionReplacesBuiltin(t *testing.T) {
 	if result := alice.result(t, "account.credentials", "credentials", nil); result["mine"] != true {
 		t.Fatalf("account.credentials = %#v, want the extension's", result)
 	}
-	// The server neither stamps nor strips edited_by, nor applies the
-	// grant: Bob, mentioned, may not save the text.
-	id, created := save(t, alice, "create", map[string]any{
-		"body": map[string]any{"text": "@bob", "mentions": []any{bob.userID}},
-		"ext":  map[string]any{"editors": map[string]any{"body.text": "mentioned", "edited_by": bob.userID}},
-	})
-	if got := created["ext"].(map[string]any)["editors"].(map[string]any)["edited_by"]; got != bob.userID {
-		t.Fatalf("edited_by = %v, want the request's", got)
-	}
+	id, _ := save(t, alice, "create", map[string]any{"body": map[string]any{"text": "@bob", "mentions": []any{bob.userID}}})
 	react(t, alice, "react", id, ":party:")
-	bob.drain(t)
-	bob.expectError(t, "message", "bob-save", map[string]any{"message_id": id, "room_id": "general", "body": map[string]any{"text": "mine"}}, CodeDenied)
 }
 
-// Replacing one of the server's extensions leaves the others the
-// server's.
-func TestExtensionReplacesOneBuiltin(t *testing.T) {
-	config := extensionConfig(testExtension{"settings", func(r *Registrar) error {
-		return r.Advertise(map[string]any{"private_rooms": 9})
-	}})
-	config.MaxPrivateRooms = 3
-	_, httpServer := newTestServer(t, config)
-	c, frame := dialRaw(t, httpServer)
-	params := frame["params"].(map[string]any)
-	if got := params["ext"].(map[string]any)["settings"].(map[string]any)["private_rooms"]; got != float64(9) {
-		t.Fatalf("ext.settings.private_rooms = %v, want the extension's 9", got)
-	}
-	if capabilities := asList(params["capabilities"]); !slices.Contains(capabilities, any("ext:editors")) || !slices.Contains(capabilities, any("ext:emoji")) {
-		t.Fatalf("capabilities = %v, want the server's ext:editors and ext:emoji", capabilities)
-	}
-	catalogOf(t, params)
-	// account.credentials is the server's, which refuses a guest.
-	guestAuth(t, c)
-	c.expectError(t, "account.credentials", "credentials", nil, CodeDenied)
-}
-
+// Without turns off one of the server's own extensions, and gives way to
+// another of its name, which replaces it.
 func TestWithoutTurnsOffBuiltin(t *testing.T) {
-	_, httpServer := newTestServer(t, extensionConfig(Without("emoji")))
+	_, httpServer := newTestServer(t, extensionConfig(Without("account"), testExtension{"account", func(r *Registrar) error { return r.Advertise(nil) }}, Without("emoji")))
 	_, frame := dialRaw(t, httpServer)
 	params := frame["params"].(map[string]any)
 	if ext, _ := params["ext"].(map[string]any); ext["emoji"] != nil {

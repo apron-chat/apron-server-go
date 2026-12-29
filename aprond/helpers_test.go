@@ -49,10 +49,31 @@ func newTestServer(t *testing.T, config Config) (*Server, *httptest.Server) {
 	return app, httpServer
 }
 
-// openServer opens a server, which the test's cleanup shuts down, within
-// timeout: generous, since -race on a busy machine slows every goroutine.
+// testDefaults are aprond's default extensions that the server once
+// implemented itself, such as ext:editors, which defaults_test.go sets, as
+// a test of package aprond cannot import them. openServer adds each whose
+// name none of a test's own extensions takes, so that a test's server is
+// aprond's.
+var testDefaults []func() Extension
+
+// withTestDefaults is extensions, and the testDefaults no extension of
+// theirs is named after.
+func withTestDefaults(extensions []Extension) []Extension {
+	extensions = slices.Clone(extensions)
+	for _, extension := range testDefaults {
+		if e := extension(); !slices.ContainsFunc(extensions, func(other Extension) bool { return other.Name() == e.Name() }) {
+			extensions = append(extensions, e)
+		}
+	}
+	return extensions
+}
+
+// openServer opens a server, with testDefaults, which the test's cleanup
+// shuts down, within timeout: generous, since -race on a busy machine
+// slows every goroutine.
 func openServer(tb testing.TB, config Config, timeout time.Duration) *Server {
 	tb.Helper()
+	config.Extensions = withTestDefaults(config.Extensions)
 	app, err := Open(config)
 	if err != nil {
 		tb.Fatal(err)

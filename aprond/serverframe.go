@@ -7,11 +7,9 @@ import (
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/pushfilters"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
-	"github.com/apron-chat/apron-server-go/apron/ext/settings"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
@@ -120,10 +118,6 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// always are, and are not listed.
 		Status: optionalStatuses,
 	}
-	if s.builtin(editors.Key) {
-		// ext:editors (editors.go) needs no method or data of its own.
-		info.Capabilities = append(info.Capabilities, "ext:"+editors.Key)
-	}
 	if slices.Contains(authSchemes, external.Name) {
 		// ext:oauth: external sign-in's OAuth extras (SERVER.md), the
 		// server's own authorization server metadata and token endpoint,
@@ -193,13 +187,6 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Welcome = s.config.Welcome
 	case !roomDescribes:
 		info.Welcome = s.access.offered.welcome
-	}
-	if s.config.MaxPrivateRooms > 0 && s.builtin(settings.Key) {
-		// ext:settings (apron's extensions/ext_settings.md): read_cursors
-		// is absent, so true, since the server keeps read_message_id
-		// (§4.6).
-		info.Capabilities = append(info.Capabilities, "ext:"+settings.Key)
-		ext = ext.With(settings.Key, settings.Ext{PrivateRooms: s.config.MaxPrivateRooms})
 	}
 	// Each extension that advertises (Host.Advertise) adds its capability,
 	// ext:<name>, and its data under its name in ext (EXTENSIONS.md).

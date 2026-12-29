@@ -119,7 +119,8 @@ to start a config file.
 The server is also a Go library. Package `aprond` serves the protocol, and
 extensions add commands, request methods, bots, message filters, sign-in,
 and HTTP routes to it without a fork. `aproncmd.Main` runs it with every
-flag of `aprond`:
+flag of `aprond`, and with aprond's default extensions (package
+`aprond/ext`) beside yours:
 
 ```go
 package main
@@ -129,6 +130,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
 type Hello struct{}
@@ -146,7 +148,7 @@ func (Hello) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-func main() { aproncmd.Main(Hello{}) }
+func main() { aproncmd.Main(append(ext.Defaults(), Hello{})...) }
 ```
 
 A program that already keeps its own chat state, such as a gateway in front

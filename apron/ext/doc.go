@@ -31,7 +31,8 @@
 //     use, and its result, which apron/server/commands' Router answers;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/editors],
 //     ext:editors: a message's grant of the editing of its text to the
-//     users it mentions, and who saved a snapshot, which aprond sets;
+//     users it mentions, and who saved a snapshot, which aprond's
+//     extension (aprond/ext/editors) sets;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/emoji], ext:emoji:
 //     the URL of the custom emoji's catalog in the server frame, the
 //     catalog, and the form of a key;
@@ -50,6 +51,10 @@
 //   - [github.com/apron-chat/apron-server-go/apron/ext/settings],
 //     ext:settings: server-wide settings in the server frame, such as the
 //     most private rooms a user may be in.
+//
+// aprond's server halves of some live in aprond/ext/<name>, of the same
+// name, such as aprond/ext/editors, which package aprond/ext lists among
+// aprond's defaults.
 //
 // examples/ext-tz is a custom extension end to end: its package tz, a
 // server that offers it, and clients that set and read it.
