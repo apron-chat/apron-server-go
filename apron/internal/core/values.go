@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
+	"net"
+	"strings"
 )
 
 // IsNull reports whether raw is the JSON null.
@@ -62,4 +64,17 @@ func CloneExt[M ~map[string]jsontext.Value](e M) M {
 		ext[key] = CloneRaw(value)
 	}
 	return ext
+}
+
+// LoopbackHost reports whether host, a URL's hostname, is a loopback host,
+// as clients judge one where the protocol and its extensions allow an
+// http: URL on one: localhost, a name under .localhost, ::1, or an
+// address in 127.0.0.0/8.
+func LoopbackHost(host string) bool {
+	host = strings.ToLower(host)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

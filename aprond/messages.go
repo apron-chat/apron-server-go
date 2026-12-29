@@ -9,6 +9,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
@@ -491,7 +492,7 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	// already, so that a removed one does not keep the user from changing
 	// the rest of their set.
 	for _, emoji := range emojis {
-		if emojiKeyPattern.MatchString(emoji) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
+		if emojiext.ValidKey(emoji) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
 			return invalidParams("Unknown custom emoji %s", emoji)
 		}
 	}

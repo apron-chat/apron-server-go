@@ -1634,7 +1634,8 @@ clients ignore such a catalog URL: such a connection is offered neither
 `ext:emoji` nor `ext.emoji`, and gets no `server` frame when the catalog
 changes. Behind a reverse proxy that speaks plain HTTP to the server, set
 `--public-url` to the deployment's `https:` URL. The catalog is a JSON object
-that maps each key, `:name:`, to `{url, width, height, alt?}`. The server
+that maps each key, `:name:`, to `{url, width, height, alt?}` (package
+`apron/ext/emoji`'s `Catalog`, which a Go client decodes it into). The server
 serves it at `/emoji/catalog-<hash>.json`, named after a hash of its content,
 with `Cache-Control: public, max-age=31536000, immutable` and
 `Access-Control-Allow-Origin: *`; only the current catalog is served, and

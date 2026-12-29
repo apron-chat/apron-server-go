@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
@@ -141,9 +142,9 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	var ext apron.Ext
-	if emoji := s.emojiExt(baseURL); emoji != nil && revealed {
-		info.Capabilities = append(info.Capabilities, "ext:emoji")
-		ext = ext.With("emoji", emoji)
+	if catalog, offered := s.emojiExt(baseURL); offered && revealed {
+		info.Capabilities = append(info.Capabilities, "ext:"+emojiext.Key)
+		ext = ext.With(emojiext.Key, catalog)
 	}
 	if !s.config.DisablePush {
 		// Each kind's configuration carries the triggers the server

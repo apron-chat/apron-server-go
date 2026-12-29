@@ -19,6 +19,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
@@ -65,7 +66,7 @@ type Extension interface {
 var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // reservedExtensionNames are the extensions the server implements itself.
-var reservedExtensionNames = []string{"emoji", "settings", accountExt}
+var reservedExtensionNames = []string{emojiext.Key, "settings", accountExt}
 
 // Values of an extension's settings for Go, where a setting's zero means
 // its default (Extension), that say what zero says on the command line or

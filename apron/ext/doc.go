@@ -29,6 +29,9 @@
 //   - [github.com/apron-chat/apron-server-go/apron/ext/commandlist],
 //     ext:command_list: the request that lists the commands a user can
 //     use, and its result, which apron/server/commands' Router answers;
+//   - [github.com/apron-chat/apron-server-go/apron/ext/emoji], ext:emoji:
+//     the URL of the custom emoji's catalog in the server frame, the
+//     catalog, and the form of a key;
 //   - [github.com/apron-chat/apron-server-go/apron/ext/limits],
 //     ext:limits: the category of limit of a retry_after error, and which
 //     requests it counts;
