@@ -42,9 +42,7 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   protocol's core conformance checks, a port of `conform.py`, as Go tests
   against any backend in process, as `aprond`'s and `examples/minimal`'s
   tests do. `apron/internal/core` is the connection runtime and request
-  parsing, and `apron/internal/extremote` what of `ext:remote` package
-  `apron` reads too (`Message.Mentioned`), which cannot import
-  `apron/ext/remote`. Packages `apron`, `apron/archive`, `apron/bot`, `apron/client`, `apron/feed`, and `apron/ext/remote` import nothing of
+  parsing. Packages `apron`, `apron/archive`, `apron/bot`, `apron/client`, `apron/feed`, and `apron/ext/remote` import nothing of
   `apron/server`, which a test of the module (`TestBoundary`) checks, so
   that a client imports them without the engine. It is all one module,
   released as one: a program that embeds the protocol requires

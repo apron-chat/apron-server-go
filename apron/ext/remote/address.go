@@ -5,8 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/apron-chat/apron-server-go/apron/internal/extremote"
+	"unicode"
 )
 
 // NormalizeAddress normalizes a remote server's address as ext:remote
@@ -42,7 +41,7 @@ func NormalizeAddress(address string) (string, error) {
 	if !validPort(u) {
 		return "", fmt.Errorf("apron: %q is no address: its port is not 1 to 65535", address)
 	}
-	normalized := strings.ToLower(scheme) + "://" + extremote.LowerHost(host)
+	normalized := strings.ToLower(scheme) + "://" + lowerHost(host)
 	if hasPath {
 		normalized += "/" + path
 	}
@@ -88,4 +87,60 @@ func DisplayHost(address string) string {
 var defaultPorts = map[string]string{
 	"ws": "80", "http": "80", "wss": "443", "https": "443",
 	"irc": "6667", "ircs": "6697",
+}
+
+// IDHost is the host of a server's address as the user_ids of its users
+// end with it ("Addresses"): the host, lowercased, and the port as
+// written, even the scheme's own, such as b.example:8443 for
+// wss://b.example:8443/ws. It is not the host a client shows (DisplayHost),
+// which leaves a default port out. It is "" for what is no such address:
+// without scheme:// and a host, or with user information.
+//
+// Mentioned reads a remote user's text with it ("Reading text").
+func IDHost(address string) string {
+	scheme, rest, ok := strings.Cut(address, "://")
+	if !ok || !validScheme(scheme) {
+		return ""
+	}
+	end := strings.IndexFunc(rest, func(r rune) bool { return r == '/' || r == '?' || r == '#' || r == '@' || isJSSpace(r) })
+	authority := rest
+	if end >= 0 {
+		if c := rest[end]; c != '/' && c != '?' && c != '#' {
+			return ""
+		}
+		authority = rest[:end]
+	}
+	if authority == "" {
+		return ""
+	}
+	return lowerHost(authority)
+}
+
+// lowerHost lowercases a host, and keeps its port as written, as IDHost
+// reads the host of an address and NormalizeAddress normalizes one.
+func lowerHost(hostport string) string {
+	i := strings.LastIndexByte(hostport, ':')
+	if i < 0 || strings.HasSuffix(hostport, "]") {
+		return strings.ToLower(hostport)
+	}
+	return strings.ToLower(hostport[:i]) + hostport[i:]
+}
+
+// validScheme reports whether scheme is a URL's scheme: a letter, then
+// letters, digits, +, ., and -.
+func validScheme(scheme string) bool {
+	for i, r := range scheme {
+		letter := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
+		if !letter && (i == 0 || !('0' <= r && r <= '9' || r == '+' || r == '.' || r == '-')) {
+			return false
+		}
+	}
+	return scheme != ""
+}
+
+// isJSSpace reports whether r is whitespace as a JavaScript regular
+// expression's \s matches it, so that IDHost reads an address as
+// apron-web's idHost does.
+func isJSSpace(r rune) bool {
+	return unicode.IsSpace(r) && r != 0x85 || r == 0xfeff
 }

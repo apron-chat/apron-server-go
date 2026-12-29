@@ -61,8 +61,7 @@
 //     [ErrClosed], a call on a connection that has ended, on either side;
 //   - the checks of what the protocol defines of a value: [ParseBody],
 //     [ValidID], room_list's filters ([RoomFilter]), what a server frame
-//     offers ([ServerInfo.Has], [ServerInfo.Offers]), and who an @id in a
-//     message's text mentions ([Message.Mentioned]);
+//     offers ([ServerInfo.Has], [ServerInfo.Offers]);
 //   - a client's connection ([Conn]), network or in-process, which a
 //     [Dialer] opens, for code that works on either, as packages bot and
 //     feed do;

@@ -11,11 +11,11 @@
 //     user ids, [CheckID] refuses an exact ID, and [DeriveUserID] gives its
 //     user_id, the same every time: [UserID] when the ID fits as it is,
 //     else [SuffixedUserID];
+//   - the reading of text: [Mentioned], who an @id in a message's text
+//     mentions, a remote author's read as their origin wrote it, and
+//     anyone else's as body.mentions says, so that any client uses it;
 //   - an owner's links: [Tokens], the mirrors a server links, by the
 //     token each signs in with, for apron/server's Config.Links.
-//
-// [github.com/apron-chat/apron-server-go/apron.Message.Mentioned] reads a
-// remote user's text as the extension says, without this package.
 //
 // It imports nothing of apron/server, so that a client, a bridge, or a
 // gateway without the engine imports it too.

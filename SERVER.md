@@ -4521,7 +4521,7 @@ has the parts the examples share.
    with `bridge.EditSuffix`. Read a message's text as clients do,
    relative to its author's origin, which matters for a remote author,
    such as a federated mirror's user in a shared room:
-   `apron.Message.Mentioned` is whom an `@id` mentions, by `mentions`,
+   `apron/ext/remote`'s `Mentioned` is whom an `@id` mentions, by `mentions`,
    and `bridge.MapMentions` writes each in the network's form, such as
    `<@U0456>` on Slack, a nick on IRC, or the network's ID on the webhook
    network, and leaves the others as text.

@@ -19,7 +19,7 @@
 // server has IRCv3's draft/relaymsg (RELAYMSG), and else starts with
 // their name, <ada>, which highlights no one of that nick
 // (Identities.Unhighlight). An @id of someone who spoke in the channel
-// lately, as its author's origin reads (apron.Message.Mentioned), is their
+// lately, as its author's origin reads (remote.Mentioned), is their
 // nick, which highlights them; a line from IRC stays as said, and, as IRC
 // has no markup for mentions, mentions no one (a bridge could guess whom
 // it addresses, "bob: ...", with an aprond/bridge Mentioner). The bridge
@@ -304,11 +304,11 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 
 // ircText is the text of the message m on IRC: each @id that mentions
 // someone who spoke in the channel lately, by the reading of text by its
-// author's origin (apron.Message.Mentioned), is their nick, which
+// author's origin (remote.Mentioned), is their nick, which
 // highlights them; any other @id stays text.
 func (b *Bridge) ircText(m apron.Message) string {
 	return bridge.MapMentions(m.Body.Text, m.Body.Format == apron.Markdown, func(id string) (string, bool) {
-		userID, ok := m.Mentioned(id)
+		userID, ok := remote.Mentioned(m, id)
 		if !ok {
 			return "", false
 		}

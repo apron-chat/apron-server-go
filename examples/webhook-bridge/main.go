@@ -25,7 +25,7 @@
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
 //     JSON, with the same header, and its message_id here as its id, each
 //     @id of a network's user, as its author's origin reads
-//     (apron.Message.Mentioned), as their ID there, @carol.
+//     (remote.Mentioned), as their ID there, @carol.
 //     The network may answer a new message with {"id": "..."}, its own
 //     ID of it, which the bridge records (aprond.Link.Record): a message
 //     handed to the bridge again, such as after a restart, is not sent
@@ -240,11 +240,11 @@ func (b *Bridge) networkID(userID string) string {
 
 // hookText is the text of the message m on the network: each @id that
 // mentions a user of the network, by the reading of text by its author's
-// origin (apron.Message.Mentioned), is @ and their ID there, theirs or
+// origin (remote.Mentioned), is @ and their ID there, theirs or
 // the one a person here claimed; any other @id stays as it is.
 func (b *Bridge) hookText(m apron.Message) string {
 	return bridge.MapMentions(m.Body.Text, m.Body.Format == apron.Markdown, func(id string) (string, bool) {
-		userID, ok := m.Mentioned(id)
+		userID, ok := remote.Mentioned(m, id)
 		if !ok {
 			return "", false
 		}

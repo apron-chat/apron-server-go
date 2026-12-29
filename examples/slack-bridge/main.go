@@ -31,7 +31,7 @@
 //     or else as the app, by their name and avatar, which the app's
 //     chat:write.customize scope lets it set (bridge.Identities), each
 //     @id of someone on Slack as a Slack mention, <@U0456>, as the text's
-//     author's origin reads (apron.Message.Mentioned), in
+//     author's origin reads (remote.Mentioned), in
 //     parts of at most 4,000 bytes (bridge.Split), each of whose ts the
 //     bridge records against the message (bridge.Outbox,
 //     aprond.Link.Record), so that its edits and deletion reach them, and
@@ -720,11 +720,11 @@ func toSlack(text string) string {
 
 // slackText is the text of the message m on Slack, escaped (toSlack): each
 // @id that mentions a user on Slack, by the reading of text by its
-// author's origin (apron.Message.Mentioned), is a Slack mention of them,
+// author's origin (remote.Mentioned), is a Slack mention of them,
 // <@U0456>, which notifies them there, and any other @id stays text.
 func (b *Bridge) slackText(m apron.Message) string {
 	return bridge.MapMentions(toSlack(m.Body.Text), m.Body.Format == apron.Markdown, func(id string) (string, bool) {
-		userID, ok := m.Mentioned(id)
+		userID, ok := remote.Mentioned(m, id)
 		if !ok {
 			return "", false
 		}

@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/internal/extremote"
 )
 
 // Key is the ext key (§4.13) of the draft extension ext:remote, which the
@@ -107,16 +106,3 @@ func Links(e apron.Ext) []string {
 	r, _ := Of(e)
 	return r.Links
 }
-
-// IDHost is the host of a server's address as the user_ids of its users
-// end with it ("Addresses"): the host, lowercased, and the port as
-// written, even the scheme's own, such as b.example:8443 for
-// wss://b.example:8443/ws. It is not the host a client shows (DisplayHost),
-// which leaves a default port out. It is "" for what is no such address:
-// without scheme:// and a host, or with user information.
-//
-// apron.Message.Mentioned reads a remote user's text with it ("Reading
-// text"): servers never rewrite a message's text, so a remote user's
-// reads as their own server, its origin, wrote it, with that server's IDs,
-// while body.mentions holds the users it mentions by their IDs here.
-func IDHost(address string) string { return extremote.IDHost(address) }
