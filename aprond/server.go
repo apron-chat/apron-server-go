@@ -223,6 +223,9 @@ type Server struct {
 	config Config
 
 	mu sync.RWMutex
+	// saving makes the saves of each message one at a time; a save takes
+	// its message's lock before mu (messageLocks).
+	saving messageLocks
 	// log is the single append-only log of every room (roomlog), which
 	// issues the log_id sequence; rooms are the rooms and the messages by
 	// message_id (rooms), which log their records in it.

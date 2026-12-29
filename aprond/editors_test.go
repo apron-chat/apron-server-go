@@ -8,9 +8,13 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron"
 )
 
 // ext:editors (apron's EXTENSIONS.md): a sender who sets ext.editors
@@ -166,14 +170,17 @@ func TestEditorsFilteredAsSaved(t *testing.T) {
 	bob.expectError(t, "message", "append-save", map[string]any{"message_id": appended, "room_id": "general", "body": map[string]any{"text": "mine"}}, CodeDenied)
 }
 
-// A sender's save that an editor's save overtakes while the sender's
-// filters run is filtered again on the editor's snapshot: edited_by never
-// names the editor on the sender's text.
+// An editor's save that comes while the sender's filters run waits for
+// the sender's save, and is then filtered on the sender's snapshot:
+// edited_by never names the editor on the sender's text, and names him on
+// his.
 func TestEditorsSenderSaveOvertaken(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	_, httpServer := newTestServer(t, extensionConfig(testExtension{"slow", func(r *Registrar) error {
+	var runs atomic.Int32
+	app, httpServer := newTestServer(t, extensionConfig(testExtension{"slow", func(r *Registrar) error {
 		r.FilterMessage(func(_ context.Context, d *Draft) error {
+			runs.Add(1)
 			if d.Text() == "alice's text" {
 				once.Do(func() {
 					close(entered)
@@ -193,30 +200,48 @@ func TestEditorsSenderSaveOvertaken(t *testing.T) {
 	alice.drain(t)
 	bob.drain(t)
 
-	// Alice's save waits in her filters while Bob's lands.
+	// Alice's save waits in her filters, and Bob's waits for it.
 	alice.write(t, map[string]any{"method": "message", "id": "alice-save", "params": map[string]any{
 		"room_id": "general", "message_id": id, "body": map[string]any{"text": "alice's text", "mentions": []any{bob.userID}},
 	}})
 	<-entered
-	_, saved := save(t, bob, "bob-save", map[string]any{"message_id": id, "body": map[string]any{"text": "bob's text"}})
-	if editors := saved["ext"].(map[string]any)["editors"].(map[string]any); editors["edited_by"] != bob.userID {
-		t.Fatalf("editors after bob's save %#v", editors)
+	bob.write(t, map[string]any{"method": "message", "id": "bob-save", "params": map[string]any{"message_id": id, "body": map[string]any{"text": "bob's text"}}})
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		app.saving.mu.Lock()
+		lock := app.saving.held[apron.LogID(parseID(t, id))]
+		waiting := lock != nil && lock.refs == 2
+		app.saving.mu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("bob's save never waited for alice's")
+		}
 	}
 	close(release)
 
-	var last map[string]any
-	reply := alice.readUntil(t, func(frame map[string]any) bool {
+	// Each snapshot as Bob receives it, by its text; then his reply.
+	snapshots := map[string]map[string]any{}
+	reply := bob.readUntil(t, func(frame map[string]any) bool {
 		if params, _ := frame["params"].(map[string]any); frame["method"] == "message" && params["message_id"] == id {
-			last = params
+			snapshots[params["body"].(map[string]any)["text"].(string)] = params
 		}
-		return frame["id"] == "alice-save"
+		return frame["id"] == "bob-save"
 	})
-	if reply["result"] == nil || last == nil {
-		t.Fatalf("alice's save: %#v, snapshot %#v", reply, last)
+	if reply["result"] == nil {
+		t.Fatalf("bob's save: %#v", reply)
 	}
 	want := map[string]any{"editors": map[string]any{"body.text": "mentioned"}}
-	if text := last["body"].(map[string]any)["text"]; text != "alice's text" || !reflect.DeepEqual(last["ext"], any(want)) {
-		t.Fatalf("after alice's save: text %q, ext %#v, want %#v", text, last["ext"], want)
+	if got := snapshots["alice's text"]; got == nil || !reflect.DeepEqual(got["ext"], any(want)) {
+		t.Fatalf("alice's snapshot %#v, want ext %#v", got, want)
+	}
+	want = map[string]any{"editors": map[string]any{"body.text": "mentioned", "edited_by": bob.userID}}
+	if got := snapshots["bob's text"]; got == nil || !reflect.DeepEqual(got["ext"], any(want)) {
+		t.Fatalf("bob's snapshot %#v, want ext %#v", got, want)
+	}
+	// The filter ran once for each save: the creation, Alice's, and Bob's.
+	if n := runs.Load(); n != 3 {
+		t.Fatalf("the filter ran %d times, want 3", n)
 	}
 }
 

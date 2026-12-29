@@ -817,20 +817,19 @@ type Draft struct {
 	Body apron.Body
 
 	// ext is what the request writes to the message's ext (§4.12), and
-	// filter the extension whose filter runs. record is the snapshot an
-	// edit replaces, and current its encoding as the save found it.
+	// filter the extension whose filter runs. current is the encoding of
+	// the snapshot an edit replaces.
 	ext     extObject
 	filter  string
-	record  *roomlog.Record
 	current jsontext.Value
 }
 
 // Current returns the message as the save found it, the snapshot that an
 // edit replaces, which may be a deletion's tombstone, or false for a new
 // message. Each call decodes it, into a copy of the caller's own. The
-// server saves the draft only onto that snapshot: if the message changes
-// meanwhile, it makes the draft again from the new one, and runs the
-// filters on that once more.
+// saves of a message are made one at a time, so no other save changes it
+// before this one: only the server may, as an upload or live text in its
+// embeds progresses, which the save keeps.
 func (d *Draft) Current() (apron.Message, bool) {
 	if d.current == nil {
 		return apron.Message{}, false
@@ -890,11 +889,11 @@ type extensionFilter struct {
 // other as an internal error. Filters run in the order they were added, on
 // messages to rooms their authors may see. The server checks the message
 // after them, so a message a filter passes may still be refused: a filter
-// that counts messages counts them from OnEvent instead, as a filter may
-// also run more than once for one edit: the server makes the draft again,
-// and filters it again, if the message changes while the filters run
-// (Draft.Current). The sender waits for filters, which run in the path of
-// the save's request, so they need to be quick.
+// that counts messages counts them from OnEvent instead. The sender waits
+// for filters, which run in the path of the save's request, so they need
+// to be quick; and the saves of a message are made one at a time, so the
+// next save of the message waits for them too (Draft.Current): a filter
+// must not wait for a save of the message it filters.
 //
 // What filters do not see: the text that live text (§4.8.3) appends, a
 // terminal's output and title, uploads, reactions, and room titles; a
@@ -973,8 +972,8 @@ func (s *Server) filterProfile(c *client, p apron.MeParams) *Error {
 // saved. Such a save changes only the text: the server keeps the room,
 // the reply, the rest of the body, and the ext of the message, but for
 // what the filters write with Draft.SetExt, and refuses it while live
-// text still writes into the text (§4.8.5). If the message changes before
-// the save, the server asks again about the new snapshot.
+// text still writes into the text (§4.8.5). No other save changes the
+// message before this one is made (Draft.Current).
 //
 // Open finds the Editor by its method, so an extension that wraps
 // another in a struct of its own implements Editor only when the struct
@@ -1018,8 +1017,7 @@ func (s *Server) draftLocked(u *userState, d *Draft) (filters []extensionFilter,
 		return nil, false
 	}
 	records := m.Records()
-	d.record = records[len(records)-1]
-	d.current = d.record.Raw
+	d.current = records[len(records)-1].Raw
 	if m.Owner() == u.id {
 		return s.filters, false
 	}

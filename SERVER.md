@@ -3465,10 +3465,10 @@ rest of the server does:
   One extension may be the server's `Editor`, as `ext:editors` is: its
   `CanEdit` decides, before the filters, whether someone other than the
   sender may save a message's text, which changes only `body.text` and
-  what filters write in `ext`. The filters and `CanEdit` decide on the
-  message as the save found it, and if it changes meanwhile they decide
-  again on the new snapshot, so a filter may run more than once for an
-  edit. Its profile filters (`FilterProfile`) see each `me` before it is
+  what filters write in `ext`. The saves of a message are made one at a
+  time, so the filters and `CanEdit` run once for each, on the message as
+  the save found it, and the next save of the message waits for them. Its
+  profile filters (`FilterProfile`) see each `me` before it is
   applied, and may refuse it.
 - Its bots are accounts with role `bot` (§3.3.4) that one extension owns,
   on connections in the server's process that send requests as clients do,

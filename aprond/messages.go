@@ -65,30 +65,18 @@ func (m *messageState) info() *messageInfo {
 // with no text and no embeds is invalid_params (§3.5.1). A new message is a
 // save with no message_id, as backend.Message makes it.
 //
-// The extensions decide on an edit (Editor, Registrar.FilterMessage)
-// outside s.mu, on the message's snapshot as they found it, and the save
-// goes only onto that snapshot: if it changed meanwhile, they decide again
-// on the new one, up to saveAttempts times in all, and then the save is
-// refused, to try again.
+// The extensions decide on a save (Editor, Registrar.FilterMessage)
+// outside s.mu, on the message as the save finds it. The saves of an
+// existing message are made one at a time (messageLocks), so no other save
+// lands meanwhile: only the server's own snapshots of an upload's or live
+// text's progress may (republishLocked), which change neither the
+// message's mentions nor its ext, and whose embeds and text the save takes
+// as they are when it commits.
 func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[apron.MessageResult]) *Error {
-	for attempt := 1; ; attempt++ {
-		if stale, err := s.saveOnto(c, p, reply, attempt == saveAttempts); !stale {
-			return err
-		}
+	if p.MessageID != 0 {
+		lock := s.saving.lock(p.MessageID)
+		defer s.saving.unlock(lock)
 	}
-}
-
-// saveAttempts bounds how often a save is made on a message that changes
-// while the extensions decide on it: concurrent saves of one message, such
-// as a sender's from two connections, each of which merges into the
-// snapshot it lands on (§4.4), need a few. The bound stops a filter that
-// changes the message it filters from saving without end.
-const saveAttempts = 16
-
-// saveOnto is saveMessage once: stale when the snapshot the extensions
-// decided on is no longer the message's, which it then leaves as it is,
-// unless last, when it refuses the save.
-func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apron.MessageResult], last bool) (stale bool, err *Error) {
 	roomID := s.roomFor(c, p.RoomID)
 	messageID, replacing := "", p.MessageID != 0
 	if replacing {
@@ -106,10 +94,10 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 	var body *apron.Body
 	if !deleted {
 		if p.Body.IsZero() {
-			return false, apron.Missing("body")
+			return apron.Missing("body")
 		}
 		if err := messages.CheckBody(&p.Body); err != nil {
-			return false, err
+			return err
 		}
 		body = &p.Body
 	}
@@ -133,10 +121,10 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 	if replayed, err := s.replayLocked(u, roomID, key, replacing); replayed != 0 || err != nil {
 		s.mu.RUnlock()
 		if err != nil {
-			return false, err
+			return err
 		}
 		_ = reply.Send(apron.MessageResult{MessageID: replayed})
-		return false, nil
+		return nil
 	}
 	if !deleted {
 		// The draft's own body, which the filters may change in place, and
@@ -149,10 +137,8 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 		filters, other = s.draftLocked(u, draft)
 	}
 	s.mu.RUnlock()
-	// decided is set when the extensions decided on the snapshot that the
-	// draft replaces, and edits when the Editor let the user save another's
-	// text.
-	decided, edits := draft != nil && draft.record != nil && (other || len(filters) > 0), false
+	// edits is set when the Editor let the user save another's text.
+	edits := false
 	if draft != nil {
 		request := body
 		if other {
@@ -168,7 +154,7 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 			}
 		}
 		if err := s.runFilters(c, filters, draft, request); err != nil {
-			return false, err
+			return err
 		}
 		body, extWrite = &draft.Body, draft.ext
 	}
@@ -176,31 +162,31 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 	s.lockAs(c)
 	defer s.unlock()
 	if c.conn.Closing() {
-		return false, connectionClosing()
+		return connectionClosing()
 	}
 	if replayed, err := s.replayLocked(u, roomID, key, replacing); replayed != 0 || err != nil {
 		if err != nil {
-			return false, err
+			return err
 		}
 		_ = reply.Send(apron.MessageResult{MessageID: replayed})
-		return false, nil
+		return nil
 	}
 	if !replacing {
 		// A post that its limits refuse joins nothing: they are taken
 		// below, once the post passes the rest.
 		if err := s.postRefusalLocked(c); err != nil {
-			return false, err
+			return err
 		}
 		if err := s.autoJoinLocked(c, roomID); err != nil {
-			return false, err
+			return err
 		}
 	}
 	destination := s.visibleRoomLocked(u, roomID)
 	if destination == nil {
-		return false, invalidParams("Unknown room %q", roomID)
+		return invalidParams("Unknown room %q", roomID)
 	}
 	if !s.permitsLocked(u, CapWrite) {
-		return false, s.refusedLocked(u, writeRefusal(destination))
+		return s.refusedLocked(u, writeRefusal(destination))
 	}
 	from := u.from()
 	var current *messageState
@@ -210,15 +196,7 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 	if replacing {
 		current = s.visibleMessageLocked(u, messageID)
 		if current == nil {
-			return false, invalidParams("Unknown message %q", messageID)
-		}
-		// The extensions decided on the message as it was: it changed
-		// since.
-		if records := current.Records(); decided && records[len(records)-1] != draft.record {
-			if !last {
-				return true, nil
-			}
-			return false, &Error{Code: CodeDenied, Message: "The message changed while it was saved; try again"}
+			return invalidParams("Unknown message %q", messageID)
 		}
 		// An admin or moderator deletes any message it sees, as it removes
 		// people from rooms (CapDeleteMessages); edits and moves stay the
@@ -226,11 +204,11 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 		moderating := deleted && s.permitsLocked(u, CapDeleteMessages)
 		if current.Owner() != u.id && !moderating {
 			if !edits {
-				return false, &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
+				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
 			}
 			// Live text is still writing into body.text (§4.8.5).
 			if hasLiveAppend(current.Current()) {
-				return false, &Error{Code: CodeDenied, Message: "The message's text is still being written"}
+				return &Error{Code: CodeDenied, Message: "The message's text is still being written"}
 			}
 			// The save keeps every other field, so it neither moves the
 			// message nor changes what it replies to.
@@ -248,9 +226,9 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 		switch source := s.rooms.Get(current.RoomID()); {
 		case source == destination:
 		case s.revealsLocked(source, destination):
-			return false, &Error{Code: CodeDenied, Message: "A message cannot move to a room that fewer people can see"}
+			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that fewer people can see"}
 		case s.tierRevealsLocked(destination, source):
-			return false, &Error{Code: CodeDenied, Message: "A message cannot move to a room that people who cannot see its room see"}
+			return &Error{Code: CodeDenied, Message: "A message cannot move to a room that people who cannot see its room see"}
 		}
 		from = current.From()
 		// An edit that names a remote ID alone keeps the remote room the
@@ -261,18 +239,18 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 			}
 		}
 		if other := s.remoteMessageLocked(key); other != nil && other != current {
-			return false, invalidParams("The remote message %s of %s is message %s here", named.MessageID, named.RoomID, other.ID())
+			return invalidParams("The remote message %s of %s is message %s here", named.MessageID, named.RoomID, other.ID())
 		}
 	}
 	if hasReply {
 		target := s.visibleMessageLocked(u, replyID)
 		if target == nil || (replacing && replyID == messageID) {
-			return false, invalidParams("reply_to must name another existing message")
+			return invalidParams("reply_to must name another existing message")
 		}
 		// A reply names its target's message_id to everyone who sees the
 		// reply, so it may not name a message some of them cannot see.
 		if s.revealsLocked(destination, s.rooms.Get(target.RoomID())) {
-			return false, &Error{Code: CodeDenied, Message: "A reply cannot quote a message that fewer people can see"}
+			return &Error{Code: CodeDenied, Message: "A reply cannot quote a message that fewer people can see"}
 		}
 	}
 	// previous is the snapshot the save replaces.
@@ -286,7 +264,7 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 		// The rest of the body is the sender's: the whole stays a body that
 		// its sender can send back in one frame (ReadLimit).
 		if encodedSize(body) > int(s.config.ReadLimit) {
-			return false, &Error{Code: CodeTooLarge, Message: "The message would be too large to send back"}
+			return &Error{Code: CodeTooLarge, Message: "The message would be too large to send back"}
 		}
 		replyID = previous.ReplyID()
 		hasReply = replyID != ""
@@ -316,18 +294,18 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 			}
 		}
 		if err := messages.CheckExt(ext); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if !replacing {
 		if !body.HasContent() {
-			return false, invalidParams("A new message needs text or embeds")
+			return invalidParams("A new message needs text or embeds")
 		}
 		if err := s.admitPostLocked(u); err != nil {
-			return false, err
+			return err
 		}
 		if err := s.admitLinkPostLocked(c); err != nil {
-			return false, err
+			return err
 		}
 	}
 
@@ -346,7 +324,7 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 		copying := c.delegation.link() != "" && s.mirrorsLocked(c.delegation.link(), destination)
 		embeds, written, err = s.resolveEmbedsLocked(c, u, messageID, previous, body, copying)
 		if err != nil {
-			return false, err
+			return err
 		}
 		// body was decoded for this request, so it is the snapshot's own.
 		if body.Embeds = embeds; len(embeds) == 0 {
@@ -418,7 +396,7 @@ func (s *Server) saveOnto(c *client, p apron.EditParams, reply server.Reply[apro
 	}
 	result.Embeds = written
 	_ = reply.Send(result)
-	return false, nil
+	return nil
 }
 
 // commitSnapshotLocked logs a message snapshot (rooms.Table.Snapshot) and
