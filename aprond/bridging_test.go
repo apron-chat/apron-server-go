@@ -1202,7 +1202,7 @@ func TestRetryEventAfter(t *testing.T) {
 		if tr.text == "wait 1" {
 			retried = tr.at
 		}
-		if tr.text == "g1" {
+		if tr.text == "g1" && !retried.IsZero() {
 			// The waiting partition holds no goroutine meanwhile.
 			f := host.partitioned
 			f.mu.Lock()
@@ -1214,8 +1214,12 @@ func TestRetryEventAfter(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"wait 1", "g1", "wait 1", "after"}; !slices.Equal(got, want) {
-		t.Fatalf("handed %q, want %q", got, want)
+	// The partitions' calls run at once, in no order between them: g1 may
+	// be handed before wait 1 is first, but not after it is again, and
+	// the slow room's events stay in order.
+	slowRoom := slices.DeleteFunc(slices.Clone(got), func(text string) bool { return text == "g1" })
+	if want := []string{"wait 1", "wait 1", "after"}; !slices.Equal(slowRoom, want) || slices.Index(got, "g1") > 1 {
+		t.Fatalf("handed %q, want g1 before wait 1 is handed again, then after", got)
 	}
 	if d := retried.Sub(start); d < 200*time.Millisecond || d > 900*time.Millisecond {
 		t.Fatalf("handed again after %v, want its delay of 200ms", d)
