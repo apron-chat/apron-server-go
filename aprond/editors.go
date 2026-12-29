@@ -1,6 +1,9 @@
 package aprond
 
 import (
+	"context"
+	"encoding/json/jsontext"
+
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -14,15 +17,35 @@ import (
 // included, and marks such a snapshot with ext.editors.edited_by
 // (editors.WithEditedBy).
 
-// sharesText reports whether userID, who is not its sender, may save the
-// body.text of the message whose current snapshot is snapshot: never
-// where an extension replaces ext:editors.
-func (s *Server) sharesText(snapshot *roomlog.Message, userID string) bool {
-	if snapshot.Deleted || !s.builtin(editors.Key) {
-		return false
+// shareEditors is ext:editors' save hook (Registrar.PrepareSave): it
+// shares the text of another's message whose grant names the saver, and
+// stamps edited_by on such a save; requests do not set edited_by, and the
+// sender's save removes it.
+func shareEditors(_ context.Context, s *Save) {
+	if s.Sender != s.By.ID {
+		if grant, _ := editors.Of(s.Ext); grant.SharesText(s.Mentions, s.By.ID) {
+			s.Share()
+			setEditors(s, editors.WithEditedBy(s.Ext, s.By.ID))
+		}
+		return
 	}
-	grant, _ := editors.Of(snapshot.Ext)
-	return grant.SharesText(snapshot.Mentions(), userID)
+	ext := s.Ext
+	if write := s.Write(); write != nil {
+		ext = apron.Ext{editors.Key: write}
+	}
+	var value map[string]jsontext.Value
+	if ext.Get(editors.Key, &value) && value["edited_by"] != nil {
+		setEditors(s, editors.WithEditedBy(ext, ""))
+	}
+}
+
+// setEditors writes ext.editors of ext, clearing it where ext has none.
+func setEditors(s *Save, ext apron.Ext) {
+	if value := ext[editors.Key]; value != nil {
+		_ = s.SetExt(value)
+	} else {
+		_ = s.SetExt(nil)
+	}
 }
 
 // sharedTextBody is the body of a save of only body.text: the current

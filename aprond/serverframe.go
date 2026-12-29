@@ -204,11 +204,11 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	// Each extension that advertises (Host.Advertise) adds its capability,
 	// ext:<name>, and its data under its name in ext (EXTENSIONS.md).
 	for _, name := range slices.Sorted(maps.Keys(s.advertised)) {
-		if !revealed {
-			break
+		if !revealed && !s.advertised[name].public {
+			continue
 		}
 		info.Capabilities = append(info.Capabilities, "ext:"+name)
-		if value := s.advertised[name]; len(value) > 0 {
+		if value := s.advertised[name].value; len(value) > 0 {
 			if ext == nil {
 				ext = make(apron.Ext)
 			}

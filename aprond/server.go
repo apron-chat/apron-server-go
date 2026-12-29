@@ -24,6 +24,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -339,9 +340,12 @@ type Server struct {
 	// The extensions' state (extension.go): the capabilities and ext they
 	// advertise, their HTTP routes, message filters, and kept
 	// values by entry kind and key. Registration takes s.mu.
-	advertised map[string]jsontext.Value
+	advertised map[string]advertised
 	routes     []route
 	filters    []extensionFilter
+	savers     []extensionSaver
+	// profileFilters are the extensions' FilterProfile functions.
+	profileFilters []profileFilter
 	// takeovers are the extensions' TakeOver functions, in order, and
 	// profileHooks their OnProfile functions.
 	takeovers    []takeover
@@ -505,7 +509,7 @@ func Open(config Config) (*Server, error) {
 
 		commands:   coreCommands(replaced),
 		replaced:   replaced,
-		advertised: make(map[string]jsontext.Value),
+		advertised: make(map[string]advertised),
 		extData:    kv.New(),
 		logger:     logger,
 	}
@@ -632,6 +636,9 @@ func Open(config Config) (*Server, error) {
 		s.unlock()
 		s.sweeping.Add(1)
 		go s.sweepHistory(s.nextPass(backlog))
+	}
+	if s.builtin(editors.Key) {
+		s.savers = append(s.savers, extensionSaver{&Host{s: s, name: editors.Key}, shareEditors})
 	}
 	err = s.initExtensions(config.Extensions)
 	if err == nil {

@@ -9,7 +9,6 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -98,7 +97,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// acts as (actingClient), throughout. The extensions' filters see what is saved, outside s.mu, and
 	// may change it or refuse it (Registrar.FilterMessage).
 	var draft *Draft
-	var filters []extensionFilter
+	var ready prepared
 	s.mu.RLock()
 	u := c.user
 	// A post of a remote message the index has is a resend: it is answered
@@ -113,16 +112,20 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	}
 	if !deleted {
 		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
-		filters = s.filtersLocked(u, draft)
+		ready = s.prepareLocked(u, draft)
 	}
 	s.mu.RUnlock()
-	sharedFiltered := false
+	// shared is the record of the snapshot of another's message whose
+	// text a save hook lets the user save (Save.Share), as ext:editors
+	// does.
+	var shared *roomlog.Record
 	if draft != nil {
+		var filters []extensionFilter
+		filters, shared = s.prepare(c, ready, draft)
 		if err := s.runFilters(c, filters, draft); err != nil {
 			return err
 		}
 		body, extWrite = &draft.Body, draft.ext
-		sharedFiltered = draft.shared
 	}
 
 	s.lockAs(c)
@@ -156,8 +159,8 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	}
 	from := u.from()
 	var current *messageState
-	// editor is set for a save by a mentioned user of the text that the
-	// sender shares (ext:editors), which changes only body.text.
+	// editor is set for a save of the text that a save hook shares with
+	// the user (Save.Share), which changes only body.text.
 	editor := false
 	if replacing {
 		current = s.visibleMessageLocked(u, messageID)
@@ -169,16 +172,15 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// author's.
 		moderating := deleted && s.permitsLocked(u, CapDeleteMessages)
 		if current.Owner() != u.id && !moderating {
-			if deleted || !s.sharesText(current.Current(), u.id) {
+			if deleted || shared == nil {
 				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
 			}
 			// Live text is still writing into body.text (§4.8.5).
 			if hasLiveAppend(current.Current()) {
 				return &Error{Code: CodeDenied, Message: "The message's text is still being written"}
 			}
-			// The filters ran before the grant or the mention reached this
-			// user, so they skipped the save: it goes only filtered.
-			if len(s.filters) > 0 && !sharedFiltered {
+			// The hooks shared the message as it was: it changed since.
+			if records := current.Records(); records[len(records)-1] != shared {
 				return &Error{Code: CodeDenied, Message: "The message changed while it was saved; try again"}
 			}
 			// The save keeps every other field, so it neither moves the
@@ -239,7 +241,6 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		replyID = previous.ReplyID()
 		hasReply = replyID != ""
-		extWrite = nil
 	}
 	// ext merges into the current snapshot's, and the limit applies to the
 	// result: one over it is too_large and changes nothing (§4.12). A
@@ -253,20 +254,14 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if previous != nil && !previous.Deleted {
 			kept = previous.Ext
 		}
+		// An editor's save writes only what the hooks set (Save.SetExt),
+		// which the filters saw as its write.
 		ext = mergeExt(kept, extWrite)
-		// ext:editors: edited_by names who saved the snapshot, when not
-		// the sender, and requests do not set it, unless an extension
-		// replaces ext:editors. ext:remote: what a link saves of its own,
-		// as a remote user or as a person who granted it, carries the
-		// remote it is from, which the server sets (remoteOf); its save
-		// of another's shared text is told by edited_by, and leaves the
-		// author's remote as it was.
-		if editor {
-			ext = editors.WithEditedBy(ext, u.id)
-		} else {
-			if s.builtin(editors.Key) {
-				ext = editors.WithEditedBy(ext, "")
-			}
+		// ext:remote: what a link saves of its own, as a remote user or as
+		// a person who granted it, carries the remote it is from, which
+		// the server sets (remoteOf); its save of another's shared text
+		// leaves the author's remote as it was.
+		if !editor {
 			if origin, ok := remoteOf(c, u, previous, named); ok {
 				ext = stampRemote(ext, origin)
 			}

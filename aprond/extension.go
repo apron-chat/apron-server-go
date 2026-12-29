@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
 )
 
@@ -145,10 +147,10 @@ const (
 //
 // Each callback an extension registers runs either in the path of the
 // request it is for, which waits for it, with a context canceled when the
-// request's connection closes (Command, Method, FilterMessage, Handle,
-// ExternalSignIn), or on a goroutine of its own, which never runs two of
-// its calls at once, with a context canceled at Shutdown (OnEvent,
-// OnEventFrom, Follow, OnHistory, Host.Go).
+// request's connection closes (Command, Method, FilterMessage,
+// PrepareSave, FilterProfile, Handle, ExternalSignIn), or on a goroutine
+// of its own, which never runs two of its calls at once, with a context
+// canceled at Shutdown (OnEvent, OnEventFrom, Follow, OnHistory, Host.Go).
 type Host struct {
 	s      *Server
 	name   string
@@ -718,8 +720,18 @@ func (r *Registrar) Method(name string, fn MethodFunc) {
 // frame (PROTOCOL.md §3.1), with value, encoded now, under its name in the
 // frame's ext unless value is nil. Called after Init, it sends every
 // connection a new server frame. A value that does not encode as JSON is
-// an error, and changes nothing.
-func (h *Host) Advertise(value any) error {
+// an error, and changes nothing. The frame of a connection that has not
+// signed in, where only some may (frameView), lists it only after
+// AdvertisePublic.
+func (h *Host) Advertise(value any) error { return h.advertise(value, false) }
+
+// AdvertisePublic is Advertise, and lists the capability also in the
+// frame a connection gets before it signs in, which otherwise holds only
+// what signing in needs: for a capability that tells nothing of the
+// server's people, rooms, or content, such as ext:editors.
+func (h *Host) AdvertisePublic(value any) error { return h.advertise(value, true) }
+
+func (h *Host) advertise(value any, public bool) error {
 	var encoded jsontext.Value
 	if value != nil {
 		var err error
@@ -730,10 +742,23 @@ func (h *Host) Advertise(value any) error {
 	s := h.s
 	s.mu.Lock()
 	defer s.unlock()
-	s.advertised[h.name] = encoded
+	s.advertised[h.name] = advertised{encoded, public}
 	s.announceServerLocked()
 	return nil
 }
+
+// advertised is what an extension advertises (Host.Advertise): its value,
+// encoded, and whether connections that have not signed in are told.
+type advertised struct {
+	value  jsontext.Value
+	public bool
+}
+
+// Config is the server's configuration, as Open completed it with its
+// defaults: what Config.Extensions read of it, such as MaxPrivateRooms. It
+// is a copy, whose changes do nothing; read the slices and maps it holds,
+// which are the server's, without changing them.
+func (h *Host) Config() Config { return h.s.config }
 
 // route is an HTTP route an extension serves.
 type route struct {
@@ -786,9 +811,6 @@ type Draft struct {
 	// filter the extension whose filter runs.
 	ext    extObject
 	filter string
-	// shared is set when the filters ran on a save of the text that the
-	// sender shares with its saver (ext:editors).
-	shared bool
 }
 
 // Text is the body's text.
@@ -840,8 +862,8 @@ type extensionFilter struct {
 // to be quick.
 //
 // What filters do not see: the text that live text (§4.8.3) appends, a
-// terminal's output and title, uploads, reactions, room titles, and
-// profiles.
+// terminal's output and title, uploads, reactions, and room titles; a
+// profile's change is FilterProfile's.
 func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) {
 	r.register("a filter", func() error {
 		if fn == nil {
@@ -852,45 +874,233 @@ func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) 
 	})
 }
 
-// filterMessage runs the filters on a message c's user saves, as the
-// opening text of an /embed-append is (filtersLocked, runFilters).
+// filterMessage runs the filters on a new message c's user saves, as the
+// opening text of an /embed-append is (runFilters), unless the user may not
+// see its room, which the server refuses unfiltered.
 func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	s.mu.RLock()
-	filters := s.filtersLocked(c.user, d)
+	d.From = userViewOf(c.user)
+	filters := s.filters
+	if s.visibleRoomLocked(c.user, d.RoomID) == nil {
+		filters = nil
+	}
 	s.mu.RUnlock()
 	return s.runFilters(c, filters, d)
 }
 
-// filtersLocked makes d the message that u saves as the filters see it,
-// and returns the filters to run on it. A message to a room its author may
-// not see, or an edit of a message that is not theirs and does not share
-// its text with them (ext:editors), is left to the server to refuse,
-// unfiltered: none run on it. A save of shared text is filtered as it will
-// be saved: in the message's room, with its reply and the rest of its
-// body, and only the request's text.
-func (s *Server) filtersLocked(u *userState, d *Draft) []extensionFilter {
-	filters := s.filters
-	d.From = userViewOf(u)
-	allowed := s.visibleRoomLocked(u, d.RoomID) != nil
-	if allowed && d.MessageID != 0 {
-		m := s.visibleMessageLocked(u, d.MessageID.String())
-		switch {
-		case m == nil:
-			allowed = false
-		case m.Owner() == u.id:
-		case s.sharesText(m.Current(), u.id):
-			snapshot := m.Current()
-			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
-			d.Body = sharedTextBody(snapshot, d.Body)
-			d.shared = len(filters) > 0
-		default:
-			allowed = false
+// Save is a save of a message as PrepareSave sees it: a new message, or an
+// edit or a move of one, before the filters (FilterMessage) and the
+// server's checks. Deletions are none. A Save is the hook's for its call:
+// it keeps nothing of it past it.
+type Save struct {
+	// By saves the message, and Sender is the user_id of the message's
+	// sender: By.ID for a new message.
+	By     User
+	Sender string
+	// Ext and Mentions are the ext and body.mentions of the message as the
+	// save found it, the snapshot it replaces: none for a new message, or
+	// one deleted.
+	Ext      apron.Ext
+	Mentions []string
+
+	// write is what the request writes to the message's ext, set what the
+	// hooks write instead, and name the extension whose hook runs. shared
+	// is set by Share.
+	write, set extObject
+	name       string
+	shared     bool
+}
+
+// Write is what the request writes to the message's ext under the
+// extension's name (§4.12), nil for nothing.
+func (s *Save) Write() jsontext.Value { return slices.Clone(s.write[s.name]) }
+
+// SetExt writes value under the extension's name in the message's ext, in
+// place of what the request writes there, encoded now; nil clears it. A
+// value that does not encode as JSON is an error, and changes nothing.
+func (s *Save) SetExt(value any) error {
+	encoded := jsontext.Value(`{}`) // an empty value clears the key (§4.12)
+	if value != nil {
+		var err error
+		if encoded, err = apron.Marshal(value); err != nil {
+			return fmt.Errorf("apron: ext value: %w", err)
 		}
 	}
-	if !allowed {
+	if s.set == nil {
+		s.set = make(extObject)
+	}
+	s.set[s.name] = encoded
+	return nil
+}
+
+// Share lets By, who is not the message's sender, save its text, as
+// ext:editors lets the users a message mentions (package
+// aprond/ext/editors). Such a save changes only body.text: the server
+// keeps the message's room, its reply, the rest of its body, and its ext,
+// but for what the hooks write with SetExt, and it ignores the rest of the
+// request. The filters see it as it will be saved. Without Share, only the
+// sender may edit or move a message.
+func (s *Save) Share() { s.shared = true }
+
+type extensionSaver struct {
+	host *Host
+	fn   func(ctx context.Context, s *Save)
+}
+
+// PrepareSave calls fn with each save of a message, new or an edit or a
+// move, before the filters (FilterMessage), in the order the hooks were
+// added, on messages to rooms their savers may see. fn may let someone other
+// than the sender save the text (Save.Share), and set what the save writes
+// under the extension's name in the message's ext (Save.SetExt), such as
+// who saved it. It decides on the message as the save found it: an edit by
+// someone other than the sender that it shares is refused, to try again,
+// if the message changes before the save. Like filters, fn runs in the path
+// of the save's request.
+func (r *Registrar) PrepareSave(fn func(ctx context.Context, s *Save)) {
+	r.register("a save hook", func() error {
+		if fn == nil {
+			return errors.New("a save hook needs a function")
+		}
+		r.s.savers = append(r.s.savers, extensionSaver{r.Host, fn})
+		return nil
+	})
+}
+
+type profileFilter struct {
+	host *Host
+	fn   func(ctx context.Context, u User, p apron.MeParams) error
+}
+
+// FilterProfile checks each `me` request (§3.3.2), a person's, a guest's,
+// or a bot's, before the server applies it: fn may refuse it by returning
+// an error, an *Error with its code, or any other as an internal error,
+// such as a value under the extension's name in p.Ext that it does not
+// take. u is the user as it was before the change, and p the request's
+// params, the call's own copy. Filters run in the order they were added,
+// in the path of the request, before the server's own checks, so a change
+// a filter passes may still be refused.
+func (r *Registrar) FilterProfile(fn func(ctx context.Context, u User, p apron.MeParams) error) {
+	r.register("a profile filter", func() error {
+		if fn == nil {
+			return errors.New("a profile filter needs a function")
+		}
+		r.s.profileFilters = append(r.s.profileFilters, profileFilter{r.Host, fn})
+		return nil
+	})
+}
+
+// filterProfile runs the profile filters on c's `me` request.
+func (s *Server) filterProfile(c *client, p apron.MeParams) *Error {
+	if len(s.profileFilters) == 0 {
 		return nil
 	}
-	return filters
+	s.mu.RLock()
+	u := userViewOf(c.user)
+	s.mu.RUnlock()
+	ctx := s.requestContext(c)
+	for _, filter := range s.profileFilters {
+		copied := p
+		copied.Ext = maps.Clone(p.Ext)
+		if err := filter.fn(ctx, u, copied); err != nil {
+			return filter.host.protocolError(err)
+		}
+	}
+	return nil
+}
+
+// prepared is what saveMessage takes of a message before it saves it,
+// under s.mu, for the hooks and filters it runs outside it.
+type prepared struct {
+	// allowed is false for a save the server refuses unfiltered: of a
+	// message to a room the saver may not see, or of a message it does not
+	// see.
+	allowed bool
+	save    *Save
+	// shared is the record of the snapshot of another's message that the
+	// save shares (Save.Share), and body, roomID, and replyTo what the save
+	// of its text saves (sharedTextBody).
+	shared  *roomlog.Record
+	body    apron.Body
+	roomID  string
+	replyTo apron.LogID
+}
+
+// prepareLocked takes what the hooks and filters of d's save, by u, need.
+func (s *Server) prepareLocked(u *userState, d *Draft) prepared {
+	p := prepared{allowed: s.visibleRoomLocked(u, d.RoomID) != nil}
+	d.From = userViewOf(u)
+	var m *messageState
+	if d.MessageID != 0 {
+		if m = s.visibleMessageLocked(u, d.MessageID.String()); m == nil {
+			p.allowed = false
+		}
+	}
+	switch {
+	case !p.allowed:
+		return p
+	case len(s.savers) == 0:
+		// Only the sender saves a message.
+		p.allowed = m == nil || m.Owner() == u.id
+		return p
+	}
+	p.save = &Save{By: d.From, Sender: u.id, write: d.ext}
+	if m == nil {
+		return p
+	}
+	snapshot := m.Current()
+	p.save.Sender = m.Owner()
+	if !snapshot.Deleted {
+		p.save.Ext, p.save.Mentions = maps.Clone(snapshot.Ext), slices.Clone(snapshot.Mentions())
+	}
+	if m.Owner() != u.id && !snapshot.Deleted {
+		records := m.Records()
+		p.shared, p.body = records[len(records)-1], sharedTextBody(snapshot, d.Body)
+		p.roomID, p.replyTo = m.RoomID(), logIDOf(snapshot.ReplyID())
+	}
+	return p
+}
+
+// prepare runs the save hooks on d's save, outside s.mu, and returns the
+// filters to run on it, and the record of the snapshot of another's
+// message whose text it saves, if any. A save of shared text is filtered as it will be saved:
+// in the message's room, with its reply and the rest of its body, and only
+// the request's text.
+func (s *Server) prepare(c *client, p prepared, d *Draft) ([]extensionFilter, *roomlog.Record) {
+	if p.save != nil {
+		ctx := s.requestContext(c)
+		for _, saver := range s.savers {
+			p.save.name = saver.host.name
+			saver.fn(ctx, p.save)
+		}
+	}
+	var shared *roomlog.Record
+	switch {
+	case p.save == nil:
+	case p.shared != nil && p.save.shared:
+		shared = p.shared
+		d.RoomID, d.ReplyTo, d.Body, d.ext = p.roomID, p.replyTo, p.body, p.save.set
+	case p.save.Sender != p.save.By.ID:
+		// Another's message, which only its sender saves: the server
+		// refuses the save unfiltered.
+		p.allowed = false
+	case p.save.set != nil:
+		d.ext = mergeWrite(d.ext, p.save.set)
+	}
+	if !p.allowed {
+		return nil, shared
+	}
+	return s.filters, shared
+}
+
+// mergeWrite is the ext write of a request, with the keys of set in place
+// of its own.
+func mergeWrite(write, set extObject) extObject {
+	merged := maps.Clone(write)
+	if merged == nil {
+		merged = make(extObject, len(set))
+	}
+	maps.Copy(merged, set)
+	return merged
 }
 
 // runFilters runs filters on d, outside s.mu, and checks what they leave:

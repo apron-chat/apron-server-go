@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -473,6 +474,50 @@ func TestExtensionFilter(t *testing.T) {
 	}
 	if filtered.Load() != before {
 		t.Fatal("a message to an unknown room was filtered")
+	}
+}
+
+// A profile filter sees a me request before it is applied, and may refuse
+// it.
+func TestExtensionFilterProfile(t *testing.T) {
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"tz", func(r *Registrar) error {
+		r.FilterProfile(func(_ context.Context, u User, p apron.MeParams) error {
+			var zone string
+			if p.Ext.Get("tz", &zone) && zone == "Europe/Atlantis" {
+				return InvalidParams(zone + " is no time zone, " + u.Name)
+			}
+			return nil
+		})
+		return nil
+	}}))
+	c := dialTestClient(t, httpServer)
+	c.result(t, "me", "name", map[string]any{"name": "Ada"})
+	frame := c.call(t, "me", "atlantis", map[string]any{"ext": map[string]any{"tz": "Europe/Atlantis"}})
+	if errorCode(frame) != CodeInvalidParams || frame["error"].(map[string]any)["message"] != "Europe/Atlantis is no time zone, Ada" {
+		t.Fatalf("me with no zone = %#v", frame)
+	}
+	if result := c.result(t, "me", "oslo", map[string]any{"ext": map[string]any{"tz": "Europe/Oslo"}}); !strings.Contains(fmt.Sprint(result), "Europe/Oslo") {
+		t.Fatalf("me = %#v", result)
+	}
+}
+
+// Before a sign-in that only some may make, the server frame lists what an
+// extension advertises publicly, and not the rest.
+func TestAdvertisePublic(t *testing.T) {
+	config := extensionConfig(
+		testExtension{"open", func(r *Registrar) error { return r.AdvertisePublic(map[string]any{"v": 1}) }},
+		testExtension{"closed", func(r *Registrar) error { return r.Advertise(nil) }},
+	)
+	config.DisableGuests = true
+	config.EmailSender = LogEmailSender{}
+	_, httpServer := newTestServer(t, config)
+	_, frame := dialRaw(t, httpServer)
+	params := frame["params"].(map[string]any)
+	if capabilities := asList(params["capabilities"]); !slices.Contains(capabilities, any("ext:open")) || slices.Contains(capabilities, any("ext:closed")) {
+		t.Fatalf("capabilities = %v, want ext:open and not ext:closed", capabilities)
+	}
+	if ext := params["ext"].(map[string]any); ext["open"].(map[string]any)["v"] != float64(1) {
+		t.Fatalf("ext = %#v", ext)
 	}
 }
 

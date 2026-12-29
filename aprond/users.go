@@ -659,6 +659,9 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	avatar, hasAvatar := p.Avatar.Value, p.Avatar.Set
 	status, hasStatus := string(p.Status.Value), p.Status.Set
 	extWrite, hasExt := clientExt(p.Ext), p.Ext != nil
+	if err := s.filterProfile(c, p); err != nil {
+		return err
+	}
 
 	s.mu.Lock()
 	defer s.unlock()
