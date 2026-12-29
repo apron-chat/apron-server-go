@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond/internal/embeds"
 	"github.com/apron-chat/apron-server-go/aprond/internal/livetext"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"

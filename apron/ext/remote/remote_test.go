@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 )
 
 // Addresses are normalized as ext:remote says: scheme and host

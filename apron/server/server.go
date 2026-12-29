@@ -18,8 +18,8 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
-	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // Server serves the protocol for a Backend, and the handlers of its

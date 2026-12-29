@@ -21,7 +21,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"

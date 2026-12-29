@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 )
 
 // A link token is derived from the secret and the whole value, so that it

@@ -8,7 +8,7 @@ import (
 )
 
 // The trusted federation recipe's dedup_params vectors
-// (testdata/apron/recipes/trusted_federation.json; apron/remote's
+// (testdata/apron/recipes/trusted_federation.json; apron/ext/remote's
 // TestTrustedFederationVectors says where the other groups are read): a
 // request sent again with the same id is a duplicate when its method and
 // params are the same, ignoring the order of keys and ext.remote.name, so

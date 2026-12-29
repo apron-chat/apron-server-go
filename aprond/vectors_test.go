@@ -6,14 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 )
 
 // The trusted federation recipe's vectors that aprond computes beyond
-// package apron/remote (testdata/apron/recipes/trusted_federation.json;
-// apron/remote's TestTrustedFederationVectors says where the other groups
-// are read): a new remote user's user_id on a server with no other remote
-// users, and whether the server takes a link's webhook url.
+// package apron/ext/remote
+// (testdata/apron/recipes/trusted_federation.json; apron/ext/remote's
+// TestTrustedFederationVectors says where the other groups are read): a
+// new remote user's user_id on a server with no other remote users, and
+// whether the server takes a link's webhook url.
 func TestTrustedFederationVectors(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/apron/recipes/trusted_federation.json")
 	if err != nil {

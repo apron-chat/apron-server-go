@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/apron-chat/apron-server-go/apron/remote"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 )
 
 // vectorsFile holds the trusted federation recipe's test vectors
@@ -13,7 +13,7 @@ import (
 // compute alike. This package's tests read its addresses and remote
 // users' user_ids; apron/internal/core's, aprond's, and
 // aprond/federation's read the other groups.
-const vectorsFile = "../../testdata/apron/recipes/trusted_federation.json"
+const vectorsFile = "../../../testdata/apron/recipes/trusted_federation.json"
 
 // The recipe's addresses normalize as its vectors say, and end their
 // remote users' user_ids with the host they say; and a remote user's

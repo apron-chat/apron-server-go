@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/internal/extremote"
-	"github.com/apron-chat/apron-server-go/apron/remote"
 )
 
 // Message.Mentioned reads a remote author's text relative to its origin,

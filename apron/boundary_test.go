@@ -10,10 +10,10 @@ import (
 // The packages both sides use, which a client imports, import nothing of
 // the server's: only the standard library, package apron, its internal
 // packages, packages sharecheck and feed, and the WebSocket package.
-// Package remote, the extension ext:remote, which a client reads and
-// linked servers apply, is one, so that a bridge or a gateway without the
-// engine imports it too.
-var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed", "./remote"}
+// The extensions under ext/ are too (package ext's convention), so that
+// a bridge or a gateway without the engine imports them: remote,
+// ext:remote, which a client reads and linked servers apply.
+var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed", "./ext/remote"}
 
 // No package a program is built with imports package testing, which
 // package sharecheck tells a test binary without.
