@@ -249,8 +249,12 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		return nil, err
 	}
 
-	if err := s.rooms.RestoreMessages(entries[entryMessage], records); err != nil {
+	unreadable, err := s.rooms.RestoreMessages(entries[entryMessage], records)
+	if err != nil {
 		return nil, err
+	}
+	if len(unreadable) > 0 {
+		s.logger.Warn("message records left out, as they are not message snapshots", "log_ids", unreadable)
 	}
 	s.restoreIndexLocked()
 

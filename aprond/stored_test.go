@@ -198,7 +198,7 @@ func TestStoredShapesRoundTrip(t *testing.T) {
 	}
 	// Messages are restored with their records, found in the log, and
 	// stored again, without the list of them.
-	if err := table.RestoreMessages(messages, restored); err != nil {
+	if _, err := table.RestoreMessages(messages, restored); err != nil {
 		t.Fatal(err)
 	}
 	for id, value := range messages {

@@ -102,7 +102,7 @@ func TestRedactedRestored(t *testing.T) {
 		}
 	}
 	again := newTable()
-	if err := again.RestoreMessages(entries, records); err != nil {
+	if _, err := again.RestoreMessages(entries, records); err != nil {
 		t.Fatal(err)
 	}
 	if got := redacted(again.Message("1")); !slices.Equal(got, []bool{true, true, false}) {
@@ -145,7 +145,7 @@ func TestReactions(t *testing.T) {
 		records[record.ID] = record
 	}
 	again := newTable()
-	if err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, records); err != nil {
+	if _, err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, records); err != nil {
 		t.Fatal(err)
 	}
 	restored := again.Message(m.ID())
@@ -156,7 +156,7 @@ func TestReactions(t *testing.T) {
 		t.Errorf("message is stored again as\n%s\nwant\n%s", stored.Value, entry.Value)
 	}
 	gone := newTable()
-	if err := gone.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, nil); err != nil || gone.Message(m.ID()) != nil {
+	if _, err := gone.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, nil); err != nil || gone.Message(m.ID()) != nil {
 		t.Error("a message without its records was restored")
 	}
 }
@@ -190,7 +190,7 @@ func TestRemoteIDs(t *testing.T) {
 		records[record.ID] = record
 	}
 	again := newTable()
-	if err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entries[0].Value}, records); err != nil {
+	if _, err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entries[0].Value}, records); err != nil {
 		t.Fatal(err)
 	}
 	if got := again.Message(m.ID()).Remotes(); !slices.Equal(got, ids) {
@@ -239,7 +239,7 @@ func TestManyReactionsLag(t *testing.T) {
 	}
 	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": MessageEntry(m).Value} {
 		restored := newTable()
-		if err := restored.RestoreMessages(map[string]jsontext.Value{"1": entry}, records); err != nil {
+		if _, err := restored.RestoreMessages(map[string]jsontext.Value{"1": entry}, records); err != nil {
 			t.Fatal(err)
 		}
 		if got := restored.Message("1").Reactions(); !reflect.DeepEqual(got, want) {
@@ -268,7 +268,7 @@ func TestRestoredAuthorsShared(t *testing.T) {
 		entries[m.ID()] = MessageEntry(m).Value
 	}
 	again := newTable()
-	if err := again.RestoreMessages(entries, records); err != nil {
+	if _, err := again.RestoreMessages(entries, records); err != nil {
 		t.Fatal(err)
 	}
 	ext := func(id string) uintptr { return reflect.ValueOf(again.Message(id).From().Ext).Pointer() }
@@ -284,6 +284,8 @@ func TestRestoredAuthorsShared(t *testing.T) {
 // names, each naming the one before; past one that is gone, as retention
 // can leave a moved message's, and in records stored before they named it,
 // by the message_id they carry, or as an entry of such a store lists them.
+// It leaves out, and returns, a record that is no message snapshot, and
+// leaves out one later than the current snapshot.
 func TestRestoreSnapshots(t *testing.T) {
 	table := newTable()
 	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
@@ -302,13 +304,19 @@ func TestRestoreSnapshots(t *testing.T) {
 		}
 	}
 	entry := MessageEntry(m).Value
+	odd := func(id int64, raw string) *roomlog.Record {
+		return &roomlog.Record{ID: id, Kind: roomlog.KindMessage, Raw: jsontext.Value(raw), Rooms: []string{general.ID()}}
+	}
 	last := kept[3].ID
+	later := `{"body":{"text":"later"},"from":{"user_id":"ada"},"log_id":"` + roomlog.FormatID(last+10) + `","message_id":"1","room_id":"general"}`
 	for _, c := range []struct {
-		name   string
-		entry  jsontext.Value
-		keep   []int
-		noPrev bool
-		want   []int
+		name       string
+		entry      jsontext.Value
+		keep       []int
+		noPrev     bool
+		odd        []*roomlog.Record
+		want       []int
+		unreadable []int64
 	}{
 		{name: "chained", keep: []int{0, 1, 2, 3}, want: []int{0, 1, 2, 3}},
 		{name: "stored before prev", keep: []int{0, 1, 2, 3}, noPrev: true, want: []int{0, 1, 2, 3}},
@@ -316,6 +324,9 @@ func TestRestoreSnapshots(t *testing.T) {
 			keep: []int{0, 1, 2, 3}, noPrev: true, want: []int{0, 1, 2, 3}},
 		{name: "past a gap", keep: []int{0, 2, 3}, want: []int{0, 2, 3}},
 		{name: "current gone", keep: []int{0, 1, 2}, want: []int{0, 1, 2}},
+		{name: "unreadable", keep: []int{0, 1, 2, 3}, odd: []*roomlog.Record{odd(last+1, `"x"`), odd(last+2, `{"message_id":1}`)},
+			want: []int{0, 1, 2, 3}, unreadable: []int64{last + 1, last + 2}},
+		{name: "later", keep: []int{0, 1, 2, 3}, odd: []*roomlog.Record{odd(last+10, later)}, want: []int{0, 1, 2, 3}},
 		{name: "none kept", want: nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -328,12 +339,16 @@ func TestRestoreSnapshots(t *testing.T) {
 					records[r.ID].Prev = 0
 				}
 			}
+			for _, r := range c.odd {
+				records[r.ID] = r
+			}
 			if c.entry == nil {
 				c.entry = entry
 			}
 			again := newTable()
-			if err := again.RestoreMessages(map[string]jsontext.Value{"1": c.entry}, records); err != nil {
-				t.Fatal(err)
+			unreadable, err := again.RestoreMessages(map[string]jsontext.Value{"1": c.entry}, records)
+			if err != nil || !slices.Equal(unreadable, c.unreadable) {
+				t.Fatalf("unreadable %v, %v; want %v", unreadable, err, c.unreadable)
 			}
 			restored := again.Message("1")
 			if c.want == nil {

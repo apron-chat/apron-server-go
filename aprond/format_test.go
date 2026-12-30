@@ -1,8 +1,10 @@
 package aprond
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -324,5 +326,50 @@ func TestStoreUpgradeRecords(t *testing.T) {
 	}
 	if got := storedEntry(t, memory, entryMessage, edited.String()); strings.Contains(got, `"records"`) {
 		t.Fatalf("the edited message is stored again as %s", got)
+	}
+}
+
+// A message record that is no message snapshot, such as one a fault of
+// the store left, is left out, and logged, and the store opens.
+func TestUnreadableMessageRecord(t *testing.T) {
+	ctx := context.Background()
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app, err := openTest(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Post(ctx, "general", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.Edit(ctx, id, "two"); err != nil {
+		t.Fatal(err)
+	}
+	app.mu.RLock()
+	bad := app.log.LastIssued() + 1
+	app.mu.RUnlock()
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = memory.Apply([]store.Entry{roomlog.Entry(&roomlog.Record{ID: bad, Kind: roomlog.KindMessage, Raw: []byte(`"x"`), Rooms: []string{"general"}})})
+	var logged bytes.Buffer
+	config.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+	app, err = openTest(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(ctx)
+	app.mu.RLock()
+	records := len(app.rooms.Message(id.String()).Records())
+	app.mu.RUnlock()
+	if records != 2 || !strings.Contains(logged.String(), "message records left out") || !strings.Contains(logged.String(), roomlog.FormatID(bad)) {
+		t.Fatalf("the message has %d records, want 2; logged %s", records, &logged)
 	}
 }

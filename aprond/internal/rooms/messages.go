@@ -340,8 +340,9 @@ func MessageEntry(m *Message) store.Entry {
 // RestoreMessages rebuilds the messages from the store's message entries,
 // with their snapshots among records, the log's records by log_id, once
 // the rooms and the log are restored. A message none of whose records is
-// kept cannot be served, and is left out.
-func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records map[int64]*roomlog.Record) error {
+// kept cannot be served, and is left out. It returns the log_ids of the
+// message records it cannot read, which it leaves out.
+func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records map[int64]*roomlog.Record) (unreadable []int64, err error) {
 	// A message's current snapshot is the record its entry names, and
 	// each snapshot names the one before (Record.Prev), so that a restore
 	// finds a message's snapshots without decoding any.
@@ -351,7 +352,7 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 	for id, raw := range entries {
 		var s storedMessage
 		if err := json.Unmarshal(raw, &s); err != nil {
-			return fmt.Errorf("stored %s %q: %w", MessageEntryKind, id, err)
+			return nil, fmt.Errorf("stored %s %q: %w", MessageEntryKind, id, err)
 		}
 		m := restoreMessage(id, s)
 		m.from = authors.intern(m.from)
@@ -372,16 +373,19 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 			var s struct {
 				MessageID string `json:"message_id"`
 			}
-			if err := json.Unmarshal(record.Raw, &s); err != nil {
-				return fmt.Errorf("stored message record %d: %w", id, err)
+			if json.Unmarshal(record.Raw, &s) != nil {
+				unreadable = append(unreadable, id)
+				continue
 			}
-			if _, ok := t.messages[s.MessageID]; ok {
+			// One later than the current snapshot its message's entry
+			// names, which no server stores, would be taken for current.
+			if held, ok := t.messages[s.MessageID]; ok && id < held.Kept().logID {
 				earlier[s.MessageID] = append(earlier[s.MessageID], record)
 			}
 		case record.Kind == roomlog.KindReactions:
 			var r roomlog.Reactions
 			if err := json.Unmarshal(record.Raw, &r); err != nil {
-				return fmt.Errorf("stored reactions record %d: %w", id, err)
+				return nil, fmt.Errorf("stored reactions record %d: %w", id, err)
 			}
 			reactions[r.MessageID] = append(reactions[r.MessageID], loggedReactions{id: id, sets: r.Reactions})
 		}
@@ -406,7 +410,8 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 			delete(t.messages, id)
 		}
 	}
-	return nil
+	slices.Sort(unreadable)
+	return unreadable, nil
 }
 
 // authors interns the authors of restored messages, so that the messages
