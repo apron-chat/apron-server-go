@@ -1450,13 +1450,16 @@ func TestMirrorFlood(t *testing.T) {
 		}
 		return n
 	}
+	start := time.Now()
 	one := posted("one", func(int) string { return "one" })
 	many := posted("many", func(i int) string { return fmt.Sprintf("u%d", i) })
+	// A limit of n a minute gives a post back every minute/n meanwhile.
+	refilled := func(perMinute int) int { return int(time.Since(start) / (time.Minute / time.Duration(perMinute))) }
 	t.Logf("one remote user: %d of 100 posts; 100 new remote users: %d of 100", one, many)
-	if one > 20 {
+	if one > 20+refilled(20) {
 		t.Errorf("one remote user posted %d of 100 at once, past the limit of 20", one)
 	}
-	if one+many > 50 {
+	if one+many > 50+refilled(50) {
 		t.Errorf("a mirror posted %d of 100 messages at once, as as many new remote users: no limit holds for the link", many)
 	}
 }
