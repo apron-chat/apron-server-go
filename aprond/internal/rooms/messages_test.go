@@ -279,3 +279,82 @@ func TestRestoredAuthorsShared(t *testing.T) {
 		t.Fatalf("restored %+v", from)
 	}
 }
+
+// A restore finds a message's snapshots from the current one its entry
+// names, each naming the one before; past one that is gone, as retention
+// can leave a moved message's, and in records stored before they named it,
+// by the message_id they carry, or as an entry of such a store lists them.
+func TestRestoreSnapshots(t *testing.T) {
+	table := newTable()
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	m := table.NewMessage("1", roomlog.Author{UserID: "ada"}, "ada")
+	for _, text := range []string{"one", "two", "three", "four"} {
+		snapshot(table, m, general.ID(), text)
+	}
+	kept := m.Records()
+	for i, record := range kept {
+		want := int64(0)
+		if i > 0 {
+			want = kept[i-1].ID
+		}
+		if record.Prev != want {
+			t.Fatalf("snapshot %d names %d as the previous one, want %d", i, record.Prev, want)
+		}
+	}
+	entry := MessageEntry(m).Value
+	last := kept[3].ID
+	for _, c := range []struct {
+		name   string
+		entry  jsontext.Value
+		keep   []int
+		noPrev bool
+		want   []int
+	}{
+		{name: "chained", keep: []int{0, 1, 2, 3}, want: []int{0, 1, 2, 3}},
+		{name: "stored before prev", keep: []int{0, 1, 2, 3}, noPrev: true, want: []int{0, 1, 2, 3}},
+		{name: "listed", entry: jsontext.Value(string(entry[:len(entry)-1]) + `,"records":[` + roomlog.FormatID(kept[0].ID) + `,` + roomlog.FormatID(kept[1].ID) + `,` + roomlog.FormatID(kept[2].ID) + `,` + roomlog.FormatID(last) + `]}`),
+			keep: []int{0, 1, 2, 3}, noPrev: true, want: []int{0, 1, 2, 3}},
+		{name: "past a gap", keep: []int{0, 2, 3}, want: []int{0, 2, 3}},
+		{name: "current gone", keep: []int{0, 1, 2}, want: []int{0, 1, 2}},
+		{name: "none kept", want: nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			records := map[int64]*roomlog.Record{}
+			for _, i := range c.keep {
+				// As the store keeps it: without Message or Redacted.
+				r := kept[i]
+				records[r.ID] = &roomlog.Record{ID: r.ID, Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Prev: r.Prev}
+				if c.noPrev {
+					records[r.ID].Prev = 0
+				}
+			}
+			if c.entry == nil {
+				c.entry = entry
+			}
+			again := newTable()
+			if err := again.RestoreMessages(map[string]jsontext.Value{"1": c.entry}, records); err != nil {
+				t.Fatal(err)
+			}
+			restored := again.Message("1")
+			if c.want == nil {
+				if restored != nil {
+					t.Fatal("a message none of whose records is kept was restored")
+				}
+				return
+			}
+			var got, want []int64
+			for _, r := range restored.Records() {
+				got = append(got, r.ID)
+			}
+			for _, i := range c.want {
+				want = append(want, kept[i].ID)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("records %v, want %v", got, want)
+			}
+			if text := restored.Current().Body.Text; text != []string{"one", "two", "three", "four"}[c.want[len(c.want)-1]] {
+				t.Fatalf("current %q", text)
+			}
+		})
+	}
+}

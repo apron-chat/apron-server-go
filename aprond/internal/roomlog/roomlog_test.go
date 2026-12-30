@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"github.com/apron-chat/apron-server-go/apron"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -94,13 +95,21 @@ func TestRedact(t *testing.T) {
 		"message_id": "5", "log_id": "5", "room_id": "a", "from": Author{UserID: "ada", Name: "Ada"},
 		"body": map[string]any{"text": "oops"}, "ext": map[string]any{"x": 1}, "reply_to": map[string]any{"message_id": "3"},
 	})
+	r.Prev = 4
 	l.Redact(r, true)
 	const want = `{"deleted":true,"from":{"name":"Ada","user_id":"ada"},"log_id":"5","message_id":"5","reply_to":{"message_id":"3"},"room_id":"a"}`
 	if string(r.Raw) != want || !r.Redacted {
 		t.Fatalf("redacted %s, %v, want %s", r.Raw, r.Redacted, want)
 	}
-	if len(l.Entries()) != 1 {
-		t.Fatal("a redaction is not stored")
+	// It is stored with the previous snapshot it names, which a restore
+	// reads back.
+	entries := l.Entries()
+	if len(entries) != 1 || !strings.HasSuffix(string(entries[0].Value), `,"prev":4}`) {
+		t.Fatalf("a redaction is stored as %v", entries)
+	}
+	restored, err := NewLog().Restore(map[string]jsontext.Value{entries[0].ID: entries[0].Value}, func(string) *Timeline { return nil })
+	if err != nil || restored[5] == nil || restored[5].Prev != 4 {
+		t.Fatalf("restored %v, %v", restored[5], err)
 	}
 	// A copy's, or a remote user's, remote goes with the rest of ext
 	// (§4.13), while from keeps its user's: it is a user object, which

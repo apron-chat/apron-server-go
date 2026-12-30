@@ -477,12 +477,15 @@ address of the link that relays it from its server (`remote` `{"server",
 "via", "user_id"}`), which a server of format 2 would take for a user of
 a link to that server. Format 4, today's, no longer lists the `log_id`s
 of a message's snapshots in its entry (`records`), which grew with each
-edit and was stored again whole with it: the server finds them in the
-log, by the `message_id` they carry, and a server of format 3 would drop
-a message whose entry lists none. The upgrade from format 3 leaves
-message entries as they are, their `records` ignored until each is
-stored again, and deletes push registrations of kind `relay`, which
-protocol version 11 retired. A server from before format versions does
+edit and was stored again whole with it: the record of each snapshot
+after the first names the one before (`prev`, its `prev_log_id`), and
+the server finds a message's snapshots back from the current one its
+entry names, and a server of format 3 would drop a message whose entry
+lists none. The upgrade from format 3 leaves message entries and records
+as they are: the server reads an entry's `records` until it is stored
+again without them, and finds the snapshots whose records name no
+previous one by the `message_id` they carry. It deletes push
+registrations of kind `relay`, which protocol version 11 retired. A server from before format versions does
 not read the version, so open a store of format 2 or later with none of
 those. aprond opens a store of its format, or of
 an older one,

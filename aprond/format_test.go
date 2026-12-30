@@ -3,11 +3,13 @@ package aprond
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -212,10 +214,11 @@ func TestStoreUpgradeRemotes(t *testing.T) {
 }
 
 // A store of format 3 lists the log_ids of a message's snapshots in its
-// entry, which format 4 ignores, finding them in the log: a message has
+// entry, and its records do not name the previous snapshot: a message has
 // every snapshot once upgraded, and after a restart, a deleted one its
 // earlier ones redacted, and its entry, stored again with its next edit,
-// lists none.
+// lists none, and it still has every snapshot after that, the older ones
+// found by their message_id.
 func TestStoreUpgradeRecords(t *testing.T) {
 	ctx := context.Background()
 	memory := store.NewMemory()
@@ -277,8 +280,18 @@ func TestStoreUpgradeRecords(t *testing.T) {
 		fields["records"] = ids
 		upgrade = append(upgrade, store.Entry{Kind: entryMessage, ID: id.String(), Value: encodeJSON(fields)})
 	}
+	prev := regexp.MustCompile(`,"prev":[0-9]+`)
+	_ = memory.Load(func(e store.Entry) error {
+		if e.Kind == roomlog.EntryKind && prev.Match(e.Value) {
+			upgrade = append(upgrade, store.Entry{Kind: e.Kind, ID: e.ID, Value: prev.ReplaceAll(e.Value, nil)})
+		}
+		return nil
+	})
+	if len(upgrade) != len(want)+4 {
+		t.Fatalf("%d records name the previous snapshot, want 4", len(upgrade)-len(want))
+	}
 	_ = memory.Apply(append(upgrade, store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":3}`)}))
-	for _, when := range []string{"once upgraded", "after a restart"} {
+	for _, when := range []string{"once upgraded", "after a restart", "after its next edit"} {
 		app, err := openTest(config)
 		if err != nil {
 			t.Fatalf("%s: %v", when, err)
@@ -300,6 +313,7 @@ func TestStoreUpgradeRecords(t *testing.T) {
 			if err := alice.Edit(ctx, edited, "four"); err != nil {
 				t.Fatal(err)
 			}
+			want[edited], _ = records(app, edited)
 		}
 		if err := app.Shutdown(ctx); err != nil {
 			t.Fatal(err)

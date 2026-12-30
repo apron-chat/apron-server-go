@@ -51,14 +51,17 @@ import (
 //
 // Version 4 no longer lists the log_ids of a message's snapshots in its
 // entry, in records, which grew with each edit and was stored again whole
-// with it: a restore finds them in the log, by the message_id they carry
-// (rooms.Table.RestoreMessages), and a server of version 3 would drop a
-// message whose entry lists none. The upgrade changes no message entry,
-// as the records of an older one are ignored, and are dropped once it is
-// stored again; it deletes push registrations of kind relay, which protocol
-// version 11 retired, and which may still hold a relay's token, as the
-// server neither loads nor deletes a kind it does not implement
-// (knownPushKinds).
+// with it: the record of each snapshot after the first names the one
+// before, in prev (roomlog.Record.Prev), and a restore finds a message's
+// snapshots back from the current one its entry names
+// (rooms.Table.RestoreMessages); a server of version 3 would drop a
+// message whose entry lists none. The upgrade changes no message entry or
+// record: a restore reads the records an older entry lists, until it is
+// stored again without them, and finds the snapshots whose records name no
+// previous one by the message_id they carry. It deletes push registrations
+// of kind relay, which protocol version 11 retired, and which may still
+// hold a relay's token, as the server neither loads nor deletes a kind it
+// does not implement (knownPushKinds).
 const storeFormat = 4
 
 // entryFormat is the meta entry that says a store's format.
@@ -156,7 +159,8 @@ func upgradeRemotes(entries map[string]map[string]jsontext.Value) ([]store.Entry
 }
 
 // upgradeRelays brings a store from format 3 to 4: it deletes the push
-// registrations of kind relay. Message entries stay as they are.
+// registrations of kind relay. Message entries and records stay as they
+// are.
 func upgradeRelays(entries map[string]map[string]jsontext.Value) ([]store.Entry, error) {
 	var changed []store.Entry
 	for _, id := range slices.Sorted(maps.Keys(entries[entryPush])) {

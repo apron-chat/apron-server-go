@@ -20,8 +20,7 @@ import (
 // testdata/stored-log.jsonl holds the record, room, and message entries a
 // server stored before rooms, records, and messages had typed shapes
 // (roomlog), after storedLogScenario. Each is stored again byte for byte,
-// but for a message's records, which store format 4 no longer lists
-// (withoutRecords).
+// but as store format 4 has them (formatFour).
 
 func loadStoredLog(t *testing.T) []store.Entry {
 	t.Helper()
@@ -47,12 +46,22 @@ func loadStoredLog(t *testing.T) []store.Entry {
 // stores before format 4 kept.
 var recordsField = regexp.MustCompile(`,"records":\[[0-9,]*\]`)
 
-// withoutRecords is entries with their message entries as format 4
-// stores them, without records.
-func withoutRecords(entries []store.Entry) []store.Entry {
+// prevLogID is the prev_log_id of a snapshot in its record's entry.
+var prevLogID = regexp.MustCompile(`^\{"kind":1,.*"prev_log_id":"([0-9]+)"`)
+
+// formatFour is entries as format 4 stores them: message entries without
+// records, and the record of each snapshot with a prev_log_id with it as
+// prev too.
+func formatFour(entries []store.Entry) []store.Entry {
 	for i, e := range entries {
-		if e.Kind == entryMessage {
+		switch e.Kind {
+		case entryMessage:
 			entries[i].Value = recordsField.ReplaceAll(e.Value, nil)
+		case roomlog.EntryKind:
+			if prev := prevLogID.FindSubmatch(e.Value); prev != nil {
+				value := slices.Clone(e.Value[:len(e.Value)-1])
+				entries[i].Value = append(append(append(value, `,"prev":`...), prev[1]...), '}')
+			}
 		}
 	}
 	return entries
@@ -125,7 +134,7 @@ func normalizeLogIDs(entries []store.Entry) map[string]string {
 }
 
 func TestStoredLogIsUnchanged(t *testing.T) {
-	want := normalizeLogIDs(withoutRecords(loadStoredLog(t)))
+	want := normalizeLogIDs(formatFour(loadStoredLog(t)))
 	mem := store.NewMemory()
 	config := DefaultConfig()
 	config.Store = mem
@@ -165,10 +174,10 @@ func TestStoredShapesRoundTrip(t *testing.T) {
 			messages[e.ID] = e.Value
 		}
 	}
-	formatFour := make(map[string][]byte, len(messages))
-	for _, e := range withoutRecords(slices.Clone(entries)) {
+	stripped := make(map[string][]byte, len(messages))
+	for _, e := range formatFour(slices.Clone(entries)) {
 		if e.Kind == entryMessage {
-			formatFour[e.ID] = e.Value
+			stripped[e.ID] = e.Value
 		}
 	}
 	// Rooms are restored with every member they name, and stored again.
@@ -197,8 +206,8 @@ func TestStoredShapesRoundTrip(t *testing.T) {
 		if m == nil {
 			t.Fatalf("message %s was not restored", id)
 		}
-		if again := rooms.MessageEntry(m.Message).Value; !bytes.Equal(again, formatFour[id]) {
-			t.Errorf("message %s is stored again as\n%s\nwant\n%s", id, again, formatFour[id])
+		if again := rooms.MessageEntry(m.Message).Value; !bytes.Equal(again, stripped[id]) {
+			t.Errorf("message %s is stored again as\n%s\nwant\n%s", id, again, stripped[id])
 		}
 		var listed struct {
 			Records []int64 `json:"records"`
