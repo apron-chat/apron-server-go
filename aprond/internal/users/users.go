@@ -68,9 +68,9 @@ type User struct {
 	// which holds the "bot" role (§3.3.4). Remote is set on a remote user
 	// (ext:remote), which stands for a user of the remote server that the
 	// owner's link writes for, and which no credential proves and nobody
-	// signs in as; Forgotten on one whose owner retired it, whose user_id
-	// stays its own, unassigned to anyone else, and which its owner may
-	// make again. Link is set on a link's account, an owned bot: the
+	// signs in as; Forgotten on what an earlier version kept of one its
+	// owner retired, which aprond deletes as it restores it, as it keeps
+	// nothing of one any more. Link is set on a link's account, an owned bot: the
 	// address of the remote server whose link it is, which that server
 	// signs in as (ext:remote, trusted federation).
 	Owner     string
@@ -356,7 +356,8 @@ type Stored struct {
 	// Created is when the user was made, in Unix milliseconds; absent for
 	// users stored before it was kept. Owner is the ID of the principal
 	// that manages the user, Bot marks an extension's bot, Remote a remote
-	// user's origin, and Forgotten a remote user retired; format 1 kept a
+	// user's origin, and Forgotten a remote user an earlier version
+	// retired, which aprond deletes as it restores it; format 1 kept a
 	// bot's extension's name in bot instead, which the upgrade to format 2
 	// moves to owner as its principal ID (aprond's storeUpgrades).
 	Created   int64  `json:"created,omitzero"`

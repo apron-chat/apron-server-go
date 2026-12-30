@@ -42,8 +42,18 @@ import (
 
 // grantPrefix starts the KV keys of the grants of the links of an
 // extension, which the server keeps in the extension's store
-// (reservedKeyPrefix): + the grant's ID.
+// (reservedKeyPrefix): + the grant's ID (grantKey).
 const grantPrefix = reservedKeyPrefix + "grant/"
+
+// grantKey is the KV key of the grant id.
+func grantKey(id string) string { return grantPrefix + id }
+
+// grantID is the id of the grant of a write that the link at address
+// relays for the user, by the request's id, which a resend repeats.
+func grantID(address, user, requestID string) string {
+	sum := sha256.Sum256([]byte(address + "\x00" + user + "\x00" + requestID))
+	return base64.RawURLEncoding.EncodeToString(sum[:18])
+}
 
 // grantLifetime is how long a grant waits for the remote server's record
 // of its write; maxUserGrants bounds a user's grants of one link, the
@@ -83,7 +93,7 @@ func errNotApplied() *Error {
 // loadGrantsLocked reads the grants of the link l from its extension's
 // store, as it is bound first at a start, and forgets those expired.
 func (s *Server) loadGrantsLocked(l *Link) {
-	kind := extEntryPrefix + l.host.name
+	kind := extKind(l.host.name)
 	now := time.Now()
 	set := make(grantSet)
 	for _, key := range s.extData.Keys(kind, grantPrefix) {
@@ -137,8 +147,7 @@ func (s *Server) grantFor(ctx context.Context, h *Host, u *userState, w *Write) 
 	}
 	g.Link = l.address
 	if w.RequestID != "" {
-		sum := sha256.Sum256([]byte(l.address + "\x00" + u.id + "\x00" + w.RequestID))
-		g.ID = base64.RawURLEncoding.EncodeToString(sum[:18])
+		g.ID = grantID(l.address, u.id, w.RequestID)
 	} else {
 		g.ID = rand.Text()
 	}
@@ -157,7 +166,7 @@ func (s *Server) grantFor(ctx context.Context, h *Host, u *userState, w *Write) 
 	set[u.id] = append(grants, g)
 	raw, err := json.Marshal(g)
 	if err == nil {
-		s.extData.Put(extEntryPrefix+l.host.name, grantPrefix+g.ID, raw)
+		s.extData.Put(extKind(l.host.name), grantKey(g.ID), raw)
 	}
 	f := s.newFenceLocked()
 	s.unlock()
@@ -186,7 +195,7 @@ func (s *Server) revokeGrant(g *hostedGrant) {
 
 // dropGrantLocked deletes g from the store.
 func (s *Server) dropGrantLocked(l *Link, g *hostedGrant) {
-	s.extData.Delete(extEntryPrefix+l.host.name, grantPrefix+g.ID)
+	s.extData.Delete(extKind(l.host.name), grantKey(g.ID))
 	if len(s.grants[l.address][g.User]) == 0 {
 		delete(s.grants[l.address], g.User)
 	}
@@ -253,7 +262,7 @@ func (s *Server) applyAsLocked(p principal, u *userState) (delegation, error) {
 		return d, nil
 	}
 	switch {
-	case u == nil || u.retired || u.Forgotten:
+	case u == nil || u.retired:
 		return delegation{}, fmt.Errorf("%w: no such user", ErrMayNotAct)
 	case p.server == "":
 		return delegation{}, fmt.Errorf("%w: an extension applies records only through a link", ErrMayNotAct)
@@ -355,12 +364,12 @@ func (s *Server) completeLocked(d delegation, u *userState, method string, field
 }
 
 // grantRefused reports whether err, a takeover's, refuses its write, which
-// then grants nothing: not the errors of a write that may yet be carried
-// out, such as retry_after, which a write that reached the remote server,
-// or may have, is answered with.
+// then grants nothing: not nil, and not the errors of a write that may yet
+// be carried out, such as retry_after, which a write that reached the
+// remote server, or may have, is answered with.
 func grantRefused(err error) bool {
-	if errors.Is(err, ErrNotTaken) {
-		return true
+	if err == nil {
+		return false
 	}
 	var e *Error
 	if !errors.As(err, &e) {

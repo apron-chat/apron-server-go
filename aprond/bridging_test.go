@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -80,7 +81,7 @@ func TestMessageIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	id, err := alice.Post(ctx, "general", "one", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,16 +98,16 @@ func TestMessageIndex(t *testing.T) {
 	// A resend posts nothing, and answers the message posted before; one
 	// as another user is refused.
 	last := hosts["irc"].LastLogID()
-	if again, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
+	if again, err := alice.Post(ctx, "general", "one", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
 		t.Fatalf("the resend: %v, %v", again, err)
 	}
 	if hosts["irc"].LastLogID() != last {
 		t.Fatal("the resend logged a record")
 	}
-	if _, err := bob.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); !errors.Is(err, ErrDenied) {
+	if _, err := bob.Post(ctx, "general", "one", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"})); !errors.Is(err, ErrDenied) {
 		t.Fatalf("another's resend: %v", err)
 	}
-	other, err := alice.Post(ctx, "general", "two", WithRemote(apron.Remote{RoomID: "#b", MessageID: "1"}))
+	other, err := alice.Post(ctx, "general", "two", WithRemote(remote.Ext{RoomID: "#b", MessageID: "1"}))
 	if err != nil || other == id {
 		t.Fatalf("the same ID in another room: %v, %v", other, err)
 	}
@@ -157,13 +158,13 @@ func TestMessageIndex(t *testing.T) {
 	if err := bob.Delete(ctx, id); !errors.Is(err, ErrDenied) {
 		t.Fatalf("another's deletion: %v", err)
 	}
-	if err := alice.Edit(ctx, id, "one, again", WithRemote(apron.Remote{RoomID: "#b", MessageID: "1"})); !errors.Is(err, ErrInvalidParams) {
+	if err := alice.Edit(ctx, id, "one, again", WithRemote(remote.Ext{RoomID: "#b", MessageID: "1"})); !errors.Is(err, ErrInvalidParams) {
 		t.Fatalf("an edit naming another message's ID: %v", err)
 	}
-	if err := alice.Edit(ctx, id, "one, edited", WithRemote(apron.Remote{MessageID: "1b"})); err != nil {
+	if err := alice.Edit(ctx, id, "one, edited", WithRemote(remote.Ext{MessageID: "1b"})); err != nil {
 		t.Fatal(err)
 	}
-	if m := messageNamed(t, ctx, alice, "general", id); m.Body.Text != "one, edited" || !remoteOfExt(m.Ext).Equal(apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) {
+	if m := messageNamed(t, ctx, alice, "general", id); m.Body.Text != "one, edited" || !remoteOfExt(m.Ext).Equal(remote.Ext{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "1b"}) {
 		t.Fatalf("the edit: %+v %s", m, m.Ext["remote"])
 	}
 	if linked, ok := irc.Find("#a", "1b"); !ok || linked.MessageID != id || linked.Kind != RemoteEdit {
@@ -186,7 +187,7 @@ func TestMessageIndex(t *testing.T) {
 	if got := irc.Remotes(id); len(got) != 2 || got[0].Message != "1" || got[1].Message != "1b" {
 		t.Fatalf("Remotes of a deleted message: %+v", got)
 	}
-	if again, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
+	if again, err := alice.Post(ctx, "general", "one", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"})); err != nil || again != id {
 		t.Fatalf("a resend of a deleted message: %v, %v", again, err)
 	}
 
@@ -226,7 +227,7 @@ func TestActorWrites(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	config.AllowInsecurePush = true
 	config.MaxUploadBytes = 64
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -296,7 +297,7 @@ func TestActorWrites(t *testing.T) {
 	}
 
 	// A backfilled post pushes nothing; another pushes.
-	if _, err := alice.Post(ctx, "general", "@ada old news", Mention("ada"), WithoutPush(), WithRemote(apron.Remote{RoomID: "#a", MessageID: "old", At: 1700000000000})); err != nil {
+	if _, err := alice.Post(ctx, "general", "@ada old news", Mention("ada"), WithoutPush(), WithRemote(remote.Ext{RoomID: "#a", MessageID: "old", At: 1700000000000})); err != nil {
 		t.Fatal(err)
 	}
 	if got := relay.pushes(t, app, guest); len(got) != 0 {
@@ -318,7 +319,7 @@ func TestActorWrites(t *testing.T) {
 	if _, err := alice.Call(ctx, "message", map[string]any{"room_id": "general", "body": map[string]any{"text": "a number"}, "ext": map[string]any{"remote": map[string]any{"room_id": "#a", "message_id": "number", "at": 1700000000000, "links": []string{"https://evil.example"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if linked, ok := irc.Find("#a", "number"); !ok || !remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext).Equal(apron.Remote{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "number"}) {
+	if linked, ok := irc.Find("#a", "number"); !ok || !remoteOfExt(messageNamed(t, ctx, alice, "general", linked.MessageID).Ext).Equal(remote.Ext{Server: ircAddress, UserID: "alice", RoomID: "#a", MessageID: "number"}) {
 		t.Fatalf("a remote with an at that is a number: %+v, %v", linked, ok)
 	}
 
@@ -509,7 +510,7 @@ func TestRuntimeLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := alice.Post(ctx, "general", "hi", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	id, err := alice.Post(ctx, "general", "hi", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +568,7 @@ func TestLinkCapabilities(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}}, binding{"hooks", []string{hooksAddress}})
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1201,7 +1202,7 @@ func TestRetryEventAfter(t *testing.T) {
 		if tr.text == "wait 1" {
 			retried = tr.at
 		}
-		if tr.text == "g1" {
+		if tr.text == "g1" && !retried.IsZero() {
 			// The waiting partition holds no goroutine meanwhile.
 			f := host.partitioned
 			f.mu.Lock()
@@ -1213,8 +1214,12 @@ func TestRetryEventAfter(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"wait 1", "g1", "wait 1", "after"}; !slices.Equal(got, want) {
-		t.Fatalf("handed %q, want %q", got, want)
+	// The partitions' calls run at once, in no order between them: g1 may
+	// be handed before wait 1 is first, but not after it is again, and
+	// the slow room's events stay in order.
+	slowRoom := slices.DeleteFunc(slices.Clone(got), func(text string) bool { return text == "g1" })
+	if want := []string{"wait 1", "wait 1", "after"}; !slices.Equal(slowRoom, want) || slices.Index(got, "g1") > 1 {
+		t.Fatalf("handed %q, want g1 before wait 1 is handed again, then after", got)
 	}
 	if d := retried.Sub(start); d < 200*time.Millisecond || d > 900*time.Millisecond {
 		t.Fatalf("handed again after %v, want its delay of 200ms", d)
@@ -1323,7 +1328,7 @@ func TestOutboundMoves(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"hooks", []string{hooksAddress}})
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1535,7 +1540,7 @@ func TestLinkPrivateThreads(t *testing.T) {
 	config.Delegation = []string{"irc"}
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1683,7 +1688,7 @@ func TestFindConcurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 8 {
-		if _, err := alice.Post(ctx, "general", "one", WithRemote(apron.Remote{RoomID: "#a", MessageID: strconv.Itoa(i)})); err != nil {
+		if _, err := alice.Post(ctx, "general", "one", WithRemote(remote.Ext{RoomID: "#a", MessageID: strconv.Itoa(i)})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1714,7 +1719,7 @@ func TestLinkRooms(t *testing.T) {
 	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1749,7 +1754,7 @@ func TestLinkRooms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := alice.Post(ctx, "general", "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	id, err := alice.Post(ctx, "general", "from #a", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1803,14 +1808,14 @@ func TestLinkRooms(t *testing.T) {
 	// The same remote message, posted in another room here, is a copy
 	// there, which Find finds from then on; posted again there, it is a
 	// resend.
-	copied, err := alice.Post(ctx, other, "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"}))
+	copied, err := alice.Post(ctx, other, "from #a", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"}))
 	if err != nil || copied == id {
 		t.Fatalf("the copy in another room: %v, %v", copied, err)
 	}
 	if linked, ok := irc.Find("#a", "1"); !ok || linked.MessageID != copied || linked.RoomID != other {
 		t.Fatalf("Find: %+v", linked)
 	}
-	if again, err := alice.Post(ctx, other, "from #a", WithRemote(apron.Remote{RoomID: "#a", MessageID: "1"})); err != nil || again != copied {
+	if again, err := alice.Post(ctx, other, "from #a", WithRemote(remote.Ext{RoomID: "#a", MessageID: "1"})); err != nil || again != copied {
 		t.Fatalf("the resend in the other room: %v, %v", again, err)
 	}
 }
@@ -1831,7 +1836,7 @@ func TestRelayedUsers(t *testing.T) {
 	var events []Event
 	var eventsMu sync.Mutex
 	var helper *Bot
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -1849,7 +1854,7 @@ func TestRelayedUsers(t *testing.T) {
 	if err != nil || x.UserID() != "x@c.example" {
 		t.Fatalf("a relayed user: %v, %v", x, err)
 	}
-	if user, _ := hosts["hooks"].User(x.UserID()); !user.Remote.Equal(apron.Remote{Server: third, Via: hooksAddress, UserID: "x"}) || user.Owner != "~ext:hooks" {
+	if user, _ := hosts["hooks"].User(x.UserID()); !user.Remote.Equal(remote.Ext{Server: third, Via: hooksAddress, UserID: "x"}) || user.Owner != "~ext:hooks" {
 		t.Fatalf("the relayed user %+v", user)
 	}
 	if userID, ok := hooks.UserID(RemoteUserKey{Server: third, ID: "x"}); !ok || userID != x.UserID() {
@@ -1883,7 +1888,7 @@ func TestRelayedUsers(t *testing.T) {
 	if _, err := hosts["hooks"].Remote(hooksAddress, options); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bob.Post(ctx, other, "in hooks' room alone", WithRemote(apron.Remote{RoomID: "#other", MessageID: "1"})); err != nil {
+	if _, err := bob.Post(ctx, other, "in hooks' room alone", WithRemote(remote.Ext{RoomID: "#other", MessageID: "1"})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1905,12 +1910,12 @@ func TestRelayedUsers(t *testing.T) {
 		actor *Actor
 		text  string
 	}{{x, "from c"}, {bob, "from irc, via hooks"}, {alice, "from irc"}} {
-		if _, err := post.actor.Post(ctx, "general", post.text, WithRemote(apron.Remote{RoomID: "#general", MessageID: post.text})); err != nil {
+		if _, err := post.actor.Post(ctx, "general", post.text, WithRemote(remote.Ext{RoomID: "#general", MessageID: post.text})); err != nil {
 			t.Fatal(err)
 		}
 	}
 	m := lastMessage(t, ctx, alice, "general")
-	if remote, _ := m.Ext.Remote(); remote.Via != "" || remote.Server != ircAddress {
+	if origin, _ := remote.Of(m.Ext); origin.Via != "" || origin.Server != ircAddress {
 		t.Fatalf("alice's message %s", m.Ext["remote"])
 	}
 	if err := app.settle(ctx); err != nil {
@@ -1924,7 +1929,7 @@ func TestRelayedUsers(t *testing.T) {
 			continue
 		}
 		if m.Body.Text == "from c" {
-			if remote, _ := m.Ext.Remote(); !remote.Equal(apron.Remote{Server: third, Via: hooksAddress, UserID: "x", RoomID: "#general", MessageID: "from c"}) {
+			if origin, _ := remote.Of(m.Ext); !origin.Equal(remote.Ext{Server: third, Via: hooksAddress, UserID: "x", RoomID: "#general", MessageID: "from c"}) {
 				t.Errorf("the relayed user's message %s", m.Ext["remote"])
 			}
 		}
@@ -1951,7 +1956,7 @@ func TestRelayedUsers(t *testing.T) {
 	if err != nil || taken.UserID() != bob.UserID() {
 		t.Fatalf("the link took over the relayed user: %v, %v", taken, err)
 	}
-	if user, _ := hosts["irc"].User(bob.UserID()); !user.Remote.Equal(apron.Remote{Server: ircAddress, UserID: "bob"}) || user.Owner != "~ext:irc" {
+	if user, _ := hosts["irc"].User(bob.UserID()); !user.Remote.Equal(remote.Ext{Server: ircAddress, UserID: "bob"}) || user.Owner != "~ext:irc" {
 		t.Fatalf("the user taken over %+v", user)
 	}
 	if userID, ok := irc.UserID(RemoteUserKey{ID: "bob"}); !ok || userID != bob.UserID() {
@@ -2013,7 +2018,7 @@ func TestRoomLinks(t *testing.T) {
 	linksOf := func(room any) []string {
 		ext, _ := room.(map[string]any)["ext"].(map[string]any)
 		remote, _ := ext["remote"].(map[string]any)
-		// The server writes links alone, as it did before apron.Remote
+		// The server writes links alone, as it did before remote.Ext
 		// had them.
 		if _, ok := remote["links"]; len(remote) > 1 || len(remote) == 1 && !ok {
 			t.Errorf("a room's remote %v", remote)
@@ -2141,7 +2146,7 @@ func TestOutboundOwnWrites(t *testing.T) {
 	config.Delegation = []string{"irc"}
 	var events []Event
 	var eventsMu sync.Mutex
-	config.Extensions = append(config.Extensions, testExtension{"watch", func(r *Registrar) error {
+	config.Extensions = config.Extensions.Add(testExtension{"watch", func(r *Registrar) error {
 		r.OnEvent(func(_ context.Context, e Event) {
 			eventsMu.Lock()
 			events = append(events, e)
@@ -2159,7 +2164,7 @@ func TestOutboundOwnWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copied, err := puppet.Post(ctx, "general", "said on irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	copied, err := puppet.Post(ctx, "general", "said on irc", WithRemote(remote.Ext{RoomID: "#general", MessageID: "m1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2169,7 +2174,7 @@ func TestOutboundOwnWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := alice.Post(ctx, "general", "hello", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m2"}))
+	id, err := alice.Post(ctx, "general", "hello", WithRemote(remote.Ext{RoomID: "#general", MessageID: "m2"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2226,12 +2231,12 @@ func TestResendOfMovedMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := puppet.Post(ctx, "general", "said on irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	id, err := puppet.Post(ctx, "general", "said on irc", WithRemote(remote.Ext{RoomID: "#general", MessageID: "m1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ada.reply(t, "message", map[string]any{"message_id": id.String(), "room_id": other, "body": map[string]any{"text": "said on irc"}})
-	again, err := puppet.Post(ctx, "general", "said on irc", WithRemote(apron.Remote{RoomID: "#general", MessageID: "m1"}))
+	again, err := puppet.Post(ctx, "general", "said on irc", WithRemote(remote.Ext{RoomID: "#general", MessageID: "m1"}))
 	if err != nil || again != id {
 		t.Fatalf("the resend of the moved message: %v, %v; want %v", again, err, id)
 	}

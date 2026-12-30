@@ -54,7 +54,7 @@ type PushStats struct {
 func (s *Server) Stats() Stats {
 	stats := Stats{Pushes: make(map[string]PushStats, len(push.Kinds))}
 	s.mu.RLock()
-	stats.Users, stats.SignedIn = s.online, s.signedIn
+	stats.Users, stats.SignedIn = len(s.online), s.signedIn
 	stats.NotSignedIn = len(s.clients) - s.signedIn
 	stats.Sessions, stats.RemoteUsers = s.sessionCount, s.remoteUsers
 	stats.Rooms = s.rooms.Len()

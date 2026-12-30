@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/limits"
 )
 
 // HoldBack has a Conn wait out the server's rate limits (§1.1), rather
@@ -37,11 +38,8 @@ func HoldBack(max time.Duration) Option {
 	return func(o *options) { o.holdBack = max }
 }
 
-// writes are the methods ext:limits' write category counts.
-var writes = map[string]bool{"message": true, "reactions": true, "room_join": true, "room_leave": true, "room_set": true}
-
-// limits are the holds of a Conn with HoldBack.
-type limits struct {
+// holds are the holds of a Conn with HoldBack.
+type holds struct {
 	max   time.Duration
 	mu    sync.Mutex
 	holds map[string]hold // by the key that a request counts toward
@@ -53,15 +51,16 @@ type hold struct {
 	message string
 }
 
-// keys are what a request counts toward: its method, its category of
-// ext:limits if it has one, and upload if it carries a new upload embed.
+// keys are what a request counts toward: its method, then each category
+// of ext:limits that holds back every request it counts, write and
+// upload, that counts it.
 func keys(method string, params jsontext.Value) []string {
 	k := []string{"method " + method}
-	if writes[method] {
-		k = append(k, apron.LimitWrite)
-	}
-	if (method == "message" || method == "command") && newUpload(params) {
-		k = append(k, apron.LimitUpload)
+	upload := (method == "message" || method == "command") && newUpload(params)
+	for _, category := range []limits.Ext{limits.Write, limits.Upload} {
+		if category.Counts(method, upload) {
+			k = append(k, string(category))
+		}
 	}
 	return k
 }
@@ -94,7 +93,7 @@ func newUpload(params jsontext.Value) bool {
 }
 
 // held returns the latest hold on any of keys that has not ended.
-func (l *limits) held(keys []string, now time.Time) (hold, bool) {
+func (l *holds) held(keys []string, now time.Time) (hold, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var latest hold
@@ -108,10 +107,10 @@ func (l *limits) held(keys []string, now time.Time) (hold, bool) {
 
 // refused holds back what a refusal of a request counts toward: the key
 // its category names, if that counts the request, and else its method.
-func (l *limits) refused(keys []string, category string, until time.Time, message string) {
+func (l *holds) refused(keys []string, category limits.Ext, until time.Time, message string) {
 	key := keys[0]
 	for _, k := range keys[1:] {
-		if k == category {
+		if k == string(category) {
 			key = k
 		}
 	}
@@ -128,7 +127,7 @@ func (l *limits) refused(keys []string, category string, until time.Time, messag
 // send sends a request with HoldBack: it waits for the holds on what it
 // counts toward, and sends it again after each refusal of retry_after,
 // within the limits' max and ctx.
-func (l *limits) send(ctx context.Context, method string, params jsontext.Value, once func() (jsontext.Value, error)) (jsontext.Value, error) {
+func (l *holds) send(ctx context.Context, method string, params jsontext.Value, once func() (jsontext.Value, error)) (jsontext.Value, error) {
 	keys := keys(method, params)
 	deadline := time.Now().Add(l.max)
 	for {
@@ -142,10 +141,11 @@ func (l *limits) send(ctx context.Context, method string, params jsontext.Value,
 			continue
 		}
 		result, err := once()
-		delay, category, ok := apron.RetryDelay(err)
+		delay, ok := apron.RetryDelay(err)
 		if !ok {
 			return result, err
 		}
+		category, _ := limits.Of(apron.ErrorExt(err))
 		until := time.Now().Add(delay)
 		message := ""
 		if e, ok := errors.AsType[*apron.Error](err); ok {

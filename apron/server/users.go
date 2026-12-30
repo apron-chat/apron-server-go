@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"iter"
+	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
 
@@ -73,6 +76,9 @@ type UserChange struct {
 //     ShownAfter is unset, with the old user as old when the user_id
 //     changed, as when a guest becomes an account.
 //
+// A patch of a remote user carries its ext.remote, changed or not, as each
+// of its user objects does (ext:remote).
+//
 // A backend tells others only of users who share a room with them
 // (§3.3.3): shares says who does. A change of the user's own profile, as
 // a rename, is the simplest:
@@ -108,7 +114,7 @@ func (s *Server) PublishUser(change UserChange, shares func(*Conn) bool) bool {
 	defer w.wake()
 	for _, c := range s.openConns() {
 		switch {
-		case c.UserID() == "", c == change.Except:
+		case c.UserID() == "", c == change.Except, c.link.Load() != nil:
 		case p.own(c):
 			p.sendOwn(c, &w)
 		case p.others != nil && (shares == nil || shares(c)):
@@ -173,6 +179,11 @@ type publication struct {
 // whether either view of it changed.
 func (s *Server) publication(change UserChange) (publication, bool) {
 	old, cur := change.Before, change.After
+	if change.ShownAfter.UserID == "" && sameUser(old, cur) {
+		// Patch allocates even to find nothing: the common case, as for a
+		// backend that publishes every member's user to tell which changed.
+		return publication{}, false
+	}
 	oldShown, curShown := old, cur
 	if change.ShownAfter.UserID != "" {
 		oldShown, curShown = change.ShownBefore, change.ShownAfter
@@ -183,6 +194,8 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 	if !youChanged && !othersChanged {
 		return publication{}, false
 	}
+	keepRemote(&yours, cur)
+	keepRemote(&theirs, curShown)
 	p := publication{change: change, youChanged: youChanged}
 	var err error
 	if youChanged {
@@ -201,6 +214,20 @@ func (s *Server) publication(change UserChange) (publication, bool) {
 		p.you, p.others = nil, nil
 	}
 	return p, true
+}
+
+// keepRemote adds u's ext.remote to patch, a patch of u, when it lacks it:
+// every user object of a remote user carries its remote, a patch too, as
+// of a change of its name alone (ext:remote).
+func keepRemote(patch *apron.CurrentUser, u apron.User) {
+	value, ok := u.Ext[remote.Key]
+	if !ok || patch.Ext[remote.Key] != nil {
+		return
+	}
+	if patch.Ext == nil {
+		patch.Ext = make(apron.Ext, 1)
+	}
+	patch.Ext[remote.Key] = value
 }
 
 // userFrame is a user notification as an apron.UserUpdate encodes it, of
@@ -228,7 +255,7 @@ func (p *publication) sendOwn(c *Conn, w *waker) {
 	if p.youChanged {
 		c.SetIdentity(p.change.After)
 		if p.you != nil {
-			w.add(c.sendDeferred(p.you))
+			c.sendDeferred(p.you, w)
 		}
 	}
 }
@@ -238,6 +265,21 @@ func (p *publication) sendOwn(c *Conn, w *waker) {
 // Except.
 func (p *publication) sendOthers(c *Conn, w *waker) {
 	if p.others != nil && c != p.change.Except && c.UserID() != "" {
-		w.add(c.sendDeferred(p.others))
+		c.sendDeferred(p.others, w)
 	}
+}
+
+// sameUser reports whether a and b are the same user object, which Patch
+// finds no change in, without allocating.
+func sameUser(a, b apron.User) bool {
+	if a.UserID != b.UserID || a.Name != b.Name || a.Avatar != b.Avatar || a.Status != b.Status || a.Seen != b.Seen ||
+		!slices.Equal(a.Roles, b.Roles) || !bytes.Equal(a.Unknown, b.Unknown) || len(a.Ext) != len(b.Ext) {
+		return false
+	}
+	for key, value := range a.Ext {
+		if kept, ok := b.Ext[key]; !ok || !bytes.Equal(kept, value) {
+			return false
+		}
+	}
+	return true
 }

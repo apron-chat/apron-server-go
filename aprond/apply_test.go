@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -21,27 +22,27 @@ func TestApplyAs(t *testing.T) {
 	extension := testExtension{"mirror", func(r *Registrar) error {
 		var err error
 		link, err = r.Remote(owner, LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "ops", Direction: LinkIn, Hosted: true}}})
-		r.TakeOver(func(ctx context.Context, w *Write) (WriteResult, error) {
+		r.TakeOver(func(ctx context.Context, w *Write) (WriteResult, bool, error) {
 			text := w.Message.Body.Text
 			switch {
 			case w.Method != "message" || w.Message.MessageID != 0:
-				return WriteResult{}, nil
+				return WriteResult{}, true, nil
 			case text == "mine":
-				return WriteResult{}, ErrNotTaken
+				return WriteResult{}, false, nil
 			case text == "refused":
-				return WriteResult{}, Denied("Refused there")
+				return WriteResult{}, false, Denied("Refused there")
 			case strings.HasPrefix(text, "lost"):
 				// The owner has it; its record comes later.
-				return WriteResult{}, RetryAfter("On its way", 0)
+				return WriteResult{}, false, RetryAfter("On its way", 0)
 			}
 			// The owner's record arrives before its result: the copy.
 			actor, err := link.ApplyAs(ctx, w.UserID)
 			if err != nil {
-				return WriteResult{}, err
+				return WriteResult{}, false, err
 			}
 			n++
-			id, err := actor.Post(ctx, w.Rooms[0], text, WithRemote(apron.Remote{RoomID: "ops", MessageID: "m" + text}))
-			return WriteResult{MessageID: id}, err
+			id, err := actor.Post(ctx, w.Rooms[0], text, WithRemote(remote.Ext{RoomID: "ops", MessageID: "m" + text}))
+			return WriteResult{MessageID: id}, true, err
 		})
 		return err
 	}}
@@ -89,15 +90,15 @@ func TestApplyAs(t *testing.T) {
 	if !ok || copied.MessageID.String() != sent["message_id"] || copied.Author != ada.userID {
 		t.Fatalf("the copy: %+v %v, answered %#v", copied, ok, sent)
 	}
-	_, err := applyAs(ada.userID).Post(ctx, "general", "forged as ada", WithRemote(apron.Remote{RoomID: "ops", MessageID: "x1"}))
+	_, err := applyAs(ada.userID).Post(ctx, "general", "forged as ada", WithRemote(remote.Ext{RoomID: "ops", MessageID: "x1"}))
 	denied("a second message as Ada", err)
-	_, err = applyAs(dan.userID).Post(ctx, "general", "forged as dan", WithRemote(apron.Remote{RoomID: "ops", MessageID: "x2"}))
+	_, err = applyAs(dan.userID).Post(ctx, "general", "forged as dan", WithRemote(remote.Ext{RoomID: "ops", MessageID: "x2"}))
 	denied("a message as Dan, who sent none", err)
 
 	// Ada's message whose record comes after its error, as after a lost
 	// result: the link may still apply it, once.
 	failed("message", "m2", map[string]any{"room_id": "general", "body": map[string]any{"text": "lost one"}}, CodeRetryAfter)
-	if _, err := applyAs(ada.userID).Post(ctx, "general", "lost one", WithRemote(apron.Remote{RoomID: "ops", MessageID: "mlost one"})); err != nil {
+	if _, err := applyAs(ada.userID).Post(ctx, "general", "lost one", WithRemote(remote.Ext{RoomID: "ops", MessageID: "mlost one"})); err != nil {
 		t.Fatal(err)
 	}
 	// A message she sends again, with the same request id, is granted
@@ -167,10 +168,10 @@ func TestApplyAs(t *testing.T) {
 	}
 	_, httpServer = newTestServer(t, config)
 	_ = httpServer
-	if _, err := applyAs(ada.userID).Post(ctx, "general", "lost two", WithRemote(apron.Remote{RoomID: "ops", MessageID: "mlost two"})); err != nil {
+	if _, err := applyAs(ada.userID).Post(ctx, "general", "lost two", WithRemote(remote.Ext{RoomID: "ops", MessageID: "mlost two"})); err != nil {
 		t.Fatalf("after a restart: %v", err)
 	}
-	_, err = applyAs(ada.userID).Post(ctx, "general", "lost two again", WithRemote(apron.Remote{RoomID: "ops", MessageID: "x3"}))
+	_, err = applyAs(ada.userID).Post(ctx, "general", "lost two again", WithRemote(remote.Ext{RoomID: "ops", MessageID: "x3"}))
 	denied("a third message as Ada", err)
 }
 

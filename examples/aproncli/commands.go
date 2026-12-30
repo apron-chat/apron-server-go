@@ -237,7 +237,7 @@ func describe(err error) string {
 		return err.Error()
 	}
 	s := "error/" + apron.CodeName(e.Code) + ": " + e.Message
-	if delay, _, ok := apron.RetryDelay(err); ok {
+	if delay, ok := apron.RetryDelay(err); ok {
 		s += fmt.Sprintf(" (retry after %v)", delay)
 	}
 	return s

@@ -161,7 +161,7 @@ type Conn struct {
 	done chan struct{}
 
 	// limits are the holds of HoldBack, or nil without it.
-	limits *limits
+	limits *holds
 	// httpClient is HTTPClient's, or nil for http.DefaultClient, which
 	// writes live text too (StreamAppend).
 	httpClient *http.Client
@@ -262,7 +262,7 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Conn, error) {
 	c.writeTimer = time.AfterFunc(writeTimeout, c.writeExpired)
 	c.writeTimer.Stop()
 	if o.holdBack > 0 {
-		c.limits = &limits{max: o.holdBack}
+		c.limits = &holds{max: o.holdBack}
 	}
 	if o.onFrame != nil {
 		c.frames = make(chan apron.Frame, queue)

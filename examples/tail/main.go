@@ -23,6 +23,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 )
 
 func main() {
@@ -94,8 +95,9 @@ func tail(ctx context.Context, url string, auth apron.AuthParams, room string, l
 }
 
 // printMessage prints a new message, or a notice, as one line: edits and
-// deletions are left out. Without a room, the line starts with the
-// message's.
+// deletions are left out. A remote author, a user of another server
+// (ext:remote), is shown with where they are from, alice · b.example.
+// Without a room, the line starts with the message's.
 func printMessage(out io.Writer, room string, m apron.Message) {
 	if m.Body.IsZero() || m.Deleted || m.PrevLogID != 0 {
 		return
@@ -103,6 +105,13 @@ func printMessage(out io.Writer, room string, m apron.Message) {
 	line := m.From.Name
 	if line == "" {
 		line = m.From.UserID
+	}
+	// The author's origin is in their ext, never in the form of their
+	// user_id; a server without ext:remote sends none.
+	if origin, ok := remote.Of(m.From.Ext); ok {
+		if host := remote.DisplayHost(origin.Server); host != "" {
+			line += " · " + host
+		}
 	}
 	if room == "" {
 		line = "#" + m.RoomID + " " + line

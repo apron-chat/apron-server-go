@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/aprond/internal/emoji"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/uploads"
 )
 
-// Custom emoji (ext:emoji in apron's EXTENSIONS.md): images users add with
+// Custom emoji (ext:emoji in apron's extensions/ext_emoji.md, package
+// apron/ext/emoji, imported as emojiext): images users add with
 // /emoji add and write as :name: in reactions and text. The server frame
 // carries the URL of the catalog, a JSON object keyed by :name:, which the
 // server serves at a path named after its content's hash, so the URL
@@ -28,9 +30,6 @@ const (
 	// maxCustomEmoji bounds the catalog.
 	maxCustomEmoji = emoji.MaxCustom
 )
-
-// emojiKeyPattern is a custom emoji's key: a name between colons.
-var emojiKeyPattern = emoji.KeyPattern
 
 // customEmoji is one catalog entry: the hosted upload holding its image,
 // the image's size, and the user_id of who added it.
@@ -48,12 +47,12 @@ func (e *embedState) ImageSize() int64 { return e.Size }
 // neither https: nor http: on a loopback host, such as behind a plain-HTTP
 // reverse proxy without PublicURL. The server then does not offer
 // ext:emoji on that connection.
-func (s *Server) emojiExt(baseURL string) map[string]any {
+func (s *Server) emojiExt(baseURL string) (emojiext.Ext, bool) {
 	if !clientsLoad(baseURL) {
-		return nil
+		return emojiext.Ext{}, false
 	}
 	name, _ := s.emoji.Rendered()
-	return map[string]any{"catalog_url": baseURL + emojiPath + name}
+	return emojiext.Ext{CatalogURL: baseURL + emojiPath + name}, true
 }
 
 // clientsLoad reports whether clients load images and catalogs from URLs
@@ -163,7 +162,8 @@ func (s *Server) removeEmojiLocked(key string) {
 // ext:emoji has no catalog_url to change.
 func (s *Server) emojiChangedLocked() {
 	s.announceFramesLocked(func(view frameView) bool {
-		return view.revealed && s.emojiExt(view.baseURL) != nil
+		_, offered := s.emojiExt(view.baseURL)
+		return view.revealed && offered
 	})
 }
 
@@ -221,7 +221,7 @@ func (s *Server) handleEmoji(w http.ResponseWriter, r *http.Request) {
 func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _ string) (apron.CommandResult, *Error) {
 	u := c.user
 	action, key := cutWord(args)
-	if !emojiKeyPattern.MatchString(key) || len(key) > messages.MaxEmojiBytes {
+	if !emojiext.ValidKey(key) || len(key) > messages.MaxEmojiBytes {
 		return apron.CommandResult{}, invalidParams("Usage: /emoji add :<name>: with one image attached, or /emoji remove :<name>:; a name is letters, digits, _, +, and -, at most %d characters", messages.MaxEmojiBytes-2)
 	}
 	existing := s.emoji.Get(key)
@@ -232,7 +232,7 @@ func (s *Server) emojiCommand(c *client, _ *roomState, body *apron.Body, args, _
 		if !ok {
 			return apron.CommandResult{}, invalidParams("/emoji add takes exactly one upload embed: attach an image")
 		}
-		if s.emojiExt(c.baseURL) == nil {
+		if _, offered := s.emojiExt(c.baseURL); !offered {
 			// This connection is not offered ext:emoji: the image's URL
 			// would be one clients refuse.
 			return apron.CommandResult{}, &Error{Code: CodeDenied, Message: emojiNeedHTTPS}

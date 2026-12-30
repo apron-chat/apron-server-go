@@ -20,6 +20,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/bot"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 )
@@ -60,6 +61,9 @@ func NewChat() *Chat {
 		Messages: c,
 		Profiles: c,
 		Commands: &c.commands,
+		// The one room: a request that names another is refused before
+		// a handler sees it, as one for a room that does not exist.
+		OnlyRoom: room,
 		// Browsers open a WebSocket from the page's origin, and by
 		// default only the server's own may: a web client served from
 		// elsewhere, such as a dev server on another port, needs its
@@ -68,15 +72,12 @@ func NewChat() *Chat {
 		// to use, so it lets in any.
 		CheckOrigin: server.AnyOrigin,
 	})
-	c.Server.Handle(commands.ListMethod, c.commands.ListHandler())
+	c.Server.Handle(commandlist.Method, c.commands.ListHandler())
 	// The bot is a user on a connection of its own, in process: what it
 	// posts goes through Message, as anyone's does. Its connection opens
 	// at once, so it starts once c.Server is set, for the handlers its
 	// connection calls.
-	local := func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
-		return c.Server.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}, OnFrame: onFrame})
-	}
-	if _, err := bot.Start(local, bot.Options{OnMessage: echo}); err != nil {
+	if _, err := bot.Start(c.Server.Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{OnMessage: echo}); err != nil {
 		panic(err) // A Server that is not shut down opens it.
 	}
 	return c
@@ -119,9 +120,6 @@ func (c *Chat) Auth(_ context.Context, _ *server.Conn, p apron.AuthParams, reply
 }
 
 func (c *Chat) Message(_ context.Context, conn *server.Conn, p apron.MessageParams, reply server.Reply[apron.MessageResult]) error {
-	if p.RoomID != "" && p.RoomID != room {
-		return apron.InvalidParams("There is only one room, " + room)
-	}
 	if !p.Body.HasContent() {
 		return apron.InvalidParams("A new message needs text or embeds") // §3.5.1
 	}

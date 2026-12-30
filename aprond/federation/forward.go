@@ -14,21 +14,24 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
 // Forwarding. A write of this server's user in a mirror room goes to the
-// owner as a request of the link's, with ext.remote.user_id, and is
+// owner as a request of the link's, with ext.remote.user_id and the
+// user's name here, ext.remote.name, which the owner applies, and is
 // answered with the copy that the owner's record of it becomes here, or
 // with the owner's error, as it is; the mirror commits nothing first. A
 // delete of another's copy by an admin or a moderator here is a hide: it
 // is not sent, and the owner's later snapshots leave the copy hidden. Joins,
-// leaves, and names go to the owner in the background, and again on the
+// leaves, and renames go to the owner in the background, and again on the
 // next connection when the owner did not answer.
 
 // takeOver is the mirror's TakeOver function: it takes the writes in
 // mirror rooms, and leaves the others to the server.
-func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (aprond.WriteResult, error) {
+func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (result aprond.WriteResult, taken bool, err error) {
 	shares := make([]share, len(w.Rooms))
 	mirrored := 0
 	for i, room := range w.Rooms {
@@ -39,31 +42,48 @@ func (f *Federation) takeOver(ctx context.Context, w *aprond.Write) (aprond.Writ
 	}
 	switch {
 	case mirrored == 0:
-		return aprond.WriteResult{}, aprond.ErrNotTaken
+		return aprond.WriteResult{}, false, nil
 	case w.Method == "room_set" && w.Room.RoomID != "" && shares[0].Parent == "":
 		// A mirror room's title and description are its own.
-		return aprond.WriteResult{}, aprond.ErrNotTaken
+		return aprond.WriteResult{}, false, nil
 	}
 	m := shares[0].m
 	for _, s := range shares {
 		switch {
 		case s.m != m:
-			return aprond.WriteResult{}, aprond.Denied("A message moves only between rooms that one server hosts")
+			return aprond.WriteResult{}, false, aprond.Denied("A message moves only between rooms that one server hosts")
 		case s.stopped():
-			return aprond.WriteResult{}, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s, and takes no more writes", m.p.host))
+			return aprond.WriteResult{}, false, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s, and takes no more writes", m.p.host))
 		}
+	}
+	if m.revoked() {
+		// Its rooms stopped for now, until a /remote connect.
+		why := "/remote revoke forgot its token here"
+		if m.tokenless() == MirrorRefused {
+			why = m.p.host + " refused this server's link"
+		}
+		return aprond.WriteResult{}, false, aprond.Denied(fmt.Sprintf("This room no longer mirrors %s: %s. It takes no more writes until a new /remote connect", m.p.host, why))
 	}
 	if w.Method == "message" && w.Message.Deleted && w.Author != w.UserID {
 		// An admin or a moderator hides a copy here, which the server
 		// deletes, and the owner's later snapshots leave deleted.
 		if u, ok := f.host.User(w.UserID); ok && (u.HasRole(aprond.RoleAdmin) || u.HasRole(aprond.RoleModerator)) {
 			if err := f.host.Store().Put(hideKey(w.Message.MessageID), true); err != nil {
-				return aprond.WriteResult{}, err
+				return aprond.WriteResult{}, false, err
 			}
 		}
-		return aprond.WriteResult{}, aprond.ErrNotTaken
+		return aprond.WriteResult{}, false, nil
 	}
-	return m.forward(ctx, w, shares)
+	// Shared editing (ext:editors) does not cross the link: a grant is
+	// refused, and so is a save of another's copy, here.
+	if _, ok := w.Message.Ext[editors.Key]; ok {
+		return aprond.WriteResult{}, false, aprond.InvalidParams("Shared editing does not reach other servers yet")
+	}
+	if w.Method == "message" && w.Author != "" && w.Author != w.UserID {
+		return aprond.WriteResult{}, false, aprond.Denied("Only the author may edit, move, or delete this message")
+	}
+	result, err = m.forward(ctx, w, shares)
+	return result, true, err
 }
 
 // forward sends a write of this server's user to the owner, and answers
@@ -79,6 +99,12 @@ func (m *mirror) forward(ctx context.Context, w *aprond.Write, shares []share) (
 	}
 	conn, raw, mark, err := m.send(ctx, w.UserID, requestID(w.UserID, id), w.Method, params)
 	if err != nil {
+		if delay, limited := apron.RetryDelay(err); limited {
+			// The owner puts the write off, as by its rate limit: the user
+			// waits as long as it says, told what it said.
+			e, _ := errors.AsType[*apron.Error](err)
+			return aprond.WriteResult{}, aprond.RetryAfter(e.Message, delay)
+		}
 		if !refusal(err) {
 			m.f.host.Logger().Info("a write could not reach the owner", "owner", m.p.address, "error", err)
 			return aprond.WriteResult{}, unreachable(m.p.host)
@@ -132,16 +158,6 @@ func (m *mirror) send(ctx context.Context, userID, id, method string, params any
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		// A name that the owner does not take now does not keep the user from
-		// writing, as the user there with the name before.
-		if err := m.sendProfile(ctx, conn, userID); errors.Is(err, apron.ErrClosed) && ended == nil {
-			ended = conn
-			continue
-		} else if err != nil {
-			if err := m.renamed(userID); err != nil {
-				return nil, nil, 0, err
-			}
-		}
 		call, cancel := context.WithTimeout(ctx, m.f.within)
 		raw, mark, err := m.call(call, conn, id, method, params, true)
 		cancel()
@@ -192,16 +208,24 @@ func await[T any](ctx context.Context, find func() (T, bool)) (T, bool) {
 }
 
 // asUser is the ext of a request of the link's on the owner that acts
-// as this server's user userID there: ext.remote.user_id.
-func asUser(userID string) apron.Ext {
-	return apron.Ext{}.With(apron.RemoteExt, apron.Remote{UserID: userID})
+// as this server's user userID there: ext.remote.user_id, and the user's
+// name here now, ext.remote.name, which the owner applies when it differs.
+// Each such request carries it, so that the mirror keeps no record of the
+// names it sent: an owner that forgot the user, or never had its name,
+// has it with the user's next request.
+func (m *mirror) asUser(userID string) apron.Ext {
+	origin := remote.Ext{UserID: userID}
+	if u, ok := m.f.host.User(userID); ok {
+		origin.Name = u.Name
+	}
+	return apron.Ext{}.With(remote.Key, origin)
 }
 
 // ownerParams are the params of a write of this server's user on the
 // owner: its rooms', messages', and users' IDs there, as the user's
 // remote user there (ext.remote.user_id).
 func (m *mirror) ownerParams(w *aprond.Write, shares []share) (map[string]any, error) {
-	params := map[string]any{"ext": asUser(w.UserID)}
+	params := map[string]any{"ext": m.asUser(w.UserID)}
 	ownerMessage := func(id apron.LogID) (string, error) {
 		if owner := m.ownerMessage(id); owner != "" {
 			return owner, nil
@@ -292,15 +316,6 @@ func (m *mirror) ownerMessage(id apron.LogID) string {
 
 // ---- Users ----
 
-// ownRecord is the name the mirror last sent the owner for one of this
-// server's users, the ID of the request, and whether the owner answered it,
-// with a refusal too: one not answered may be the user's name there, or not.
-type ownRecord struct {
-	Name string `json:"name"`
-	ID   string `json:"id,omitempty"`
-	Sent bool   `json:"sent"`
-}
-
 // ownerID is the user_id on the owner of the user here localID: an owner's
 // user's, of which its remote user here is; this server's user's, or that
 // of a remote user of another link here, as the owner's results and
@@ -320,7 +335,7 @@ func (m *mirror) ownerID(localID string) string {
 	if u.Remote.Server != "" {
 		return localID
 	}
-	id, err := apron.RemoteUserID(localID, m.f.self)
+	id, err := remote.DeriveUserID(localID, m.f.self)
 	if err != nil {
 		return localID + "@" + m.f.selfHost
 	}
@@ -342,7 +357,7 @@ func (m *mirror) localID(ownerID string) string {
 	if strings.Contains(ownerID, "@") {
 		return ownerID
 	}
-	if id, err := apron.RemoteUserID(ownerID, m.p.address); err == nil {
+	if id, err := remote.DeriveUserID(ownerID, m.p.address); err == nil {
 		return id
 	}
 	return ownerID + "@" + m.p.host
@@ -356,67 +371,46 @@ func (m *mirror) noteUser(ownerID, localID string) {
 		return
 	}
 	kv := m.f.host.Store()
-	_ = kv.Put(m.key("user", ownerID), localID)
-	_ = kv.Put(m.key("local", localID), ownerID)
+	_ = kv.Put(m.ownerUserKey(ownerID), localID)
+	_ = kv.Put(m.localUserKey(localID), ownerID)
 }
 
 // localOf is the user here the owner's user ownerID is, as noted.
 func (m *mirror) localOf(ownerID string) (string, bool) {
 	var local string
-	found, _ := m.f.host.Store().Get(m.key("user", ownerID), &local)
+	found, _ := m.f.host.Store().Get(m.ownerUserKey(ownerID), &local)
 	return local, found && local != ""
 }
 
 // ownerOf is the owner's user_id of the user here localID, as noted.
 func (m *mirror) ownerOf(localID string) (string, bool) {
 	var owner string
-	found, _ := m.f.host.Store().Get(m.key("local", localID), &owner)
+	found, _ := m.f.host.Store().Get(m.localUserKey(localID), &owner)
 	return owner, found && owner != ""
 }
 
-// sendProfile sends the name of this server's user localID to the owner,
-// with a me request as its remote user there, when it first sends for the
-// user, and when the name changed since it last did; the result says the
-// user's ID there. It forgets the user's mark (profileChanged) once the
-// owner answered for the name the user has.
-func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID string) error {
-	// One at a time of a user's: the same name sent at once by a write and
-	// by a join would be one request id twice.
-	done := make(chan struct{})
-	for {
-		m.mu.Lock()
-		sending := m.naming[localID]
-		if sending == nil {
-			m.naming[localID] = done
-		}
-		m.mu.Unlock()
-		if sending == nil {
-			break
-		}
-		select {
-		case <-sending:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	defer func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		delete(m.naming, localID)
-		close(done)
-	}()
+// sendRename sends the owner the name of this server's user localID, which
+// changed here (profileChanged), with a me as its remote user there that
+// carries the name in ext.remote alone (asUser), so that the user's
+// rename shows there before its next request does; and again while the
+// name changed as it was sent. It forgets the user's mark once the owner
+// answered for the name the user has.
+func (m *mirror) sendRename(ctx context.Context, conn *client.Conn, localID string) error {
 	kv := m.f.host.Store()
 	for {
 		u, ok := m.f.host.User(localID)
 		if !ok {
-			return kv.Delete(m.key("dirty", localID))
+			return kv.Delete(m.dirtyKey(localID))
 		}
-		if err := m.sendName(ctx, conn, u); err != nil {
+		asking, cancel := context.WithTimeout(ctx, m.f.within)
+		_, _, err := m.call(asking, conn, "", "me", map[string]any{"ext": m.asUser(localID)}, false)
+		cancel()
+		if err != nil {
 			return err
 		}
-		// A change of the name while it was sent is seen here, or finds the
-		// name kept (profileChanged) and marks it after this.
-		if err := kv.Delete(m.key("dirty", localID)); err != nil {
+		// A change of the name while it was sent is seen here, or marks it
+		// again after this (profileChanged).
+		if err := kv.Delete(m.dirtyKey(localID)); err != nil {
 			return err
 		}
 		if now, ok := m.f.host.User(localID); !ok || now.Name == u.Name {
@@ -425,59 +419,12 @@ func (m *mirror) sendProfile(ctx context.Context, conn *client.Conn, localID str
 	}
 }
 
-// sendName sends the name of this server's user u to the owner, unless it
-// is the one it last sent. One that the owner refuses, such as one too long
-// there, is not sent again until the user has another.
-func (m *mirror) sendName(ctx context.Context, conn *client.Conn, u aprond.User) error {
-	kv := m.f.host.Store()
-	key := m.key("own", u.ID)
-	var own ownRecord
-	if _, err := kv.Get(key, &own); err != nil {
-		return err
-	}
-	if own.Sent && own.Name == u.Name {
-		return nil
-	}
-	if own.Sent || own.ID == "" || own.Name != u.Name {
-		// Kept before it goes, as the owner may take a name whose answer is
-		// lost: another, the one before too, is then sent all the same. Each
-		// change has an ID of its own, which only a resend of it has: with
-		// one made from the name, a user who took an earlier name again would
-		// send a duplicate of that request, which changes nothing (§1.2).
-		own = ownRecord{Name: u.Name, ID: rand.Text()}
-		if err := kv.Put(key, own); err != nil {
-			return err
-		}
-	}
-	params := map[string]any{"ext": asUser(u.ID)}
-	if u.Name != "" {
-		params["name"] = u.Name
-	}
-	// The user's writes wait for this one.
-	ctx, cancel := context.WithTimeout(ctx, m.f.within)
-	defer cancel()
-	raw, _, err := m.call(ctx, conn, requestID(u.ID, "me:"+own.ID), "me", params, false)
-	if refusal(err) {
-		m.f.host.Logger().Info("the owner refused a user's name", "owner", m.p.address, "user", u.ID, "error", err)
-	} else if err != nil {
-		return err
-	}
-	var result struct {
-		You apron.User `json:"you"`
-	}
-	if json.Unmarshal(raw, &result) == nil && result.You.UserID != "" {
-		m.noteUser(result.You.UserID, u.ID)
-	}
-	own.Sent = true
-	return kv.Put(key, own)
-}
-
 // profileChanged follows a change of a user's profile here: the name of
-// one of this server's users that a mirror sent to its owner goes again,
-// marked to go on the next connection, if there is none.
+// one of this server's users that is a member of a mirror room goes to its
+// owner, marked to go on the next connection, if there is none.
 func (f *Federation) profileChanged(_ context.Context, userID string) {
 	u, ok := f.host.User(userID)
-	if !ok || u.Remote.Server != "" {
+	if !ok || u.Remote.Server != "" || strings.HasPrefix(userID, "~") {
 		return
 	}
 	f.mu.Lock()
@@ -488,10 +435,8 @@ func (f *Federation) profileChanged(_ context.Context, userID string) {
 		}
 	}
 	f.mu.Unlock()
-	kv := f.host.Store()
 	for _, m := range mirrors {
-		var own ownRecord
-		if found, _ := kv.Get(m.key("own", userID), &own); !found || own.Sent && own.Name == u.Name {
+		if !m.hasMember(userID) {
 			continue
 		}
 		if err := m.renamed(userID); err != nil {
@@ -500,9 +445,20 @@ func (f *Federation) profileChanged(_ context.Context, userID string) {
 	}
 }
 
+// hasMember reports whether this server's user userID is a member of a
+// mirror room of the mirror's that did not stop.
+func (m *mirror) hasMember(userID string) bool {
+	for _, s := range m.sharesList() {
+		if !s.stopped() && m.f.host.IsMember(s.MirrorRoom, userID) {
+			return true
+		}
+	}
+	return false
+}
+
 // renamed marks the name of this server's user to go to the owner.
 func (m *mirror) renamed(userID string) error {
-	if err := m.f.host.Store().Put(m.key("dirty", userID), true); err != nil {
+	if err := m.f.host.Store().Put(m.dirtyKey(userID), true); err != nil {
 		return err
 	}
 	m.wakeUp()
@@ -538,11 +494,13 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 	m := s.m
 	queued := false
 	for _, member := range record.Members {
-		u, ok := f.host.User(member.User.UserID)
-		if !ok || strings.HasPrefix(u.ID, "~") || u.Remote.Server != "" {
+		// The record's user object says whose it is: a guest's leave as it
+		// disconnects comes after the guest is gone.
+		id := member.User.UserID
+		if origin, _ := remote.Of(member.User.Ext); strings.HasPrefix(id, "~") || origin.Server != "" {
 			continue
 		}
-		if err := m.queueMembership(pending{User: u.ID, Room: s.OwnerRoom, Joined: member.Joined, LogID: record.LogID}); err != nil {
+		if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: member.Joined, LogID: record.LogID}); err != nil {
 			return err
 		}
 		queued = true
@@ -554,9 +512,17 @@ func (f *Federation) follow(_ context.Context, e aprond.Event) error {
 }
 
 // queueMembership keeps a join or a leave to send to the owner, in the
-// order of its log_id.
+// order of its log_id: one of each user and room, as rejoin queues a
+// user's joins of several rooms at one log_id. A join forgets that the
+// owner removed the user from the room (sendMemberships).
 func (m *mirror) queueMembership(change pending) error {
-	return m.f.host.Store().Put(m.key("pending", fmt.Sprintf("%020d", change.LogID), change.User), change)
+	kv := m.f.host.Store()
+	if change.Joined {
+		if err := kv.Delete(m.removedKey(change.User, change.Room)); err != nil {
+			return err
+		}
+	}
+	return kv.Put(m.pendingKey(change), change)
 }
 
 // ---- The work beside a session ----
@@ -630,19 +596,18 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 	kv := m.f.host.Store()
 	// waiting are the keys of what waits, by what it is of (mirror.later).
 	waiting := map[string][]string{listKey: nil}
-	pending := m.key("pending", "")
-	keys := kv.Keys(pending)
+	keys := kv.Keys(m.prefix(kindPending))
 	slices.Sort(keys)
 	for _, key := range keys {
-		_, userID, _ := strings.Cut(strings.TrimPrefix(key, pending), " ")
+		userID := m.pendingUser(key)
 		waiting[userID+membershipsKey] = append(waiting[userID+membershipsKey], key)
 	}
-	for _, key := range kv.Keys(m.key("dirty", "")) {
-		waiting[strings.TrimPrefix(key, m.key("dirty", ""))] = []string{key}
+	for _, key := range kv.Keys(m.prefix(kindDirty)) {
+		waiting[strings.TrimPrefix(key, m.prefix(kindDirty))] = []string{key}
 	}
 	maps.DeleteFunc(m.later, func(who string, _ putOff) bool { _, ok := waiting[who]; return !ok })
-	// Those never put off first: the list, then each user's name before the
-	// user's joins and leaves.
+	// Those never put off first: the list, then each user's rename, and
+	// the user's joins and leaves.
 	limits := 0
 	turns := slices.SortedFunc(maps.Keys(waiting), func(a, b string) int {
 		return cmp.Or(m.later[a].until.Compare(m.later[b].until), strings.Compare(a, b))
@@ -656,7 +621,7 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 			err = m.askList(ctx, conn, q)
 		} else if memberships {
 			err = m.sendMemberships(ctx, conn, userID, waiting[who])
-		} else if err = m.sendProfile(ctx, conn, userID); err != nil && m.givesUp(ctx, who, err) {
+		} else if err = m.sendRename(ctx, conn, userID); err != nil && m.givesUp(ctx, who, err) {
 			err = kv.Delete(waiting[who][0])
 		}
 		if err == nil {
@@ -667,7 +632,7 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 			return
 		}
 		tries := m.later[who].tries + 1
-		delay, _, limited := apron.RetryDelay(err)
+		delay, limited := apron.RetryDelay(err)
 		if limited {
 			tries--
 			limits++
@@ -687,47 +652,42 @@ func (m *mirror) workOnce(ctx context.Context, conn *client.Conn, q *frameQueue)
 // givesUp reports whether the mirror asks the owner no more for what it
 // answered with err: it refused it, or failed at it mostTries times in a row.
 func (m *mirror) givesUp(ctx context.Context, who string, err error) bool {
-	_, _, limited := apron.RetryDelay(err)
+	_, limited := apron.RetryDelay(err)
 	last := m.later[who].tries+1 >= mostTries
 	return refusal(err) || last && !limited && ctx.Err() == nil && !errors.Is(err, apron.ErrClosed)
 }
 
 // sendMemberships sends the owner the joins and leaves of this server's user
 // that keys keep, in order, each until the owner answers it (givesUp), as the
-// user with the name it has here, if the owner takes that now.
+// user with the name it has here (asUser).
 func (m *mirror) sendMemberships(ctx context.Context, conn *client.Conn, userID string, keys []string) error {
 	kv := m.f.host.Store()
-	if _, put := m.later[userID]; !put {
-		if err := m.sendProfile(ctx, conn, userID); errors.Is(err, apron.ErrClosed) {
-			return err
-		} else if err != nil {
-			// It goes on its own.
-			if err := m.renamed(userID); err != nil {
-				return err
-			}
-		}
-	}
 	for _, key := range keys {
 		var change pending
 		if found, err := kv.Get(key, &change); err != nil || !found {
 			continue
 		}
-		method := "room_leave"
-		if change.Joined {
-			method = "room_join"
-		}
 		s, shared := m.share(change.Room)
-		params := map[string]any{"room_id": change.Room, "ext": asUser(change.User)}
+		params := map[string]any{"room_id": change.Room, "ext": m.asUser(change.User)}
 		asking, cancel := context.WithTimeout(ctx, m.f.within)
-		_, _, err := m.call(asking, conn, requestID(change.User, method+":"+change.LogID.String()), method, params, false)
+		_, _, err := m.call(asking, conn, change.requestID(), change.method(), params, false)
 		cancel()
 		if err != nil {
 			if !m.givesUp(ctx, userID+membershipsKey, err) {
 				return err
 			}
 			m.f.host.Logger().Info("the owner refused a membership", "owner", m.p.address, "user", change.User, "room", change.Room, "error", err)
-			if shared && remoteReason(err) == "not_joined" {
-				m.stop(s, m.stoppedBy())
+			switch remoteReason(err) {
+			case "not_joined":
+				if shared {
+					m.stop(s, m.stoppedBy())
+				}
+			case "removed":
+				// rejoin joins the user to the room no more, until the
+				// user joins the mirror room again (queueMembership).
+				if err := kv.Put(m.removedKey(change.User, change.Room), true); err != nil {
+					return err
+				}
 			}
 		}
 		if err := kv.Delete(key); err != nil {

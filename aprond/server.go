@@ -23,6 +23,8 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/devices"
@@ -221,6 +223,9 @@ type Server struct {
 	config Config
 
 	mu sync.RWMutex
+	// saving makes the saves of each message one at a time; a save takes
+	// its message's lock before mu (messageLocks).
+	saving messageLocks
 	// log is the single append-only log of every room (roomlog), which
 	// issues the log_id sequence; rooms are the rooms and the messages by
 	// message_id (rooms), which log their records in it.
@@ -331,11 +336,16 @@ type Server struct {
 	// commands are the core commands, then the extensions' (§4.1).
 	commands *serverCommands
 	// The extensions' state (extension.go): the capabilities and ext they
-	// advertise, their HTTP routes, message filters, and kept
-	// values by entry kind and key. Registration takes s.mu.
-	advertised map[string]jsontext.Value
+	// advertise, sorted by name, their HTTP routes, message filters, and
+	// kept values by entry kind and key. Registration takes s.mu.
+	advertised []advertised
 	routes     []route
 	filters    []extensionFilter
+	// editor is the extension that lets users save the text of others'
+	// messages (Editor), nil for none.
+	editor Editor
+	// profileFilters are the extensions' FilterProfile functions.
+	profileFilters []profileFilter
 	// takeovers are the extensions' TakeOver functions, in order, and
 	// profileHooks their OnProfile functions.
 	takeovers    []takeover
@@ -361,7 +371,7 @@ type Server struct {
 	logger *slog.Logger
 	// sessionCount counts the clients that are Sessions, which
 	// MaxConnections does not bound; remoteUsers counts the links' remote
-	// users that are not forgotten (Link.User, Link.Forget).
+	// users (Link.User, Link.Forget).
 	sessionCount int
 	remoteUsers  int
 	// links are the extensions' links to remote servers (Host.Remote),
@@ -377,7 +387,7 @@ type Server struct {
 	// hostedRooms are the rooms that mirror a room a link's server hosts
 	// (LinkRoom.Hosted), with that server and room, by room_id
 	// (roomRemoteLocked).
-	hostedRooms   map[string]apron.Remote
+	hostedRooms   map[string]remote.Ext
 	sharedVersion int64
 	// grants are what the links may apply as the people here in the rooms
 	// they mirror (apply.go), by the link's address, loaded as each is
@@ -405,19 +415,27 @@ type Server struct {
 	// remoteIDs are the remote users' user_ids by their identity, their
 	// server and exact ID there (Link.User).
 	remoteIDs map[remoteKey]string
+	// remoteFolded are the remote users' user_ids by their lowercase
+	// form, which tells a new one apart (newRemoteUserIDLocked).
+	remoteFolded map[string]string
 	// linkUsers are the remote users by the address of the link that
 	// relays them (users.Remote.Link), as each was when it was indexed
 	// last: those of an address may have moved since, which its readers
 	// check (leaveUnlinkedLocked).
 	linkUsers map[string]map[string]*userState
+	// linkRemoteUsers counts the remote users by the address of the link
+	// that relays them (countRemoteLocked).
+	linkRemoteUsers map[string]int
 	// linkAccounts are the links' accounts (Link.Account) by the address
 	// of their link, bound or not.
 	linkAccounts map[string]*userState
-	// signedIn counts the clients signed in, and online the users with a
-	// client (attachLocked, detachLocked); pushStats counts the push
-	// deliveries answered, by kind (Stats).
-	signedIn, online int
-	pushStats        map[string]PushStats
+	// signedIn counts the clients signed in, and online are the users
+	// with a client (attachLocked, detachLocked), which delivery to a
+	// large room's members walks rather than its members (membersConns);
+	// pushStats counts the push deliveries answered, by kind (Stats).
+	signedIn  int
+	online    map[*userState]struct{}
+	pushStats map[string]PushStats
 	// seenBaseURL is the latest WebSocket connection's baseURL, for
 	// Sessions without Config.PublicURL.
 	seenBaseURL string
@@ -427,13 +445,14 @@ type Server struct {
 }
 
 // Open starts a server with the state in config.Store, or an empty memory
-// store when it is nil, then runs each extension's Init in order. It fails
-// when the configuration is invalid, the stored state cannot be read, or an
-// extension fails to start. The server owns config.Store: it closes it on
-// Shutdown, or when Open fails.
+// store when it is nil, then runs the Init of each extension in
+// config.Extensions in order, which it logs. It fails when the
+// configuration is invalid, Config.Extensions included (Set.Err), the
+// stored state cannot be read, or an extension fails to start. The server
+// owns config.Store: it closes it on Shutdown, or when Open fails.
 //
 // An extension with settings, whose Flags method returns a pointer to them
-// (aproncmd.Configurable), has each setting that is zero and has a default
+// (Configurable), has each setting that is zero and has a default
 // tag, such as `long:"timeout" default:"30m"`, set to that default first,
 // when a program or a test sets them in Go: so its Init finds every
 // setting with a default set, as when aproncmd parsed them as flags, which
@@ -456,13 +475,21 @@ func Open(config Config) (*Server, error) {
 	if config.Avatar != "" && !validAvatar(config.Avatar) {
 		return fail(fmt.Errorf("the server avatar must be an https: URL or a data:image URL of at most %d bytes", maxAvatarDataURLBytes))
 	}
-	if ext, ok := config.Access.(Extension); ok && !slices.ContainsFunc(config.Extensions, func(e Extension) bool { return sameExtension(e, ext) }) {
+	if err := config.Extensions.Err(); err != nil {
+		return fail(fmt.Errorf("aprond: Config.Extensions: %w", err))
+	}
+	extensions := config.Extensions.Extensions()
+	if ext, ok := config.Access.(Extension); ok && !slices.ContainsFunc(extensions, func(e Extension) bool { return sameExtension(e, ext) }) {
 		// A policy that is an extension too, such as one with commands of
 		// its own, starts first, before the extensions it decides for.
-		config.Extensions = append([]Extension{ext}, config.Extensions...)
+		extensions = append([]Extension{ext}, extensions...)
 	}
-	for _, extension := range config.Extensions {
-		if configurable, ok := extension.(interface{ Flags() any }); ok {
+	editor, err := editorOf(extensions)
+	if err != nil {
+		return fail(err)
+	}
+	for _, extension := range extensions {
+		if configurable, ok := extension.(Configurable); ok {
 			if err := settings.ApplyDefaults(configurable.Flags()); err != nil {
 				return fail(fmt.Errorf("extension %s: its settings: %w", extension.Name(), err))
 			}
@@ -488,10 +515,10 @@ func Open(config Config) (*Server, error) {
 		proposals:   proposals.NewTable(),
 		stopped:     make(chan struct{}),
 
-		commands:   coreCommands(),
-		advertised: make(map[string]jsontext.Value),
-		extData:    kv.New(),
-		logger:     logger,
+		commands: coreCommands(),
+		editor:   editor,
+		extData:  kv.New(),
+		logger:   logger,
 	}
 	s.services = services.New(s.serviceExpired)
 	s.pushes = push.NewTable(s.logger)
@@ -617,7 +644,12 @@ func Open(config Config) (*Server, error) {
 		s.sweeping.Add(1)
 		go s.sweepHistory(s.nextPass(backlog))
 	}
-	err = s.initExtensions(config.Extensions)
+	names := make([]string, 0, len(extensions))
+	for _, e := range config.Extensions.Extensions() {
+		names = append(names, e.Name())
+	}
+	logger.Info("starting the extensions", "names", names)
+	err = s.initExtensions(extensions)
 	if err == nil {
 		s.handler, err = s.buildHandler(s.routes)
 	}
@@ -696,12 +728,22 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	client, _, _ = strings.Cut(client, "#")
 	header := w.Header()
-	header.Set("Location", client+"#server="+linkEscape(server))
+	header.Set("Location", apron.Link{Server: server}.URL(client))
 	// The address depends on the Host the request came with.
 	header.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusFound)
+}
+
+// browser sends a browser that opens the WebSocket address itself, as
+// someone who pastes it into one does, where the root sends it
+// (handleRoot): to Config.ClientURL with the address, without StaticDir.
+// Otherwise it is refused, as a request that is no WebSocket handshake is.
+func (s *Server) browser(r *http.Request) string {
+	if s.config.ClientURL == "" || s.config.StaticDir != "" {
+		return ""
+	}
+	return apron.Link{Server: s.connectionAddress(r)}.URL(s.config.ClientURL)
 }
 
 // staticFS serves a built frontend without directory listings or dotfiles.
@@ -956,7 +998,7 @@ type operation func(s *Server, c *client, r *server.Request, reply server.Reply[
 func (s *Server) operations() map[string]operation {
 	ops := map[string]operation{
 		// ext:command_list (apron's extensions/ext_command_list.md).
-		commandListMethod: (*Server).listCommands,
+		commandlist.Method: (*Server).listCommands,
 	}
 	accountOps(ops)
 	if !s.config.DisablePush {
@@ -968,7 +1010,7 @@ func (s *Server) operations() map[string]operation {
 
 // readOnlyOps change nothing, so their results are not kept for
 // deduplication (§1.2): a duplicate after the original finished runs again.
-var readOnlyOps = map[string]bool{commandListMethod: true}
+var readOnlyOps = map[string]bool{commandlist.Method: true}
 
 // methodCapabilities are the capabilities of the server's own methods,
 // which package apron/server lists in the server frame as it does its handlers'
@@ -978,13 +1020,12 @@ var readOnlyOps = map[string]bool{commandListMethod: true}
 var methodCapabilities = map[string]string{
 	// ext:command_list (apron's extensions/ext_command_list.md) lists the
 	// commands that `command` runs.
-	commandListMethod: commandListMethod,
+	commandlist.Method: commandlist.Method,
 }
 
 // featureCapabilities are the capabilities of what the server does beyond
 // its requests, which every connection is told of: the embeds it makes
-// (§4.8), the ext it keeps (§4.12), and ext:editors (apron's
-// EXTENSIONS.md), which needs no method or data of its own.
-var featureCapabilities = []string{"embed:upload", "embed:append", "embed:terminal", "ext", "ext:editors"}
+// (§4.8), and the ext it keeps (§4.12).
+var featureCapabilities = []string{"embed:upload", "embed:append", "embed:terminal", "ext"}
 
 var _ http.Handler = (*Server)(nil)

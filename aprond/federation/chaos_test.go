@@ -18,6 +18,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -285,7 +286,7 @@ func callID(t *testing.T, conn *client.Conn, id, method string, params any) (jso
 // as is params with ext.remote.user_id, as the mirror sends a write of
 // its user's on its link.
 func as(userID string, params map[string]any) map[string]any {
-	params["ext"] = map[string]any{apron.RemoteExt: map[string]any{"user_id": userID}}
+	params["ext"] = map[string]any{remote.Key: map[string]any{"user_id": userID}}
 	return params
 }
 
@@ -746,6 +747,61 @@ func TestSharedAgainWhileAway(t *testing.T) {
 	for _, room := range []string{c.mirrorRoom, again} {
 		find(t, c.dave, room, withText("shared at once"))
 	}
+}
+
+// TestBackBeforeTheList: the link is out of a thread for a while, as the
+// mirror is away, and in it again by the next connection, before which the
+// owner put off the list that says so each time: the thread is read again
+// from where it may lack what the owner said, and has it in the owner's
+// order, before what arrives.
+func TestBackBeforeTheList(t *testing.T) {
+	t.Parallel()
+	c := setUpChaos(t)
+	owner := &refusals{}
+	c.dial = owner.proxy(t, c.relay.url())
+	c.restartMirror(nil)
+	thread := c.thread(c.ownerRoom, "Deploys")
+	mirrorThread := c.mirrorThread(thread)
+	away := func(meanwhile func()) {
+		c.relay.set(func(r *relay) { r.down = true })
+		c.relay.cut()
+		c.disconnected()
+		meanwhile()
+		c.relay.set(func(r *relay) { r.down = false })
+		c.connected()
+	}
+	owner.set(func(method string, _ jsontext.Value) *apron.Error {
+		if method == "room_list" {
+			return apron.RetryAfter("Slow down", time.Second)
+		}
+		return nil
+	})
+	away(func() {
+		if err := c.carol.Call("room_leave", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.carol.Post(thread, "while out"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.carol.Post(c.ownerRoom, "past it"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	c.caughtUp(c.carol, c.ownerRoom)
+	away(func() {
+		if err := c.carol.Call("room_join", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := c.carol.Post(thread, "back"); err != nil {
+		t.Fatal(err)
+	}
+	c.caughtUp(c.carol, thread)
+	owner.set(nil)
+	eventually(t, "both in the mirror thread, in order", func() bool {
+		got := summary(messages(t, c.dave, mirrorThread))
+		return slices.Equal(got, []string{"carol@a.example: while out", "carol@a.example: back"})
+	})
 }
 
 // TestOwnerWritesDuringShutdown: the link's writes that A answers as it
@@ -1361,7 +1417,7 @@ func TestMisbehavingMirror(t *testing.T) {
 	t.Run("spoofed ext.remote", func(t *testing.T) {
 		raw, err := callID(t, conn, "spoof:1", "message", map[string]any{
 			"room_id": c.ownerRoom, "body": map[string]any{"text": "spoofed"},
-			"ext": map[string]any{apron.RemoteExt: map[string]any{"server": addressA, "user_id": "carol"}},
+			"ext": map[string]any{remote.Key: map[string]any{"server": addressA, "user_id": "carol"}},
 		})
 		if codeOf(err) != apron.CodeDenied {
 			t.Errorf("a write as A's own carol: %v", err)
@@ -1394,13 +1450,16 @@ func TestMirrorFlood(t *testing.T) {
 		}
 		return n
 	}
+	start := time.Now()
 	one := posted("one", func(int) string { return "one" })
 	many := posted("many", func(i int) string { return fmt.Sprintf("u%d", i) })
+	// A limit of n a minute gives a post back every minute/n meanwhile.
+	refilled := func(perMinute int) int { return int(time.Since(start) / (time.Minute / time.Duration(perMinute))) }
 	t.Logf("one remote user: %d of 100 posts; 100 new remote users: %d of 100", one, many)
-	if one > 20 {
+	if one > 20+refilled(20) {
 		t.Errorf("one remote user posted %d of 100 at once, past the limit of 20", one)
 	}
-	if one+many > 50 {
+	if one+many > 50+refilled(50) {
 		t.Errorf("a mirror posted %d of 100 messages at once, as as many new remote users: no limit holds for the link", many)
 	}
 }

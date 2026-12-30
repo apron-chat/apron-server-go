@@ -24,20 +24,35 @@ forgets it on restart); see [SERVER.md](SERVER.md#storage).
   connections, with a Backend that answers. `aprond` is a Backend of it,
   and so is any server built on it, such as a gateway in front of another
   chat system, or `examples/minimal`. `apron/server/commands` gives any
-  backend the command capability (§4.1); `apron/bot` runs a bot on any
+  backend the command capability (§4.1), and lists its commands
+  (`apron/ext/commandlist`, `ext:command_list`); `apron/bot` runs a bot on any
   connection it is given, such as an in-process one; `apron/feed` reads
   the log of every room a user joined from where its reader left off,
   across reconnects and runs, on the same connections; `apron/client` is a
   network client of any Apron server, on which a bot runs too, as
   `examples/notify`, `examples/tail`, `examples/remote-bot`, and
   `examples/aproncli` show; `apron/archive` reads and writes archives
-  (apron-web's ARCHIVE.md), as `aproncli export` does; `apron/aprontest`
+  (apron-web's ARCHIVE.md), as `aproncli export` does; `apron/ext/*` are
+  the optional extensions, a package each, which export `Key`, `Ext`, and
+  `Of` (`apron/ext`'s package doc, which lists them; `examples/ext-tz`
+  makes one of its own): `commandlist`, `editors`, `emoji`, `limits`,
+  `media`, `pushfilters`, `remote`, and `settings`, each the vocabulary
+  of apron's extension of that name, which aprond and the engine use as
+  clients do, and which aprond's extensions of the same name in
+  `aprond/ext/*` implement for it (`aprond/ext` lists its defaults;
+  `ext:account` and `ext:emoji` are part of `aprond` itself);
+  `apron/ext/remote` is the trusted federation recipe's
+  draft extension `ext:remote`: what clients read of
+  `ext.remote` (`remote.Ext`, `remote.Of`, `remote.Mentioned`), the rules that
+  servers apply alike to remote servers' addresses and remote users'
+  user_ids, which the engine, `aprond/federation`, and the bridges use,
+  and the tokens of an owner's links (`remote.Tokens`); `apron/aprontest`
   tests a backend, a handler at a time or a whole server as a client sees
   it, as `examples/minimal`'s test does; and `apron/conformance` runs the
   protocol's core conformance checks, a port of `conform.py`, as Go tests
   against any backend in process, as `aprond`'s and `examples/minimal`'s
   tests do. `apron/internal/core` is the connection runtime and request
-  parsing. Packages `apron`, `apron/archive`, `apron/bot`, `apron/client`, and `apron/feed` import nothing of
+  parsing. Packages `apron`, `apron/archive`, `apron/bot`, `apron/client`, `apron/feed`, and the extensions import nothing of
   `apron/server`, which a test of the module (`TestBoundary`) checks, so
   that a client imports them without the engine. It is all one module,
   released as one: a program that embeds the protocol requires

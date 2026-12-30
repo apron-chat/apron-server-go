@@ -13,6 +13,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
@@ -83,8 +84,8 @@ func TestBridge(t *testing.T) {
 		t.Fatalf("inbound: %d, %v", status, result)
 	}
 	relayed := ada.Message(func(m apron.Message) bool { return m.Body.Text == "hello from the network" })
-	if remote, _ := relayed.Ext.Remote(); relayed.From.UserID != "carol@hooks.example" || relayed.From.Name != "Carol" ||
-		relayed.MessageID.String() != result["message_id"] || !remote.Equal(apron.Remote{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
+	if origin, _ := remote.Of(relayed.Ext); relayed.From.UserID != "carol@hooks.example" || relayed.From.Name != "Carol" ||
+		relayed.MessageID.String() != result["message_id"] || !origin.Equal(remote.Ext{Server: address, UserID: "carol", RoomID: "main", MessageID: "h1"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
 
@@ -161,7 +162,7 @@ func TestBridge(t *testing.T) {
 	}
 	if status, posted := hook("s3cret", hookMessage{User: "Carol", Text: "not carol", ID: "h9"}); status != http.StatusOK {
 		t.Fatalf("Carol posted: %d", status)
-	} else if m := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == posted["message_id"] }); m.From.UserID != "Carol-2@hooks.example" {
+	} else if m := ada.Message(func(m apron.Message) bool { return m.MessageID.String() == posted["message_id"] }); m.From.UserID != "Carol-wlox3c@hooks.example" {
 		t.Fatalf("Carol posted as %+v", m.From)
 	}
 	if status, _ := hook("s3cret", hookMessage{User: "carol", Text: "!apron " + code[1]}); status != http.StatusNoContent {
@@ -180,7 +181,7 @@ func TestBridge(t *testing.T) {
 	}
 	hook("s3cret", hookMessage{User: "carol", Text: "as ada now", ID: "h3"})
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "as ada now" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "main", MessageID: "h3"}) {
+	if origin, _ := remote.Of(puppeted.Ext); puppeted.From.UserID != "ada" || !origin.Equal(remote.Ext{Server: address, RoomID: "main", MessageID: "h3"}) {
 		t.Fatalf("as ada: %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 

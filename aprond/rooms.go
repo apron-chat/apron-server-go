@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
@@ -119,11 +120,11 @@ func (s *Server) cursorFramesLocked(u *userState, r *roomState) []apron.Frame {
 func (s *Server) roomViewOfLocked(r *roomState) apron.RoomView {
 	created := apron.LogID(r.Log().HistoryID())
 	room := r.CachedRecord(roomOf)
-	if remote := s.roomRemoteLocked(r.ID()); !remote.Equal(apron.Remote{}) {
+	if roomRemote := s.roomRemoteLocked(r.ID()); !roomRemote.Equal(remote.Ext{}) {
 		// With copies the cached record's ext, which is shared, once for
 		// the record and the links' bindings.
 		room = r.CachedShared(s.sharedVersion, roomOf, func(room apron.Room) apron.Room {
-			room.Ext = room.Ext.With(apron.RemoteExt, remote)
+			room.Ext = room.Ext.With(remote.Key, roomRemote)
 			return room
 		})
 	}
@@ -149,13 +150,48 @@ func decodeRecord[T any](raw jsontext.Value) T {
 // deliverLocked sends a frame to every connection of every member of the
 // given rooms, once per connection. The frame is encoded once for all of them.
 func (s *Server) deliverLocked(frame any, rooms ...*roomState) {
-	s.srv.BroadcastTo(apron.Frame(render(frame)), membersConns(rooms, nil))
+	s.srv.BroadcastTo(apron.Frame(render(frame)), s.membersConnsLocked(rooms, nil))
 }
 
-// membersConns yields the connections of the members of rooms but except,
-// each member's once: those of one room are each one member, and only
-// several rooms' are told apart.
-func membersConns(rooms []*roomState, except *userState) iter.Seq[*server.Conn] {
+// membersConnsLocked yields the connections of the members of rooms but
+// except, each member's once: those of one room are each one member, and
+// only several rooms' are told apart. It walks the rooms' members, or the
+// users online when that costs less, as for a room that a link brought
+// thousands of remote users into, which have no connection: a walk of the
+// members looks each up once, and one of the users online looks each up in
+// the rooms, or the rooms up in what it joined, whichever are fewer
+// (joinedAny), which allocates nothing.
+func (s *Server) membersConnsLocked(rooms []*roomState, except *userState) iter.Seq[*server.Conn] {
+	members := 0
+	for _, r := range rooms {
+		members += r.MemberCount()
+	}
+	// A user online costs one lookup per room, up to what it joined: for
+	// one room, one.
+	walkOnline := len(s.online) < members
+	if len(rooms) > 1 {
+		online := 0
+		for u := range s.online {
+			if online += min(len(u.joined), len(rooms)); online >= members {
+				break
+			}
+		}
+		walkOnline = online < members
+	}
+	if walkOnline {
+		return func(yield func(*server.Conn) bool) {
+			for u := range s.online {
+				if u == except || !joinedAny(u, rooms) {
+					continue
+				}
+				for c := range u.clients {
+					if !yield(c.conn) {
+						return
+					}
+				}
+			}
+		}
+	}
 	return func(yield func(*server.Conn) bool) {
 		var seen map[string]bool
 		if len(rooms) > 1 {
@@ -182,6 +218,21 @@ func membersConns(rooms []*roomState, except *userState) iter.Seq[*server.Conn] 
 	}
 }
 
+// joinedAny reports whether u is a member of one of rooms, looking each
+// room up in what u joined, or what u joined up in rooms, when that is
+// less.
+func joinedAny(u *userState, rooms []*roomState) bool {
+	if len(u.joined) < len(rooms) {
+		for _, r := range u.joined {
+			if slices.Contains(rooms, r) {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(rooms, func(r *roomState) bool { return u.joined[r.ID()] == r })
+}
+
 // render encodes a frame once for sending to many connections.
 func render(frame any) jsontext.Value {
 	if payload, rendered := frame.(jsontext.Value); rendered {
@@ -206,7 +257,7 @@ func encodeNotification[N apron.Notification](n N) jsontext.Value {
 // with the room_update that tells them of the change.
 func (s *Server) deliverMembershipLocked(membership apron.Membership, r *roomState, u *userState) {
 	frame := apron.Frame(encodeNotification(apron.RoomUpdate{Memberships: []apron.Membership{membership}}))
-	s.srv.BroadcastTo(frame, membersConns([]*roomState{r}, u))
+	s.srv.BroadcastTo(frame, s.membersConnsLocked([]*roomState{r}, u))
 }
 
 // joinedLocked makes u a member of r and logs the membership
@@ -238,6 +289,11 @@ func (s *Server) linkJoinedLocked(u *userState, r *roomState) {
 // to the room's other members (§4.2.2); u's status goes to those who did
 // not share a room with u, and u's unread counts r.
 func (s *Server) addMemberLocked(u *userState, r *roomState) (apron.Membership, bool) {
+	if u.retired {
+		// Gone, such as a remote user its link forgot as a request of its
+		// was on its way.
+		return apron.Membership{}, false
+	}
 	membership, added := s.joinedLocked(u, r)
 	if !added {
 		return apron.Membership{}, false

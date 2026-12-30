@@ -17,6 +17,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -77,8 +78,11 @@ func (s share) stopped() bool { return s.State == shareStopped }
 
 // mirrorState is what the store keeps of a mirror, but its places.
 type mirrorState struct {
-	Token  string        `json:"token"`
-	Shares []storedShare `json:"shares"`
+	Token string `json:"token"`
+	// Refused is set when the owner refused the token, which the mirror
+	// then forgot (refuse).
+	Refused bool          `json:"refused,omitempty"`
+	Shares  []storedShare `json:"shares"`
 	// Rewinds are what a version before shareState left to read again: the
 	// records after From of the owner's room Room, or of every one.
 	Rewinds []struct {
@@ -99,7 +103,9 @@ type mirror struct {
 	f *Federation
 	p *peer
 
-	// Guarded by f.mu: the token the mirror signs in with; the shares that
+	// Guarded by f.mu: the token the mirror signs in with, "" once /remote
+	// revoke forgot it, or once the owner refused it, when refused is set; the
+	// shares that
 	// have not stopped, by the owner's room_id (f.rooms has those that did
 	// too); the owner's rooms that a /remote connect under way connects; its
 	// place in the owner's log, up to which it applied every record; and
@@ -108,6 +114,7 @@ type mirror struct {
 	// or 0 once one is applied whole (applyList): a thread that the list shows
 	// may have been shared since then.
 	token      string
+	refused    bool
 	shares     map[string]*share
 	connecting map[string]bool
 	cursor     apron.LogID
@@ -157,9 +164,6 @@ type mirror struct {
 	// owner failed at before.
 	want wantedList
 	anew bool
-	// naming are the users whose names are being sent, each with what is
-	// closed once it is (sendProfile).
-	naming map[string]chan struct{}
 	// state is the connection's, as /remote list shows it.
 	state MirrorState
 }
@@ -167,7 +171,7 @@ type mirror struct {
 func newMirror(f *Federation, p *peer) *mirror {
 	return &mirror{
 		f: f, p: p, shares: make(map[string]*share), connecting: make(map[string]bool),
-		wake: make(chan struct{}, 1), later: make(map[string]putOff), naming: make(map[string]chan struct{}),
+		wake: make(chan struct{}, 1), later: make(map[string]putOff),
 		slots: make(chan struct{}, 4), pace: rate.NewLimiter(10, 10), connected: make(chan struct{}),
 		state: MirrorConnecting,
 	}
@@ -189,17 +193,22 @@ const (
 	// nothing to do. It connects again when the owner calls its webhook,
 	// for its users' writes, and every ten minutes.
 	MirrorAsleep MirrorState = "asleep"
-	// MirrorRefused is one whose token the owner refused, or that /remote
-	// revoke forgot. It tries again as one asleep does, and connects once
-	// a /remote connect gives it a token the owner takes.
+	// MirrorRefused is one whose token the owner refused, which it
+	// forgot. Its mirror rooms stop, for now: they keep their copies, and
+	// take no more writes. It does not connect until a /remote connect
+	// gives it another token, and then the rooms go on from where they
+	// stopped.
 	MirrorRefused MirrorState = "refused"
+	// MirrorRevoked is one whose token /remote revoke forgot here. It
+	// does not connect until a /remote connect gives it another.
+	MirrorRevoked MirrorState = "revoked"
 )
 
 // Mirroring is the state of this server's connection to the owner at the
 // address owner, whose rooms it mirrors, and false when it mirrors none,
 // and never did, of that owner's.
 func (f *Federation) Mirroring(owner string) (MirrorState, bool) {
-	address, err := apron.NormalizeAddress(owner)
+	address, err := remote.NormalizeAddress(owner)
 	if err != nil {
 		return "", false
 	}
@@ -230,27 +239,28 @@ func (m *mirror) setState(state MirrorState) {
 	m.mu.Unlock()
 }
 
-// key is a store key of the mirror's: kind, the owner's address, and the
-// parts.
-func (m *mirror) key(kind string, parts ...string) string {
-	return strings.Join(append([]string{kind, m.p.address}, parts...), " ")
-}
-
 // loadMirror reads the mirror of p's from the store.
 func loadMirror(f *Federation, p *peer) (*mirror, error) {
 	m := newMirror(f, p)
 	kv := f.host.Store()
 	var state mirrorState
-	if _, err := kv.Get(keyMirror+p.address, &state); err != nil {
+	if _, err := kv.Get(mirrorKey(p.address), &state); err != nil {
 		return nil, err
 	}
-	if _, err := kv.Get(m.key("cursor"), &m.cursor); err != nil {
+	if _, err := kv.Get(m.cursorKey(), &m.cursor); err != nil {
 		return nil, err
 	}
-	if _, err := kv.Get(m.key("look"), &m.look); err != nil {
+	if _, err := kv.Get(m.lookKey(), &m.look); err != nil {
 		return nil, err
 	}
-	m.token, m.unlisted = state.Token, m.look != 0
+	m.token, m.refused, m.unlisted = state.Token, state.Refused, m.look != 0
+	// A version that sent each user's name once kept which it sent; each
+	// request carries the name now (asUser).
+	for _, key := range kv.Keys(m.prefix(kindOwn)) {
+		if err := kv.Delete(key); err != nil {
+			return nil, err
+		}
+	}
 	for i := range state.Shares {
 		s := &state.Shares[i].share
 		s.m = m
@@ -276,11 +286,11 @@ func loadMirror(f *Federation, p *peer) (*mirror, error) {
 
 // saveLocked keeps the mirror's state in the store; f.mu is held.
 func (m *mirror) saveLocked() error {
-	state := mirrorState{Token: m.token}
+	state := mirrorState{Token: m.token, Refused: m.refused}
 	for _, s := range m.listLocked() {
 		state.Shares = append(state.Shares, storedShare{s, s.stopped()})
 	}
-	return m.f.host.Store().Put(keyMirror+m.p.address, state)
+	return m.f.host.Store().Put(mirrorKey(m.p.address), state)
 }
 
 // listLocked is a copy of the mirror's shares, stopped ones too; f.mu is
@@ -347,7 +357,7 @@ func (m *mirror) advance(id apron.LogID) error {
 	}
 	m.cursor = id
 	m.f.mu.Unlock()
-	return m.f.host.Store().Put(m.key("cursor"), id)
+	return m.f.host.Store().Put(m.cursorKey(), id)
 }
 
 // position is the mirror's place.
@@ -367,19 +377,160 @@ func (m *mirror) wakeUp() {
 }
 
 // forgetToken forgets the token, so that the mirror connects no more
-// until a /remote connect gives it another (/remote revoke).
+// until a /remote connect gives it another (/remote revoke). Its
+// connection, if it has one, first has the link leave each room of the
+// owner's it mirrors (leave), in the background, and then closes.
 func (m *mirror) forgetToken() error {
 	m.f.mu.Lock()
-	m.token = ""
+	m.token, m.refused = "", false
 	err := m.saveLocked()
 	m.f.mu.Unlock()
+	m.setState(MirrorRevoked)
 	m.mu.Lock()
 	conn := m.conn
 	m.mu.Unlock()
-	if conn != nil {
+	if conn == nil {
+		return err
+	}
+	shares := m.sharesList()
+	if !m.f.host.Go(func(ctx context.Context) {
+		defer conn.Close()
+		m.leave(ctx, conn, shares)
+	}) {
 		conn.Close()
 	}
 	return err
+}
+
+// revoked reports whether the mirror has no token, which /remote revoke
+// forgot, or the owner refused (refuse), and which a /remote connect has
+// not replaced since.
+func (m *mirror) revoked() bool {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	return m.token == ""
+}
+
+// tokenless is the state of a mirror without a token: MirrorRefused or
+// MirrorRevoked.
+func (m *mirror) tokenless() MirrorState {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	if m.refused {
+		return MirrorRefused
+	}
+	return MirrorRevoked
+}
+
+// refuse forgets token, which the owner refused, unless a /remote connect
+// gave the mirror another meanwhile: the mirror tries it no more, and its
+// mirror rooms stop until a /remote connect gives it a token the owner
+// takes (MirrorRefused). Each is told so.
+func (m *mirror) refuse(token string) error {
+	m.f.mu.Lock()
+	if m.token != token {
+		m.f.mu.Unlock()
+		return nil
+	}
+	m.token, m.refused = "", true
+	err := m.saveLocked()
+	var rooms []string
+	for _, s := range m.shares {
+		if s.Parent == "" {
+			rooms = append(rooms, s.MirrorRoom)
+		}
+	}
+	m.f.mu.Unlock()
+	m.setState(MirrorRefused)
+	slices.Sort(rooms)
+	why := "This room no longer mirrors " + m.p.host + ", which refused this server's link: it keeps its copies, and takes no more writes until a new invite from " + m.p.host + " is connected with /remote connect."
+	for _, room := range rooms {
+		if err := m.f.host.RoomNotice(room, why); err != nil {
+			m.f.host.Logger().Warn("telling a mirror room it stopped", "room", room, "error", err)
+		}
+	}
+	return err
+}
+
+// leave has the link leave the owner's rooms and threads of shares that
+// did not stop, threads first, on conn, as it is revoked here: the owner,
+// which cannot know of that otherwise, then ends the link's part in them
+// and may let go of this server's users there, as one does that ends a
+// link and its remote users once it leaves. The shares stay, for a new
+// /remote connect. It is best effort, for a while at most (within): what
+// the owner refuses, or does not answer, stays as it is.
+func (m *mirror) leave(ctx context.Context, conn *client.Conn, shares []share) {
+	shares = slices.DeleteFunc(shares, share.stopped)
+	thread := func(s share) int {
+		if s.Parent != "" {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(shares, func(a, b share) int { return cmp.Compare(thread(a), thread(b)) })
+	ctx, cancel := context.WithTimeout(ctx, m.f.within)
+	defer cancel()
+	for _, s := range shares {
+		if _, _, err := m.call(ctx, conn, "", "room_leave", apron.RoomLeaveParams{RoomID: s.OwnerRoom}, false); err != nil {
+			m.f.host.Logger().Info("the link did not leave a room of the owner's as it was revoked", "owner", m.p.address, "room", s.OwnerRoom, "error", err)
+			if ctx.Err() != nil || errors.Is(err, apron.ErrClosed) {
+				return
+			}
+		}
+	}
+}
+
+// forgetIDs forgets what the mirror noted of which user here each of the
+// owner's users is, of the user_ids of this server's users there
+// (noteUser), and of which the owner removed from its rooms
+// (sendMemberships), as the owner's users here go (Federation.retire): the
+// users are gone, and the owner's answers and records note them again as
+// they are made again.
+func (m *mirror) forgetIDs() error {
+	kv := m.f.host.Store()
+	for _, kind := range []string{kindOwnerUser, kindLocalUser, kindRemoved} {
+		for _, key := range kv.Keys(m.prefix(kind)) {
+			if err := kv.Delete(key); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ended reports whether the mirror mirrors nothing of its owner's any
+// more, for now: it has no token, as the owner refused it, or every mirror
+// room stopped (Federation.retire).
+func (m *mirror) ended() bool {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	return m.token == "" || len(m.shares) == 0
+}
+
+// relist has the mirror rooms and threads that did not stop take their
+// members from the owner's list again (shareListing), at the next
+// connection, as their link forgets the owner's users (Federation.retire).
+// One that mirrors whole comes up from the mirror's place, so that it
+// reads again only what the owner said since; one being read again keeps
+// its start, which it has yet to read from.
+func (m *mirror) relist() error {
+	m.f.mu.Lock()
+	defer m.f.mu.Unlock()
+	changed := false
+	for _, s := range m.shares {
+		switch s.State {
+		case shareMirrors:
+			s.Start = max(s.Start, m.cursor)
+		case shareReading:
+		default:
+			continue
+		}
+		s.State, s.read, changed = shareListing, 0, true
+	}
+	if !changed {
+		return nil
+	}
+	return m.saveLocked()
 }
 
 // ---- /remote connect, unshare, and stopping ----
@@ -396,7 +547,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	if !ok {
 		return call.UsageError("the invite /remote invite gave on the other server, with server, room, and token")
 	}
-	address, err := apron.NormalizeAddress(server)
+	address, err := remote.NormalizeAddress(server)
 	if err != nil || address == f.self {
 		return aprond.InvalidParams("The invite names no other server")
 	}
@@ -407,7 +558,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	}
 	m := p.mirror
 	mirrored, again := m.shares[ownerRoom]
-	if s := mirrored; again && m.token != "" && m.connState() != MirrorRefused {
+	if s := mirrored; again && m.token != "" {
 		f.mu.Unlock()
 		return aprond.InvalidParams(fmt.Sprintf("Room `%s` of %s is mirrored here already, in `%s`", ownerRoom, p.host, s.MirrorRoom))
 	}
@@ -430,7 +581,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	}
 	defer conn.Close()
 	you := conn.Identity()
-	if remote, _ := you.Ext.Remote(); remote.Server != f.self || remote.UserID != "" {
+	if signIn(f.self, you, nil) != signedIn {
 		return aprond.InvalidParams(fmt.Sprintf("The invite signs in as %s, which is no link of this server's (%s) on %s", you.UserID, f.self, p.host))
 	}
 	// What the owner logged by now, of every room of the link's, before it
@@ -456,7 +607,7 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	title := cmp.Or(room.Title, "room `"+ownerRoom+"`")
 	f.mu.Lock()
 	if again = again && !mirrored.stopped(); again {
-		m.token = token
+		m.token, m.refused = token, false
 		err = m.saveLocked()
 	}
 	f.mu.Unlock()
@@ -472,20 +623,22 @@ func (f *Federation) connect(ctx context.Context, call *aprond.CommandCall, invi
 	if err := f.bind(p); err != nil {
 		return err
 	}
+	// A room without a title starts as the owner's host, rather than a
+	// bare room_id on this server.
 	mirrorRoom, err := p.link.CreateRoom(ctx, aprond.LinkRoomOptions{
-		Title: room.Title, Description: room.Description, Private: room.Private, Members: []string{call.User.ID},
+		Title: cmp.Or(room.Title, p.host), Description: room.Description, Private: room.Private, Members: []string{call.User.ID},
 	})
 	if err != nil {
 		return err
 	}
 	s := &share{OwnerRoom: ownerRoom, MirrorRoom: mirrorRoom, Start: max(latest.LatestLogID, room.LatestLogID), State: shareListing, m: m}
 	f.mu.Lock()
-	m.token = token
+	m.token, m.refused = token, false
 	if m.cursor == 0 {
 		// Kept first, so that a crash in between leaves no share whose owner's
 		// log is read from its start.
 		m.cursor = s.Start
-		err = f.host.Store().Put(m.key("cursor"), m.cursor)
+		err = f.host.Store().Put(m.cursorKey(), m.cursor)
 	}
 	if m.look == 0 {
 		// What is said in its threads from now on finds no mirror thread, until
@@ -694,6 +847,12 @@ func (m *mirror) unshare(ctx context.Context, s share) error {
 	if s.stopped() {
 		return aprond.InvalidParams("This room no longer mirrors " + m.p.host)
 	}
+	if m.revoked() {
+		// Without a token there is no link to leave with: the room stops
+		// here alone.
+		m.stop(s, "This room no longer mirrors "+m.p.host+": it was unshared here.")
+		return nil
+	}
 	conn, err := m.connection(ctx)
 	if err != nil {
 		return unreachable(m.p.host)
@@ -745,6 +904,11 @@ func (m *mirror) stop(s share, why string) {
 	if err := m.f.host.RoomNotice(s.MirrorRoom, why); err != nil {
 		logger.Warn("telling a mirror room it stopped", "room", s.MirrorRoom, "error", err)
 	}
+	// Once every mirror room of the owner's stopped, its users here go,
+	// unless this server shares rooms with it still.
+	if _, err := m.f.retire(m.f.host.Context(), m.p); err != nil {
+		logger.Warn("forgetting the users of an owner the mirror stopped mirroring", "owner", m.p.address, "error", err)
+	}
 }
 
 // stoppedBy is the notice of a mirror room the owner stopped sharing.
@@ -768,6 +932,7 @@ func (f *Federation) dialURL(address string) string {
 var (
 	errIdle    = errors.New("federation: idle")
 	errRefused = errors.New("federation: the owner refused the link's token")
+	errRevoked = errors.New("federation: /remote revoke forgot the link's token")
 )
 
 // pollEvery is how often a mirror that sleeps reads its owner's log, in
@@ -786,13 +951,27 @@ func (m *mirror) start() {
 }
 
 // run keeps the mirror's connection: it connects at once, and again after
-// an end, after a wait that grows to 30 seconds, or when woken; and,
-// after an idle end or a refused token, when woken, or every pollEvery.
+// an end, after a wait that grows to 30 seconds, or when woken; after an
+// idle end, when woken, or every pollEvery; and without a token, which
+// /remote revoke forgot, or the owner refused, not until a /remote connect
+// gives it one, and wakes it.
 func (m *mirror) run(ctx context.Context) {
 	logger := m.f.host.Logger()
 	backoff := m.f.least
 	asleep := false
 	for ctx.Err() == nil {
+		if m.revoked() {
+			m.setState(m.tokenless())
+			select {
+			case <-ctx.Done():
+			case <-m.wake:
+			}
+			if !m.revoked() {
+				m.setState(MirrorConnecting)
+				asleep, backoff = false, m.f.least
+			}
+			continue
+		}
 		if asleep {
 			timer := time.NewTimer(pollEvery)
 			select {
@@ -811,10 +990,18 @@ func (m *mirror) run(ctx context.Context) {
 			m.setState(MirrorAsleep)
 			asleep, backoff = true, m.f.least
 			continue
-		case errors.Is(err, errRefused):
+		case errors.Is(err, errRefused) && m.revoked():
+			// The session forgot the token (refuse), and the mirror waits for
+			// a /remote connect, above. Its users here go, once this server
+			// shares nothing with the owner either.
 			logger.Warn("the owner refuses the mirror's link", "owner", m.p.address, "error", err)
-			m.setState(MirrorRefused)
-			asleep = true
+			if _, err := m.f.retire(ctx, m.p); err != nil && ctx.Err() == nil {
+				logger.Warn("forgetting the users of an owner that refuses the mirror", "owner", m.p.address, "error", err)
+			}
+			continue
+		case errors.Is(err, errRevoked) || errors.Is(err, errRefused) || m.revoked():
+			// Revoked here, which waits for a /remote connect, above; or a
+			// token refused that one replaced since, which connects at once.
 			continue
 		}
 		m.setState(MirrorConnecting)
@@ -842,19 +1029,28 @@ func (m *mirror) session(ctx context.Context) error {
 	token := m.token
 	m.f.mu.Unlock()
 	if token == "" {
-		return errRefused
+		return errRevoked
 	}
 	q := newFrameQueue()
-	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), apron.AuthParams{Scheme: "token", Token: token}, client.OnFrame(q.push))
-	if e, ok := errors.AsType[*apron.Error](err); ok && e.Code == apron.CodeDenied {
-		return fmt.Errorf("%w: %v", errRefused, err)
+	// The auth names this server, as the link's user does in its result.
+	auth := apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: m.f.self})}
+	conn, err := client.Dial(ctx, m.f.dialURL(m.p.address), auth, client.OnFrame(q.push))
+	var you apron.User
+	if err == nil {
+		defer conn.Close()
+		you = conn.Identity()
 	}
-	if err != nil {
+	switch signIn(m.f.self, you, err) {
+	case signInRetry:
 		return err
-	}
-	defer conn.Close()
-	if remote, _ := conn.Identity().Ext.Remote(); remote.Server != m.f.self || remote.UserID != "" {
-		return fmt.Errorf("%w: %s is no link of this server's", errRefused, conn.UserID())
+	case signInRefused:
+		if err == nil {
+			err = fmt.Errorf("%s is no link of this server's", you.UserID)
+		}
+		if forgetErr := m.refuse(token); forgetErr != nil {
+			m.f.host.Logger().Warn("forgetting a token the owner refused", "owner", m.p.address, "error", forgetErr)
+		}
+		return fmt.Errorf("%w: %v", errRefused, err)
 	}
 	// The work beside the session ends with it, before the next begins.
 	var beside sync.WaitGroup
@@ -869,9 +1065,17 @@ func (m *mirror) session(ctx context.Context) error {
 	token = m.token
 	m.f.mu.Unlock()
 	if token == "" {
-		return errRefused
+		return errRevoked
 	}
-	q.unlisted, m.unlisted = m.unlisted, true
+	if m.unlisted {
+		// The link may have been out of any room since the last list, and in
+		// it again by now: each share reads again what it may lack before it
+		// takes what arrives, so that it has the owner's records in order.
+		if err := m.lacks(m.sharesList()...); err != nil {
+			return err
+		}
+	}
+	m.unlisted = true
 	sleeps := m.registerWake(ctx, conn)
 	if err := m.catchUp(ctx, conn); err != nil {
 		return err
@@ -1072,7 +1276,7 @@ func (m *mirror) get(ctx context.Context, conn *client.Conn, method string, para
 func (m *mirror) read(ctx context.Context, conn *client.Conn, method string, params, result any) error {
 	for {
 		err := m.get(ctx, conn, method, params, result)
-		delay, _, later := apron.RetryDelay(err)
+		delay, later := apron.RetryDelay(err)
 		if !later {
 			return err
 		}
@@ -1143,26 +1347,29 @@ const (
 // with the members of those that the mirror asked them of, else nil, and the
 // complete users. asked is the number of the frames queued, and shares the
 // mirror rooms there were, as it was asked for, and those made of it since.
-// tried are the threads that the mirror made, or was refused, of it, and
-// applied is closed once it is applied.
+// tried are the threads that the mirror made, or was refused, of it;
+// checked the mirror rooms whose members here it compared with the owner's
+// (rejoin); and applied is closed once it is applied.
 type listing struct {
 	joined  []apron.RoomView
 	users   map[string]apron.User
 	asked   uint64
 	shares  map[string]bool
 	tried   map[string]bool
+	checked map[string]bool
 	applied chan struct{}
 }
 
 func newListing(asked uint64) *listing {
 	return &listing{
 		asked: asked, users: make(map[string]apron.User), shares: make(map[string]bool), tried: make(map[string]bool),
-		applied: make(chan struct{}),
+		checked: make(map[string]bool), applied: make(chan struct{}),
 	}
 }
 
 // askList asks for the list that the mirror wants, if any, with the members
-// when a share is to be filled, and waits until the session applied it, in
+// when a share is to be filled, or has members of this server's that the
+// owner is to have (rejoin), and waits until the session applied it, in
 // its place among the frames (applyList). An owner leaves the members out of
 // a list that would be too long with them: those of the rooms that need them
 // are asked for one room at a time, as far as the owner gives them now, those
@@ -1175,14 +1382,23 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	want := m.want
 	m.want = noList
 	m.mu.Unlock()
+	// own are the owner's rooms whose mirror rooms have members of this
+	// server's, which the owner may have forgotten.
+	own := make(map[string]bool)
 	for _, s := range m.sharesList() {
 		l.shares[s.MirrorRoom] = true
 		if s.State == shareListing {
 			want = membersList
 		}
+		if !s.stopped() && len(m.ownMembers(s)) > 0 {
+			own[s.OwnerRoom] = true
+		}
 	}
 	if want == noList {
 		return nil
+	}
+	if len(own) > 0 {
+		want = membersList
 	}
 	var listed apron.RoomListResult
 	if err := m.get(ctx, conn, "room_list", apron.RoomListParams{Filter: apron.RoomsJoined, Members: want == membersList}, &listed); err != nil {
@@ -1197,7 +1413,7 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	for i := range l.joined {
 		view := &l.joined[i]
 		s, ok := m.share(view.RoomID)
-		if needs := s.State == shareListing || !ok && m.mirrorable(*view); view.Members == nil && want == membersList && needs {
+		if needs := s.State == shareListing || !ok && m.mirrorable(*view) || own[view.RoomID]; view.Members == nil && want == membersList && needs {
 			need = append(need, view)
 			asked[view.RoomID] = m.asked[view.RoomID]
 		}
@@ -1208,7 +1424,7 @@ func (m *mirror) askList(ctx context.Context, conn *client.Conn, q *frameQueue) 
 	for _, view := range need {
 		var one apron.RoomListResult
 		err := m.get(ctx, conn, "room_list", apron.RoomListParams{RoomID: view.RoomID, Members: true}, &one)
-		if _, _, limited := apron.RetryDelay(err); limited || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
+		if _, limited := apron.RetryDelay(err); limited || errors.Is(err, apron.ErrClosed) || ctx.Err() != nil {
 			failed = err
 			break
 		}
@@ -1249,13 +1465,17 @@ const listPiece = 50 * time.Millisecond
 // those that the link is not in, which history leaves out without a word;
 // fills those that /remote connect made, or a crash left unfilled; and makes
 // the threads that lack a mirror thread, which were shared while the mirror
-// was away, or before their room was connected. A room that the link joined
-// or left, and a user that changed, since the list was asked for is as the
-// frame said (moved, renamed), which may be from after the list. It does a
+// was away, or before their room was connected; and gives the remote users
+// here the names the list has, which changed while the mirror was away
+// (renameListed). A room that the link joined or left, and a user that
+// changed, since the list was asked for is as the frame said (moved,
+// renamed), which may be from after the list. It does a
 // piece of that (listPiece), and reports whether it is the last: each begins
 // anew, with what is left to do.
 func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whole bool, err error) {
-	until := time.Now().Add(listPiece)
+	m.f.mu.Lock()
+	until := time.Now().Add(m.f.piece)
+	m.f.mu.Unlock()
 	joined := make(map[string]*apron.RoomView)
 	for i := range l.joined {
 		view := &l.joined[i]
@@ -1291,11 +1511,8 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 			unfilled = append(unfilled, s)
 		}
 	}
-	if q.unlisted {
-		if err := m.lacks(m.sharesList()...); err != nil {
-			return false, err
-		}
-		q.unlisted = false
+	if err := m.rejoin(l, joined); err != nil {
+		return false, err
 	}
 	if len(unfilled) > 0 {
 		// The command that made one may not have come to this yet, and the
@@ -1354,6 +1571,7 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 		m.wakeUp()
 		return true, nil
 	}
+	m.renameListed(ctx, l.users)
 	clear(q.moved)
 	clear(q.renamed)
 	m.f.mu.Lock()
@@ -1367,6 +1585,83 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 	return true, m.setLookLocked(0)
 }
 
+// ownMembers are the user_ids of this server's users, but its links and
+// system identities, that are members of the mirror room of s, sorted:
+// those whose joins go to the owner (Federation.follow).
+func (m *mirror) ownMembers(s share) []string {
+	ids, _ := m.f.host.MemberIDs(s.MirrorRoom)
+	own := ids[:0]
+	for _, id := range ids {
+		if u, ok := m.f.host.User(id); ok && !strings.HasPrefix(id, "~") && u.Remote.Server == "" {
+			own = append(own, id)
+		}
+	}
+	return own
+}
+
+// rejoin compares the members here of each mirror room the list has the
+// owner's complete members of with those, once, and has the mirror send
+// the owner a join of each of this server's users that the owner lacks,
+// unless one of theirs waits, or the owner removed them from the room,
+// with their names (asUser): so an owner that forgot this server's users,
+// as one does once it revoked the link, or as one that keeps remote users
+// in memory alone does as it restarts, has them again, those who never
+// wrote too. A room the owner lists only some members of, past its
+// limit (member_count), is left as it is, as is one whose members the
+// owner left out.
+func (m *mirror) rejoin(l *listing, joined map[string]*apron.RoomView) error {
+	kv := m.f.host.Store()
+	var waiting map[[2]string]bool
+	queued := 0
+	for _, s := range m.sharesList() {
+		view, ok := joined[s.OwnerRoom]
+		if !ok || s.stopped() || l.checked[s.MirrorRoom] || view.Members == nil || view.MemberCount > len(view.Members) {
+			continue
+		}
+		l.checked[s.MirrorRoom] = true
+		own := m.ownMembers(s)
+		if len(own) == 0 {
+			continue
+		}
+		there := make(map[string]bool, len(view.Members))
+		for _, member := range view.Members {
+			u, ok := l.users[member.UserID]
+			if !ok {
+				u = member.User
+			}
+			if local, ok := m.ownUser(u); ok {
+				there[local] = true
+			}
+		}
+		if waiting == nil {
+			waiting = make(map[[2]string]bool)
+			for _, key := range kv.Keys(m.prefix(kindPending)) {
+				var change pending
+				if found, err := kv.Get(key, &change); err == nil && found {
+					waiting[[2]string{change.User, change.Room}] = true
+				}
+			}
+		}
+		for _, id := range own {
+			if there[id] || waiting[[2]string{id, s.OwnerRoom}] {
+				continue
+			}
+			if removed, err := kv.Get(m.removedKey(id, s.OwnerRoom), new(bool)); err != nil || removed {
+				continue
+			}
+			if err := m.queueMembership(pending{User: id, Room: s.OwnerRoom, Joined: true, LogID: m.f.host.LastLogID()}); err != nil {
+				return err
+			}
+			queued++
+		}
+	}
+	if queued > 0 {
+		m.f.host.Logger().Info("the owner lacked members of this server's; the mirror joins them again", "owner", m.p.address, "joins", queued)
+		m.wakeUp()
+	}
+	return nil
+}
+
 // setLookLocked sets the place that a thread the owner's list shows may have
 // been shared since (sinceLocked), 0 for the mirror's own. f.mu is held.
 func (m *mirror) setLookLocked(place apron.LogID) error {
@@ -1374,7 +1669,7 @@ func (m *mirror) setLookLocked(place apron.LogID) error {
 		return nil
 	}
 	m.look = place
-	return m.f.host.Store().Put(m.key("look"), place)
+	return m.f.host.Store().Put(m.lookKey(), place)
 }
 
 // checkPrivate stops a public mirror room whose owner's room is private:
@@ -1460,7 +1755,7 @@ func (m *mirror) readAgain(ctx context.Context, conn *client.Conn, q *frameQueue
 	if from < through {
 		var page apron.HistoryResult
 		if err := m.get(ctx, conn, "history", apron.HistoryParams{After: apron.At(from + 1), Before: apron.At(through), Limit: historyPage}, &page); err != nil {
-			delay, _, later := apron.RetryDelay(err)
+			delay, later := apron.RetryDelay(err)
 			switch {
 			case errors.Is(err, apron.ErrClosed) || ctx.Err() != nil:
 				return false, 0, err
@@ -1524,12 +1819,12 @@ func (m *mirror) applyQueued(ctx context.Context, q *frameQueue) error {
 type frameQueue struct {
 	// moved are the owner's rooms that the link joined or left, and renamed its
 	// users that changed, by a frame applied since the last list was, list the
-	// one being applied, if any, listed whether one was, and unlisted whether
-	// none was on the connection before. The session's alone.
-	moved            map[string]moved
-	renamed          map[string]renamed
-	list             *listing
-	listed, unlisted bool
+	// one being applied, if any, and listed whether one was. The session's
+	// alone.
+	moved   map[string]moved
+	renamed map[string]renamed
+	list    *listing
+	listed  bool
 
 	mu     sync.Mutex
 	queued []queued

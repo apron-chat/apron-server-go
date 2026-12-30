@@ -17,19 +17,19 @@ func TestTakeOver(t *testing.T) {
 	config := extensionConfig(testExtension{"mirror", func(r *Registrar) error {
 		var err error
 		link, err = r.Remote("wss://a.example/ws", LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn, Hosted: true}}})
-		r.TakeOver(func(_ context.Context, w *Write) (WriteResult, error) {
+		r.TakeOver(func(_ context.Context, w *Write) (WriteResult, bool, error) {
 			mu.Lock()
 			taken = append(taken, *w)
 			mu.Unlock()
 			switch {
 			case w.Method == "message" && w.Message.Body.Text == "mine":
-				return WriteResult{}, ErrNotTaken
+				return WriteResult{}, false, nil
 			case w.Method == "message":
-				return WriteResult{MessageID: 42}, nil
+				return WriteResult{MessageID: 42}, true, nil
 			case w.Method == "reactions":
-				return WriteResult{}, &Error{Code: CodeDenied, Message: "Refused there", Data: map[string]any{"ext": map[string]any{"remote": "removed"}}}
+				return WriteResult{}, false, &Error{Code: CodeDenied, Message: "Refused there", Data: map[string]any{"ext": map[string]any{"remote": "removed"}}}
 			}
-			return WriteResult{RoomID: "thread-there"}, nil
+			return WriteResult{RoomID: "thread-there"}, true, nil
 		})
 		return err
 	}})
@@ -84,11 +84,11 @@ func TestTakeOverLeavesRefusedWrites(t *testing.T) {
 	var mu sync.Mutex
 	config := extensionConfig(testExtension{"mirror", func(r *Registrar) error {
 		_, err := r.Remote("wss://a.example/ws", LinkOptions{Rooms: []LinkRoom{{Room: "general", Remote: "g", Direction: LinkIn, Hosted: true}}})
-		r.TakeOver(func(context.Context, *Write) (WriteResult, error) {
+		r.TakeOver(func(context.Context, *Write) (WriteResult, bool, error) {
 			mu.Lock()
 			taken++
 			mu.Unlock()
-			return WriteResult{MessageID: 42, RoomID: "there"}, nil
+			return WriteResult{MessageID: 42, RoomID: "there"}, true, nil
 		})
 		return err
 	}})

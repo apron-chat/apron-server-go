@@ -16,6 +16,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/aprond/lobby"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -99,6 +100,7 @@ func TestAccessConfiguration(t *testing.T) {
 	} {
 		config := aprond.DefaultConfig()
 		config.Store, config.Access = memory, policy(t, test.access)
+		config.Extensions = ext.Defaults()
 		if test.role != "" {
 			config.Roles = map[string][]string{test.role: {"ada"}}
 		}

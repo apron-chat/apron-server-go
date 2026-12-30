@@ -12,6 +12,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
@@ -108,11 +109,11 @@ func TestBridge(t *testing.T) {
 	// ignoring case, so its exact ID is folded.
 	say <- "@account=Alice :Alice!a@test PRIVMSG #apron :hello from irc"
 	relayed := ada.Message(func(m apron.Message) bool { return m.From.UserID == "alice@"+host })
-	if remote, _ := relayed.Ext.Remote(); relayed.Body.Text != "hello from irc" || relayed.From.Name != "Alice" ||
-		!remote.Equal(apron.Remote{Server: address, UserID: "alice", RoomID: "#apron"}) {
+	if origin, _ := remote.Of(relayed.Ext); relayed.Body.Text != "hello from irc" || relayed.From.Name != "Alice" ||
+		!origin.Equal(remote.Ext{Server: address, UserID: "alice", RoomID: "#apron"}) {
 		t.Fatalf("relayed %+v, ext %s", relayed, relayed.Ext["remote"])
 	}
-	if remote, _ := relayed.From.Ext.Remote(); !remote.Equal(apron.Remote{Server: address, UserID: "alice"}) {
+	if origin, _ := remote.Of(relayed.From.Ext); !origin.Equal(remote.Ext{Server: address, UserID: "alice"}) {
 		t.Fatalf("relayed from %+v", relayed.From)
 	}
 	// The same account, under another nick, is the same user.
@@ -126,7 +127,7 @@ func TestBridge(t *testing.T) {
 	say <- ":bob!b@test PRIVMSG #apron :still none"
 	for _, text := range []string{"no account", "still none"} {
 		m := ada.Message(func(m apron.Message) bool { return m.Body.Text == text })
-		if remote, _ := m.From.Ext.Remote(); m.From.UserID != "_bob@"+host || remote.UserID != "~bob" {
+		if origin, _ := remote.Of(m.From.Ext); m.From.UserID != "_bob-6gsqwe@"+host || origin.UserID != "!bob" {
 			t.Fatalf("%q posted as %+v", text, m.From)
 		}
 	}
@@ -138,7 +139,7 @@ func TestBridge(t *testing.T) {
 	}
 	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> hi alice")
 	expectSent(t, sent, "PRIVMSG #apron :<a\u200bda> how are you")
-	forged, err := ada.Post("general", "not from irc", aprond.WithRemote(apron.Remote{RoomID: "#apron"}), aprond.WithExt(map[string]any{"nick": "ada"}))
+	forged, err := ada.Post("general", "not from irc", aprond.WithRemote(remote.Ext{RoomID: "#apron"}), aprond.WithExt(map[string]any{"nick": "ada"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestBridge(t *testing.T) {
 	// the server asks her to let the bridge act as her, and once she
 	// does, what the account says posts as her account. A nick is not
 	// claimed, nor does a nick signed in to no account prove a claim.
-	if _, err := ada.Command("general", "/irc claim ~bob"); err == nil {
+	if _, err := ada.Command("general", "/irc claim !bob"); err == nil {
 		t.Fatal("claimed a nick's user")
 	}
 	notices, err := ada.Command("general", "/irc claim Ada_IRC")
@@ -184,12 +185,12 @@ func TestBridge(t *testing.T) {
 	}
 	say <- "@account=ada_irc :ada!a@test PRIVMSG #apron :posted as ada"
 	puppeted := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as ada" })
-	if remote, _ := puppeted.Ext.Remote(); puppeted.From.UserID != "ada" || !remote.Equal(apron.Remote{Server: address, RoomID: "#apron"}) {
+	if origin, _ := remote.Of(puppeted.Ext); puppeted.From.UserID != "ada" || !origin.Equal(remote.Ext{Server: address, RoomID: "#apron"}) {
 		t.Fatalf("puppeted %+v, ext %s", puppeted, puppeted.Ext["remote"])
 	}
 	// The nick she uses, without the account, is not her.
 	say <- ":ada!a@test PRIVMSG #apron :posted as a nick"
-	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as a nick" }); m.From.UserID != "_ada@"+host {
+	if m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "posted as a nick" }); m.From.UserID != "_ada-eqg4fn@"+host {
 		t.Fatalf("the nick posted as %+v", m)
 	}
 
@@ -294,7 +295,7 @@ func TestRelayMsg(t *testing.T) {
 	// highlights him; another stays text. A line that addresses the nick
 	// Ada was relayed as stays as said, and mentions no one: IRC has no
 	// markup for mentions.
-	if _, err := ada.Post("general", "thanks @_bob@127.0.0.1, and @carol", aprond.Mention("_bob@127.0.0.1", "carol")); err != nil {
+	if _, err := ada.Post("general", "thanks @_bob-6gsqwe@127.0.0.1, and @carol", aprond.Mention("_bob-6gsqwe@127.0.0.1", "carol")); err != nil {
 		t.Fatal(err)
 	}
 	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron :thanks bob, and @carol")
@@ -307,10 +308,10 @@ func TestRelayMsg(t *testing.T) {
 	irc.say <- ":bob!b@test QUIT :bye"
 	irc.say <- ":carl!c@test PRIVMSG #apron :hi"
 	ada.Message(func(m apron.Message) bool { return m.Body.Text == "hi" })
-	if _, err := ada.Post("general", "@_bob@127.0.0.1?", aprond.Mention("_bob@127.0.0.1")); err != nil {
+	if _, err := ada.Post("general", "@_bob-6gsqwe@127.0.0.1?", aprond.Mention("_bob-6gsqwe@127.0.0.1")); err != nil {
 		t.Fatal(err)
 	}
-	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron @_bob@127.0.0.1?")
+	expectSent(t, irc.sent, "RELAYMSG #apron ada/apron @_bob-6gsqwe@127.0.0.1?")
 }
 
 // expectNotice waits for a ~private notice to c that has want in its
@@ -364,7 +365,7 @@ func TestFold(t *testing.T) {
 			}
 		}
 	}
-	if id := (&Bridge{}).nickID("Bob"); id != "~bob" {
+	if id := (&Bridge{}).nickID("Bob"); id != "!bob" {
 		t.Errorf("nickID(Bob) = %q", id)
 	}
 }
@@ -380,7 +381,7 @@ func TestCasemapping(t *testing.T) {
 	<-irc.joined
 	irc.say <- "@account=[Carol] :Carol!c@test PRIVMSG #apron :brackets are no braces"
 	m := ada.Message(func(m apron.Message) bool { return m.Body.Text == "brackets are no braces" })
-	if remote, _ := m.From.Ext.Remote(); remote.UserID != "[carol]" {
+	if origin, _ := remote.Of(m.From.Ext); origin.UserID != "[carol]" {
 		t.Fatalf("posted as %+v, %s", m.From, m.From.Ext["remote"])
 	}
 }

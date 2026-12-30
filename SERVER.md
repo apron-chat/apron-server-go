@@ -119,11 +119,12 @@ Flags (`aprond --help` lists them all):
   served only through its `index.html`. A deployment doesn't need one:
   without it, the root sends visitors to `--client-url`.
 - `--client-url <url>` (`https://link.apron.chat/`) is where a browser that
-  opens the server's root goes when there is no `--static-dir`: a `302` to
+  opens the server's root, or its WebSocket address (`/ws`) as someone who
+  pastes it into one does, goes when there is no `--static-dir`: a `302` to
   the page with `#server=<WebSocket URL>` in its fragment (from
   `--public-url`, else the request's host), where its visitor chooses an
   Apron app to open the server in. An empty value (`--client-url=`) answers
-  the root with `404`. Rather than deploy a frontend, a server can share
+  the root with `404`, and `/ws` with `426`. Rather than deploy a frontend, a server can share
   `https://link.apron.chat/#server=wss://chat.example/ws`. A web app chosen
   there connects from its own origin, which `--client-origin` or `--origin`
   must allow; apps outside a browser send no origin. Behind a proxy that
@@ -229,8 +230,8 @@ Flags (`aprond --help` lists them all):
   `aprond` itself makes the same account with `aproncmd.AdminToken`, which
   keeps the token in memory, or writes it to a file.
 - `--remote.self <address>`, `--remote.linger <duration>`,
-  `--remote.dial <address>=<url>`, and `--remote.mirror-messages <n>`
-  turn on and configure
+  `--remote.dial <address>=<url>`, `--remote.mirror-messages <n>`, and
+  `--remote.remote-users <n>` turn on and configure
   [trusted federation](#trusted-federation) with other Apron servers.
 - `--delegation <extension>` (repeat for more) lets an extension's links,
   such as a bridge's, act as the people who grant them; none may by
@@ -448,7 +449,7 @@ accounts are converted when they load, and every account is still stored with
 those fields too, so an older server can read what a newer one stored.
 
 A store says which format its entries are in, with one entry (meta
-`format`, `{"version": 3}`), written when the server first writes to a new
+`format`, `{"version": 4}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
 format 1. Format 2 has
 [owned users](#links-remote-users-and-delegation): a user a principal
@@ -456,13 +457,15 @@ manages names the principal's ID in `owner`, such as `~ext:irc-bridge`
 for an extension, and an extension's bot has `bot: true`, where format 1
 named a bot's extension in `bot`; a link's remote user has `remote`
 (`{"server", "user_id"}`, with `bot: true` for one its network marks as
-a bot), and `forgotten` once its link retired it,
-which a server of format 1 would take for a guest and retire, and whose
-user_id it would keep as used, so that its link could not make it again;
+a bot), which a server of format 1 would take for a guest and retire,
+and whose user_id it would keep as used, so that its link could not make
+it again (`forgotten` marked one its link retired, which servers kept
+until they kept nothing of such a user, and which today's deletes as it
+starts);
 and an account keeps the links it lets act as it in `delegations`, by the
 remote server's address (`{"principal", "at"}`). The upgrade from format
 1 moves each bot's extension to `owner`, as `~ext:<name>`, and stores
-those users with the new format at once. Format 3, today's, keeps each
+those users with the new format at once. Format 3 keeps each
 entry of the links' message index, in a message's `remotes`, as an
 object, `{"link", "room", "message"}` with `part` and `kind` when they
 are not zero, where format 2 kept a `[link, room, message]` triple,
@@ -472,8 +475,19 @@ link and remote room in a message for the next part, as a message sent
 in parts recorded them. Format 3 also has a remote user's `via`, the
 address of the link that relays it from its server (`remote` `{"server",
 "via", "user_id"}`), which a server of format 2 would take for a user of
-a link to that server. A server from before format versions does not
-read the version, so open a store of format 2 or 3 with none of those. aprond opens a store of its format, or of
+a link to that server. Format 4, today's, no longer lists the `log_id`s
+of a message's snapshots in its entry (`records`), which grew with each
+edit and was stored again whole with it: the record of each snapshot
+after the first names the one before (`prev`, its `prev_log_id`), and
+the server finds a message's snapshots back from the current one its
+entry names, and a server of format 3 would drop a message whose entry
+lists none. The upgrade from format 3 leaves message entries and records
+as they are: the server reads an entry's `records` until it is stored
+again without them, and finds the snapshots whose records name no
+previous one by the `message_id` they carry. It deletes push
+registrations of kind `relay`, which protocol version 11 retired. A server from before format versions does
+not read the version, so open a store of format 2 or later with none of
+those. aprond opens a store of its format, or of
 an older one,
 which it upgrades as it loads, a step for each version, and refuses one of
 a newer format, naming both versions: run an aprond that knows it, as an
@@ -638,8 +652,8 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
   log and deleted from the store. A message none of whose snapshots is
   left goes with them: its state, its store entry, and its reactions; its
   uploads are released, as a deletion releases them, and their files are
-  removed. A message keeps its snapshots that are left, the current one
-  among them, and history no longer has its older ones, so walking its
+  removed. A message keeps its snapshots that are left, usually the
+  newest of them, and history no longer has its older ones, so walking its
   edits back through `prev_log_id` stops at the first discarded one.
 - **What is being written.** The records of a message whose embeds are not
   finished, an upload not yet written or live text still being written,
@@ -1631,7 +1645,8 @@ clients ignore such a catalog URL: such a connection is offered neither
 `ext:emoji` nor `ext.emoji`, and gets no `server` frame when the catalog
 changes. Behind a reverse proxy that speaks plain HTTP to the server, set
 `--public-url` to the deployment's `https:` URL. The catalog is a JSON object
-that maps each key, `:name:`, to `{url, width, height, alt?}`. The server
+that maps each key, `:name:`, to `{url, width, height, alt?}` (package
+`apron/ext/emoji`'s `Catalog`, which a Go client decodes it into). The server
 serves it at `/emoji/catalog-<hash>.json`, named after a hash of its content,
 with `Cache-Control: public, max-age=31536000, immutable` and
 `Access-Control-Allow-Origin: *`; only the current catalog is served, and
@@ -1727,9 +1742,13 @@ larger than a client frame (`ReadLimit`, `too_large`); either of the first two i
 `denied`, as is a save by anyone else. The server removes `edited_by` from
 the sender's saves, and from what any request writes. Extensions'
 message filters see such a save as it will be saved: in the message's room,
-with its reply and the rest of its body. A save that the filters skipped
-because the grant or the mention arrived meanwhile is `denied`, to be sent
-again.
+with its reply and the rest of its body. A save of a message that changed
+after the grant was checked is checked again on the new snapshot, and,
+after a few such tries, `denied`, to be sent again. Package
+`apron/ext/editors` is the extension's vocabulary for Go clients and
+servers: `editors.Ext`, its grant and `edited_by`, and `WithEditedBy`;
+package `aprond/ext/editors` is aprond's extension, one of its defaults
+(see [Extensions](#extensions)), and the server's `Editor`.
 
 ## Commands
 
@@ -1932,7 +1951,8 @@ The request `ext:command_list`
 under capability `ext:command_list`, returns the commands the sender may
 use on the connection in at least one room it can see, as data, in
 `/help`'s order: `{"commands": [{name, group?, description?, hint?,
-uses?, requires?}]}`. It takes no params, and ignores any. Each form of a command
+uses?, requires?}]}`, which a Go client decodes into package
+`apron/ext/commandlist`'s `Result`. It takes no params, and ignores any. Each form of a command
 is an entry of its own: `avatar` and `avatar override`, `emoji add` and `emoji remove`, and `server`,
 `server title`, `server description`, and `server avatar`. `hint` is the
 text after the name, absent for none, following the extension's suggested
@@ -2126,7 +2146,8 @@ supports (§4.9.2): `webpush`, with the server's VAPID public key as
 and `unread`; and `webhook` ([Webhooks](#webhooks)), with the first four,
 `reactions`, and `records`, and `modes`: `full` and `thin`. With
 `webhook`, the server also offers `ext:push_filters`, the filters of the
-trigger `reactions` ([Webhooks](#webhooks)).
+trigger `reactions` ([Webhooks](#webhooks)), which a Go client writes with
+package `apron/ext/pushfilters`.
 
 `push_register` takes `{kind, url, triggers?, ext?}`, and the fields of its
 kind: `push_id?` and `subscription_keys` for `webpush`, `mode?` for
@@ -3405,8 +3426,23 @@ rest of the server does:
   with its data in `server.ext.weather`, and add request methods named
   `weather.<name>`, which only signed-in users may send; any other method
   is still `unsupported`. Its flags are `--weather.<flag>`, and its config
-  file table `[weather]`. `emoji`, `settings`, and `account` are the
-  server's own.
+  file table `[weather]`. Two extensions of a name fail `Open`.
+- A server runs a set of extensions (`aprond.Set`, `Config.Extensions`).
+  `ext.Defaults()` (package `aprond/ext`) is the set stock aprond runs,
+  each an ordinary extension in a package of its own: `ext:editors`
+  (`aprond/ext/editors`), `ext:settings` (`aprond/ext/settings`), and
+  trusted federation (`remote`, off until `--remote.self`).
+  `ext.Minimal()` is the set of none of them. A set changes by returning
+  another: `aproncmd.Main(&Weather{})` runs the defaults and one more,
+  `aproncmd.New(ext.Defaults().Without("remote")).Main()` leaves
+  federation out, and `ext.Defaults().Replace(&MyEditors{})` puts your
+  own in the place of the extension of its name. A name added twice, or
+  one the set does not have, fails `Open`, which reports each mistake of
+  the set, and so does the zero set, so that a server without the
+  defaults has asked for that. `ext:account` and `ext:emoji` are fused
+  with the server's core: every server has them, and no extension takes
+  their names. Without `ext:editors`, only a message's sender saves it,
+  and nothing sets or drops `edited_by`.
 - Its commands follow the server's in `/help`, which lists one where the
   extension says (`Available`) the sender may use it in the command's room,
   and in `ext:command_list`, which lists one the extension says the sender
@@ -3430,14 +3466,25 @@ rest of the server does:
 - A connection's frames are processed one at a time, in order, apart from
   its reads: while an extension's command, method, or filter runs, the
   connection keeps answering pings, and a connection that closes cancels
-  the request's context.
+  the request's context. A request that comes while as many bytes wait as
+  64 frames of the largest size hold is answered `retry_after`,
+  unprocessed, without waiting for those frames; if what the server sends
+  the client piles up meanwhile, the server reads nothing more, pings
+  included, until the client reads it.
 - Its message filters see each `message` a person or bot saves to a room
   they may see, except a deletion, and the opening text of `/embed-append`.
   They may change the body, which is checked again, and the extension's own
   key in `ext`, or refuse the message with any error. The server's checks
   follow, so a message a filter passed may still be refused. Live text,
-  terminal titles, uploads, reactions, room titles, and profiles are not
-  filtered.
+  terminal titles, uploads, reactions, and room titles are not filtered.
+  One extension may be the server's `Editor`, as `ext:editors` is: its
+  `CanEdit` decides, before the filters, whether someone other than the
+  sender may save a message's text, which changes only `body.text` and
+  what filters write in `ext`. The saves of a message are made one at a
+  time, so the filters and `CanEdit` run once for each, on the message as
+  the save found it, and the next save of the message waits for them. Its
+  profile filters (`FilterProfile`) see each `me` before it is
+  applied, and may refuse it.
 - Its bots are accounts with role `bot` (§3.3.4) that one extension owns,
   on connections in the server's process that send requests as clients do,
   with the same checks and limits. A bot's `user_id` follows the rules for
@@ -3526,9 +3573,9 @@ one path its requests take.
 
 **Links.** `Host.Remote(address, LinkOptions{...})` returns the
 extension's `*Link` to the address, normalized as `ext:remote` normalizes
-addresses (`apron.NormalizeAddress`): the scheme and the host lowercased,
-the port and the path kept as written, a default port too (so write
-addresses without one). The address is the network's stable identity,
+addresses (`apron/ext/remote`'s `NormalizeAddress`): the scheme and the host
+lowercased, the port and the path kept as written, a default port too (so
+write addresses without one). The address is the network's stable identity,
 not where the bridge connects: `ext.remote.server` holds it on all the
 link writes, and its host ends the `user_id`s of the network's users
 here, for good. By convention it names the network, without a port, such
@@ -3665,7 +3712,7 @@ in every room.
 remote user, is owned by it: the user names the principal's ID as its
 owner (`User.Owner`, such as `~ext:irc-bridge`, whose forms may grow,
 such as a principal of a link's own, so an extension reads nothing more
-from it than this), `Bot` tells a bot, and `Remote` (an `apron.Remote`) a
+from it than this), `Bot` tells a bot, and `Remote` (a `remote.Ext`) a
 remote user. People and guests have no owner. An owned user is an account, never retired; a server whose sign-in
 an extension restricts admits it, as the operator let the extension in;
 and no other principal acts as it.
@@ -3686,20 +3733,36 @@ as an IRC account rather than a nick, which anyone can take once its
 holder leaves, so that no one becomes another here by taking their name
 there, and folds an ID the network compares ignoring case itself, as the
 IRC bridge folds accounts by IRC's casemapping. The server derives the
-user's `user_id` from `id`: `id` with its case kept and each character a
-mention does not hold (Appendix A.3) as `_`, `@`, and the host of the
-link's address with its port, if any, such as `alice@libera.chat`
-(`apron.RemoteUserID`): the recipe's form, which no one else can take,
-as this server honors no requested `user_id` with `@`, and which no other
-link makes, as no two links share a host and port. `user_id`s are told
-apart ignoring case, as every user_id ever assigned is reserved
-lowercased, so no one passes for another: when the derived `user_id` is
-taken, ignoring case, by a user of another exact ID, such as IRC's
-`foo[bar` for `foo_bar`, `Alice` for `alice`, or by anyone else, the
-server adds `-2`, `-3`, and so on, the first that is free, such as
-`foo_bar-2@libera.chat`. The same key keeps its `user_id` for good, as
-the user keeps it, whatever order IDs come in after a restart.
-`Link.UserID(key)` returns the `user_id` of a remote user the link made.
+user's `user_id` from `id`, the same each time it makes the user, as
+apron-server-cloudflare does: when `id` is a valid local part as it is
+(letters, digits, `_`, `.`, `+`, `:`, and `-`, starting with a letter, a
+digit, or `_`), `id`, `@`, and the host of the link's address with its
+port, if any, such as `alice@libera.chat` (`apron/ext/remote`'s `UserID`);
+otherwise `id` with each other character as `_`, truncated so that the
+part before the `@` fits 256 bytes, `-`, and the first 6 characters of
+the lowercase base32 (RFC 4648, without padding) of the SHA-256 of
+`id`'s UTF-8 bytes, such as `foo_bar-aahtrx@libera.chat` for IRC's
+`foo[bar`, which is not `foo_bar@libera.chat`, `foo_bar`'s. That is the
+recipe's form, which no one else here has: this server honors no
+requested `user_id` with `@`, and no two links share a host and port.
+`user_id`s are told apart ignoring case, so no one passes for another: of
+two valid IDs that are the same ignoring case, such as `Alice` and
+`alice`, which only a bridge's network has (an Apron server's user_ids
+are unique ignoring case), the one made second takes the form with the
+hash, `alice-fpmans@libera.chat`: the one case in which the order users
+come in counts. The same key keeps its `user_id` as long as the link has
+the user, as the user keeps it, and gets it again once the link forgot
+it, or a server that keeps remote users in memory alone lost it; a
+remote user's `user_id` is not kept among the `user_id`s used. So what
+`ext:remote` asks, that a remote user's `user_id` be no one else's,
+holds as: it is no one's here but a user of its host's server, one at a
+time, ignoring case; the same exact ID gets it back; and only once its
+link forgot a user can another user of that server get a `user_id` the
+same as its ignoring case, which only exact IDs that are the same
+ignoring case, or one made up to match a hashed form, lead to. Users a
+server made before this scheme keep the `user_id`s they have, such as
+`foo_bar-2@libera.chat`. `Link.UserID(key)` returns the `user_id` of a remote
+user the link has.
 A remote user belongs to the link that made it, which alone writes as
 it: another link's `User` for it is refused (`ErrRemoteUserTaken`, which
 is `ErrMayNotAct`), such as an extension that binds the address after
@@ -3725,18 +3788,36 @@ as theirs would be. It is not the extension's bot: it holds the roles
 that `--role` grants its `user_id`, and the role `bot` only when its
 network marks it as a bot (`RemoteUserOptions.Bot`, such as Slack's
 `is_bot`), as the recipe lets a server give one; and it is
-not a guest: it is never retired. No credential proves it: no scheme,
+not a guest: it is kept until its link forgets it. No credential proves it: no scheme,
 session token, device token, or service token signs in as it, and its
 link may not manage it (`account.*`, `/invite-device`, `/delegate`, and
 `push_register` are `denied`). It shows offline, as its link acts as it
 and is not it. `Link.Forget(ctx, userID)`, with the `user_id` that
-`UserID` or its Actor gives, retires one, such as one gone from the
-network: it leaves its rooms,
-logging each leave, its profile and
-sessions go, `Stats.RemoteUsers` stops counting it, and its Actor is
-refused and no longer kept; its `user_id` stays its own, never anyone
-else's, as `ext:remote` says, and `Link.User` makes it again, with the
-same `user_id`.
+`UserID` or its Actor gives, forgets one, such as one gone from the
+network: it leaves its rooms, logging each leave, its sessions close,
+and the server keeps nothing more of it, its profile, its entry in the
+store, its Actor, which is refused, its limits, and its requests kept
+for deduplication; `Stats.RemoteUsers` stops counting it. What it wrote
+stays, as every record carries a copy of its author. The remote network
+is where the user is known, so the server keeps no copy of it past its
+link's need: `Link.User` makes it again, with the same `user_id`, when
+the link writes as it again. `Link.ForgetUsers(ctx)` forgets every
+remote user of the link's at once, such as when the remote server's link
+ends for good (trusted federation does at `/remote revoke`); a link that
+is only disconnected keeps its users.
+
+A link bounds the remote users it makes: `LinkOptions.MaxRemoteUsers`
+is how many it has at once, 10,000 by default
+(`DefaultMaxRemoteUsers`), negative for no bound, counted apart from the
+accounts here; `Link.User` refuses a new user at the cap with
+`ErrRemoteUserLimit` (`ErrMayNotAct`). `LinkOptions.RemoteUsersPerMinute`,
+if set, is how many new ones the link's account may name a minute, from
+the network, a burst of it refilled over the minute: a request of its
+past that is `retry_after`, and one past the cap `denied`. The users the
+extension makes itself are bound by the cap alone. Either way the
+link's users that exist go on; a link's account's new message that the
+link's limits on messages refuse makes no user, and a remote user's post
+refused for its limits joins it to no room.
 
 **ext:remote.** Every user object of a remote user, current and recorded
 (a message's `from`, a membership's `user`, a `user` notification's
@@ -3758,7 +3839,7 @@ writes as a person who granted it is a
 copy of what they wrote on the remote network, and carries the copy's
 form, `{"server", "room_id", "message_id"}`, without `user_id`: its author
 is in `from`. The extension names the remote room and message with
-`WithRemote(apron.Remote{RoomID, MessageID, At})`, which a remote user's
+`WithRemote(remote.Ext{RoomID, MessageID, At})`, which a remote user's
 message carries beside its `user_id` too: the room and the message where
 it was copied from, on `via` when it is set, else on `server`, which the
 index keys by the link, the remote room, and the remote message; the
@@ -3788,8 +3869,8 @@ not by a link that hosts it (`LinkRoom.Hosted`): a mirror room carries
 its owner's `server` and `room_id`, and the links of others that share
 it on. A thread carries its room's links, but a private one, which no
 link acts in. The server computes it from its links as it
-sends the record (Go clients read it with `apron.Ext.Remote`, which
-reports a room's `remote` with links alone too, as `apron.Remote.Links`), so a
+sends the record (Go clients read it with `remote.Of`, which reports a
+room's `remote` with links alone too, as `remote.Ext.Links`), so a
 room record of the log, in `history` or a webhook's call, carries the
 links of now, not of when it was logged; it drops `remote` from a
 client's `room_set` as ever, and announces the room again, and its
@@ -4011,8 +4092,8 @@ and announces the room again without the link in `ext.remote.links`.
 
 A request of the account's connection with `ext.remote.user_id`, a
 `message`, `reactions`, `me`, `room_join`, `room_leave`, or `room_set`,
-acts as that remote user of the link (made if new: `me`'s `name` names
-it), or, with `ext.remote.server` too, as that user of that server,
+acts as that remote user of the link (made if new), or, with
+`ext.remote.server` too, as that user of that server,
 which the link relays: served through the acting path, on the account's
 own connection, so that the request's records reach it before its
 result, and deduplicated as the account's requests, by their `id`s,
@@ -4032,6 +4113,16 @@ top-level `room_id` is `denied`, and a new thread is one every member of
 its room sees, whatever `private` says; the account's own `room_set` is
 `denied`. `me`'s result carries the remote user as `you`. The account's
 webhook is described under [Webhooks](#webhooks).
+
+`ext.remote.name` in such a request is the user's display name on the
+link's server now: a new user takes it, and one whose name differs is
+renamed with it before the request, as `me` with `name` renames, which
+everyone who shares a room with the user is sent. A name never fails the
+request: one longer than a name may be is cut as `me` cuts it, one that
+is no name once cleaned, or past the user's limit on changes, is passed
+over, and `""`, like none, leaves the name as it is. A `me` request's
+own `name` wins over it. No user object or record carries it: a user's
+`ext.remote` stays `server`, `user_id`, and `via`.
 
 **Hosted rooms.** A `LinkRoom` with `Hosted` mirrors its remote room,
 which the link's server hosts and is the authority for, as a mirror room
@@ -4070,9 +4161,10 @@ bot about rooms they see, before the server saves it: `fn` gets a
 `*Write` (its method, the writer, the request's `id`, the rooms it is in,
 a move's both, the author of the message it saves or reacts to, and its
 params), and returns the result (`WriteResult`'s `MessageID` or
-`RoomID`), an error, an `*Error` passed to the client as it is, such as
-another server's with its `data`, or `ErrNotTaken`, which leaves the
-write to the server. A link's acts are never taken over. The writer
+`RoomID`) with `taken` true, for a write the server then saves nothing
+of; or an error, an `*Error` passed to the client as it is, such as
+another server's with its `data`; or neither, which leaves the write to
+the server. A link's acts are never taken over. The writer
 waits for `fn`, as for any request. `Registrar.OnProfile(fn)` calls `fn`
 with the `user_id` of each user whose profile may have changed, on a
 goroutine of its own.
@@ -4106,6 +4198,14 @@ off until `--remote.self` names the server's address:
   message is held to it; 0 for no bound. A mirror's request as a user of
   this server's own (`ext.remote.server` this server's address) is
   `denied`.
+- `--remote.remote-users <n>` (default 600): how many new remote users
+  each mirror of this server's rooms may bring in here a minute, as its
+  requests name them (one past it is `retry_after`); 0 for no bound. The
+  users of an owner this server mirrors, which it chose to trust, are not
+  held to it. Each server has at most 10,000 remote users here at once
+  (`LinkOptions.MaxRemoteUsers`'s default), either way: a mirror's
+  request as a new one past that is `denied`, and an owner's record of a
+  new one past that is left out, and logged.
 
 [`examples/federation`](examples/federation) runs two servers that share
 a room, in one process, and says how to run two `aprond`s that do.
@@ -4132,12 +4232,41 @@ rooms with `/remote`, which only they may run:
   mirror is connected, asleep, with a webhook that wakes it, or not
   connected (`Link.AccountConnected`); and the rooms mirrored of each,
   with whether they still mirror, and whether this server is connected
-  to the owner, connecting, asleep until the owner wakes it, or refused,
-  its token revoked (`Federation.Mirroring`).
+  to the owner, connecting, asleep until the owner wakes it, stopped as
+  the owner refused its token, or revoked, its token forgotten here by
+  `/remote revoke`; either connects no more until a new `/remote connect`
+  (`Federation.Mirroring`).
 - `/remote revoke <address>` revokes the tokens of the link's account for
   that server, which then connects no more until a new invite; and, for an
   owner this server mirrors, forgets its token, until a new `/remote
-  connect`.
+  connect`, and, if the mirror is connected, has the link leave the
+  owner's rooms and threads it mirrors first, as best it can, so that
+  the owner, which cannot know of the revoke otherwise, ends the link's
+  part in them; the mirror rooms stay, for that `/remote connect`. The server keeps no copy of the other server's users past
+  their link's need: once neither role goes on, as every token of the
+  link's account is revoked (or it has none) and this server mirrors
+  nothing of the other's, as it has no token, the owner refuses it, or
+  every mirror room stopped, it forgets the link's remote users
+  (`Link.ForgetUsers`): they leave their rooms, and what they wrote stays.
+  A connection that only closes forgets nothing. A new invite, or `/remote
+  connect`, makes them again as they write, and a mirror room that did
+  not stop takes the owner's members from its list again. The owner gets
+  the mirror's members back the same way: as each connection begins, a
+  mirror whose rooms have members of its own asks the owner's list with
+  members, and joins each of its users that the owner's complete list
+  of a room lacks, as it joins one that joins here (waiting out
+  `retry_after`), those who never wrote too; so an owner that forgot
+  them, once it revoked the link, or as it restarted keeping remote users
+  in memory alone, has them again, while a connection that only closed
+  finds every one there and sends nothing. A room the owner lists only
+  some members of, past its limit, is left as it is. Each request a
+  mirror sends as one of its users carries the user's name here in
+  `ext.remote.name`, so that it keeps no record of the names it sent, and
+  an owner that forgot the users, or made them again, has their names
+  with their next request; a user who renames while a member of a mirror
+  room sends a `me` with it alone, so that the rename shows before their
+  next request. Once the other server's users here go, so does what the
+  mirror noted of which user there is which here.
 
 **The owner's side** is the server's own
 ([Link accounts and hosted rooms](#link-accounts-and-hosted-rooms)): the
@@ -4245,13 +4374,19 @@ on for up to ten seconds, past which it answers `retry_after`, which is
 safe, as a resend is a duplicate there, also after the owner restarts;
 or with the owner's error, its
 `code`, `message`, and `data` (`removed`, `not_joined`, which also stops
-the mirror room, or thread). When the owner cannot be reached within a
+the mirror room, or thread); the owner's `retry_after` is the user's, with
+its message and delay. When the owner cannot be reached within a
 few seconds, the user gets `retry_after`. A mirror room's own title and
 description are saved here, and so is a delete of another's copy by an
 admin or a moderator here: a hide, which is not sent, which the mirror
 keeps apart from the owner's deletes, so that the owner's later
 snapshots leave the copy hidden. A stopped mirror room, or thread, takes
-no more writes, and keeps its copies. Uploads and live text are not
+no more writes, and keeps its copies. When the owner refuses the
+mirror's token, the mirror forgets it and dials the owner no more: its
+mirror rooms stop, each told so in a `~room` notice, and refuse writes,
+until a `/remote connect` with a new invite, from which they go on from
+where they stopped; after `/remote revoke` here they refuse writes too.
+Uploads and live text are not
 sent to the owner: a message with them is refused, so that its user
 posts a link instead.
 
@@ -4275,9 +4410,12 @@ the registration there. It registers whatever triggers the owner's
 `server.push.webhook` lists, as an owner that lets only links use
 `records` need not list it. It closes its connection once it has had
 nothing to do for the linger, and connects again for a call, for its
-users' writes, and every ten minutes, in case a call was lost. Without a
-webhook from the owner, or when the owner refuses it, it stays
-connected, and reconnects after an end, waiting from a second up to 30.
+users' writes, and every ten minutes, in case a call was lost. A rename
+is no record, so no call wakes it for one: the owner's list with members,
+which it reads as it connects, gives each remote user here whose name
+differs the owner's. Without a webhook from the owner, or when the owner
+refuses it, it stays connected, and reconnects after an end, waiting
+from a second up to 30.
 Without a linger, it removes the webhooks it registered before
 (`push_unregister` by `kind`), such as at a start with one.
 
@@ -4318,7 +4456,7 @@ has the parts the examples share.
 2. **Post the network's users as remote users.** For each message from
    the network, `Link.User` the sender's exact ID
    (`RemoteUserKey{ID: <id>}`, of the link's own network), one the network
-   authenticates, and post as it, with `WithRemote(apron.Remote{RoomID:
+   authenticates, and post as it, with `WithRemote(remote.Ext{RoomID:
    <channel>, MessageID: <the network's id, if any>, At: <its time>})`:
    its first post joins it to the room, and a message the network sends
    again is posted once. A Slack user's ID is their workspace's and
@@ -4328,7 +4466,7 @@ has the parts the examples share.
    `account-tag` gives with each line, folded by the casemapping the
    server names in `RPL_ISUPPORT` (`rfc1459` until it does), and
    their nick is their name; one signed in to no account is a user of
-   its nick, `~bob`, which no account's ID is, and which no one claims.
+   its nick, `!bob`, which no account's ID is, and which no one claims.
    Keep the remote user's name and avatar in step
    (`SetProfile`, from Slack's `users.info`), and `Link.Forget` users gone
    for good. Post what the bridge backfills `WithoutPush`. Take what the
@@ -4437,7 +4575,7 @@ has the parts the examples share.
    with `bridge.EditSuffix`. Read a message's text as clients do,
    relative to its author's origin, which matters for a remote author,
    such as a federated mirror's user in a shared room:
-   `apron.Message.Mentioned` is whom an `@id` mentions, by `mentions`,
+   `apron/ext/remote`'s `Mentioned` is whom an `@id` mentions, by `mentions`,
    and `bridge.MapMentions` writes each in the network's form, such as
    `<@U0456>` on Slack, a nick on IRC, or the network's ID on the webhook
    network, and leaves the others as text.

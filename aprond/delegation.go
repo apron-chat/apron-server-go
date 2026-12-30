@@ -181,7 +181,7 @@ func (s *Server) mayActAsLocked(p principal, u *userState) (delegation, error) {
 	switch {
 	case p.kind == principalNone:
 		return delegation{}, fmt.Errorf("%w: no principal", ErrMayNotAct)
-	case u == nil || u.retired || u.Forgotten:
+	case u == nil || u.retired:
 		return delegation{}, fmt.Errorf("%w: no such user", ErrMayNotAct)
 	case u.OwnedBy(p.id()) && u.Bot && p.server == "":
 		return delegation{principal: p, grant: grantSelf}, nil

@@ -67,6 +67,34 @@ func TestFencesWaitForEarlierBatches(t *testing.T) {
 	}
 }
 
+// A batch fence waits as a fence does, but only a fence for every change
+// makes Fenced report it, until the next Queue.
+func TestBatchFenceIsNotFenced(t *testing.T) {
+	st := store.NewMemory()
+	w := Start(st, slog.Default(), nil, errFailed, errClosed)
+	defer w.Stop()
+	f := w.BatchFence()
+	if w.Fenced() {
+		t.Fatal("Fenced with only a batch fence")
+	}
+	w.Queue(entry("a"))
+	if err := f.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.BatchFence()
+	f = w.Fence()
+	if !w.Fenced() {
+		t.Fatal("not Fenced with a fence")
+	}
+	w.Queue(entry("b"))
+	if w.Fenced() {
+		t.Fatal("Fenced after the Queue")
+	}
+	if err := f.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFailureIsFinal(t *testing.T) {
 	st := &failing{failAt: 2}
 	reported := make(chan error, 1)

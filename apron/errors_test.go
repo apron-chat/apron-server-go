@@ -31,27 +31,50 @@ func TestRetryAfterRoundsUpToWholeSeconds(t *testing.T) {
 
 func TestRetryDelay(t *testing.T) {
 	for _, c := range []struct {
-		name     string
-		err      error
-		delay    time.Duration
-		category string
-		ok       bool
+		name  string
+		err   error
+		delay time.Duration
+		ok    bool
 	}{
-		{"constructed", apron.RetryAfter("Slow down", 3*time.Second), 3 * time.Second, "", true},
-		{"wrapped", fmt.Errorf("posting: %w", apron.RetryAfter("Slow down", time.Second)), time.Second, "", true},
-		{"decoded", decodeError(t, `{"code":-32002,"message":"Posting limit reached","data":{"retry_after":40,"ext":{"limits":"write"}}}`), 40 * time.Second, apron.LimitWrite, true},
-		{"fraction", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":0.5}}`), time.Second / 2, "", true},
-		{"category of the wrong type", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":2,"ext":{"limits":7}}}`), 2 * time.Second, "", true},
-		{"ext of the wrong type", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":2,"ext":"write"}}`), 2 * time.Second, "", true},
-		{"no delay", decodeError(t, `{"code":-32002,"message":"m"}`), 0, "", false},
-		{"zero delay", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":0}}`), 0, "", false},
-		{"another code", decodeError(t, `{"code":-32001,"message":"m","data":{"retry_after":2}}`), 0, "", false},
-		{"not an apron error", errors.New("m"), 0, "", false},
-		{"nil", nil, 0, "", false},
+		{"constructed", apron.RetryAfter("Slow down", 3*time.Second), 3 * time.Second, true},
+		{"wrapped", fmt.Errorf("posting: %w", apron.RetryAfter("Slow down", time.Second)), time.Second, true},
+		{"decoded", decodeError(t, `{"code":-32002,"message":"Posting limit reached","data":{"retry_after":40,"ext":{"limits":"write"}}}`), 40 * time.Second, true},
+		{"fraction", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":0.5}}`), time.Second / 2, true},
+		{"ext of the wrong type", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":2,"ext":"write"}}`), 2 * time.Second, true},
+		{"a day at most", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":1e9}}`), 24 * time.Hour, true},
+		{"no delay", decodeError(t, `{"code":-32002,"message":"m"}`), 0, false},
+		{"zero delay", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":0}}`), 0, false},
+		{"another code", decodeError(t, `{"code":-32001,"message":"m","data":{"retry_after":2}}`), 0, false},
+		{"not an apron error", errors.New("m"), 0, false},
+		{"nil", nil, 0, false},
 	} {
-		delay, category, ok := apron.RetryDelay(c.err)
-		if delay != c.delay || category != c.category || ok != c.ok {
-			t.Errorf("%s: RetryDelay = %v, %q, %v; want %v, %q, %v", c.name, delay, category, ok, c.delay, c.category, c.ok)
+		delay, ok := apron.RetryDelay(c.err)
+		if delay != c.delay || ok != c.ok {
+			t.Errorf("%s: RetryDelay = %v, %v; want %v, %v", c.name, delay, ok, c.delay, c.ok)
+		}
+	}
+}
+
+// ErrorExt reads an error's data.ext, decoded or made in Go, wrapped too,
+// and nothing else.
+func TestErrorExt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"decoded", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":40,"ext":{"limits":"write"}}}`), `{"limits":"write"}`},
+		{"made in Go", fmt.Errorf("x: %w", &apron.Error{Code: apron.CodeDenied, Message: "m", Data: map[string]any{"ext": map[string]any{"access": map[string]string{"kind": "message"}}}}), `{"access":{"kind":"message"}}`},
+		{"retry_after of the wrong type", decodeError(t, `{"code":-32002,"message":"m","data":{"retry_after":"x","ext":{"limits":"read"}}}`), `{"limits":"read"}`},
+		{"ext of the wrong type", decodeError(t, `{"code":-32002,"message":"m","data":{"ext":"write"}}`), ""},
+		{"no ext", apron.RetryAfter("m", time.Second), ""},
+		{"data of the wrong type", decodeError(t, `{"code":-32002,"message":"m","data":[1]}`), ""},
+		{"not an apron error", errors.New("m"), ""},
+		{"nil", nil, ""},
+	} {
+		ext := apron.ErrorExt(c.err)
+		if got, _ := apron.Marshal(ext); c.want == "" && ext != nil || c.want != "" && string(got) != c.want {
+			t.Errorf("%s: ErrorExt = %s, want %s", c.name, got, c.want)
 		}
 	}
 }

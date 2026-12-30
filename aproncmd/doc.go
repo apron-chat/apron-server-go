@@ -17,7 +17,17 @@
 //
 //	func main() { aproncmd.Main(&weather.Extension{}) }
 //
-// cmd/aprond is that program with no extensions. A program that has its own
-// flags, listeners, or lifecycle uses package aprond directly instead, and
-// serves aprond.Server.Handler however it likes.
+// Main runs yours after the extensions stock aprond runs, ext.Defaults()
+// (package aprond/ext), and cmd/aprond is aproncmd.Main() alone. [New]
+// takes another Set of extensions (aprond.Set), such as the defaults with
+// one left out or one of your own in its place, or ext.Minimal() for none
+// of them:
+//
+//	aproncmd.New(ext.Defaults().Without("remote")).Main(&weather.Extension{})
+//	aproncmd.New(ext.Defaults().Replace(&MyEditors{})).Main()
+//	aproncmd.New(ext.Minimal()).Main(&weather.Extension{})
+//
+// A program that has its own flags, listeners, or lifecycle uses package
+// aprond directly instead, and serves aprond.Server.Handler however it
+// likes.
 package aproncmd

@@ -512,7 +512,7 @@ func TestWebhookPauseStopsAnAnswer(t *testing.T) {
 		})
 		return nil
 	}}
-	app, httpServer, _, host, token := webhookTestServer(t, func(c *Config) { c.Extensions = append(c.Extensions, hold) })
+	app, httpServer, _, host, token := webhookTestServer(t, func(c *Config) { c.Extensions = c.Extensions.Add(hold) })
 	robo, config := signInBot(t, httpServer, token)
 	bot := newTestBot(t, config["signature_keys"].([]any))
 	endpointID := registerHook(t, robo, bot, "/apron", nil)["endpoint_id"].(string)
@@ -1421,7 +1421,7 @@ func TestWebhookKeysAndRestart(t *testing.T) {
 		t.Fatalf("configured signature_keys: %v", got)
 	}
 	config.WebhookSigningKeys = []string{"whsk_nope"}
-	if _, err := Open(config); err == nil {
+	if _, err := openTest(config); err == nil {
 		t.Fatal("a malformed webhook key was accepted")
 	}
 
@@ -1623,9 +1623,13 @@ func TestWebhookAnswerFramesPerMessage(t *testing.T) {
 	_ = robo.ws.CloseNow()
 	alice := dialTestClient(t, httpServer)
 	// The first call is held while the rest are posted, so that they come
-	// in one call.
-	hold := make(chan struct{})
+	// in one call: they are posted once it has arrived.
+	hold, arrived := make(chan struct{}), make(chan struct{}, 1)
 	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
 		<-hold
 		bot.serve(w, r)
 	}))
@@ -1640,6 +1644,13 @@ func TestWebhookAnswerFramesPerMessage(t *testing.T) {
 	for i := range 12 {
 		id, _ := save(t, alice, "mention-"+strconv.Itoa(i), map[string]any{"body": map[string]any{"text": "@robo " + strconv.Itoa(i), "mentions": []any{"robo"}}})
 		posted = append(posted, id)
+		if i == 0 {
+			select {
+			case <-arrived:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no first call")
+			}
+		}
 	}
 	var frames strings.Builder
 	for _, id := range posted[1:] {

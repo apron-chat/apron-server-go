@@ -27,6 +27,44 @@ func TestExt(t *testing.T) {
 	apron.Ext{}.With("bad", func() {})
 }
 
+// Get decodes what With encodes, and leaves v zero for a key that is not
+// there, and for a value of another type.
+func TestExtGet(t *testing.T) {
+	type irc struct {
+		Nick string `json:"nick"`
+	}
+	ext := apron.Ext{}.With("irc", irc{Nick: "ada_"}).With("tz", "UTC").With("none", nil)
+	var got irc
+	if !ext.Get("irc", &got) || got.Nick != "ada_" {
+		t.Fatalf("Get(irc) = %+v", got)
+	}
+	got = irc{Nick: "stale"}
+	if ext.Get("missing", &got) || got != (irc{}) {
+		t.Fatalf("Get(missing) = %+v", got)
+	}
+	got = irc{Nick: "stale"}
+	if ext.Get("tz", &got) || got != (irc{}) {
+		t.Fatalf("Get(tz) into a struct = %+v", got)
+	}
+	got = irc{Nick: "stale"}
+	if !ext.Get("none", &got) || got != (irc{}) {
+		t.Fatalf("Get(none) = %+v", got)
+	}
+	var tz string
+	if !ext.Get("tz", &tz) || tz != "UTC" {
+		t.Fatalf("Get(tz) = %q", tz)
+	}
+	if (apron.Ext)(nil).Get("tz", &tz) || tz != "" {
+		t.Fatalf("Get of a nil ext = %q", tz)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Get into a value that is no pointer did not panic")
+		}
+	}()
+	ext.Get("tz", tz)
+}
+
 // The frames keep the members they have no field for, and send them again.
 func TestUnknownMembers(t *testing.T) {
 	for _, c := range []struct {
@@ -163,6 +201,41 @@ func TestPatch(t *testing.T) {
 	// Another user, or none: all of it.
 	if patch, changed := cur.Patch(apron.User{}); !changed || patch.Name != "Ada L" || len(patch.Ext) != 2 || patch.Cleared != nil {
 		t.Fatalf("from nothing: %+v", patch)
+	}
+}
+
+// A complete object carries every field the server publishes, those the
+// user has empty as their empty values, whatever the client kept (§3.3.1):
+// roles: [] for a user without roles; and seen never, nor what the server
+// does not publish.
+func TestCompleteWith(t *testing.T) {
+	ada := apron.User{UserID: "ada", Name: "Ada", Status: "online"}
+	for _, c := range []struct {
+		old       apron.User
+		published []string
+		want      string
+	}{
+		// Signing in: the client keeps nothing.
+		{apron.User{}, []string{"name", "roles", "status"}, `{"user_id":"ada","name":"Ada","roles":[],"status":"online"}`},
+		{apron.User{}, apron.ProfileFields(), `{"user_id":"ada","name":"Ada","avatar":"","roles":[],"status":"online","ext":{}}`},
+		{apron.User{}, nil, `{"user_id":"ada","name":"Ada","status":"online"}`},
+		{apron.User{}, []string{"seen", "user_id", "nope"}, `{"user_id":"ada","name":"Ada","status":"online"}`},
+		// A me result: what old had and ada has not is cleared too, once.
+		{apron.User{UserID: "ada", Avatar: "https://a.example/1.png", Roles: []string{"op"}}, []string{"roles"}, `{"user_id":"ada","name":"Ada","avatar":"","roles":[],"status":"online"}`},
+	} {
+		complete := ada.CompleteWith(c.old, c.published...)
+		got, err := json.Marshal(complete, json.Deterministic(true))
+		if err != nil || string(got) != c.want {
+			t.Errorf("published %v, old %+v: %s, %v; want %s", c.published, c.old, got, err, c.want)
+		}
+		if !slices.IsSortedFunc(complete.Cleared, func(a, b string) int {
+			return slices.Index(apron.ProfileFields(), a) - slices.Index(apron.ProfileFields(), b)
+		}) || len(slices.Compact(slices.Clone(complete.Cleared))) != len(complete.Cleared) {
+			t.Errorf("published %v: Cleared %v, not in User's order once each", c.published, complete.Cleared)
+		}
+	}
+	if fields := apron.ProfileFields(); !slices.Equal(fields, []string{"name", "avatar", "roles", "status", "ext"}) {
+		t.Errorf("ProfileFields: %v", fields)
 	}
 }
 

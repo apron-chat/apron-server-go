@@ -29,6 +29,17 @@ func (s *Server) newFenceLocked() *durable.Fence {
 	return s.store.Fence()
 }
 
+// newBatchFenceLocked returns a fence that waits for the changes the
+// current lock made, for a change that holds no room's entry, such as a
+// new user's: it does not make the release render the entries of the
+// large rooms that lag behind (flushLocked), which a fence for every
+// change does. A link that makes a user for each member of a large room
+// it brings in, each its own fence, would otherwise render that room's
+// entry for each, its members and all. Called holding s.mu.
+func (s *Server) newBatchFenceLocked() *durable.Fence {
+	return s.store.BatchFence()
+}
+
 // fenceLocked holds the frames the connection is sent from now on until the
 // changes made so far are stored. If they cannot be, the connection closes
 // with an internal error instead of sending them, so that a reply queued

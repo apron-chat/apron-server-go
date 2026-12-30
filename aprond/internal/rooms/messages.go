@@ -9,7 +9,6 @@ import (
 	"iter"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -261,10 +260,11 @@ func (t *Table[U, M]) Snapshot(m *Message, snapshot *roomlog.Message, logID int6
 	if len(m.records) == 0 {
 		t.Posted(destination, m.owner, logID)
 	}
+	record = roomlog.NewMessage(logID, snapshot)
+	record.Prev = m.logID
 	m.logID = logID
 	m.room = destination.id
 	t.dirtyMessages[m.id] = m
-	record = roomlog.NewMessage(logID, snapshot)
 	m.records = append(m.records, record)
 	t.appendLater(record, rooms...)
 	return record, rooms, moved
@@ -283,7 +283,8 @@ func (t *Table[U, M]) Redact(m *Message) {
 
 // MessageEntryKind is the kind of the store entries that hold messages,
 // each named by its message_id. The records of their snapshots are the
-// log's (roomlog).
+// log's (roomlog), which a restore finds from the current one the entry
+// names, each naming the one before (Record.Prev).
 const MessageEntryKind = "message"
 
 // storedMessage is a message as the store keeps it.
@@ -293,8 +294,14 @@ type storedMessage struct {
 	Owner     string                    `json:"owner"`
 	RoomID    string                    `json:"room_id"`
 	Reactions map[string]storedReaction `json:"reactions,omitzero"`
-	Records   []int64                   `json:"records"`
 	Remotes   []storedRemote            `json:"remotes,omitzero"`
+	// Records, which a store before format 4 has and no server stores
+	// since, are the log_ids of the message's snapshots: the entry is
+	// stored again whole with each edit, so that they made a message's
+	// thousandth edit store a thousand log_ids. A restore reads them,
+	// as the records of such a store do not name the one before, until
+	// the entry is stored again.
+	Records []int64 `json:"records,omitzero"`
 }
 
 // storedRemote is an entry of the message index (Remote) as the store
@@ -316,9 +323,6 @@ type storedReaction struct {
 // MessageEntry is the store entry that keeps m.
 func MessageEntry(m *Message) store.Entry {
 	s := storedMessage{From: m.from, LogID: m.logID, Owner: m.owner, RoomID: m.room}
-	for _, record := range m.records {
-		s.Records = append(s.Records, record.ID)
-	}
 	for _, id := range m.remotes {
 		s.Remotes = append(s.Remotes, storedRemote{Link: id.Link, Room: id.Room, Message: id.Message, Part: id.Part, Kind: id.Kind})
 	}
@@ -335,61 +339,113 @@ func MessageEntry(m *Message) store.Entry {
 // RestoreMessages rebuilds the messages from the store's message entries,
 // with their snapshots among records, the log's records by log_id, once
 // the rooms and the log are restored. A message none of whose records is
-// kept cannot be served, and is left out.
-func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records map[int64]*roomlog.Record) error {
-	reactions, err := reactionRecords(records)
-	if err != nil {
-		return err
-	}
-	authors := make(authors)
+// kept cannot be served, and is left out. It returns the log_ids of the
+// message and reactions records it cannot read, which no message gets;
+// the rooms' logs still hold them.
+func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records map[int64]*roomlog.Record) (unreadable []int64, err error) {
+	// A message's current snapshot is the record its entry names, and
+	// each snapshot names the one before (Record.Prev), so that a restore
+	// finds a message's snapshots without decoding any.
+	authors := authors{kept: make(map[string]roomlog.Author)}
+	var found []*roomlog.Record
+	var empty []string
 	for id, raw := range entries {
-		m, err := restoreMessage(id, raw, records, reactions[id])
-		if err != nil {
-			return err
+		var s storedMessage
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, fmt.Errorf("stored %s %q: %w", MessageEntryKind, id, err)
 		}
-		if m != nil {
-			m.from = authors.intern(m.from)
-			t.messages[id] = t.hold(m)
+		m := restoreMessage(id, s)
+		m.from = authors.intern(m.from)
+		found = m.restoreSnapshots(s, records, found[:0])
+		if len(found) == 0 {
+			empty = append(empty, id)
+		}
+		t.messages[id] = t.hold(m)
+	}
+	// The snapshots no message found are decoded for the message_id they
+	// carry: those stored before format 4 had Prev, and those before a
+	// snapshot that retention discarded, as a moved message's in the room
+	// it left can be.
+	earlier, reactions := make(map[string][]*roomlog.Record), make(map[string][]loggedReactions)
+	for id, record := range records {
+		switch {
+		case record.Kind == roomlog.KindMessage && record.Message == "":
+			var s struct {
+				MessageID string `json:"message_id"`
+			}
+			if json.Unmarshal(record.Raw, &s) != nil {
+				unreadable = append(unreadable, id)
+				continue
+			}
+			// One later than the current snapshot its message's entry
+			// names, which no server stores, would be taken for current.
+			if held, ok := t.messages[s.MessageID]; ok && id < held.Kept().logID {
+				earlier[s.MessageID] = append(earlier[s.MessageID], record)
+			}
+		case record.Kind == roomlog.KindReactions:
+			var r roomlog.Reactions
+			if json.Unmarshal(record.Raw, &r) != nil {
+				unreadable = append(unreadable, id)
+				continue
+			}
+			reactions[r.MessageID] = append(reactions[r.MessageID], loggedReactions{id: id, sets: r.Reactions})
 		}
 	}
-	return nil
+	for id, snapshots := range earlier {
+		m := t.messages[id].Kept()
+		for _, record := range snapshots {
+			record.Message = id
+		}
+		m.records = append(m.records, snapshots...)
+		slices.SortFunc(m.records, func(a, b *roomlog.Record) int { return cmp.Compare(a.ID, b.ID) })
+		m.markRedacted()
+	}
+	for id, logged := range reactions {
+		if held, ok := t.messages[id]; ok {
+			slices.SortFunc(logged, func(a, b loggedReactions) int { return cmp.Compare(a.id, b.id) })
+			held.Kept().applyReactions(logged)
+		}
+	}
+	for _, id := range empty {
+		if len(t.messages[id].Kept().records) == 0 {
+			delete(t.messages, id)
+		}
+	}
+	slices.Sort(unreadable)
+	return unreadable, nil
 }
 
 // authors interns the authors of restored messages, so that the messages
 // of one author share its strings and ext, as those of a live author do,
 // rather than keep a copy each: by the author's fields, its ext's
-// included.
-type authors map[string]roomlog.Author
+// included, which key spells, kept from one author to the next so that
+// an author already kept costs no allocation.
+type authors struct {
+	kept map[string]roomlog.Author
+	key  []byte
+}
 
-func (a authors) intern(from roomlog.Author) roomlog.Author {
+func (a *authors) intern(from roomlog.Author) roomlog.Author {
 	if from.Unknown != nil {
 		return from
 	}
-	var key strings.Builder
-	key.WriteString(from.UserID)
-	key.WriteByte(0)
-	key.WriteString(from.Name)
-	for _, name := range slices.Sorted(maps.Keys(from.Ext)) {
-		key.WriteByte(0)
-		key.WriteString(name)
-		key.WriteByte(0)
-		key.Write(from.Ext[name])
+	key := append(append(append(a.key[:0], from.UserID...), 0), from.Name...)
+	if len(from.Ext) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(from.Ext)) {
+			key = append(append(append(append(key, 0), name...), 0), from.Ext[name]...)
+		}
 	}
-	if kept, ok := a[key.String()]; ok {
+	a.key = key
+	if kept, ok := a.kept[string(key)]; ok {
 		return kept
 	}
-	a[key.String()] = from
+	a.kept[string(key)] = from
 	return from
 }
 
-// restoreMessage rebuilds the message named id from its store entry, with
-// the snapshots among records. It returns nil for a message none of whose
-// records is kept.
-func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Record, reactions []loggedReactions) (*Message, error) {
-	var s storedMessage
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, fmt.Errorf("stored %s %q: %w", MessageEntryKind, id, err)
-	}
+// restoreMessage rebuilds the message named id from its store entry,
+// without its snapshots (restoreSnapshots).
+func restoreMessage(id string, s storedMessage) *Message {
 	m := newMessage(id, s.From, s.Owner)
 	m.logID, m.room = s.LogID, s.RoomID
 	for _, id := range s.Remotes {
@@ -398,11 +454,47 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 	for _, set := range s.Reactions {
 		m.react(roomlog.Reaction{From: set.From, Emojis: set.Emojis})
 	}
-	// The entry may lag behind the message's reactions records
-	// (touchMessageLater), so they are applied over it, in order, each set
-	// replacing its user's: a record's sets are what its users' became, so
-	// each user ends with the set of their latest record, which an entry
-	// that is up to date holds already.
+	return m
+}
+
+// restoreSnapshots gives m, restored from the entry s, its snapshots
+// among records that it finds without decoding them, which it marks as
+// m's: the current one, which s names, and back from it each one's
+// previous one (Record.Prev), as far as they are kept; or those s lists,
+// from a store before format 4. It returns them, in buf.
+func (m *Message) restoreSnapshots(s storedMessage, records map[int64]*roomlog.Record, buf []*roomlog.Record) []*roomlog.Record {
+	mine := func(r *roomlog.Record) bool {
+		return r != nil && r.Kind == roomlog.KindMessage && (r.Message == "" || r.Message == m.id)
+	}
+	if s.Records != nil {
+		for _, logID := range s.Records {
+			if r := records[logID]; mine(r) {
+				buf = append(buf, r)
+			}
+		}
+	} else {
+		for r := records[s.LogID]; mine(r); r = records[r.Prev] {
+			buf = append(buf, r)
+			if r.Prev >= r.ID {
+				break
+			}
+		}
+		slices.Reverse(buf)
+	}
+	for _, r := range buf {
+		r.Message = m.id
+	}
+	m.records = slices.Clone(buf)
+	m.markRedacted()
+	return buf
+}
+
+// applyReactions applies the message's reactions records over the sets
+// of its entry, which may lag behind them (touchMessageLater): in order,
+// each set replacing its user's, as a record's sets are what its users'
+// became, so each user ends with the set of their latest record, which an
+// entry that is up to date holds already.
+func (m *Message) applyReactions(reactions []loggedReactions) {
 	for _, logged := range reactions {
 		for _, set := range logged.sets {
 			if len(set.Emojis) == 0 {
@@ -412,18 +504,13 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 			}
 		}
 	}
-	for _, logID := range s.Records {
-		if record := records[logID]; record != nil {
-			record.Message = id
-			m.records = append(m.records, record)
-		}
-	}
-	if len(m.records) == 0 {
-		return nil, nil
-	}
-	// A deleted message's records before its deletion are the ones it
-	// redacted (Redact), which the store does not mark: a message of one
-	// record, as most are, or whose last is no tombstone, has none.
+}
+
+// markRedacted marks the records of a deleted message before its deletion
+// as the ones it redacted (Redact), which the store does not mark: a
+// message of one record, as most are, or whose last is no tombstone, has
+// none.
+func (m *Message) markRedacted() {
 	if n := len(m.records); n > 1 && bytes.Contains(m.records[n-1].Raw, deletedKey) {
 		if last := roomlog.DecodeMessage(m.records[n-1].Raw); last != nil && last.Deleted {
 			for _, record := range m.records[:n-1] {
@@ -431,7 +518,6 @@ func restoreMessage(id string, raw jsontext.Value, records map[int64]*roomlog.Re
 			}
 		}
 	}
-	return m, nil
 }
 
 // deletedKey is in the encoded snapshot of a deleted message.
@@ -442,24 +528,4 @@ var deletedKey = []byte(`"deleted":true`)
 type loggedReactions struct {
 	id   int64
 	sets []roomlog.Reaction
-}
-
-// reactionRecords returns the reactions records among records by the
-// message_id they name, each message's in log_id order.
-func reactionRecords(records map[int64]*roomlog.Record) (map[string][]loggedReactions, error) {
-	byMessage := make(map[string][]loggedReactions)
-	for id, record := range records {
-		if record.Kind != roomlog.KindReactions {
-			continue
-		}
-		var r roomlog.Reactions
-		if err := json.Unmarshal(record.Raw, &r); err != nil {
-			return nil, fmt.Errorf("stored reactions record %d: %w", id, err)
-		}
-		byMessage[r.MessageID] = append(byMessage[r.MessageID], loggedReactions{id: id, sets: r.Reactions})
-	}
-	for _, logged := range byMessage {
-		slices.SortFunc(logged, func(a, b loggedReactions) int { return cmp.Compare(a.id, b.id) })
-	}
-	return byMessage, nil
 }

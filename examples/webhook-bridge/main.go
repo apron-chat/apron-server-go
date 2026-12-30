@@ -17,14 +17,15 @@
 //     never posted as new. A user is as the network names it, exactly,
 //     which the shared secret vouches for: carol is carol@hooks.example,
 //     whose ext.remote.user_id is carol, and Carol, another user to the
-//     network, is Carol-2@hooks.example, as user_ids here are told apart
-//     ignoring case (aprond.Link.User).
+//     network, is Carol-wlox3c@hooks.example, with a hash of Carol, when
+//     carol came first, as user_ids here are told apart ignoring case
+//     (aprond.Link.User).
 //   - Each message posted, edited, or deleted in the room, but what came
 //     from the network, which the server tells the bridge
 //     (aprond.Link.Outbound), is POSTed to the network's URL in the same
 //     JSON, with the same header, and its message_id here as its id, each
 //     @id of a network's user, as its author's origin reads
-//     (apron.Message.Mentioned), as their ID there, @carol.
+//     (remote.Mentioned), as their ID there, @carol.
 //     The network may answer a new message with {"id": "..."}, its own
 //     ID of it, which the bridge records (aprond.Link.Record): a message
 //     handed to the bridge again, such as after a restart, is not sent
@@ -59,6 +60,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -196,7 +198,7 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 	}
 	var messageID apron.LogID
 	if err == nil {
-		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel, MessageID: m.ID}), aprond.Mention(mentions...))
+		messageID, err = actor.Post(ctx, b.Settings.Room, m.Text, aprond.WithRemote(remote.Ext{RoomID: b.Settings.Channel, MessageID: m.ID}), aprond.Mention(mentions...))
 	}
 	if err != nil {
 		b.host.Logger().Error("posting from the network", "user", m.User, "error", err)
@@ -215,7 +217,7 @@ func (b *Bridge) inbound(w http.ResponseWriter, r *http.Request) {
 // remote user's @id is the network's, @carol for carol@hooks.example,
 // and a person's, this server's, @carol@hooks.example.
 func (b *Bridge) mentions(text string, person bool) []string {
-	host := apron.IDHost(b.link.Address())
+	host := remote.IDHost(b.link.Address())
 	return bridge.AtMentions(text, func(id string) (string, bool) {
 		userID := id
 		if !person && !strings.Contains(id, "@") {
@@ -238,11 +240,11 @@ func (b *Bridge) networkID(userID string) string {
 
 // hookText is the text of the message m on the network: each @id that
 // mentions a user of the network, by the reading of text by its author's
-// origin (apron.Message.Mentioned), is @ and their ID there, theirs or
+// origin (remote.Mentioned), is @ and their ID there, theirs or
 // the one a person here claimed; any other @id stays as it is.
 func (b *Bridge) hookText(m apron.Message) string {
 	return bridge.MapMentions(m.Body.Text, m.Body.Format == apron.Markdown, func(id string) (string, bool) {
-		userID, ok := m.Mentioned(id)
+		userID, ok := remote.Mentioned(m, id)
 		if !ok {
 			return "", false
 		}

@@ -86,7 +86,8 @@ and hands its page to the extension; see the [sso example](examples/sso)
 and [External sign-in](SERVER.md#external-sign-in).
 
 Don't deploy a frontend with your server. aprond sends a browser that opens
-its root to `https://link.apron.chat/#server=wss://chat.example.com/ws`, where
+its root, or its WebSocket address, to
+`https://link.apron.chat/#server=wss://chat.example.com/ws`, where
 each visitor opens the server in the Apron app they prefer, such as the
 hosted web client at `https://web.apron.chat`. Share that link: the
 `server` stays in the fragment, so link.apron.chat never receives it.
@@ -118,7 +119,8 @@ to start a config file.
 The server is also a Go library. Package `aprond` serves the protocol, and
 extensions add commands, request methods, bots, message filters, sign-in,
 and HTTP routes to it without a fork. `aproncmd.Main` runs it with every
-flag of `aprond`:
+flag of `aprond`, and with aprond's default extensions (package
+`aprond/ext`) beside yours:
 
 ```go
 package main

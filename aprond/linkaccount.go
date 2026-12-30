@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
@@ -314,8 +315,13 @@ var remoteActedMethods = map[string]bool{
 // linkActing is the client that a request r of c, a link account's
 // connection, acts as: one of the link's remote users, for a request of
 // remoteActedMethods with ext.remote.user_id, which it makes if it does
-// not exist; nil for a request that acts as the account. It refuses a
-// user the link may not act as, such as another link's, with denied.
+// not exist, named by ext.remote.name, which renames one that exists when
+// it differs (renameRemoteLocked); nil for a request that acts as the
+// account. It refuses a
+// user the link may not act as, such as another link's, or a new one past
+// its cap (LinkOptions.MaxRemoteUsers), with denied; a new one past its
+// limit (LinkOptions.RemoteUsersPerMinute), or of a new message that the
+// link's limits refuse now, with retry_after, so that neither makes it.
 func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (*client, *Error) {
 	if !remoteActedMethods[r.Method] {
 		return nil, nil
@@ -328,6 +334,7 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 		Remote struct {
 			UserID jsontext.Value `json:"user_id"`
 			Server jsontext.Value `json:"server"`
+			Name   jsontext.Value `json:"name"`
 		} `json:"remote"`
 	}
 	if json.Unmarshal(raw, &ext) != nil || len(ext.Remote.UserID) == 0 {
@@ -344,18 +351,37 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 		return nil, Denied("This link is not bound now; try again later")
 	}
 	if key.Server != "" {
-		if normalized, err := apron.NormalizeAddress(key.Server); err == nil && normalized == l.address {
+		if normalized, err := remote.NormalizeAddress(key.Server); err == nil && normalized == l.address {
 			key.Server = ""
 		}
 	}
+	if _, edit := r.Fields().Get("message_id"); r.Method == "message" && !edit {
+		// A new message that the link's limits refuse now makes no user.
+		s.mu.RLock()
+		refused := l.postRefusalLocked(true)
+		s.mu.RUnlock()
+		if refused != nil {
+			return nil, refused
+		}
+	}
+	// The user's name on the link's server, which a name me sets wins
+	// over; one that is no string is none, as it never fails the request.
 	var options RemoteUserOptions
+	var name string
+	_ = json.Unmarshal(ext.Remote.Name, &name)
+	options.Name = name
 	if r.Method == "me" {
 		if raw, ok := r.Fields().Get("name"); ok {
+			name = ""
 			_ = json.Unmarshal(raw, &options.Name)
 		}
 	}
-	actor, err := l.User(ctx, key, options)
+	actor, err := l.user(ctx, key, options, true)
+	refused, isError := errors.AsType[*Error](err)
 	switch {
+	case isError:
+		// Past the link's limit on new users.
+		return nil, refused
 	case errors.Is(err, ErrMayNotAct):
 		return nil, Denied(err.Error())
 	case errors.Is(err, ErrServerClosed):
@@ -363,16 +389,46 @@ func (s *Server) linkActing(ctx context.Context, c *client, r *server.Request) (
 	case err != nil:
 		return nil, invalidParams("%s", err.Error())
 	}
+	// Most requests carry the name the user has, which takes no write
+	// lock to tell.
+	name = normalizeName(name)
 	s.mu.RLock()
 	u := s.users.Get(actor.UserID())
 	d, mayAct := s.mayActAsLocked(l.acting.principal, u)
+	renames := mayAct == nil && name != "" && d.changesProfile() && name != u.Name && !u.retired
 	s.mu.RUnlock()
 	if mayAct != nil {
 		return nil, Denied(mayAct.Error())
 	}
 	acting := &client{server: s, conn: c.conn, user: u, baseURL: c.baseURL, address: c.address, delegation: d, viaAccount: true}
 	acting.request = context.WithValue(ctx, actingKey{}, acting)
+	if renames {
+		s.mu.Lock()
+		s.renameRemoteLocked(u, name)
+		s.unlock()
+	}
 	return acting, nil
+}
+
+// renameRemoteLocked gives the remote user u name, ext.remote.name of a
+// request of its link's that acts as it, when that differs from its own,
+// before the request, as me {name} would, which everyone who shares a
+// room with it is sent. A name never fails the request: one longer than
+// a name may be is cut as me cuts it, and one that is no name once
+// cleaned, or past the user's limit on changes (admitActionLocked), is
+// passed over, to be taken from a later request.
+func (s *Server) renameRemoteLocked(u *userState, name string) {
+	name = normalizeName(name)
+	if name == "" || name == u.Name || u.retired {
+		return
+	}
+	if admitActionLocked(u) != nil {
+		return
+	}
+	before := u.views()
+	s.users.Touch(u.id)
+	u.Name = name
+	s.notifyProfileLocked(u, nil, before)
 }
 
 // linkRoomSetRefusal refuses a room_set of a link's act that makes or

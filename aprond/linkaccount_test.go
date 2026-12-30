@@ -3,6 +3,7 @@ package aprond
 import (
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,11 +38,18 @@ func linkAccountServer(t *testing.T) (*Server, *httptest.Server, *Link, string, 
 // token.
 func serveLinkAccount(t *testing.T) (*Server, *httptest.Server, *Link, string) {
 	t.Helper()
+	return serveLinkAccountWith(t, LinkOptions{})
+}
+
+// serveLinkAccountWith is serveLinkAccount with the link bound with
+// options.
+func serveLinkAccountWith(t *testing.T, options LinkOptions) (*Server, *httptest.Server, *Link, string) {
+	t.Helper()
 	var link *Link
 	var token string
 	config := extensionConfig(testExtension{"fed", func(r *Registrar) error {
 		var err error
-		if link, err = r.Remote(linkB, LinkOptions{}); err != nil {
+		if link, err = r.Remote(linkB, options); err != nil {
 			return err
 		}
 		bot, err := link.Account(r.Context(), LinkAccountOptions{UserID: "link-b", Name: "b.example"})
@@ -271,6 +279,182 @@ func dialLink(t *testing.T, httpServer *httptest.Server, token string) *testClie
 	c.result(t, "auth", "auth", map[string]any{"scheme": "token", "token": token})
 	c.drain(t)
 	return c
+}
+
+// A post of a link's account as a new remote user that the link's limit
+// refuses makes no user and joins no one to the room; at the link's cap
+// on remote users, a new one is denied, and those it has write on.
+func TestLinkAccountLimitsNewRemoteUsers(t *testing.T) {
+	app, httpServer, link, token := serveLinkAccountWith(t, LinkOptions{AccountMessagesPerMinute: 2, MaxRemoteUsers: 3})
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	ctx := testContext(t)
+	room, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops"})
+	if err := link.Share(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	ada.drain(t)
+	lc := dialLink(t, httpServer, token)
+	as := func(user string, params map[string]any) map[string]any {
+		params["ext"] = map[string]any{"remote": map[string]any{"user_id": user}}
+		return params
+	}
+	post := func(user string) map[string]any {
+		return lc.reply(t, "message", as(user, map[string]any{"room_id": room, "body": map[string]any{"text": "hi " + user}}))
+	}
+	var first string
+	for _, user := range []string{"u1", "u2"} {
+		reply := post(user)
+		if reply["error"] != nil {
+			t.Fatalf("post as %s: %v", user, reply)
+		}
+		if first == "" {
+			first = reply["result"].(map[string]any)["message_id"].(string)
+		}
+	}
+	ada.drain(t)
+	if reply := post("u3"); reply["error"].(map[string]any)["code"] != float64(CodeRetryAfter) {
+		t.Fatalf("post past the limit: %v", reply)
+	}
+	if _, made := link.UserID(RemoteUserKey{ID: "u3"}); made || app.Stats().RemoteUsers != 2 {
+		t.Fatalf("a refused post made its user: %+v", app.Stats())
+	}
+	if frames := ada.drain(t); len(frames) != 0 {
+		t.Fatalf("a refused post told a member %v", frames)
+	}
+	// Nor does it join a user that exists back to the room.
+	if reply := lc.reply(t, "room_leave", as("u2", map[string]any{"room_id": room})); reply["error"] != nil {
+		t.Fatalf("leave as u2: %v", reply)
+	}
+	ada.drain(t)
+	if reply := post("u2"); reply["error"].(map[string]any)["code"] != float64(CodeRetryAfter) {
+		t.Fatalf("post past the limit: %v", reply)
+	}
+	if frames := ada.drain(t); len(frames) != 0 {
+		t.Fatalf("a refused post joined its user: %v", frames)
+	}
+	// A join makes the third, which the cap allows, and no fourth.
+	if reply := lc.reply(t, "room_join", as("u3", map[string]any{"room_id": room})); reply["error"] != nil {
+		t.Fatalf("join as u3: %v", reply)
+	}
+	reply := lc.reply(t, "room_join", as("u4", map[string]any{"room_id": room}))
+	if code, _ := errorOf(reply); code != float64(CodeDenied) {
+		t.Fatalf("a user past the cap: %v", reply)
+	}
+	if _, made := link.UserID(RemoteUserKey{ID: "u4"}); made || app.Stats().RemoteUsers != 3 {
+		t.Fatalf("past the cap: %+v", app.Stats())
+	}
+	if reply := lc.reply(t, "reactions", as("u1", map[string]any{"room_id": room, "message_id": first, "emojis": []string{"👍"}})); reply["error"] != nil {
+		t.Fatalf("a user at the cap reacts: %v", reply)
+	}
+}
+
+// ext.remote.name names a link's remote user: a new one takes it, and one
+// whose name differs is renamed before the request, which everyone who
+// shares a room with it is sent; an empty one, or none, leaves the name;
+// one the server would refuse never fails the request, cut or passed
+// over; and a me's own name wins.
+func TestLinkAccountRemoteNames(t *testing.T) {
+	app, httpServer, link, token := serveLinkAccountWith(t, LinkOptions{})
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	ctx := testContext(t)
+	room, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops"})
+	if err := link.Share(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	lc := dialLink(t, httpServer, token)
+	post := func(remote map[string]any) {
+		t.Helper()
+		if reply := lc.reply(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": "x"}, "ext": map[string]any{"remote": remote}}); reply["error"] != nil {
+			t.Fatalf("post with %v: %v", remote, reply)
+		}
+	}
+	nameOf := func() string {
+		t.Helper()
+		id, ok := link.UserID(RemoteUserKey{ID: "bob"})
+		if !ok {
+			t.Fatal("no bob")
+		}
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.users.Get(id).Name
+	}
+	post(map[string]any{"user_id": "bob", "name": "Bob"})
+	if got := nameOf(); got != "Bob" {
+		t.Fatalf("a new user's name %q", got)
+	}
+	ada.drain(t)
+	post(map[string]any{"user_id": "bob", "name": "Robert"})
+	if got := nameOf(); got != "Robert" {
+		t.Fatalf("renamed to %q", got)
+	}
+	ada.readUntil(t, func(frame map[string]any) bool {
+		params, _ := frame["params"].(map[string]any)
+		user, _ := params["new"].(map[string]any)
+		return frame["method"] == "user" && user["name"] == "Robert"
+	})
+	for _, remote := range []map[string]any{
+		{"user_id": "bob"}, {"user_id": "bob", "name": ""}, {"user_id": "bob", "name": " \u200b "}, {"user_id": "bob", "name": 7},
+	} {
+		post(remote)
+		if got := nameOf(); got != "Robert" {
+			t.Fatalf("after %v, the name %q", remote, got)
+		}
+	}
+	long := strings.Repeat("b", 200)
+	post(map[string]any{"user_id": "bob", "name": long})
+	if got := nameOf(); got != long[:maxNameRunes] {
+		t.Fatalf("a long name is %q", got)
+	}
+	if reply := lc.reply(t, "me", map[string]any{"name": "Bobby", "ext": map[string]any{"remote": map[string]any{"user_id": "bob", "name": "Bob"}}}); reply["error"] != nil {
+		t.Fatal(reply)
+	}
+	if got := nameOf(); got != "Bobby" {
+		t.Fatalf("after me, the name %q", got)
+	}
+}
+
+// A link's limit on the new remote users its account names refuses a new
+// one with retry_after, and leaves its users that exist alone; the users
+// its extension makes itself are not held to it.
+func TestRemoteUsersPerMinute(t *testing.T) {
+	app, httpServer, link, token := serveLinkAccountWith(t, LinkOptions{RemoteUsersPerMinute: 2})
+	ada, _ := dialRaw(t, httpServer)
+	ada.result(t, "auth", "auth", map[string]any{"scheme": "guest", "user_id": "ada", "name": "Ada"})
+	ada.userID = "ada"
+	ada.drain(t)
+	ctx := testContext(t)
+	room, _ := saveRoom(t, ada, "ops", map[string]any{"title": "Ops"})
+	if err := link.Share(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	lc := dialLink(t, httpServer, token)
+	join := func(user string) map[string]any {
+		return lc.reply(t, "room_join", map[string]any{"room_id": room, "ext": map[string]any{"remote": map[string]any{"user_id": user}}})
+	}
+	for _, user := range []string{"alice", "bob"} {
+		if reply := join(user); reply["error"] != nil {
+			t.Fatalf("join as %s: %v", user, reply)
+		}
+	}
+	reply := join("carol")
+	if code, _ := errorOf(reply); code != float64(CodeRetryAfter) {
+		t.Fatalf("past the limit: %v", reply)
+	}
+	if _, made := link.UserID(RemoteUserKey{ID: "carol"}); made || app.Stats().RemoteUsers != 2 {
+		t.Fatalf("past the limit: %+v", app.Stats())
+	}
+	if reply := lc.reply(t, "message", map[string]any{"room_id": room, "body": map[string]any{"text": "still here"}, "ext": map[string]any{"remote": map[string]any{"user_id": "alice"}}}); reply["error"] != nil {
+		t.Fatalf("a user that exists: %v", reply)
+	}
+	if _, err := link.User(ctx, RemoteUserKey{ID: "dave"}, RemoteUserOptions{}); err != nil {
+		t.Fatalf("the extension's own user: %v", err)
+	}
 }
 
 // A link's webhook is on its server's host and port, https or http on a

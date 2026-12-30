@@ -28,7 +28,7 @@ func (c *Conn) NotifyRaw(method string, params any) bool {
 // Resend sends the connection's request number n again, acting as the
 // user as, if not "", as a client resends a request with its id (§1.2).
 func (l *Local) Resend(ctx context.Context, n uint64, as, method string, params any) (jsontext.Value, error) {
-	return l.callNumbered(ctx, n, as, method, params)
+	return l.callNumbered(ctx, n, sender{as: as}, method, params)
 }
 
 // SharePrefix makes the ids of l's requests those of other's, as two

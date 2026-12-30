@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/names"
@@ -109,7 +110,7 @@ type userState struct {
 // recordedFrom is a remote user's recorded object, and the remote it
 // was made of.
 type recordedFrom struct {
-	remote apron.Remote
+	remote remote.Ext
 	author roomlog.Author
 }
 
@@ -211,10 +212,6 @@ const (
 	completeUser
 )
 
-// publishedFields are the fields of a user object that this server
-// publishes, but seen, which a complete object carries even when empty.
-var publishedFields = []string{"name", "avatar", "roles", "status", "ext"}
-
 // object is u as a user object of the detail: as others see it, with its
 // published shown status and its seen when offline, or, with own, as its
 // own connections do (you), with its chosen status and never seen.
@@ -233,19 +230,15 @@ func (u *userState) object(detail userDetail, own bool) apron.CurrentUser {
 	if withSeen && status == statusOffline && u.Presence.Seen > 0 {
 		object.Seen = apron.LogID(u.Presence.Seen)
 	}
+	if detail == completeUser {
+		// This server publishes every profile field (apron.ProfileFields).
+		return object.User.CompleteWith(apron.User{}, apron.ProfileFields()...)
+	}
 	if status == "" {
 		object.Cleared = append(object.Cleared, "status")
 	}
-	if len(object.Roles) == 0 && (u.Account() || detail == completeUser) {
+	if len(object.Roles) == 0 && u.Account() {
 		object.Cleared = append(object.Cleared, "roles")
-	}
-	if detail == completeUser {
-		for _, field := range publishedFields {
-			empty := field == "name" && u.Name == "" || field == "avatar" && u.Avatar == "" || field == "ext" && len(object.Ext) == 0
-			if empty && !slices.Contains(object.Cleared, field) {
-				object.Cleared = append(object.Cleared, field)
-			}
-		}
 	}
 	return object
 }
@@ -257,12 +250,12 @@ func (u *userState) from() roomlog.Author {
 	if !u.IsRemote() && u.Link == "" {
 		return roomlog.Author{UserID: u.id, Name: u.Name}
 	}
-	remote := u.remote()
-	if r := u.recorded.Load(); r != nil && r.remote.Equal(remote) && r.author.Name == u.Name {
+	origin := u.remote()
+	if r := u.recorded.Load(); r != nil && r.remote.Equal(origin) && r.author.Name == u.Name {
 		return r.author
 	}
 	author := roomlog.Author{UserID: u.id, Name: u.Name, Ext: u.recordedExt()}
-	u.recorded.Store(&recordedFrom{remote: remote, author: author})
+	u.recorded.Store(&recordedFrom{remote: origin, author: author})
 	return author
 }
 
@@ -413,7 +406,7 @@ func (s *Server) attachLocked(c *client, user *userState) {
 		if !c.answer {
 			delete(previous.clients, c)
 			if len(previous.clients) == 0 {
-				s.online--
+				delete(s.online, previous)
 			}
 		}
 	} else {
@@ -440,9 +433,10 @@ func (s *Server) attachLocked(c *client, user *userState) {
 		// receives no broadcast, and changes no status (webhook.go).
 		return
 	}
-	if len(user.clients) == 0 {
-		s.online++
+	if s.online == nil {
+		s.online = make(map[*userState]struct{})
 	}
+	s.online[user] = struct{}{}
 	user.clients[c] = struct{}{}
 	// The previous identity's departure goes first, then the user's own
 	// status.
@@ -467,11 +461,15 @@ func (s *Server) detachLocked(c *client) {
 	c.user = nil
 	s.signedIn--
 	if len(user.clients) == 0 && !c.answer {
-		s.online--
+		delete(s.online, user)
 	}
 	c.conn.SignOut()
 	s.endGrantLocked(c)
 	if c.answer {
+		return
+	}
+	if user.retired {
+		// A remote user its link forgot, whose sessions it closed.
 		return
 	}
 	if len(user.clients) == 0 && !user.Account() {
@@ -528,9 +526,9 @@ func usersConns(users iter.Seq[*userState]) iter.Seq[*server.Conn] {
 }
 
 // sharersConnsLocked yields the connections of the other users who share a
-// joined room with u, each user's once (membersConns).
+// joined room with u, each user's once (membersConnsLocked).
 func (s *Server) sharersConnsLocked(u *userState) iter.Seq[*server.Conn] {
-	return membersConns(slices.Collect(maps.Values(u.joined)), u)
+	return s.membersConnsLocked(slices.Collect(maps.Values(u.joined)), u)
 }
 
 // userViews are a user as its two audiences see it (server.UserChange): its
@@ -611,20 +609,6 @@ func (s *Server) readmitLocked(u *userState, except *client, before userViews) {
 // without publishing its shown status.
 func (s *Server) publishUserLocked(u *userState, except *client, before userViews) {
 	now := u.views()
-	if u.IsRemote() || u.Link != "" {
-		// ext:remote: every user object of a remote user carries its
-		// remote, a user notification's new too, also when only its name
-		// changed. The patch of a change leaves out what did not change,
-		// so a change is told as if remote were new.
-		if _, changed := now.shown.Patch(before.shown); changed {
-			before.shown = before.shown.Clone()
-			delete(before.shown.Ext, apron.RemoteExt)
-		}
-		if _, changed := now.you.Patch(before.you); changed {
-			before.you = before.you.Clone()
-			delete(before.you.Ext, apron.RemoteExt)
-		}
-	}
 	change := server.UserChange{Before: before.you, After: now.you, ShownBefore: before.shown, ShownAfter: now.shown}
 	if except != nil {
 		change.Except = except.conn
@@ -661,6 +645,9 @@ func (s *Server) updateProfile(c *client, p apron.MeParams, reply server.Reply[a
 	avatar, hasAvatar := p.Avatar.Value, p.Avatar.Set
 	status, hasStatus := string(p.Status.Value), p.Status.Set
 	extWrite, hasExt := clientExt(p.Ext), p.Ext != nil
+	if err := s.filterProfile(c, p); err != nil {
+		return err
+	}
 
 	s.mu.Lock()
 	defer s.unlock()

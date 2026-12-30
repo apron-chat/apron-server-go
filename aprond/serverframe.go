@@ -2,11 +2,13 @@ package aprond
 
 import (
 	"encoding/json/jsontext"
-	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
+	"github.com/apron-chat/apron-server-go/apron/ext/pushfilters"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
 	"github.com/apron-chat/apron-server-go/internal/auth/external"
@@ -137,12 +139,12 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 		// ext:remote (link.go): the server has links, whose remote users
 		// and copies carry ext.remote, which a client with the capability
 		// shows as theirs.
-		info.Capabilities = append(info.Capabilities, "ext:"+apron.RemoteExt)
+		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	var ext apron.Ext
-	if emoji := s.emojiExt(baseURL); emoji != nil && revealed {
-		info.Capabilities = append(info.Capabilities, "ext:emoji")
-		ext = ext.With("emoji", emoji)
+	if catalog, offered := s.emojiExt(baseURL); offered && revealed {
+		info.Capabilities = append(info.Capabilities, "ext:"+emojiext.Key)
+		ext = ext.With(emojiext.Key, catalog)
 	}
 	if !s.config.DisablePush {
 		// Each kind's configuration carries the triggers the server
@@ -157,7 +159,7 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 			// ext:push_filters (apron's extensions/ext_push_filters.md):
 			// the filters of the trigger reactions, which only webhooks
 			// support.
-			info.Capabilities = append(info.Capabilities, "ext:"+push.FiltersExt)
+			info.Capabilities = append(info.Capabilities, "ext:"+pushfilters.Key)
 		}
 		if len(kinds) > 0 {
 			info.Push = kinds
@@ -185,24 +187,18 @@ func (s *Server) serverParams(view frameView) apron.ServerInfo {
 	case !roomDescribes:
 		info.Welcome = s.access.offered.welcome
 	}
-	if s.config.MaxPrivateRooms > 0 {
-		// ext:settings (apron's EXTENSIONS.md): read_cursors is absent,
-		// so true, since the server keeps read_message_id (§4.6).
-		info.Capabilities = append(info.Capabilities, "ext:settings")
-		ext = ext.With("settings", map[string]any{"private_rooms": s.config.MaxPrivateRooms})
-	}
 	// Each extension that advertises (Host.Advertise) adds its capability,
 	// ext:<name>, and its data under its name in ext (EXTENSIONS.md).
-	for _, name := range slices.Sorted(maps.Keys(s.advertised)) {
-		if !revealed {
-			break
+	for _, a := range s.advertised {
+		if !revealed && !a.public {
+			continue
 		}
-		info.Capabilities = append(info.Capabilities, "ext:"+name)
-		if value := s.advertised[name]; len(value) > 0 {
+		info.Capabilities = append(info.Capabilities, "ext:"+a.name)
+		if len(a.value) > 0 {
 			if ext == nil {
 				ext = make(apron.Ext)
 			}
-			ext[name] = value
+			ext[a.name] = a.value
 		}
 	}
 	info.Ext = ext

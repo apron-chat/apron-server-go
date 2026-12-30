@@ -2,8 +2,10 @@ package apron
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
+	"reflect"
 
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
@@ -27,6 +29,31 @@ func (e Ext) With(key string, v any) Ext {
 	maps.Copy(ext, e)
 	ext[key] = raw
 	return ext
+}
+
+// Get decodes the value under key into v, a non-nil pointer, as
+// json.Unmarshal does, and reports whether there is one that decodes: it is
+// the counterpart of With. v is zeroed first, so that it holds the decoded
+// value alone, and is zero when Get reports false, for a key e lacks, or a
+// value that is not v's type, such as a string for a struct. A null is a
+// value: Get reports true, and v is what json.Unmarshal makes of it, zero
+// for most types. It panics if v is not a non-nil pointer, as a program
+// always passes one.
+func (e Ext) Get(key string, v any) bool {
+	target := reflect.ValueOf(v)
+	if target.Kind() != reflect.Pointer || target.IsNil() {
+		panic(fmt.Sprintf("apron: ext %q: Get of %T, not a non-nil pointer", key, v))
+	}
+	target.Elem().SetZero()
+	raw, ok := e[key]
+	if !ok {
+		return false
+	}
+	if json.Unmarshal(raw, v) != nil {
+		target.Elem().SetZero()
+		return false
+	}
+	return true
 }
 
 // clone returns a copy of e that shares nothing with it, or nil.

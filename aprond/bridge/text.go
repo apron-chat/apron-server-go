@@ -96,7 +96,7 @@ func Unchanged(before, after string) bool {
 // network's markup, whose users have other IDs there (PROTOCOL.md Appendix
 // A.3). Trusted federation does not: it maps the IDs of mentions, and
 // leaves text as its author wrote it, which clients, and bridges, read
-// relative to the author's server (apron.Message.Mentioned).
+// relative to the author's server (apron/ext/remote's Mentioned).
 
 // idChar reports a character an ID after a prefix may hold (Appendix
 // A.3): [A-Za-z0-9_.+@:-].
@@ -112,9 +112,9 @@ func idEdge(r byte) bool {
 
 // MapMentions is text with each @id replaced by what mapUser returns for
 // its ID, when it reports true: such as the network's form of the user
-// the @id mentions, <@U0456> on Slack, which apron.Message.Mentioned
-// reads, relative to the author's server. An @id that mapUser leaves
-// stays as it is, and so do a role (@&), and code in Markdown text
+// the @id mentions, <@U0456> on Slack, which apron/ext/remote's
+// Mentioned reads, relative to the author's server. An @id that mapUser
+// leaves stays as it is, and so do a role (@&), and code in Markdown text
 // (markdown): a code span, or a fenced block, from a run of backticks to
 // the next run of as many. The @ids are Appendix A.3's: the prefix is not
 // preceded by a letter or a digit, and the ID is the longest run of ID

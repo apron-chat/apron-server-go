@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -50,8 +51,8 @@ import (
 const Name = "remote"
 
 // Settings are the extension's settings, which aproncmd reads as the flags
-// --remote.self, --remote.linger, --remote.dial, and
-// --remote.mirror-messages.
+// --remote.self, --remote.linger, --remote.dial, --remote.mirror-messages,
+// and --remote.remote-users.
 type Settings struct {
 	Self   string        `long:"self" description:"This server's address as other Apron servers dial it, such as wss://chat.example/ws: turns on trusted federation, rooms this server hosts for other servers' mirrors and rooms it mirrors, which admins share with /remote"`
 	Linger time.Duration `long:"linger" default:"30s" description:"How long a mirror's connection to a room's owner stays open with nothing to do before it closes, when the owner offers a webhook to wake it; 0 stays connected"`
@@ -60,6 +61,12 @@ type Settings struct {
 	// minute, as all its users together (LinkOptions.
 	// AccountMessagesPerMinute); 0 for no bound but each user's own.
 	MirrorMessages int `long:"mirror-messages" default:"600" description:"How many new messages a mirror of this server's rooms may post here a minute, as all its users together, beyond each user's own limit; 0 for no bound"`
+	// RemoteUsers bounds the new remote users each mirror of this
+	// server's rooms brings in here a minute, as its requests name them
+	// (LinkOptions.RemoteUsersPerMinute), beyond the cap on those it has
+	// at once (LinkOptions.MaxRemoteUsers); 0 for no bound but the cap.
+	// The users of an owner this server mirrors are held to the cap alone.
+	RemoteUsers int `long:"remote-users" default:"600" description:"How many new remote users each mirror of this server's rooms may bring in here a minute, as its requests name them, beyond the 10,000 it may have at once; 0 for no bound but that. The users of owners this server mirrors are bound by the 10,000 alone"`
 }
 
 // Federation is the extension. Its zero value, with Settings set, is ready
@@ -77,6 +84,13 @@ type Federation struct {
 	// long a write sent to an owner waits for the owner's record, and
 	// waitConn for a connection.
 	least, within, waitConn time.Duration
+	// piece is how long the mirror applies an owner's list for at a time
+	// (listPiece), guarded by mu.
+	piece time.Duration
+	// maxUsers is each link's cap on its remote users
+	// (LinkOptions.MaxRemoteUsers), 0 for aprond's default; only tests set
+	// it.
+	maxUsers int
 
 	mu sync.Mutex
 	// peers are the servers this one links to, by address; rooms the
@@ -86,10 +100,11 @@ type Federation struct {
 }
 
 // New returns the extension, with its settings' defaults, which its
-// flags have too: a linger of 30 seconds, and 600 messages a minute from
-// each mirror. Set Settings.Self to turn it on.
+// flags have too: a linger of 30 seconds, and 600 messages and 600 new
+// remote users a minute from each server it links to. Set Settings.Self
+// to turn it on.
 func New() *Federation {
-	return &Federation{Settings: Settings{Linger: 30 * time.Second, MirrorMessages: 600}}
+	return &Federation{Settings: Settings{Linger: 30 * time.Second, MirrorMessages: 600, RemoteUsers: 600}}
 }
 
 func (*Federation) Name() string { return Name }
@@ -121,17 +136,11 @@ type peer struct {
 	mirror  *mirror
 }
 
-// Store keys. Addresses hold no space.
-const (
-	keyLink   = "link "   // + address: the owner role's link to a mirror
-	keyMirror = "mirror " // + address: the mirror role's state for an owner
-)
-
 func (f *Federation) Init(r *aprond.Registrar) error {
 	if f.Settings.Self == "" {
 		return nil
 	}
-	self, err := apron.NormalizeAddress(f.Settings.Self)
+	self, err := remote.NormalizeAddress(f.Settings.Self)
 	if err != nil {
 		return fmt.Errorf("--remote.self: %w", err)
 	}
@@ -148,7 +157,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	f.dial = make(map[string]string)
 	for _, pair := range f.Settings.Dial {
 		address, target, ok := strings.Cut(pair, "=")
-		normalized, err := apron.NormalizeAddress(address)
+		normalized, err := remote.NormalizeAddress(address)
 		if !ok || err != nil || target == "" {
 			return fmt.Errorf("--remote.dial %q: use address=url", pair)
 		}
@@ -157,6 +166,7 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 	f.least = cmp.Or(f.least, time.Second)
 	f.within = cmp.Or(f.within, 10*time.Second)
 	f.waitConn = cmp.Or(f.waitConn, 5*time.Second)
+	f.piece = cmp.Or(f.piece, listPiece)
 	f.peers, f.rooms = make(map[string]*peer), make(map[string]*share)
 	kv := r.Store()
 	for _, key := range kv.Keys(keyMirror) {
@@ -240,8 +250,12 @@ func (f *Federation) bind(p *peer) error {
 	f.mu.Unlock()
 	slices.SortFunc(rooms, func(a, b aprond.LinkRoom) int { return strings.Compare(a.Room, b.Room) })
 	// A mirror's account posts at most MirrorMessages a minute, as all
-	// the remote users it makes; and none as this server's own users.
-	link, err := f.host.Remote(p.address, aprond.LinkOptions{Rooms: rooms, AccountMessagesPerMinute: f.Settings.MirrorMessages, NotRelayed: []string{f.self}})
+	// the remote users it makes, and makes at most RemoteUsers of them a
+	// minute; and posts none as this server's own users.
+	link, err := f.host.Remote(p.address, aprond.LinkOptions{
+		Rooms: rooms, AccountMessagesPerMinute: f.Settings.MirrorMessages, RemoteUsersPerMinute: f.Settings.RemoteUsers,
+		MaxRemoteUsers: f.maxUsers, NotRelayed: []string{f.self},
+	})
 	if err != nil {
 		return err
 	}
@@ -279,7 +293,7 @@ func (f *Federation) command(ctx context.Context, call *aprond.CommandCall) (map
 // hostOf is the host of an address, with its port, if any, as user_ids of
 // its users end with: b.example of wss://b.example/ws.
 func hostOf(address string) string {
-	probe, err := apron.RemoteUserID("x", address)
+	probe, err := remote.UserID("x", address)
 	if err != nil {
 		parsed, _ := url.Parse(address)
 		if parsed != nil {
@@ -346,6 +360,38 @@ func remoteReason(err error) string {
 // refusal reports whether err is an error reply that the same request
 // would get again: an Apron error but retry_after and internal_error, and
 // not the error of a connection that ended.
+// signInOutcome is what a sign-in as this server's link came to (signIn).
+type signInOutcome string
+
+const (
+	signedIn      signInOutcome = "signed_in"
+	signInRefused signInOutcome = "refusal"
+	signInRetry   signInOutcome = "retry"
+)
+
+// signIn is what the owner's reply to a sign-in as the link of the mirror
+// at self came to: you, the user of its result, or err, its error. It
+// signed in when you is the link's own user, bound to self, as its
+// ext.remote.server says, the two compared once normalized (ext:remote,
+// "Addresses"); it is refused when the owner refused it (refusal), or
+// bound the link to another server; and it is to be tried again after any
+// other error, such as retry_after, internal_error, or a connection that
+// failed.
+func signIn(self string, you apron.User, err error) signInOutcome {
+	switch {
+	case err != nil && refusal(err):
+		return signInRefused
+	case err != nil:
+		return signInRetry
+	}
+	origin, _ := remote.Of(you.Ext)
+	bound, err := remote.NormalizeAddress(origin.Server)
+	if normalized, selfErr := remote.NormalizeAddress(self); err != nil || selfErr != nil || bound != normalized || origin.UserID != "" {
+		return signInRefused
+	}
+	return signedIn
+}
+
 func refusal(err error) bool {
 	e, ok := errors.AsType[*apron.Error](err)
 	return ok && e.Code != apron.CodeRetryAfter && e.Code != apron.CodeInternalError && !errors.Is(err, apron.ErrClosed)

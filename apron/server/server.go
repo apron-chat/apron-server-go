@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/internal/core"
 )
 
@@ -30,6 +31,10 @@ import (
 type Server struct {
 	backend Backend
 	config  Config
+	// links are the mirrors' links (Config.Links), by the mirror's address;
+	// linkHosts the address of the mirror whose link's member is open, by
+	// its host (remote.IDHost).
+	links, linkHosts sync.Map
 
 	checkOnce sync.Once
 	mu        sync.Mutex
@@ -76,6 +81,31 @@ type Config struct {
 	Status    StatusHandler   // status, capability status (§4.5)
 	Reactions ReactionHandler // reactions, capability reactions (§4.7)
 	Activity  ActivityHandler // activity, capability activity (§4.6)
+
+	// OnlyRoom, if set, is the room_id of the one room the backend has,
+	// such as a gateway's to a chat system of one room, and must be a
+	// valid ID (apron.ValidID): the Server refuses a request to its
+	// handlers that names another room as one that does not exist, with
+	// invalid_params (§1.1), before the handler sees it, so the backend
+	// checks no room_id itself. A request without room_id is for the
+	// default room (§3.5.1), the one room, and passes: the backend makes
+	// OnlyRoom its default room, the room_id of the messages it sends.
+	//
+	// It checks the room_id of message, whether a new message's room or
+	// an edit's destination; of command, history, status, room_join, and
+	// room_leave; of room_list, or else its parent_room_id, which room_id
+	// overrides (§4.2.1); and of room_set, or else, for a new room, its
+	// parent_room_id. An activity notification about another room is
+	// ignored, as a notification is never answered (§1.1). What names a
+	// message rather than a room is the backend's to check, as only it
+	// knows its messages: reactions, an edit's message_id, and reply_to;
+	// and so are a room_set that makes a top-level room, which names none,
+	// and the methods registered with Handle, even one that takes a Config
+	// handler's place.
+	// It composes with ReadOnlyRooms: a room_join, room_leave, or room_set
+	// of another room is invalid_params, and one of the one room is
+	// ReadOnlyRooms' unsupported.
+	OnlyRoom string
 
 	// OnConnect, if set, is told of a new connection before its server
 	// frame is made, with ctx the connection's context, such as to keep
@@ -165,6 +195,31 @@ type Config struct {
 	// failed (Conn.HoldUntil), before the connection closes;
 	// error/internal_error by default.
 	HoldFailed *apron.Error
+	// Browser, if set, answers a GET or HEAD that is no WebSocket
+	// handshake, such as a browser that opens the server's address: it
+	// returns where to send it (302 Found), or "" to refuse it with 426
+	// Upgrade Required, as without Browser. BrowserLink returns one that
+	// sends it to Apron's link page, which offers apps to open the server
+	// in.
+	Browser func(r *http.Request) string
+	// Links, if set, makes the Server the owner of trusted federation
+	// (shazow/apron recipes/trusted_federation.md) for the mirrors it
+	// names: a network connection whose auth has the token scheme, and a
+	// token that Links returns a mirror's address for, signs in as that
+	// mirror's link, before CheckScheme and Auth see it; remote.Tokens.Mirror
+	// is one. The Server serves the link on Local connections that the
+	// backend admits as any other (OnConnect): the link's member, named
+	// after the mirror's host, and each remote user's (ext.remote.user_id),
+	// <user_id>@<mirror host>, with the Ext {"remote": {"server",
+	// "user_id"}}, which the backend keeps in the user objects it makes.
+	// As itself, the link only reads (history, room_list), registers its
+	// webhook, and leaves. A link has at most 10,000 remote users open at
+	// once, and two mirrors of one host are not linked at once. With
+	// OnlyRoom, a remote user's room_leave ends its connection, and the
+	// link's own ends the link. The link and its remote users stay while no
+	// connection of the link is open; the member's end, as when the backend
+	// removes it, ends them.
+	Links func(ctx context.Context, token string) (mirror string, ok bool)
 }
 
 // New returns a Server for backend, which serves with config. It
@@ -172,10 +227,13 @@ type Config struct {
 // to each other, are made in this order: the backend, then its Server,
 // kept in the backend for its handlers to send with, then what opens
 // connections (see the package documentation). It panics without a
-// backend.
+// backend, or with a Config.OnlyRoom that is not a valid room_id.
 func New(backend Backend, config Config) *Server {
 	if backend == nil {
 		panic("apron: New without a Backend")
+	}
+	if config.OnlyRoom != "" && !apron.ValidID(config.OnlyRoom) {
+		panic("apron: Config.OnlyRoom is not a valid room_id: " + strconv.Quote(config.OnlyRoom))
 	}
 	perUser := config.DedupSize
 	if perUser == 0 {
@@ -320,6 +378,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
 		return
 	}
+	if browser := s.config.Browser; browser != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !isHandshake(r) {
+		if to := browser(r); to != "" {
+			// Where it goes can depend on the Host the request came with.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
+	}
 	options := &websocket.AcceptOptions{}
 	if check := s.config.CheckOrigin; check != nil {
 		if !check(r) {
@@ -456,8 +522,11 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	c.release(false)
 	// Frames are processed in order, each to completion before the next,
 	// which makes auth a barrier (§3.2.2), by a worker of the connection's
-	// own; the reader goes on reading meanwhile, which keeps the
-	// transport's pings answered while the backend works. Frames read
+	// own. The reader never waits for it, which keeps the transport's pings
+	// and close answered however far ahead of the worker a client sends:
+	// a request past the frames that wait, up to core.InboundQueue frames
+	// of ReadLimit bytes, is answered retry_after (overflow), as soon as
+	// the client has read enough of what is queued for it. Frames read
 	// before the client closed the connection are still processed, so that
 	// a request sent just before, such as a sign-out's, takes effect.
 	read := func() ([]byte, error) {
@@ -467,13 +536,14 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	if _, owned := t.(ownedFrames); owned {
 		read = func() ([]byte, error) { return t.Read(ctx) }
 	}
-	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload, "") }, cancel)
+	c.rt.Serve(read, func(payload []byte) { s.processFrame(ctx, c, payload, sender{}) }, func(payload []byte) { s.overflow(c, payload) }, cancel)
 }
 
 func (s *Server) newConn(ctx context.Context, cancel context.CancelFunc, w core.Writer, queue int, fellBehind func()) *Conn {
 	c := &Conn{server: s, ctx: ctx, cancel: cancel}
 	c.rt = core.NewConn(w, core.Options{
 		Queue:        queue,
+		Inbound:      core.InboundQueue * int(s.ReadLimit()),
 		WriteTimeout: s.writeTimeout(),
 		PingInterval: s.pingInterval(),
 		PingTimeout:  s.pingTimeout(),
@@ -501,6 +571,9 @@ func (s *Server) waitClosed(c *Conn) {
 }
 
 func (s *Server) disconnected(c *Conn) {
+	if l := c.link.Load(); l != nil {
+		l.detach(c)
+	}
 	if disconnect := s.config.OnDisconnect; disconnect != nil {
 		disconnect(c)
 	}
@@ -518,6 +591,10 @@ func (s *Server) complete(info apron.ServerInfo) apron.ServerInfo {
 		if !slices.Contains(info.Capabilities, capability) {
 			info.Capabilities = append(info.Capabilities, capability)
 		}
+	}
+	// A server with links has remote users, which ext:remote shows.
+	if s.config.Links != nil && !slices.Contains(info.Capabilities, "ext:"+remote.Key) {
+		info.Capabilities = append(info.Capabilities, "ext:"+remote.Key)
 	}
 	if !slices.Contains(info.Capabilities, "status") {
 		info.Status = nil // Only servers with capability status send it (§4.5.1).
@@ -563,7 +640,8 @@ func (s *Server) forgetConn(c *Conn) {
 }
 
 // Broadcast sends a frame to every signed-in connection for which to
-// returns true, or every one when to is nil. Like Conn.Send, it never
+// returns true, or every one when to is nil, but a mirror's link, which is
+// sent its member's frames (Config.Links). Like Conn.Send, it never
 // blocks, and is meant to be called while the backend holds the lock of
 // the change the frame describes, so that every connection gets such
 // frames in the order of the changes. to is called in the caller's
@@ -577,8 +655,8 @@ func (s *Server) Broadcast(frame apron.Frame, to func(*Conn) bool) {
 	var w waker
 	defer w.wake()
 	for _, c := range s.openConns() {
-		if c.UserID() != "" && (to == nil || to(c)) {
-			w.add(c.sendDeferred(frame))
+		if c.UserID() != "" && c.link.Load() == nil && (to == nil || to(c)) {
+			c.sendDeferred(frame, &w)
 		}
 	}
 }

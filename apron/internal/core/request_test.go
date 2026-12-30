@@ -80,6 +80,45 @@ func TestFingerprint(t *testing.T) {
 	}
 }
 
+// ext.remote.name, a link's user's name now, is no part of a request's
+// fingerprint, which the rest of ext.remote is.
+func TestFingerprintRemoteName(t *testing.T) {
+	plain := Fingerprint("room_join", []byte(`{"room_id":"r","ext":{"remote":{"user_id":"bob"}}}`))
+	for _, params := range []string{
+		`{"room_id":"r","ext":{"remote":{"user_id":"bob","name":"Bob"}}}`,
+		`{"ext":{"remote":{"name":"Robert","user_id":"bob"}},"room_id":"r"}`,
+	} {
+		if Fingerprint("room_join", []byte(params)) != plain {
+			t.Errorf("%s has another fingerprint", params)
+		}
+	}
+	for _, params := range []string{
+		`{"room_id":"r","ext":{"remote":{"user_id":"carol","name":"Bob"}}}`,
+		`{"room_id":"r","name":"Bob","ext":{"remote":{"user_id":"bob"},"x":{"name":1}}}`,
+	} {
+		if Fingerprint("room_join", []byte(params)) == plain {
+			t.Errorf("%s has the fingerprint of bob's join", params)
+		}
+	}
+	// The name first, last, alone, or written with an escape or spaces.
+	for plain, named := range map[string][]string{
+		`{"ext":{"remote":{"avatar":"a","user_id":"bob"}}}`: {
+			`{"ext":{"remote":{"avatar":"a","name":"Bob","user_id":"bob"}}}`,
+			`{"ext":{"remote":{"user_id":"bob","avatar":"a","na\u006de":"Bob"}}}`,
+			` { "ext" : { "remote" : { "name" : "Bob" , "avatar" : "a" , "user_id" : "bob" } } } `,
+		},
+		`{"ext":{"remote":{"avatar":"a"}}}`: {`{"ext":{"remote":{"avatar":"a","name":"Bob"}}}`},
+		`{"ext":{"remote":{}}}`:             {`{"ext":{"remote":{"name":"Bob"}}}`},
+	} {
+		want := Fingerprint("message", []byte(plain))
+		for _, params := range named {
+			if Fingerprint("message", []byte(params)) != want {
+				t.Errorf("%s has another fingerprint than %s", params, plain)
+			}
+		}
+	}
+}
+
 // A well-formed frame parses in one pass as it does member by member.
 func TestParseWellFormed(t *testing.T) {
 	for _, frame := range []string{

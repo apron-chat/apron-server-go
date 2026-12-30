@@ -9,8 +9,12 @@ import (
 
 // The packages both sides use, which a client imports, import nothing of
 // the server's: only the standard library, package apron, its internal
-// packages, packages sharecheck and feed, and the WebSocket package.
-var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed"}
+// packages, packages sharecheck and feed, the extensions under ext/, and
+// the WebSocket package. The extensions are such packages too (package
+// ext's convention), so that a bridge or a gateway without the engine
+// imports them: remote, ext:remote, which a client reads and linked
+// servers apply; and the others, which ext's package doc lists.
+var clientPackages = []string{".", "./archive", "./bot", "./client", "./feed", "./ext/commandlist", "./ext/editors", "./ext/emoji", "./ext/limits", "./ext/media", "./ext/pushfilters", "./ext/remote", "./ext/settings"}
 
 // No package a program is built with imports package testing, which
 // package sharecheck tells a test binary without.
@@ -34,7 +38,7 @@ func TestBoundary(t *testing.T) {
 	}
 	allowed := func(path string) bool {
 		return path == apron ||
-			strings.HasPrefix(path, apron+"/internal/") || path == apron+"/sharecheck" || path == apron+"/feed" || websocket(path)
+			strings.HasPrefix(path, apron+"/internal/") || strings.HasPrefix(path, apron+"/ext/") || path == apron+"/sharecheck" || path == apron+"/feed" || websocket(path)
 	}
 	for _, pkg := range programPackages {
 		client := slices.Contains(clientPackages, pkg)

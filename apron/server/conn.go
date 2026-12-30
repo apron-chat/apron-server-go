@@ -32,6 +32,14 @@ type Conn struct {
 	// a lock, as Broadcast and PublishUser read every connection's.
 	user atomic.Pointer[apron.User]
 	data atomic.Pointer[any]
+	// link is the mirror's link that the connection signed in as
+	// (Config.Links), nil for any other.
+	link atomic.Pointer[link]
+	// tee, set on a link's member alone, are the connections that the
+	// frames sent to it go to in its place, as they are queued: the
+	// link's connections, which so get a request's records before its
+	// result, as any member does (link.go).
+	tee atomic.Pointer[[]*Conn]
 
 	mu sync.Mutex
 	// info is the last server frame the connection was sent, or is about
@@ -303,29 +311,45 @@ func (s *Server) BroadcastTo(frame apron.Frame, conns iter.Seq[*Conn]) {
 	var w waker
 	defer w.wake()
 	for c := range conns {
-		w.add(c.sendDeferred(frame))
+		c.sendDeferred(frame, &w)
 	}
 }
 
 // sendDeferred queues a frame as Send does, but leaves its writer to be
-// woken (core.Conn.SendFrameDeferred): it returns the connection's
-// runtime when it is, else nil.
-func (c *Conn) sendDeferred(frame apron.Frame) *core.Conn {
+// woken (core.Conn.SendFrameDeferred), by w.
+func (c *Conn) sendDeferred(frame apron.Frame, w *waker) {
 	c.mu.Lock()
 	if c.holding {
 		c.held = append(c.held, []apron.Frame{frame})
 		c.mu.Unlock()
-		return nil
+		return
 	}
 	c.mu.Unlock()
-	if _, wake := c.rt.SendFrameDeferred(frame); wake {
-		return c.rt
+	if tee := c.tee.Load(); tee != nil {
+		// A link's member: its frames go to the link's connections.
+		if !c.rt.Closing() {
+			for _, to := range *tee {
+				to.sendDeferred(frame, w)
+			}
+		}
+		return
 	}
-	return nil
+	if _, wake := c.rt.SendFrameDeferred(frame); wake {
+		w.add(c.rt)
+	}
 }
 
 // enqueue queues frames as one batch.
 func (c *Conn) enqueue(frames []apron.Frame) bool {
+	if tee := c.tee.Load(); tee != nil {
+		if c.rt.Closing() {
+			return false
+		}
+		for _, to := range *tee {
+			to.Send(frames...)
+		}
+		return true
+	}
 	if len(frames) == 1 {
 		return c.rt.SendFrame(frames[0])
 	}
@@ -338,7 +362,14 @@ func (c *Conn) enqueue(frames []apron.Frame) bool {
 // frames after it are never sent: the connection is sent Config.HoldFailed
 // and closed. A hold placed while auth runs holds its result too. HoldUntil
 // reports false when the connection is closed or fell behind.
-func (c *Conn) HoldUntil(p Pending) bool { return c.rt.Fence(p) }
+func (c *Conn) HoldUntil(p Pending) bool {
+	if tee := c.tee.Load(); tee != nil {
+		for _, to := range *tee {
+			to.HoldUntil(p)
+		}
+	}
+	return c.rt.Fence(p)
+}
 
 // hold queues notifications aside until release.
 func (c *Conn) hold() {

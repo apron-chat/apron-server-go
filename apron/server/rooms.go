@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -18,7 +19,12 @@ import (
 // request embeds ReadOnlyRooms.
 type RoomHandler interface {
 	// RoomList answers with the rooms, which Send makes what the filter
-	// asks for (RoomListResult).
+	// asks for (RoomListResult): a backend may list every room the user
+	// sees, joined or not, with their members and users, and leave the
+	// filter to Send, which drops the users of the rooms it drops but those
+	// a room it lists has among its members too (§4.2.1). Other filters
+	// are the backend's, and so are the users of the rooms it leaves out
+	// for them, but for a result that lists no room, which has no users.
 	RoomList(ctx context.Context, c *Conn, p apron.RoomListParams, reply Reply[apron.RoomListResult]) error
 	RoomJoin(ctx context.Context, c *Conn, p apron.RoomJoinParams, reply Reply[apron.OK]) error
 	RoomLeave(ctx context.Context, c *Conn, p apron.RoomLeaveParams, reply Reply[apron.OK]) error
@@ -28,7 +34,9 @@ type RoomHandler interface {
 // ReadOnlyRooms refuses room_join, room_leave, and room_set as
 // error/unsupported, for a RoomHandler that embeds it and implements only
 // RoomList, such as a gateway to a chat system whose rooms its users
-// cannot change.
+// cannot change. With Config.OnlyRoom, a request that names another room
+// is invalid_params before it gets here, as for a room that does not
+// exist.
 type ReadOnlyRooms struct{}
 
 // RoomJoin refuses a join.
@@ -49,18 +57,29 @@ func (ReadOnlyRooms) RoomSet(context.Context, *Conn, apron.RoomSetParams, Reply[
 // normalizeRoomList makes a room_list result what its params ask for: the
 // arrays the filter asks for are present even when empty (§4.2.1), and the
 // others absent, and without members, no room has its members, nor the
-// result users.
-func normalizeRoomList(p apron.RoomListParams, result apron.RoomListResult) apron.RoomListResult {
+// result users. With members, users are those of the rooms listed (§4.2.1):
+// those of rooms the filter dropped that no room left has among its
+// members are dropped with them, so that a backend may list every room
+// with its members and users, and leave the filter to Send; and a result
+// that lists no room has no users. members are the result's members
+// encoded (SendRoomList), whose users are returned as the result's are, or
+// the zero RoomListMembers.
+func normalizeRoomList(p apron.RoomListParams, result apron.RoomListResult, members RoomListMembers) (apron.RoomListResult, []EncodedUser) {
 	if p.Filter != apron.RoomsNotJoined && result.Joined == nil {
 		result.Joined = []apron.RoomView{}
 	}
 	if p.Filter != apron.RoomsJoined && result.NotJoined == nil {
 		result.NotJoined = []apron.RoomView{}
 	}
+	// dropped is set when the filter drops rooms the backend listed, whose
+	// users may be no other room's.
+	dropped := false
 	if p.Filter == apron.RoomsJoined {
+		dropped = len(result.NotJoined) > 0
 		result.NotJoined = nil
 	}
 	if p.Filter == apron.RoomsNotJoined {
+		dropped = len(result.Joined) > 0
 		result.Joined = nil
 	}
 	switch {
@@ -94,8 +113,62 @@ func normalizeRoomList(p apron.RoomListParams, result apron.RoomListResult) apro
 				(*list)[i].Members, (*list)[i].MemberCount = nil, 0
 			}
 		}
+		return result, nil
 	}
-	return result
+	// Users are checked against the members of the rooms listed only when
+	// some may be no listed room's, which costs a set of every member: when
+	// the filter dropped rooms, and when no room is left, as with a
+	// backend that lists users whatever rooms it lists. A backend that
+	// lists only users of rooms it lists, itself, has them as they are.
+	encoded := members.Users
+	if (dropped || len(result.Joined)+len(result.NotJoined) == 0) && (len(result.Users) > 0 || len(encoded) > 0) {
+		listed := listedMembers(result, members)
+		result.Users = keepListed(result.Users, listed, func(u *apron.CurrentUser) string { return u.UserID })
+		encoded = keepListed(encoded, listed, func(u *EncodedUser) string { return u.userID() })
+	}
+	return result, encoded
+}
+
+// listedMembers returns the user_ids of the members of the rooms result
+// lists, each room's encoded ones (members) in place of its own.
+func listedMembers(result apron.RoomListResult, members RoomListMembers) map[string]struct{} {
+	listed := map[string]struct{}{}
+	for _, list := range []struct {
+		views   []apron.RoomView
+		encoded [][]EncodedUser
+	}{{result.Joined, members.Joined}, {result.NotJoined, members.NotJoined}} {
+		for i, v := range list.views {
+			if list.encoded != nil && list.encoded[i] != nil {
+				for _, u := range list.encoded[i] {
+					listed[u.userID()] = struct{}{}
+				}
+				continue
+			}
+			for _, u := range v.Members {
+				listed[u.UserID] = struct{}{}
+			}
+		}
+	}
+	return listed
+}
+
+// keepListed returns users less those whose user_id is not listed: users
+// itself when it keeps them all, and else a copy, so that the backend's
+// own slice stays as it is.
+func keepListed[U any](users []U, listed map[string]struct{}, userID func(*U) string) []U {
+	for i := range users {
+		if _, ok := listed[userID(&users[i])]; ok {
+			continue
+		}
+		kept := slices.Clone(users[:i])
+		for j := i + 1; j < len(users); j++ {
+			if _, ok := listed[userID(&users[j])]; ok {
+				kept = append(kept, users[j])
+			}
+		}
+		return kept
+	}
+	return users
 }
 
 // EncodedUser is a current user object encoded already (EncodeUser), for a
@@ -111,6 +184,25 @@ func EncodeUser(u apron.CurrentUser) (EncodedUser, error) {
 		return EncodedUser{}, err
 	}
 	return EncodedUser{raw}, nil
+}
+
+// userID returns the object's user_id, by which a listing keeps only the
+// users of the rooms it lists (normalizeRoomList). It is read from the
+// object, rather than kept beside it, as a listing keeps many objects and
+// seldom needs their user_ids: Marshal writes user_id first, which is read
+// in place unless it has escapes.
+func (u EncodedUser) userID() string {
+	const prefix = `{"user_id":"`
+	if rest, ok := bytes.CutPrefix(u.raw, []byte(prefix)); ok {
+		if end := bytes.IndexAny(rest, `"\`); end >= 0 && rest[end] == '"' {
+			return string(rest[:end])
+		}
+	}
+	var user struct {
+		UserID string `json:"user_id"`
+	}
+	_ = json.Unmarshal(u.raw, &user)
+	return user.UserID
 }
 
 // User decodes the object, such as for a test.
@@ -143,9 +235,11 @@ type RoomListMembers struct {
 // members' objects encoded already: each room's members that members has
 // in place of its Members, and members.Users in place of its Users, which
 // are nil. The result is made what the params ask for as Send makes it,
-// encoded members too: without members, none is sent. A room or a result
-// with both, or members for rooms the result does not have, is refused, as
-// a result its method may not have.
+// encoded members too: without members, none is sent, and with them, the
+// users, typed or encoded, of the rooms the filter drops are dropped too,
+// but those a room listed has among its members, typed or encoded. A room
+// or a result with both, or members for rooms the result does not have, is
+// refused, as a result its method may not have.
 func SendRoomList(reply Reply[apron.RoomListResult], result apron.RoomListResult, members RoomListMembers, then ...apron.Frame) error {
 	if reply.r == nil {
 		return errors.New("apron: Send on a zero Reply")
@@ -172,7 +266,7 @@ func SendRoomList(reply Reply[apron.RoomListResult], result apron.RoomListResult
 		}
 		normalized := result
 		if reply.roomList != nil {
-			normalized = normalizeRoomList(*reply.roomList, result)
+			normalized, members.Users = normalizeRoomList(*reply.roomList, result, members)
 		}
 		return encodedRoomList(normalized, members, reply.roomList == nil || reply.roomList.Members), nil
 	}

@@ -6,13 +6,14 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"regexp"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-// Custom emoji (ext:emoji in apron's EXTENSIONS.md) are images users add
+// Custom emoji (ext:emoji in apron's extensions/ext_emoji.md, package
+// apron/ext/emoji) are images users add
 // with /emoji add and write as :name: in reactions and text. A Catalog
 // keeps them by key, renders the catalog clients load, a JSON object keyed
 // by :name:, under a name made of its content's hash, so that its URL
@@ -24,9 +25,6 @@ const (
 	// StoreKind and StoreID name the store entry that holds the catalog.
 	StoreKind, StoreID = "meta", "emoji"
 )
-
-// KeyPattern is a custom emoji's key: a name between colons.
-var KeyPattern = regexp.MustCompile(`^:[A-Za-z0-9_+-]+:$`)
 
 // Image is a custom emoji's image, a hosted upload, such as the server's
 // embed state.
@@ -111,20 +109,11 @@ func (c *Catalog[I]) changed() {
 	c.render()
 }
 
-// served is a custom emoji as the catalog clients load has it; its fields
-// are in the order their names sort, as an object's keys are encoded.
-type served struct {
-	Alt    string `json:"alt,omitzero"`
-	Height int    `json:"height,omitzero"`
-	URL    string `json:"url"`
-	Width  int    `json:"width,omitzero"`
-}
-
 // render renders the catalog clients load, and names it.
 func (c *Catalog[I]) render() {
-	catalog := make(map[string]served, len(c.entries))
+	catalog := make(emojiext.Catalog, len(c.entries))
 	for key, entry := range c.entries {
-		s := served{URL: entry.Image.ImageURL(), Alt: entry.Image.ImageAlt()}
+		s := emojiext.Emoji{URL: entry.Image.ImageURL(), Alt: entry.Image.ImageAlt()}
 		if entry.Width > 0 && entry.Height > 0 {
 			s.Width, s.Height = entry.Width, entry.Height
 		}

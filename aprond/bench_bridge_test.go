@@ -28,7 +28,7 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -154,7 +154,7 @@ func newBridgeWorld(b *testing.B, x *bridgeExt, st store.Store, links, rooms int
 		st = store.NewMemory()
 	}
 	cs := &countingStore{Store: st}
-	config := Config{Store: cs, Extensions: []Extension{x}, OutgoingQueue: 8192}
+	config := Config{Store: cs, Extensions: defaults().Add(x), OutgoingQueue: 8192}
 	if x.delegation {
 		config.Delegation = []string{x.Name()}
 	}
@@ -255,7 +255,7 @@ func BenchmarkBridgeInbound(b *testing.B) {
 				}
 				// Alice joins every room before the timing.
 				for i, room := range w.rooms[0] {
-					if _, err := alice.Post(ctx, room, "hello", WithRemote(apron.Remote{RoomID: "#" + strconv.Itoa(i), MessageID: "warm" + strconv.Itoa(i)})); err != nil {
+					if _, err := alice.Post(ctx, room, "hello", WithRemote(remote.Ext{RoomID: "#" + strconv.Itoa(i), MessageID: "warm" + strconv.Itoa(i)})); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -273,7 +273,7 @@ func BenchmarkBridgeInbound(b *testing.B) {
 					var err error
 					if kind == "bridged" {
 						r := i % shape.rooms
-						_, err = alice.Post(ctx, w.rooms[0][r], text200, WithRemote(apron.Remote{RoomID: "#" + strconv.Itoa(r), MessageID: "m" + strconv.Itoa(i)}))
+						_, err = alice.Post(ctx, w.rooms[0][r], text200, WithRemote(remote.Ext{RoomID: "#" + strconv.Itoa(r), MessageID: "m" + strconv.Itoa(i)}))
 					} else {
 						_, err = x.bot.Post(ctx, plain, text200)
 					}
@@ -548,7 +548,7 @@ func BenchmarkBridgeRestore(b *testing.B) {
 						for i := g; i < m; i += workers {
 							var err error
 							if kind == "bridged" {
-								_, err = alice.Post(ctx, room, text200, WithRemote(apron.Remote{RoomID: "#0", MessageID: "m" + strconv.Itoa(i)}))
+								_, err = alice.Post(ctx, room, text200, WithRemote(remote.Ext{RoomID: "#0", MessageID: "m" + strconv.Itoa(i)}))
 							} else {
 								_, err = x.bot.Post(ctx, room, text200)
 							}
@@ -573,7 +573,7 @@ func BenchmarkBridgeRestore(b *testing.B) {
 				base := heapInUse()
 				start := time.Now()
 				x2 := &bridgeExt{}
-				s, err := Open(Config{Store: memory, Extensions: []Extension{x2}})
+				s, err := openTest(Config{Store: memory, Extensions: defaults().Add(x2)})
 				if err != nil {
 					b.Fatal(err)
 				}

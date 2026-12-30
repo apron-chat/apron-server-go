@@ -86,7 +86,7 @@ func sentKey(link, id string) string {
 // loadSentLocked reads the requests kept of the link l's account from its
 // extension's store, as it is bound first at a start.
 func (s *Server) loadSentLocked(l *Link) {
-	kind := extEntryPrefix + l.host.name
+	kind := extKind(l.host.name)
 	ring := &sentRing{byID: make(map[string]*sentRequest)}
 	for _, key := range s.extData.Keys(kind, sentPrefix) {
 		raw, _ := s.extData.Get(kind, key)
@@ -117,7 +117,7 @@ func (s *Server) trimSentLocked(l *Link, ring *sentRing) {
 		oldest := ring.order[0]
 		ring.order = ring.order[1:]
 		delete(ring.byID, oldest.ID)
-		s.extData.Delete(extEntryPrefix+l.host.name, oldest.key)
+		s.extData.Delete(extKind(l.host.name), oldest.key)
 	}
 }
 
@@ -170,6 +170,6 @@ func (s *Server) keepSentLocked(p *sending) {
 	}
 	ring.byID[sent.ID] = sent
 	ring.order = append(ring.order, sent)
-	s.extData.Put(extEntryPrefix+l.host.name, sent.key, raw)
+	s.extData.Put(extKind(l.host.name), sent.key, raw)
 	s.trimSentLocked(l, ring)
 }

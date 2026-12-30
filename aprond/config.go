@@ -242,15 +242,19 @@ type Config struct {
 	// MaxPrivateRooms bounds the top-level private rooms (§4.2.4) one user
 	// is in at once, whether they created them or were added: past it,
 	// creating one or being added to one is denied, so nobody can be pulled
-	// into private rooms without end, as on a public deployment. It is
-	// advertised as ext:settings private_rooms. 0, the default, is unlimited.
+	// into private rooms without end, as on a public deployment. Extensions
+	// read it with Host.Limits, as ext:settings (package aprond/ext/settings)
+	// does to advertise it as private_rooms. 0, the default, is unlimited.
 	MaxPrivateRooms int
 	// Welcome is server.welcome (§3.2): Markdown shown on the sign-in
 	// screen. Empty omits it.
 	Welcome string
 	// Extensions add features to the server (Extension), in order. Open
 	// calls their Init after restoring the state, and fails if one fails.
-	Extensions []Extension
+	// Start from package aprond/ext's ext.Defaults(), the extensions stock
+	// aprond runs, or ext.Minimal(), for none of them: Open refuses the
+	// zero Set.
+	Extensions Set
 	// Logger receives the server's and the extensions' logs; nil uses
 	// slog.Default().
 	Logger *slog.Logger

@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -18,15 +20,19 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/internal/auth/email"
 )
 
 // Extension adds features to a Server without forking it: commands, request
 // methods, HTTP routes, capabilities, message filters, bots, sign-in, and
-// reactions to what is logged. Put extensions in Config.Extensions; Open
+// reactions to what is logged. Add extensions to Config.Extensions (Set); Open
 // calls Init on each, in order, once the stored state is restored and before
 // the server serves anything, and fails if one returns an error.
 //
@@ -40,21 +46,15 @@ import (
 // connection until it returns, and gets a context that is canceled when the
 // connection closes; long work belongs in Host.Go.
 //
-// An extension with settings has a method Flags() any that returns a
-// pointer to them: a struct of options tagged as aproncmd reads them
-// (aproncmd.Configurable), such as `long:"days" default:"3"`. Settings are
-// plain values, never pointers. aproncmd sets each from the command line
-// or the config file, zero too, or else to its default; when a program or
-// a test sets them in Go, Open gives each that is zero its default. So in
-// Go a setting's zero is its default, and a setting whose zero is a choice
-// of its own, such as a limit where 0 means none, gives that choice a
-// value of its own for Go, such as Unlimited or None, which the extension
-// reads as it reads zero.
+// An extension with settings is Configurable.
 type Extension interface {
 	// Name is the extension's name: lowercase letters, digits, and dashes,
 	// starting with a letter, such as "weather". It names the extension's
 	// capability (ext:weather), its data in ext (EXTENSIONS.md), its
-	// request methods (weather.forecast), and the values it keeps.
+	// request methods (weather.forecast), and the values it keeps. Two
+	// extensions of a name are an error, and "oauth", external sign-in's,
+	// is refused, as are "account" and "emoji", which are fused with the
+	// core of aprond: every server has them.
 	Name() string
 	// Init registers the extension's features.
 	Init(r *Registrar) error
@@ -62,8 +62,28 @@ type Extension interface {
 
 var extensionNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// reservedExtensionNames are the extensions the server implements itself.
-var reservedExtensionNames = []string{"emoji", "settings", accountExt}
+// fused reports whether name is that of an extension fused with the
+// server's core, ext:account or ext:emoji, which every server has.
+func fused(name string) bool { return name == accountExt || name == emojiext.Key }
+
+func fusedError(name string) error {
+	return fmt.Errorf("extension %q is fused with the core of aprond, so every server has it, and no extension takes its name", name)
+}
+
+// nameError says why no extension may be named name, or is nil.
+func nameError(name string) error {
+	switch {
+	case !extensionNamePattern.MatchString(name):
+		return fmt.Errorf("extension %q: a name is lowercase letters, digits, and dashes, starting with a letter", name)
+	case name == "oauth":
+		// ext:oauth is external sign-in's, whose routes the server serves
+		// with the scheme.
+		return fmt.Errorf("extension %q: the server's external sign-in implements ext:oauth", name)
+	case fused(name):
+		return fusedError(name)
+	}
+	return nil
+}
 
 // Values of an extension's settings for Go, where a setting's zero means
 // its default (Extension), that say what zero says on the command line or
@@ -93,6 +113,39 @@ const (
 	RoleGuest = "guest"
 )
 
+// Configurable is an Extension with settings of its own. Flags returns a
+// pointer to a struct of options tagged as github.com/jessevdk/go-flags
+// reads them ("long", "description", "default"), such as
+//
+//	type Settings struct {
+//		APIKey string `long:"api-key" description:"The weather service's key"`
+//	}
+//
+// aproncmd.Main parses them as flags named after the extension,
+// --weather.api-key, and from the config file's table of its name,
+// [weather] api-key = "...", before it starts the server, and so before
+// the extension's Init. It sets every setting: as given on the command
+// line or in the config file, zero too, as --weather.days 0, or else to
+// its default. A list emptied in the config file stays empty.
+//
+// Settings are plain values, never pointers (a pointer setting is an
+// error). The defaults apply without aproncmd too: Open sets each setting
+// that is zero and has a default tag to its default, so that an extension
+// opened by a program or a test of its own, with the settings it sets in
+// Go, finds the others' defaults in Init. In Go a zero setting so means
+// its default, as Go cannot tell zero from unset, and a setting whose
+// zero is a choice of its own gives that choice a value of its own for
+// Go, such as Unlimited for a limit or None for an amount, which the
+// extension reads as it reads zero:
+//
+//	Limit int `long:"limit" default:"100" description:"Most posts an hour; 0 is no limit"`
+//
+//	if limit := settings.Limit; limit > 0 { ... } // 0 from flags, Unlimited from Go
+type Configurable interface {
+	Extension
+	Flags() any
+}
+
 // Host is an extension's handle on its server, valid for as long as the
 // server runs.
 //
@@ -107,10 +160,10 @@ const (
 //
 // Each callback an extension registers runs either in the path of the
 // request it is for, which waits for it, with a context canceled when the
-// request's connection closes (Command, Method, FilterMessage, Handle,
-// ExternalSignIn), or on a goroutine of its own, which never runs two of
-// its calls at once, with a context canceled at Shutdown (OnEvent,
-// OnEventFrom, Follow, OnHistory, Host.Go).
+// request's connection closes (Command, Method, FilterMessage,
+// Editor.CanEdit, FilterProfile, Handle, ExternalSignIn), or on a goroutine
+// of its own, which never runs two of its calls at once, with a context
+// canceled at Shutdown (OnEvent, OnEventFrom, Follow, OnHistory, Host.Go).
 type Host struct {
 	s      *Server
 	name   string
@@ -147,11 +200,10 @@ func (s *Server) initExtensions(extensions []Extension) error {
 	names := make(map[string]bool)
 	for _, extension := range extensions {
 		name := extension.Name()
+		if err := nameError(name); err != nil {
+			return err
+		}
 		switch {
-		case !extensionNamePattern.MatchString(name):
-			return fmt.Errorf("extension %q: a name is lowercase letters, digits, and dashes, starting with a letter", name)
-		case slices.Contains(reservedExtensionNames, name):
-			return fmt.Errorf("extension %q: the server implements ext:%s itself", name, name)
 		case names[name]:
 			return fmt.Errorf("extension %q is added twice", name)
 		}
@@ -338,23 +390,25 @@ type Form struct {
 
 // The fields of a `command` request, besides body.text, that a command
 // form may use or require (Form.Uses): room_id, when it acts on the room it
-// runs in, and the arguments of §4.1.
+// runs in, and the arguments of §4.1; ext:command_list's (package
+// commandlist).
 const (
-	FieldRoom     = "room_id"
-	FieldReplyTo  = "reply_to"
-	FieldMentions = "body.mentions"
-	FieldEmbeds   = "body.embeds"
+	FieldRoom     = commandlist.FieldRoom
+	FieldReplyTo  = commandlist.FieldReplyTo
+	FieldMentions = commandlist.FieldMentions
+	FieldEmbeds   = commandlist.FieldEmbeds
 )
 
 // The groups a command form may name (Form.Group), from the widest to the
-// narrowest: who may use it, for display in ext:command_list only.
+// narrowest: who may use it, for display in ext:command_list only (package
+// commandlist).
 const (
-	GroupAll    = "all"
-	GroupGuest  = "guest"
-	GroupMember = "member"
-	GroupRoom   = "room"
-	GroupRole   = "role"
-	GroupAdmin  = "admin"
+	GroupAll    = commandlist.GroupAll
+	GroupGuest  = commandlist.GroupGuest
+	GroupMember = commandlist.GroupMember
+	GroupRoom   = commandlist.GroupRoom
+	GroupRole   = commandlist.GroupRole
+	GroupAdmin  = commandlist.GroupAdmin
 )
 
 // CommandCall is one run of an extension's command: who ran it, where, and
@@ -673,8 +727,18 @@ func (r *Registrar) Method(name string, fn MethodFunc) {
 // frame (PROTOCOL.md §3.1), with value, encoded now, under its name in the
 // frame's ext unless value is nil. Called after Init, it sends every
 // connection a new server frame. A value that does not encode as JSON is
-// an error, and changes nothing.
-func (h *Host) Advertise(value any) error {
+// an error, and changes nothing. The frame of a connection that has not
+// signed in, where only some may (frameView), lists it only after
+// AdvertisePublic.
+func (h *Host) Advertise(value any) error { return h.advertise(value, false) }
+
+// AdvertisePublic is Advertise, and lists the capability also in the
+// frame a connection gets before it signs in, which otherwise holds only
+// what signing in needs: for a capability that tells nothing of the
+// server's people, rooms, or content, such as ext:editors.
+func (h *Host) AdvertisePublic(value any) error { return h.advertise(value, true) }
+
+func (h *Host) advertise(value any, public bool) error {
 	var encoded jsontext.Value
 	if value != nil {
 		var err error
@@ -685,10 +749,36 @@ func (h *Host) Advertise(value any) error {
 	s := h.s
 	s.mu.Lock()
 	defer s.unlock()
-	s.advertised[h.name] = encoded
+	entry := advertised{h.name, encoded, public}
+	if i, found := slices.BinarySearchFunc(s.advertised, h.name, func(a advertised, name string) int { return strings.Compare(a.name, name) }); found {
+		s.advertised[i] = entry
+	} else {
+		s.advertised = slices.Insert(s.advertised, i, entry)
+	}
 	s.announceServerLocked()
 	return nil
 }
+
+// advertised is what an extension advertises (Host.Advertise): its name,
+// its value, encoded, and whether connections that have not signed in are
+// told.
+type advertised struct {
+	name   string
+	value  jsontext.Value
+	public bool
+}
+
+// Limits are the server's limits that clients may be told of, as an
+// extension advertises them, such as ext:settings (package
+// aprond/ext/settings).
+type Limits struct {
+	// MaxPrivateRooms is Config.MaxPrivateRooms: the most top-level
+	// private rooms one user is in at once, 0 for no bound.
+	MaxPrivateRooms int
+}
+
+// Limits returns the server's limits.
+func (h *Host) Limits() Limits { return Limits{MaxPrivateRooms: h.s.config.MaxPrivateRooms} }
 
 // route is an HTTP route an extension serves.
 type route struct {
@@ -722,9 +812,15 @@ func (r *Registrar) Handle(pattern string, handler http.Handler) {
 // server keeps: the body starts as the request's own decoded copy, and the
 // server saves what the filters left read again from its encoding, and
 // their ext writes merged into the message's ext.
+//
+// A user who did not send a message saves only its body.text, where an
+// Editor lets them: such a draft has the message's room, reply, and the
+// rest of its body, whatever the request says, and the server saves only
+// the text of what the filters leave, and their ext writes (SetExt).
 type Draft struct {
-	// From is the author.
-	From User
+	// By is the user who saves the message, who is its sender (From) but
+	// for an edit of another's message (Editor).
+	By User
 	// RoomID is the room the message is saved to, MessageID the message an
 	// edit saves, 0 for a new message, and ReplyTo the message it replies
 	// to, 0 for none.
@@ -738,12 +834,43 @@ type Draft struct {
 	Body apron.Body
 
 	// ext is what the request writes to the message's ext (§4.12), and
-	// filter the extension whose filter runs.
-	ext    extObject
-	filter string
-	// shared is set when the filters ran on a save of the text that the
-	// sender shares with its saver (ext:editors).
-	shared bool
+	// filter the extension whose filter runs. current is the encoding of
+	// the snapshot an edit replaces.
+	ext     extObject
+	filter  string
+	current jsontext.Value
+	// from is the message's sender, when it is not By.
+	from *User
+}
+
+// From returns the message's sender: By, but for an edit of another's
+// message (Editor).
+func (d *Draft) From() User {
+	if d.from != nil {
+		return *d.from
+	}
+	return d.By
+}
+
+// Current returns the message as the save found it, the snapshot that an
+// edit replaces, which may be a deletion's tombstone, or false for a new
+// message. Each call decodes it, into a copy of the caller's own. The
+// saves of a message are made one at a time, so no other save changes it
+// before this one: only the server may, as an upload or live text in its
+// embeds progresses, which the save keeps.
+func (d *Draft) Current() (apron.Message, bool) {
+	if d.current == nil {
+		return apron.Message{}, false
+	}
+	return decodeMessageRecord(d.current)
+}
+
+// CurrentExt is the value under name in the ext of the message as the save
+// found it (Current), the caller's own, or nil for none and for a new
+// message. It reads that value alone, so a filter that needs only its own
+// key of the message reads it without decoding the rest.
+func (d *Draft) CurrentExt(name string) jsontext.Value {
+	return recordExt(d.current, name)
 }
 
 // Text is the body's text.
@@ -792,11 +919,13 @@ type extensionFilter struct {
 // after them, so a message a filter passes may still be refused: a filter
 // that counts messages counts them from OnEvent instead. The sender waits
 // for filters, which run in the path of the save's request, so they need
-// to be quick.
+// to be quick; and the saves of a message are made one at a time, so the
+// next save of the message waits for them too (Draft.Current): a filter
+// must not wait for a save of the message it filters.
 //
 // What filters do not see: the text that live text (§4.8.3) appends, a
-// terminal's output and title, uploads, reactions, room titles, and
-// profiles.
+// terminal's output and title, uploads, reactions, and room titles; a
+// profile's change is FilterProfile's.
 func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) {
 	r.register("a filter", func() error {
 		if fn == nil {
@@ -807,50 +936,159 @@ func (r *Registrar) FilterMessage(fn func(ctx context.Context, d *Draft) error) 
 	})
 }
 
-// filterMessage runs the filters on a message c's user saves, as the
-// opening text of an /embed-append is (filtersLocked, runFilters).
+// filterMessage runs the filters on a new message c's user saves, as the
+// opening text of an /embed-append is (runFilters), unless the user may not
+// see its room, which the server refuses unfiltered.
 func (s *Server) filterMessage(c *client, d *Draft) *Error {
 	s.mu.RLock()
-	filters := s.filtersLocked(c.user, d)
+	filters, _ := s.draftLocked(c.user, d)
 	s.mu.RUnlock()
-	return s.runFilters(c, filters, d)
+	return s.runFilters(c, filters, d, nil)
 }
 
-// filtersLocked makes d the message that u saves as the filters see it,
-// and returns the filters to run on it. A message to a room its author may
-// not see, or an edit of a message that is not theirs and does not share
-// its text with them (ext:editors), is left to the server to refuse,
-// unfiltered: none run on it. A save of shared text is filtered as it will
-// be saved: in the message's room, with its reply and the rest of its
-// body, and only the request's text.
-func (s *Server) filtersLocked(u *userState, d *Draft) []extensionFilter {
-	filters := s.filters
-	d.From = userViewOf(u)
-	allowed := s.visibleRoomLocked(u, d.RoomID) != nil
-	if allowed && d.MessageID != 0 {
-		m := s.visibleMessageLocked(u, d.MessageID.String())
-		switch {
-		case m == nil:
-			allowed = false
-		case m.Owner() == u.id:
-		case sharesText(m.Current(), u.id):
-			snapshot := m.Current()
-			d.RoomID, d.ReplyTo, d.ext = m.RoomID(), logIDOf(snapshot.ReplyID()), nil
-			d.Body = sharedTextBody(snapshot, d.Body)
-			d.shared = len(filters) > 0
-		default:
-			allowed = false
+type profileFilter struct {
+	host *Host
+	fn   func(ctx context.Context, u User, p apron.MeParams) error
+}
+
+// FilterProfile checks each `me` request (§3.3.2), a person's, a guest's,
+// or a bot's, before the server applies it: fn may refuse it by returning
+// an error, an *Error with its code, or any other as an internal error,
+// such as a value under the extension's name in p.Ext that it does not
+// take. u is the user as it was before the change, and p the request's
+// params, the call's own copy. Filters run in the order they were added,
+// in the path of the request, before the server's own checks, so a change
+// a filter passes may still be refused.
+func (r *Registrar) FilterProfile(fn func(ctx context.Context, u User, p apron.MeParams) error) {
+	r.register("a profile filter", func() error {
+		if fn == nil {
+			return errors.New("a profile filter needs a function")
 		}
-	}
-	if !allowed {
+		r.s.profileFilters = append(r.s.profileFilters, profileFilter{r.Host, fn})
+		return nil
+	})
+}
+
+// filterProfile runs the profile filters on c's `me` request.
+func (s *Server) filterProfile(c *client, p apron.MeParams) *Error {
+	if len(s.profileFilters) == 0 {
 		return nil
 	}
-	return filters
+	s.mu.RLock()
+	u := userViewOf(c.user)
+	s.mu.RUnlock()
+	ctx := s.requestContext(c)
+	for _, filter := range s.profileFilters {
+		copied := p
+		copied.Ext = maps.Clone(p.Ext)
+		if err := filter.fn(ctx, u, copied); err != nil {
+			return filter.host.protocolError(err)
+		}
+	}
+	return nil
+}
+
+// Editor is an optional interface for an extension: the server lets a
+// user who did not send a message edit its body.text when CanEdit
+// reports true. Without one, only the sender may edit. At most one
+// extension may implement it.
+//
+// m is the message as the save found it (Draft.Current), never a
+// deletion's tombstone, and by the user who saves it. CanEdit runs in the
+// path of the save's request, outside the server's lock, before the
+// filters (Registrar.FilterMessage), which see the draft as it will be
+// saved. Such a save changes only the text: the server keeps the room,
+// the reply, the rest of the body, and the ext of the message, but for
+// what the filters write with Draft.SetExt, and refuses it while live
+// text still writes into the text (§4.8.5). No other save changes the
+// message before this one is made (Draft.Current).
+//
+// Open finds the Editor by its method, so an extension that wraps
+// another in a struct of its own implements Editor only when the struct
+// embeds the other, or has a CanEdit of its own: package aprond/ext/editors
+// shows both.
+type Editor interface {
+	CanEdit(ctx context.Context, by User, m apron.Message) bool
+}
+
+// editorOf is the one extension of extensions that is an Editor, if any.
+func editorOf(extensions []Extension) (Editor, error) {
+	var editor Editor
+	var name string
+	for _, e := range extensions {
+		if next, ok := e.(Editor); ok {
+			if editor != nil {
+				return nil, fmt.Errorf("extensions %s and %s both decide who may edit others' messages (aprond.Editor), which one extension does: put one in the other's place with Set.Replace, or leave one out with Set.Without(%q)", name, e.Name(), name)
+			}
+			editor, name = next, e.Name()
+		}
+	}
+	return editor, nil
+}
+
+// draftLocked makes d u's save as the hooks see it: who saves it, the
+// snapshot an edit replaces, and, for an edit of another's message, the
+// message's room, reply, and body with the request's text alone, and no
+// ext write. It returns the filters to run on it, none for a save the
+// server refuses unfiltered, and whether the Editor decides on it first.
+func (s *Server) draftLocked(u *userState, d *Draft) (filters []extensionFilter, other bool) {
+	d.By = userViewOf(u)
+	if s.visibleRoomLocked(u, d.RoomID) == nil {
+		return nil, false
+	}
+	if d.MessageID == 0 {
+		return s.filters, false
+	}
+	m := s.visibleMessageLocked(u, d.MessageID.String())
+	if m == nil {
+		return nil, false
+	}
+	records := m.Records()
+	d.current = records[len(records)-1].Raw
+	if m.Owner() == u.id {
+		return s.filters, false
+	}
+	if s.editor == nil {
+		return nil, false
+	}
+	from := userViewOf(s.users.Get(m.Owner()))
+	if from.ID == "" {
+		from.ID = m.Owner()
+	}
+	d.from = &from
+	// The rest of the draft is the snapshot's, which the save decodes
+	// outside s.mu, before the Editor decides on it.
+	d.RoomID = m.RoomID()
+	return nil, true
+}
+
+// sharedTextBody is the body of a save of only body.text: the current
+// snapshot's body, with the text that the request carries (withText).
+func sharedTextBody(current *roomlog.Message, request apron.Body) apron.Body {
+	var body apron.Body
+	if current.Body != nil {
+		body = cloneBody(current.Body.Body)
+	}
+	return withText(body, request)
+}
+
+// withText is body, a snapshot's own, with the text that the request
+// carries, or none when it carries none.
+func withText(body apron.Body, request apron.Body) apron.Body {
+	if request.Has(apron.BodyText) {
+		body.Text = request.Text
+		body.Include(apron.BodyText)
+	} else {
+		body.Omit(apron.BodyText)
+	}
+	return body
 }
 
 // runFilters runs filters on d, outside s.mu, and checks what they leave:
-// the body must still be one, and is normalized to decoded JSON.
-func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Error {
+// the body must still be one, and is normalized to decoded JSON. A body
+// that encodes as request, the body the server checked already, if any,
+// needs no check.
+func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft, request *apron.Body) *Error {
 	if len(filters) == 0 {
 		return nil
 	}
@@ -860,6 +1098,9 @@ func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Err
 		if err := filter.fn(ctx, d); err != nil {
 			return filter.host.protocolError(err)
 		}
+	}
+	if request != nil && sameBody(&d.Body, request) {
+		return nil
 	}
 	// What the filters left is checked as a client's body is, by
 	// encoding it and reading it again, which also leaves it as one read.
@@ -873,6 +1114,18 @@ func (s *Server) runFilters(c *client, filters []extensionFilter, d *Draft) *Err
 	}
 	d.Body = body
 	return nil
+}
+
+// sameBody reports whether a and b encode alike: the members each sends,
+// and their values.
+func sameBody(a, b *apron.Body) bool {
+	for _, name := range [...]string{apron.BodyText, apron.BodyFormat, apron.BodyMentions, apron.BodyEmbeds} {
+		if a.Has(name) != b.Has(name) {
+			return false
+		}
+	}
+	return a.Text == b.Text && a.Format == b.Format && slices.Equal(a.Mentions, b.Mentions) &&
+		slices.EqualFunc(a.Embeds, b.Embeds, func(x, y jsontext.Value) bool { return bytes.Equal(x, y) }) && bytes.Equal(a.Unknown, b.Unknown)
 }
 
 // User is a user as extensions see it: a copy, which does not change.
@@ -903,7 +1156,7 @@ type User struct {
 	// whole, and read nothing from it beyond what this says.
 	Owner  string
 	Bot    bool
-	Remote apron.Remote
+	Remote remote.Ext
 	// Email is the account's sign-in address, if any.
 	Email string
 	// Created is when the user was made, zero if not known, as for
@@ -984,6 +1237,31 @@ func (h *Host) Rooms() []Room {
 		views[i] = h.s.roomViewLocked(r)
 	}
 	return views
+}
+
+// MemberIDs returns the user_ids of the room's members, sorted, and false
+// when there is no such room.
+func (h *Host) MemberIDs(roomID string) ([]string, bool) {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	r := h.s.rooms.Get(roomID)
+	if r == nil {
+		return nil, false
+	}
+	ids := make([]string, 0, r.MemberCount())
+	for id := range r.Members() {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, true
+}
+
+// IsMember reports whether the user userID is a member of the room.
+func (h *Host) IsMember(roomID, userID string) bool {
+	h.s.mu.RLock()
+	defer h.s.mu.RUnlock()
+	r := h.s.rooms.Get(roomID)
+	return r != nil && r.Member(userID) != nil
 }
 
 // Visible reports whether u may see the room and its messages: a room that
@@ -1071,8 +1349,11 @@ func (h *Host) Notice(userID, roomID, text string) bool {
 var ErrServerClosed = errors.New("apron: the server is shut down")
 
 // extEntryPrefix starts the store's entry kinds of the values extensions
-// keep: ext/<name>.
+// keep: ext/<name> (extKind).
 const extEntryPrefix = "ext/"
+
+// extKind is the store's entry kind of the values the extension name keeps.
+func extKind(name string) string { return extEntryPrefix + name }
 
 // reservedKeyPrefix starts the KV keys the server keeps for an extension,
 // such as Follow's cursor.
@@ -1090,7 +1371,7 @@ type KV struct{ h *Host }
 // Store is the extension's KV.
 func (h *Host) Store() KV { return KV{h} }
 
-func (kv KV) kind() string { return extEntryPrefix + kv.h.name }
+func (kv KV) kind() string { return extKind(kv.h.name) }
 
 // Get decodes the value kept under key into into, and reports whether
 // there was one.

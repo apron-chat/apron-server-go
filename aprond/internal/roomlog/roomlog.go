@@ -54,6 +54,12 @@ type Record struct {
 	Rooms []string
 	// Message is the message_id of a message snapshot.
 	Message string
+	// Prev is the log_id of the previous snapshot of a message snapshot's
+	// message, its prev_log_id (§4.3.1), 0 for its first; the store keeps
+	// it beside Raw, so that a restore finds a message's snapshots without
+	// decoding them (rooms.Table.RestoreMessages). It is 0 too for a
+	// snapshot stored before store format 4 had it.
+	Prev int64
 	// Link is the address of the link whose act wrote the record, "" for
 	// any other (Log.Writer); LinkRoom is the room on the link's remote
 	// network the act was for, "" for none or not known (Log.LinkRoom).
@@ -441,11 +447,13 @@ type stored struct {
 	// wrote has not: such a record of a link's act reads as one of no
 	// remote room.
 	LinkRoom string `json:"link_room,omitzero"`
+	// Prev is the record's Prev, which a store before format 4 has not.
+	Prev int64 `json:"prev,omitzero"`
 }
 
 // Entry is the store entry that keeps a record.
 func Entry(r *Record) store.Entry {
-	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Link: r.Link, LinkRoom: r.LinkRoom})}
+	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Link: r.Link, LinkRoom: r.LinkRoom, Prev: r.Prev})}
 }
 
 // Entries returns the entries of the records added or rewritten since it
@@ -478,7 +486,7 @@ func (l *Log) Restore(entries map[string]jsontext.Value, room func(id string) *T
 			return nil, fmt.Errorf("stored %s %q: %w", EntryKind, id, err)
 		}
 		logID, _ := strconv.ParseInt(id, 10, 64)
-		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms, Link: s.Link, LinkRoom: s.LinkRoom}
+		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms, Link: s.Link, LinkRoom: s.LinkRoom, Prev: s.Prev}
 	}
 	for _, logID := range slices.Sorted(maps.Keys(records)) {
 		record := records[logID]

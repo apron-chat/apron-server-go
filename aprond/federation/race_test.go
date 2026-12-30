@@ -136,15 +136,14 @@ func TestMirrorRaces(t *testing.T) {
 	// next one.
 	t.Run("flush", func(t *testing.T) {
 		fay := w.b.Member("fay")
-		sending := make(chan struct{})
-		m.mu.Lock()
-		m.naming["fay"] = sending
-		m.mu.Unlock()
+		// Every slot for a request taken, the join waits to be sent.
+		for range cap(m.slots) {
+			m.slots <- struct{}{}
+		}
 		unblock := sync.OnceFunc(func() {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			delete(m.naming, "fay")
-			close(sending)
+			for range cap(m.slots) {
+				<-m.slots
+			}
 		})
 		t.Cleanup(unblock)
 		if err := fay.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
@@ -154,7 +153,7 @@ func TestMirrorRaces(t *testing.T) {
 		eventually(t, "the join is about to be sent", func() bool {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			return m.busy > 0 && len(w.fb.host.Store().Keys(m.key("pending", ""))) > 0
+			return m.busy > 0 && len(w.fb.host.Store().Keys(m.prefix(kindPending))) > 0
 		})
 		conn, err := m.connection(testContext(t))
 		if err != nil {
@@ -490,14 +489,14 @@ func TestConnectRaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		var state map[string]any
-		if _, err := kv.Get(keyMirror+addressA, &state); err != nil {
+		if _, err := kv.Get(mirrorKey(addressA), &state); err != nil {
 			t.Fatal(err)
 		}
 		state["rewinds"] = []any{map[string]any{"room": "", "from": from}}
-		if err := kv.Put(keyMirror+addressA, state); err != nil {
+		if err := kv.Put(mirrorKey(addressA), state); err != nil {
 			t.Fatal(err)
 		}
-		if err := kv.Put(c.mirror().key("cursor"), last); err != nil {
+		if err := kv.Put(c.mirror().cursorKey(), last); err != nil {
 			t.Fatal(err)
 		}
 		c.restartMirror(func() { c.relay.set(func(r *relay) { r.down = false }) })
@@ -680,6 +679,9 @@ func TestConnectWhileSharesAreChecked(t *testing.T) {
 	// whose threads it may lack, the mirror's look stays.
 	c.fb.mu.Lock()
 	m.shares[room].State, m.look = shareListing, 1
+	// Short enough that 500 members take more than one, as members are
+	// made fast.
+	c.fb.piece = time.Millisecond
 	c.fb.mu.Unlock()
 	view.RoomID = "a-large-thread"
 	for i := range 500 {
@@ -737,10 +739,9 @@ func TestSessionRaces(t *testing.T) {
 	c := setUpChaos(t)
 
 	// A user who changes their name while the mirror sends the one before to
-	// the owner has the new one there, for the first name it sends, for a
-	// later one, and for one they had before; and also when the connection
-	// ends before the owner's answer, which leaves open whether it took the
-	// name.
+	// the owner has the new one there, for a later one, and for one they had
+	// before; and also when the connection ends before the owner's answer,
+	// which leaves open whether it took the name.
 	t.Run("rename", func(t *testing.T) {
 		erin := c.b.Member("erin")
 		rename := func(name string) {
@@ -762,11 +763,12 @@ func TestSessionRaces(t *testing.T) {
 			release()
 			eventually(t, "the name "+second+" on A", func() bool { return c.nameOnA("erin") == second })
 		}
-		during(func() {
-			if err := erin.Call("room_join", map[string]string{"room_id": c.mirrorRoom}, nil); err != nil {
-				t.Fatal(err)
-			}
-		}, "Erin Two", false)
+		rename("Erin")
+		if err := erin.Call("room_join", map[string]string{"room_id": c.mirrorRoom}, nil); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the name Erin on A", func() bool { return c.nameOnA("erin") == "Erin" })
+		during(func() { rename("Erin Two") }, "Erin Three", false)
 		during(func() { rename("Erin Three") }, "Erin Four", false)
 		during(func() { rename("Erin Five") }, "Erin Four", false)
 		during(func() { rename("Erin Six") }, "Erin Four", true)
@@ -805,7 +807,7 @@ func TestSessionRaces(t *testing.T) {
 		release()
 		eventually(t, "the mirror forgets its token", func() bool {
 			state, _ := c.fb.Mirroring(addressA)
-			return state == MirrorRefused
+			return state == MirrorRevoked
 		})
 		eventually(t, "the owner sees the connection end", func() bool {
 			return strings.HasSuffix(c.fa.mirrorState(c.fa.peer(addressB)), "not connected")

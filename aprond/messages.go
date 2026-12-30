@@ -3,12 +3,15 @@ package aprond
 import (
 	"encoding/json/jsontext"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	emojiext "github.com/apron-chat/apron-server-go/apron/ext/emoji"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/messages"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -61,7 +64,19 @@ func (m *messageState) info() *messageInfo {
 // (§4.2.2): a poster who has not joined gets only the result. A new message
 // with no text and no embeds is invalid_params (§3.5.1). A new message is a
 // save with no message_id, as backend.Message makes it.
+//
+// The extensions decide on a save (Editor, Registrar.FilterMessage)
+// outside s.mu, on the message as the save finds it. The saves of an
+// existing message are made one at a time (messageLocks), so no other save
+// lands meanwhile: only the server's own snapshots of an upload's or live
+// text's progress may (republishLocked), which change neither the
+// message's mentions nor its ext, and whose embeds and text the save takes
+// as they are when it commits.
 func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[apron.MessageResult]) *Error {
+	if p.MessageID != 0 {
+		lock := s.saving.lock(p.MessageID)
+		defer s.saving.unlock(lock)
+	}
 	roomID := s.roomFor(c, p.RoomID)
 	messageID, replacing := "", p.MessageID != 0
 	if replacing {
@@ -92,10 +107,13 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// remote message has an ID.
 	named, key := namedRemote(c, p.Ext)
 	// The save acts as the connection's user, or the user a principal
-	// acts as (actingClient), throughout. The extensions' filters see what is saved, outside s.mu, and
-	// may change it or refuse it (Registrar.FilterMessage).
+	// acts as (actingClient), throughout. The extensions see what is saved,
+	// outside s.mu: the Editor decides whether a user who is not the
+	// message's sender may save its text, and the filters may change the
+	// save or refuse it (Registrar.FilterMessage).
 	var draft *Draft
 	var filters []extensionFilter
+	other := false
 	s.mu.RLock()
 	u := c.user
 	// A post of a remote message the index has is a resend: it is answered
@@ -109,17 +127,36 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		return nil
 	}
 	if !deleted {
-		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: *body, ext: extWrite}
-		filters = s.filtersLocked(u, draft)
+		// The draft's own body, which the filters may change in place, and
+		// which runFilters compares with the request's; and, for an edit,
+		// which may be made again from the request, its own ext.
+		draft = &Draft{RoomID: roomID, MessageID: p.MessageID, ReplyTo: p.ReplyTo.MessageID, Body: cloneBody(*body), ext: extWrite}
+		if replacing {
+			draft.ext = maps.Clone(extWrite)
+		}
+		filters, other = s.draftLocked(u, draft)
 	}
 	s.mu.RUnlock()
-	sharedFiltered := false
+	// edits is set when the Editor let the user save another's text.
+	edits := false
 	if draft != nil {
-		if err := s.runFilters(c, filters, draft); err != nil {
+		request := body
+		if other {
+			request, filters = nil, nil
+			if m, ok := decodeMessageRecord(draft.current); ok && !m.Deleted {
+				// The message's room, reply, and body, with the request's
+				// text alone, and no ext write.
+				draft.ReplyTo, draft.ext = m.ReplyTo.MessageID, nil
+				draft.Body = withText(cloneBody(m.Body), draft.Body)
+				if s.editor.CanEdit(s.requestContext(c), draft.By, m) {
+					edits, filters = true, s.filters
+				}
+			}
+		}
+		if err := s.runFilters(c, filters, draft, request); err != nil {
 			return err
 		}
 		body, extWrite = &draft.Body, draft.ext
-		sharedFiltered = draft.shared
 	}
 
 	s.lockAs(c)
@@ -135,6 +172,11 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		return nil
 	}
 	if !replacing {
+		// A post that its limits refuse joins nothing: they are taken
+		// below, once the post passes the rest.
+		if err := s.postRefusalLocked(c); err != nil {
+			return err
+		}
 		if err := s.autoJoinLocked(c, roomID); err != nil {
 			return err
 		}
@@ -148,9 +190,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	}
 	from := u.from()
 	var current *messageState
-	// editor is set for a save by a mentioned user of the text that the
-	// sender shares (ext:editors), which changes only body.text.
-	editor := false
+	// textOnly is set for a save of another's text, which the Editor lets
+	// the user make, and which changes only body.text.
+	textOnly := false
 	if replacing {
 		current = s.visibleMessageLocked(u, messageID)
 		if current == nil {
@@ -161,21 +203,16 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// author's.
 		moderating := deleted && s.permitsLocked(u, CapDeleteMessages)
 		if current.Owner() != u.id && !moderating {
-			if deleted || !sharesText(current.Current(), u.id) {
+			if !edits {
 				return &Error{Code: CodeDenied, Message: "Only the author may edit, move, or delete this message"}
 			}
 			// Live text is still writing into body.text (§4.8.5).
 			if hasLiveAppend(current.Current()) {
 				return &Error{Code: CodeDenied, Message: "The message's text is still being written"}
 			}
-			// The filters ran before the grant or the mention reached this
-			// user, so they skipped the save: it goes only filtered.
-			if len(s.filters) > 0 && !sharedFiltered {
-				return &Error{Code: CodeDenied, Message: "The message changed while it was saved; try again"}
-			}
 			// The save keeps every other field, so it neither moves the
 			// message nor changes what it replies to.
-			editor = true
+			textOnly = true
 			destination = s.rooms.Get(current.RoomID())
 			roomID = destination.ID()
 			hasReply = false
@@ -197,7 +234,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		// An edit that names a remote ID alone keeps the remote room the
 		// message has.
 		if key != (rooms.RemoteID{}) && named.RoomID == "" {
-			if stored, _ := current.Current().Ext.Remote(); stored.Server != "" {
+			if stored, _ := remote.Of(current.Current().Ext); stored.Server != "" {
 				key.Room = stored.RoomID
 			}
 		}
@@ -221,7 +258,7 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	if current != nil {
 		previous = current.Current()
 	}
-	if editor {
+	if textOnly {
 		shared := sharedTextBody(previous, *body)
 		body = &shared
 		// The rest of the body is the sender's: the whole stays a body that
@@ -231,7 +268,6 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		}
 		replyID = previous.ReplyID()
 		hasReply = replyID != ""
-		extWrite = nil
 	}
 	// ext merges into the current snapshot's, and the limit applies to the
 	// result: one over it is too_large and changes nothing (§4.12). A
@@ -245,19 +281,16 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 		if previous != nil && !previous.Deleted {
 			kept = previous.Ext
 		}
+		// A save of another's text writes only what the filters set
+		// (Draft.SetExt).
 		ext = mergeExt(kept, extWrite)
-		// ext:editors: edited_by names who saved the snapshot, when not
-		// the sender, and requests do not set it. ext:remote: what a link
-		// saves of its own, as a remote user or as a person who granted
-		// it, carries the remote it is from, which the server sets
-		// (remoteOf); its save of another's shared text is told by
-		// edited_by, and leaves the author's remote as it was.
-		if editor {
-			ext = withEditedBy(ext, u.id)
-		} else {
-			ext = withEditedBy(ext, "")
-			if remote, ok := remoteOf(c, u, previous, named); ok {
-				ext = stampRemote(ext, remote)
+		// ext:remote: what a link saves of its own, as a remote user or as
+		// a person who granted it, carries the remote it is from, which
+		// the server sets (remoteOf); its save of another's shared text
+		// leaves the author's remote as it was.
+		if !textOnly {
+			if origin, ok := remoteOf(c, u, previous, named); ok {
+				ext = stampRemote(ext, origin)
 			}
 		}
 		if err := messages.CheckExt(ext); err != nil {
@@ -283,9 +316,9 @@ func (s *Server) saveMessage(c *client, p apron.EditParams, reply server.Reply[a
 	// Embeds are resolved last: a new upload, terminal, or append embed
 	// reserves a write.
 	var written []apron.EmbedWrite
-	// An editor's save keeps the embeds as they are stored: it starts no
-	// upload or live text, and releases none (ext:editors).
-	if body != nil && !editor {
+	// A save of another's text keeps the embeds as they are stored: it
+	// starts no upload or live text, and releases none.
+	if body != nil && !textOnly {
 		var embeds []jsontext.Value
 		var err *Error
 		copying := c.delegation.link() != "" && s.mirrorsLocked(c.delegation.link(), destination)
@@ -485,7 +518,7 @@ func (s *Server) react(c *client, p apron.ReactionsParams, reply server.Reply[ap
 	// already, so that a removed one does not keep the user from changing
 	// the rest of their set.
 	for _, emoji := range emojis {
-		if emojiKeyPattern.MatchString(emoji) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
+		if emojiext.ValidKey(emoji) && s.emoji.Get(emoji) == nil && !slices.Contains(m.Emojis(u.id), emoji) {
 			return invalidParams("Unknown custom emoji %s", emoji)
 		}
 	}

@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -190,6 +193,59 @@ func TestPings(t *testing.T) {
 	})
 }
 
+// The reader never waits for the worker: a frame that finds Inbound's
+// bytes waiting goes to overflow, and the exact liveness ping after it is
+// answered at once, while the worker is busy; the frames that waited are
+// processed in order once it is not.
+func TestServeOverflows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const frames, fit = 30, 10
+		w := &slowWriter{}
+		c := NewConn(w, Options{Queue: 8, Inbound: fit * (3 + frameCost), WriteTimeout: time.Second})
+		c.Start(false)
+		sent := 0
+		read := func() ([]byte, error) {
+			switch sent++; {
+			case sent <= frames:
+				return fmt.Appendf(nil, "%03d", sent), nil
+			case sent == frames+1:
+				return PingFrame, nil
+			}
+			<-c.Done()
+			return nil, context.Canceled
+		}
+		busy := make(chan struct{})
+		var mu sync.Mutex
+		var processed, overflowed []string
+		go c.Serve(read, func(payload []byte) {
+			<-busy
+			mu.Lock()
+			processed = append(processed, string(payload))
+			mu.Unlock()
+		}, func(payload []byte) {
+			mu.Lock()
+			overflowed = append(overflowed, string(payload))
+			mu.Unlock()
+		}, nil)
+		synctest.Wait()
+		if w.written.Load() != 1 {
+			t.Fatalf("%d frames written while the worker is busy, want the pong", w.written.Load())
+		}
+		close(busy)
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		c.Stop()
+		// The worker took the first frame, or not, as the others came.
+		if n := len(processed); n != fit && n != fit+1 || n+len(overflowed) != frames {
+			t.Fatalf("%d frames processed, %d overflowed, of %d", n, len(overflowed), frames)
+		}
+		if !slices.IsSorted(processed) {
+			t.Fatalf("processed %q, want them in order", processed)
+		}
+	})
+}
+
 // A client that sends many requests at once, each queueing two frames for
 // it, is paced by how fast it reads, and keeps its connection, with every
 // frame written, however small its queue; one that stops reading still
@@ -199,7 +255,7 @@ func TestServePacesOwnRequests(t *testing.T) {
 		const requests = 200
 		w := &slowWriter{delay: time.Millisecond}
 		var fellBehind atomic.Bool
-		c := NewConn(w, Options{Queue: 8, WriteTimeout: time.Second, OnFellBehind: func() { fellBehind.Store(true) }})
+		c := NewConn(w, Options{Queue: 8, Inbound: 1 << 20, WriteTimeout: time.Second, OnFellBehind: func() { fellBehind.Store(true) }})
 		c.Start(false)
 		sent := 0
 		read := func() ([]byte, error) {
@@ -213,7 +269,7 @@ func TestServePacesOwnRequests(t *testing.T) {
 		served := make(chan struct{})
 		go func() {
 			defer close(served)
-			c.Serve(read, func([]byte) { c.Send([]byte(`{"result":{}}`), []byte(`{"method":"message"}`)) }, nil)
+			c.Serve(read, func([]byte) { c.Send([]byte(`{"result":{}}`), []byte(`{"method":"message"}`)) }, func([]byte) { t.Error("a frame overflowed") }, nil)
 		}()
 		for w.written.Load() < 2*requests && !c.Stopped() {
 			time.Sleep(time.Millisecond)

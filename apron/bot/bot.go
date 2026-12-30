@@ -15,9 +15,7 @@
 // [Bot.Call]), and hands what it receives to its handlers. On a server in
 // the same program:
 //
-//	echo, err := bot.Start(func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
-//		return srv.Local(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}, OnFrame: onFrame})
-//	}, bot.Options{
+//	echo, err := bot.Start(srv.Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{
 //		OnMessage: func(ctx context.Context, b *bot.Bot, m apron.Message) {
 //			if b.Mentioned(m) {
 //				b.Reply(ctx, m, "You said: "+m.Body.Text)

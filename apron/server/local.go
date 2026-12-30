@@ -211,16 +211,51 @@ func (s *Server) Local(options LocalOptions) (*Local, error) {
 		s.serving.Done()
 		return nil, err
 	}
-	go func() {
+	// ctx ends as the connection stops (newConn): no goroutine waits for
+	// it meanwhile, so that an idle Local, such as a linked server's
+	// user's, keeps none.
+	context.AfterFunc(ctx, func() {
 		defer s.serving.Done()
-		<-c.Done()
 		l.shut(apron.ErrClosed)
 		s.mu.Lock()
 		s.forgetConn(c)
 		s.mu.Unlock()
 		s.disconnected(c)
-	}()
+	})
 	return l, nil
+}
+
+// *Local is the in-process apron.Conn (Dialer).
+var _ apron.Conn = (*Local)(nil)
+
+// Dialer returns an apron.Dialer that opens a Local connection to s with
+// options, and the frame handler of its caller, such as a bot (package
+// apron/bot) or a feed (package apron/feed), as its OnFrame, in place of
+// options.OnFrame: a bot in the same program as its server starts with
+//
+//	echo, err := bot.Start(srv.Dialer(server.LocalOptions{User: apron.User{UserID: "echo", Name: "Echo"}}), bot.Options{...})
+//
+// rather than with a func of its own that calls Local, which would return
+// a nil *Local as a non-nil apron.Conn when Local fails. Each dial opens a
+// new connection with the same options: the first, and each the caller
+// opens again after the server ended the one before. Once the Server is
+// shut down, a dial returns apron.ErrClosed, and a bot stops dialing; a
+// dial whose ctx is done opens nothing.
+func (s *Server) Dialer(options LocalOptions) apron.Dialer {
+	s.made()
+	return func(ctx context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		dialed := options
+		dialed.OnFrame = onFrame
+		l, err := s.Local(dialed)
+		if err != nil {
+			// A nil *Local is no nil apron.Conn.
+			return nil, err
+		}
+		return l, nil
+	}
 }
 
 // openLocal opens a Local connection as a network one opens (ServeTransport):
@@ -326,7 +361,7 @@ func (l *Local) shut(err error) {
 // ErrReentrant, and one of a method that is only ever a notification, which
 // would wait for a reply forever, is ErrNotRequest.
 func (l *Local) Call(ctx context.Context, method string, params any) (jsontext.Value, error) {
-	return l.call(ctx, "", method, params)
+	return l.callNumbered(ctx, l.nextID.Add(1), sender{}, method, params)
 }
 
 // CallAs sends a request that acts as the user userID, as Call sends one
@@ -351,17 +386,18 @@ func (l *Local) CallAs(ctx context.Context, userID, method string, params any) (
 	if !apron.ValidID(userID) {
 		return nil, errors.New("apron: CallAs needs a user_id")
 	}
-	return l.call(ctx, userID, method, params)
+	return l.callNumbered(ctx, l.nextID.Add(1), sender{as: userID}, method, params)
 }
 
-// call sends a request, acting as the user as, if not "".
-func (l *Local) call(ctx context.Context, as, method string, params any) (jsontext.Value, error) {
-	return l.callNumbered(ctx, l.nextID.Add(1), as, method, params)
+// relay sends a link's request of id as Call sends one, deduplicated by
+// id rather than its own (link.serve).
+func (l *Local) relay(ctx context.Context, id, method string, params jsontext.Value) (jsontext.Value, error) {
+	return l.callNumbered(ctx, l.nextID.Add(1), sender{dedupID: id}, method, params)
 }
 
 // callNumbered sends the connection's request number n, which its id
 // says.
-func (l *Local) callNumbered(ctx context.Context, n uint64, as, method string, params any) (jsontext.Value, error) {
+func (l *Local) callNumbered(ctx context.Context, n uint64, from sender, method string, params any) (jsontext.Value, error) {
 	if l.notificationOnly(method) {
 		return nil, ErrNotRequest
 	}
@@ -373,7 +409,7 @@ func (l *Local) callNumbered(ctx context.Context, n uint64, as, method string, p
 	l.pendingMu.Lock()
 	l.pending[n] = reply
 	l.pendingMu.Unlock()
-	if err := l.process(ctx, method, id, params, as); err != nil {
+	if err := l.process(ctx, method, id, params, from); err != nil {
 		l.abandonCall(n, reply)
 		return nil, err
 	}
@@ -412,7 +448,7 @@ func (l *Local) abandonCall(n uint64, reply chan localReply) {
 // a request. Nothing answers a notification: a method that is not one, or
 // params that are not valid, are ignored (§1.1).
 func (l *Local) Notify(ctx context.Context, method string, params any) error {
-	return l.process(ctx, method, "", params, "")
+	return l.process(ctx, method, "", params, sender{})
 }
 
 // NotifyAs sends a notification that acts as the user userID, as Notify
@@ -428,7 +464,7 @@ func (l *Local) NotifyAs(ctx context.Context, userID, method string, params any)
 	if !apron.ValidID(userID) {
 		return errors.New("apron: NotifyAs needs a user_id")
 	}
-	return l.process(ctx, method, "", params, userID)
+	return l.process(ctx, method, "", params, sender{as: userID})
 }
 
 // notificationOnly reports whether a method is only ever handled as a
@@ -441,10 +477,9 @@ func (l *Local) notificationOnly(method string) bool {
 	return found && m.notify != nil
 }
 
-// process sends a frame, a request with id or else a notification, acting
-// as the user as, if not "", and handles it once the connection's frame
-// before it is done.
-func (l *Local) process(ctx context.Context, method, id string, params any, as string) error {
+// process sends a frame, a request with id or else a notification, from
+// from, and handles it once the connection's frame before it is done.
+func (l *Local) process(ctx context.Context, method, id string, params any, from sender) error {
 	if call, _ := ctx.Value(inFlight{l}).(*callContext); call != nil && call.running.Load() {
 		return ErrReentrant
 	}
@@ -474,7 +509,7 @@ func (l *Local) process(ctx context.Context, method, id string, params any, as s
 	call := &callContext{Context: ctx, l: l}
 	call.running.Store(true)
 	defer call.running.Store(false)
-	l.s.processFrame(call, l.c, payload, as)
+	l.s.processFrame(call, l.c, payload, from)
 	return nil
 }
 

@@ -10,15 +10,16 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/limits"
 	"github.com/apron-chat/apron-server-go/apron/server"
 )
 
 // refusal is a retry_after error of delay seconds, with an ext:limits
 // category unless it is "".
-func refusal(seconds int, category string) *apron.Error {
+func refusal(seconds int, category limits.Ext) *apron.Error {
 	data := map[string]any{"retry_after": seconds}
 	if category != "" {
-		data["ext"] = map[string]any{"limits": category}
+		data["ext"] = apron.Ext{}.With(limits.Key, category)
 	}
 	return &apron.Error{Code: apron.CodeRetryAfter, Message: "Posting limit reached", Data: data}
 }
@@ -37,7 +38,7 @@ func limited(t *testing.T, refuse int, err *apron.Error, opts ...client.Option) 
 func TestHoldBackWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := timeout(t)
-		c, conn := limited(t, 2, refusal(2, apron.LimitWrite), client.HoldBack(time.Minute))
+		c, conn := limited(t, 2, refusal(2, limits.Write), client.HoldBack(time.Minute))
 		start := time.Now()
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -88,7 +89,7 @@ func TestHoldBackMethod(t *testing.T) {
 		// A read category for a write is no category the request counts:
 		// held back by method, too.
 		c.mu.Lock()
-		c.refuse, c.refusal = 1, refusal(1, apron.LimitRead)
+		c.refuse, c.refusal = 1, refusal(1, limits.Read)
 		c.mu.Unlock()
 		start = time.Now()
 		if _, err := conn.Post(ctx, text("again")); err != nil || time.Since(start) != time.Second {
@@ -102,14 +103,15 @@ func TestHoldBackMethod(t *testing.T) {
 func TestHoldBackMax(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := timeout(t)
-		c, conn := limited(t, 1, refusal(30, apron.LimitWrite), client.HoldBack(10*time.Second))
+		c, conn := limited(t, 1, refusal(30, limits.Write), client.HoldBack(10*time.Second))
 		start := time.Now()
 		if _, err := conn.Post(ctx, text("hi")); !errors.Is(err, apron.ErrRetryAfter) || time.Since(start) != 0 {
 			t.Fatalf("post: %v after %v", err, time.Since(start))
 		}
 		time.Sleep(5 * time.Second)
 		err := conn.RoomJoin(ctx, apron.RoomJoinParams{RoomID: "general"})
-		if delay, category, ok := apron.RetryDelay(err); !ok || delay != 25*time.Second || category != "" {
+		category, categorized := limits.Of(apron.ErrorExt(err))
+		if delay, ok := apron.RetryDelay(err); !ok || delay != 25*time.Second || categorized {
 			t.Fatalf("held join: %v (%v, %q)", err, delay, category)
 		}
 		c.mu.Lock()
@@ -123,7 +125,7 @@ func TestHoldBackMax(t *testing.T) {
 // Without HoldBack, a refusal is returned as it is.
 func TestNoHoldBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		_, conn := limited(t, 1, refusal(2, apron.LimitWrite))
+		_, conn := limited(t, 1, refusal(2, limits.Write))
 		if _, err := conn.Post(timeout(t), text("hi")); !errors.Is(err, apron.ErrRetryAfter) {
 			t.Fatalf("post: %v", err)
 		}
@@ -138,7 +140,7 @@ func TestNoHoldBack(t *testing.T) {
 func TestHoldBackUpload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := timeout(t)
-		_, conn := limited(t, 1, refusal(2, apron.LimitUpload), client.HoldBack(time.Minute))
+		_, conn := limited(t, 1, refusal(2, limits.Upload), client.HoldBack(time.Minute))
 		upload := apron.MessageParams{Body: apron.Body{Text: "file", Embeds: []jsontext.Value{jsontext.Value(`{"kind":"upload","title":"a.txt"}`)}}}
 		start := time.Now()
 		var wg sync.WaitGroup

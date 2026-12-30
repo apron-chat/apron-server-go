@@ -43,17 +43,20 @@ func (f *Federation) retained(_ context.Context, floors map[string]apron.LogID) 
 // link's index no longer finds: one history retention let go of.
 func (m *mirror) forgetDiscarded() error {
 	kv := m.f.host.Store()
-	prefix := m.key("copy") + " "
+	prefix := m.prefix(kindCopy)
 	for _, key := range kv.Keys(prefix) {
-		id := strings.TrimPrefix(key, prefix)
+		id, err := apron.ParseLogID(strings.TrimPrefix(key, prefix))
+		if err != nil {
+			continue
+		}
 		var c copied
 		if found, err := kv.Get(key, &c); err != nil || !found {
 			continue
 		}
-		if _, ok := m.p.link.Find(c.Room, id); ok {
+		if _, ok := m.p.link.Find(c.Room, id.String()); ok {
 			continue
 		}
-		for _, k := range []string{key, m.key("seen", id), m.key("reactions", id), hideKey(c.Copy)} {
+		for _, k := range []string{key, m.seenKey(id), m.reactionsKey(id), hideKey(c.Copy)} {
 			if err := kv.Delete(k); err != nil {
 				return err
 			}

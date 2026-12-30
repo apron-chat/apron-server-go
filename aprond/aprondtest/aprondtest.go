@@ -68,7 +68,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -95,14 +95,22 @@ type Server struct {
 	extension string
 }
 
-// Serve opens a server with config and extensions, after any config names,
-// with its state in config.Store, or in memory when it is nil, and serves
-// it on a test HTTP server at a loopback address. Both are shut down when
-// the test ends, after its clients are closed. It fails the test when the
+// Serve opens a server with config's extensions and then extensions, with
+// its state in config.Store, or in memory when it is nil, and serves it on
+// a test HTTP server at a loopback address. Both are shut down when the
+// test ends, after its clients are closed. It fails the test when the
 // server does not open, such as when an extension's Init fails.
+//
+// A config whose Extensions is the zero Set, as aprond.DefaultConfig's is,
+// runs extensions alone, as ext.Minimal() would with them added (package
+// aprond/ext), so that a test sees what its own extensions do: set
+// config.Extensions to ext.Defaults() to run aprond's defaults too.
 func Serve(t testing.TB, config aprond.Config, extensions ...aprond.Extension) *Server {
 	t.Helper()
-	config.Extensions = append(slices.Clip(config.Extensions), extensions...)
+	if reflect.ValueOf(config.Extensions).IsZero() {
+		config.Extensions = aprond.NewSet()
+	}
+	config.Extensions = config.Extensions.Add(extensions...)
 	app, err := aprond.Open(config)
 	if err != nil {
 		t.Fatalf("aprondtest: opening the server: %v", err)
@@ -118,10 +126,11 @@ func Serve(t testing.TB, config aprond.Config, extensions ...aprond.Extension) *
 	})
 	s := &Server{Server: app, URL: httpServer.URL, t: t}
 	s.mail, _ = config.EmailSender.(*Mailbox)
+	if all := config.Extensions.Extensions(); len(all) > 0 {
+		s.extension = all[0].Name()
+	}
 	if len(extensions) > 0 {
 		s.extension = extensions[0].Name()
-	} else if len(config.Extensions) > 0 {
-		s.extension = config.Extensions[0].Name()
 	}
 	return s
 }

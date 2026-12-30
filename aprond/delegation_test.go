@@ -13,10 +13,10 @@ import (
 // a person's account by their grant to the link, which the operator
 // allows too; and nobody else.
 func TestMayActAs(t *testing.T) {
-	app := openServer(t, Config{Delegation: []string{"irc"}, Extensions: []Extension{
+	app := openServer(t, Config{Delegation: []string{"irc"}, Extensions: defaults().Add(
 		testExtension{"irc", func(*Registrar) error { return nil }},
 		testExtension{"other", func(*Registrar) error { return nil }},
-	}}, 10*time.Second)
+	)}, 10*time.Second)
 	irc, other := extensionPrincipal("irc"), extensionPrincipal("other")
 	ircLink, otherLink, hooksLink := irc, other, irc
 	ircLink.server, otherLink.server, hooksLink.server = ircAddress, ircAddress, hooksAddress
@@ -44,8 +44,6 @@ func TestMayActAs(t *testing.T) {
 	guest := user("guest_1", func(u *userState) { u.Identities = nil; granted(ircLink)(u) })
 	retired := user("gone@irc.example:6697", remote(ircLink, "gone"))
 	retired.retired = true
-	forgotten := user("old@irc.example:6697", remote(ircLink, "old"))
-	forgotten.Forgotten = true
 	for _, step := range []struct {
 		name string
 		p    principal
@@ -69,8 +67,7 @@ func TestMayActAs(t *testing.T) {
 		{"a person, when the operator does not let it", otherLink, user("ada", granted(otherLink)), delegation{}, ErrDelegationDisabled},
 		{"a guest", ircLink, guest, delegation{}, ErrMayNotAct},
 		{"no user", ircLink, nil, delegation{}, ErrMayNotAct},
-		{"a user gone", ircLink, retired, delegation{}, ErrMayNotAct},
-		{"a remote user forgotten", ircLink, forgotten, delegation{}, ErrMayNotAct},
+		{"a user gone, such as a remote user forgotten", ircLink, retired, delegation{}, ErrMayNotAct},
 		{"no principal", principal{}, user("ada", nil), delegation{}, ErrMayNotAct},
 	} {
 		app.mu.RLock()

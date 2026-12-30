@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -117,6 +118,10 @@ func (m *mirror) applyFrame(ctx context.Context, q *frameQueue, next queued, lat
 				if err := m.lacks(s); err != nil {
 					return err
 				}
+			case m.revoked():
+				// The link's own leave, as /remote revoke here forgot the
+				// token (forgetToken): the share stays, for a new /remote
+				// connect, whose invite has the link join the room again.
 			default:
 				m.stop(s, m.stoppedBy())
 			}
@@ -266,9 +271,9 @@ func (m *mirror) skipRefusal(err error, what string) error {
 // ext.remote, or, for a user object without it, by the form of its
 // user_id.
 func (m *mirror) ownUser(u apron.User) (string, bool) {
-	if remote, _ := u.Ext.Remote(); remote.Server != "" {
-		if remote.Server == m.f.self && remote.Via == "" && remote.UserID != "" {
-			return remote.UserID, true
+	if origin, _ := remote.Of(u.Ext); origin.Server != "" {
+		if origin.Server == m.f.self && origin.Via == "" && origin.UserID != "" {
+			return origin.UserID, true
 		}
 		return "", false
 	}
@@ -281,16 +286,17 @@ func (m *mirror) ownUser(u apron.User) (string, bool) {
 // isLink reports whether a user object of the owner's is a link's
 // account, whose ext.remote names a server alone.
 func isLink(u apron.User) bool {
-	remote, _ := u.Ext.Remote()
-	return remote.Server != "" && remote.UserID == ""
+	origin, _ := remote.Of(u.Ext)
+	return origin.Server != "" && origin.UserID == ""
 }
 
 // remoteUser is the Actor here of the owner's user u, and its user_id
 // here: a remote user of the owner's user, or of a user it relays from
-// another server, made with its name if new. It returns nil for a user it
-// does not write as: a link, a system identity, one of this server's own,
-// and one whose server the owner does not name, or that another link
-// here owns, such as a user of a network this server links to itself.
+// another server, made with its name if new. It returns nil for a user it does not write as: a link,
+// a system identity, one of this server's own, one whose server the owner
+// does not name, or that another link here owns, such as a user of a
+// network this server links to itself, and a new one past the link's cap
+// on its users.
 func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, string, error) {
 	if strings.HasPrefix(u.UserID, "~") || isLink(u) {
 		return nil, "", nil
@@ -303,8 +309,14 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 		return nil, "", nil
 	}
 	options := aprond.RemoteUserOptions{Name: u.Name, Bot: slices.Contains(u.Roles, aprond.RoleBot)}
+	// The owner, which this server chose to mirror, is not held to the
+	// link's limit on new users, which is its account's (Settings.RemoteUsers);
+	// only to its cap.
 	actor, err := m.p.link.User(ctx, key, options)
 	if errors.Is(err, aprond.ErrMayNotAct) || err != nil && ctx.Err() == nil && !errors.Is(err, aprond.ErrServerClosed) {
+		// Such as one past the link's cap on its users
+		// (aprond.ErrRemoteUserLimit): what the owner says of it is left
+		// out, and the rest applied.
 		m.f.host.Logger().Warn("the mirror does not write as a user of the owner's", "owner", m.p.address, "user", u.UserID, "error", err)
 		return nil, "", nil
 	}
@@ -326,10 +338,10 @@ func (m *mirror) remoteUser(ctx context.Context, u apron.User) (*aprond.Actor, s
 // name.
 func (m *mirror) userKey(u apron.User) (aprond.RemoteUserKey, bool) {
 	key := aprond.RemoteUserKey{ID: u.UserID}
-	if remote, _ := u.Ext.Remote(); remote.Server != "" && remote.UserID != "" {
-		key.ID = remote.UserID
-		if remote.Server != m.p.address {
-			key.Server = remote.Server
+	if origin, _ := remote.Of(u.Ext); origin.Server != "" && origin.UserID != "" {
+		key.ID = origin.UserID
+		if origin.Server != m.p.address {
+			key.Server = origin.Server
 		}
 	} else if strings.Contains(u.UserID, "@") {
 		return aprond.RemoteUserKey{}, false
@@ -398,30 +410,43 @@ func (m *mirror) rename(ctx context.Context, u apron.User) {
 	}
 }
 
+// renameListed follows the owner's list of the link's rooms (applyList),
+// whose users are as the owner has them now: a remote user here whose
+// name differs takes the owner's, as the user notification of a rename
+// said, which the mirror missed when its connection was closed, as while
+// it slept: the owner's webhook wakes it for records alone, and a rename
+// is none.
+func (m *mirror) renameListed(ctx context.Context, users map[string]apron.User) {
+	for _, u := range users {
+		if u.Name == "" || strings.HasPrefix(u.UserID, "~") || isLink(u) {
+			continue
+		}
+		if _, own := m.ownUser(u); own {
+			continue
+		}
+		key, ok := m.userKey(u)
+		if !ok {
+			continue
+		}
+		id, ours := m.p.link.UserID(key)
+		if !ours {
+			continue
+		}
+		if here, ok := m.f.host.User(id); !ok || here.Name == u.Name {
+			continue
+		}
+		if _, _, err := m.remoteUser(ctx, u); err != nil {
+			m.f.host.Logger().Warn("renaming a remote user", "user", u.UserID, "error", err)
+		}
+	}
+}
+
 // ---- Messages ----
-
-// seenKey keeps the log_id of the latest snapshot applied of an owner's
-// message, and reactionsKey of its latest reactions record.
-func (m *mirror) seenKey(ownerMessage apron.LogID) string {
-	return m.key("seen", ownerMessage.String())
-}
-
-func (m *mirror) reactionsKey(ownerMessage apron.LogID) string {
-	return m.key("reactions", ownerMessage.String())
-}
-
-// hideKey keeps a copy here that an admin or a moderator hid.
-func hideKey(id apron.LogID) string { return "hide " + id.String() }
 
 // hidden reports whether a copy here is hidden.
 func (f *Federation) hidden(id apron.LogID) bool {
 	found, _ := f.host.Store().Get(hideKey(id), new(bool))
 	return found
-}
-
-// copyKey keeps a copied, of the copy of an owner's message.
-func (m *mirror) copyKey(ownerMessage apron.LogID) string {
-	return m.key("copy", ownerMessage.String())
 }
 
 // copied is what the mirror keeps of a copy: the owner's room that the
@@ -532,7 +557,7 @@ func (m *mirror) postCopy(ctx context.Context, s share, msg apron.Message, live 
 		// snapshot that completes it.
 		return errLeftOut
 	}
-	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID})}
+	options := []aprond.PostOption{aprond.WithRemote(remote.Ext{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID})}
 	for _, embed := range embeds {
 		options = append(options, aprond.WithEmbed(embed))
 	}
@@ -608,7 +633,7 @@ func (m *mirror) changeCopy(ctx context.Context, linked aprond.Linked, msg apron
 	}
 	params := map[string]any{
 		"message_id": linked.MessageID, "room_id": dest.MirrorRoom, "body": body,
-		"ext": map[string]any{apron.RemoteExt: apron.Remote{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID}},
+		"ext": map[string]any{remote.Key: remote.Ext{RoomID: msg.RoomID, MessageID: msg.MessageID.String(), At: msg.MessageID}},
 	}
 	if !msg.ReplyTo.IsZero() {
 		if replied, ok := m.findCopy(msg.ReplyTo.MessageID, msg.RoomID); ok && replied.MessageID != linked.MessageID {

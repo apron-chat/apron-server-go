@@ -235,7 +235,7 @@ func TestLegacyUsersAreStoredAgain(t *testing.T) {
 	}
 	config := DefaultConfig()
 	config.Store = memory
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 )
@@ -61,5 +63,16 @@ func TestTail(t *testing.T) {
 	case extra := <-out:
 		t.Fatalf("extra line %q", extra)
 	default:
+	}
+}
+
+// A remote author's line shows their origin's host, without its default
+// port.
+func TestPrintRemoteAuthor(t *testing.T) {
+	alice := apron.User{UserID: "alice@b.example", Name: "alice", Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: "wss://b.example:443/ws", UserID: "alice"})}
+	var out strings.Builder
+	printMessage(&out, "general", apron.Message{MessageID: 1, LogID: 1, RoomID: "general", From: alice, Body: apron.Body{Text: "hi"}})
+	if got := out.String(); got != "alice · b.example: hi\n" {
+		t.Errorf("printed %q", got)
 	}
 }

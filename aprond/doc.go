@@ -19,7 +19,10 @@
 //   - [github.com/apron-chat/apron-server-go/aproncmd] is the aprond command as
 //     a library: flags, a config file, TLS, email delivery, and signals around
 //     this package. Its Main runs a server with extensions added.
-//   - cmd/aprond is the aprond binary, which calls aproncmd.Main.
+//   - [github.com/apron-chat/apron-server-go/aprond/ext] lists aprond's
+//     default extensions, each in a package of its own beside it, such as
+//     aprond/ext/editors.
+//   - cmd/aprond is the aprond binary: aproncmd.Main(), which runs them.
 //   - [github.com/apron-chat/apron-server-go/apron] is the protocol itself,
 //     what travels over a connection, and
 //     [github.com/apron-chat/apron-server-go/apron/server] the engine that
@@ -36,8 +39,8 @@
 //
 // # Extensions
 //
-// An [Extension] adds features to a server. Put it in [Config].Extensions,
-// and its Init registers what it adds with its [Registrar], which works only
+// An [Extension] adds features to a server. Add it to [Config].Extensions, a
+// [Set], and its Init registers what it adds with its [Registrar], which works only
 // during Init:
 //
 //   - commands ([Registrar.Command]), of one form or more, such as
@@ -45,7 +48,9 @@
 //     ([Registrar.Method]);
 //   - HTTP routes ([Registrar.Handle]);
 //   - filters that change or refuse messages before they are saved
-//     ([Registrar.FilterMessage]);
+//     ([Registrar.FilterMessage]), who besides its sender may save a
+//     message's text ([Editor]), and filters of profile changes
+//     ([Registrar.FilterProfile]);
 //   - bots ([Registrar.Bot]): accounts the extension speaks through, whose
 //     requests get the same checks as a client's, and which can stream live
 //     text ([Actor.StreamAppend]);

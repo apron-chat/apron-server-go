@@ -9,7 +9,8 @@
 //     that serves the protocol for a backend, the program that decides who
 //     everyone is, which rooms exist, and what was said;
 //   - [github.com/apron-chat/apron-server-go/apron/server/commands]: the
-//     command capability (§4.1) for any backend of apron/server;
+//     command capability (§4.1) for any backend of apron/server, and its
+//     listing, ext:command_list;
 //   - [github.com/apron-chat/apron-server-go/apron/bot]: bots and agents,
 //     on any connection a [Dialer] opens, such as an in-process one of
 //     apron/server, which pick up what they missed;
@@ -20,20 +21,29 @@
 //     client of any Apron server, on which a bot runs over the network too;
 //   - [github.com/apron-chat/apron-server-go/apron/archive]: archives, a
 //     chat saved as one file of the results of room_list and history;
+//   - [github.com/apron-chat/apron-server-go/apron/ext]: the optional
+//     extensions, a package each, which follow its convention (Key, Ext,
+//     and Of), and which its documentation lists, such as
+//     [github.com/apron-chat/apron-server-go/apron/ext/remote], the draft
+//     extension ext:remote of the trusted federation recipe, what clients
+//     read of ext.remote, and the rules that linked servers apply alike to
+//     remote servers' addresses and remote users' user_ids;
 //   - [github.com/apron-chat/apron-server-go/apron/aprontest]: tests of a
 //     backend of apron/server, a handler at a time or a whole server as a
 //     client sees it;
 //   - [github.com/apron-chat/apron-server-go/apron/conformance]: the
 //     protocol's core conformance checks, as Go tests against any server.
 //
-// Packages apron, archive, bot, client, and feed import nothing of apron/server,
-// so that a client imports them without the engine.
+// Packages apron, archive, bot, client, feed, and the extensions import
+// nothing of apron/server, so that a client imports them without the
+// engine.
 //
 // # The vocabulary
 //
 //   - typed frames ([User], [Message], [Room] and [RoomView], [ServerInfo],
 //     ...), which keep the members they have no field for (Unknown), with
-//     ext as raw JSON ([Ext], merged with [MergeExt]), and a message [Body]
+//     ext as raw JSON ([Ext], whose extensions' values [Ext.With] sets and
+//     [Ext.Get] reads, merged with [MergeExt]), and a message [Body]
 //     that encodes as it was decoded, each field it left out left out and
 //     each it sent empty sent empty (§3.5.1);
 //   - the params and results of the methods, such as [MessageParams] and
@@ -50,12 +60,13 @@
 //     [ParseLogID], §2.1);
 //   - the error reply, [Error], with its codes and constructors ([Denied],
 //     [InvalidParams], [Missing], [Unsupported], [TooLarge], [RetryAfter]),
-//     [CodeOf], the code a client is told for any error, and [RetryDelay],
-//     the wait a retry_after asks for, with its ext:limits category; and
+//     [CodeOf], the code a client is told for any error, [RetryDelay],
+//     the wait a retry_after asks for, and [ErrorExt], what extensions
+//     add to an error, such as ext:limits' category; and
 //     [ErrClosed], a call on a connection that has ended, on either side;
 //   - the checks of what the protocol defines of a value: [ParseBody],
-//     [ValidID], room_list's filters ([RoomFilter]), and what a server
-//     frame offers ([ServerInfo.Has], [ServerInfo.Offers]);
+//     [ValidID], room_list's filters ([RoomFilter]), what a server frame
+//     offers ([ServerInfo.Has], [ServerInfo.Offers]);
 //   - a client's connection ([Conn]), network or in-process, which a
 //     [Dialer] opens, for code that works on either, as packages bot and
 //     feed do;

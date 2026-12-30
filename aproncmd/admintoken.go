@@ -36,10 +36,10 @@ type AdminToken struct {
 	Token string
 }
 
-// AddTo adds a to config: first among its extensions, and its account to
-// those Config.Roles makes admins.
+// AddTo adds a to config: to its extensions, and its account to those
+// Config.Roles makes admins.
 func (a *AdminToken) AddTo(config *aprond.Config) {
-	config.Extensions = append([]aprond.Extension{a}, config.Extensions...)
+	config.Extensions = config.Extensions.Add(a)
 	roles := make(map[string][]string, len(config.Roles)+1)
 	for role, holders := range config.Roles {
 		roles[role] = slices.Clone(holders)

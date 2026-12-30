@@ -50,6 +50,10 @@ type Options struct {
 	// how long a client that sent liveness pings may fall silent.
 	PingInterval time.Duration
 	PingTimeout  time.Duration
+	// Inbound bounds the frames that wait for Serve's worker, in bytes, a
+	// frame counting frameCost more than its own; a frame past it goes to
+	// Serve's overflow. One frame waits whatever its size.
+	Inbound int
 	// FenceFailed is the frame written in place of the frames behind a
 	// fence that failed, before the connection closes.
 	FenceFailed []byte
@@ -112,21 +116,23 @@ type Conn struct {
 	options Options
 	// queue is the batches waiting to be written, a ring that grows to
 	// Options.Queue, from head, of n of them, under qmu. idle is set while
-	// the writer waits for a batch, which whoever queues the next wakes
-	// it for, with a token on wake.
+	// no writer runs, once started: whoever queues the next batch starts
+	// one (Wake), which writes until the queue is empty, so that an idle
+	// connection, as most are, keeps no goroutine for it.
 	qmu   sync.Mutex
 	queue []batch
 	head  int
 	n     int
 	idle  bool
-	wake  chan struct{}
-	// paced is set while Serve's worker waits for the queue to drain below
-	// half (paceAt), for a token on room, which is made the first time it
-	// waits.
-	paced bool
-	room  chan struct{}
-	done  chan struct{}
-	stop  sync.Once
+	// writer is writeLoop, made once, which a go statement starts without
+	// allocating.
+	writer func()
+	// room, while Serve's worker or reader waits for the queue to drain
+	// below paceAt (waitRoom), is closed once it does, which wakes them
+	// all.
+	room chan struct{}
+	done chan struct{}
+	stop sync.Once
 	// stopped is set as done is closed, for enqueue to tell without a
 	// channel operation.
 	stopped atomic.Bool
@@ -158,7 +164,8 @@ type Conn struct {
 
 // NewConn returns the runtime of a connection on t. Start starts it.
 func NewConn(t Writer, options Options) *Conn {
-	c := &Conn{t: t, options: options, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	c := &Conn{t: t, options: options, done: make(chan struct{})}
+	c.writer = c.writeLoop
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.lastFrame.Store(time.Now().UnixNano())
 	if options.WriteTimeout > 0 {
@@ -170,7 +177,15 @@ func NewConn(t Writer, options Options) *Conn {
 
 // Start starts the writer and, with ping, the pinger.
 func (c *Conn) Start(ping bool) {
-	go c.writeLoop()
+	// What was queued before is written now; until then, nobody started a
+	// writer for it, as idle was not set.
+	c.qmu.Lock()
+	run := c.n > 0
+	c.idle = !run
+	c.qmu.Unlock()
+	if run {
+		go c.writer()
+	}
 	if ping && c.options.PingInterval > 0 {
 		// A timer, not a goroutine, waits for each ping: an idle
 		// connection keeps no goroutine for its pings.
@@ -239,12 +254,10 @@ func (c *Conn) SendFrameDeferred(frame []byte) (queued, wake bool) {
 	return c.enqueueDeferred(batch{one: frame})
 }
 
-// Wake wakes the writer for what SendFrameDeferred queued.
+// Wake starts the writer for what SendFrameDeferred queued; only the
+// caller told to wake it does, so that one writer runs at a time.
 func (c *Conn) Wake() {
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
+	go c.writer()
 }
 
 func (c *Conn) enqueueDeferred(b batch) (queued, wake bool) {
@@ -297,37 +310,28 @@ func (c *Conn) grow() bool {
 	return true
 }
 
-// next returns the next batch to write, waiting for one, or reports false
-// once the connection stopped.
+// next returns the next batch to write, or reports false once the queue is
+// empty, when the writer ends and whoever queues the next batch starts
+// another, or the connection stopped.
 func (c *Conn) next() (batch, bool) {
-	for {
-		if c.stopped.Load() {
-			return batch{}, false
-		}
-		c.qmu.Lock()
-		if c.n > 0 {
-			b := c.queue[c.head]
-			c.queue[c.head] = batch{}
-			c.head = (c.head + 1) % len(c.queue)
-			c.n--
-			if c.paced && c.n < c.paceAt() {
-				c.paced = false
-				select {
-				case c.room <- struct{}{}:
-				default:
-				}
-			}
-			c.qmu.Unlock()
-			return b, true
-		}
-		c.idle = true
-		c.qmu.Unlock()
-		select {
-		case <-c.done:
-			return batch{}, false
-		case <-c.wake:
-		}
+	if c.stopped.Load() {
+		return batch{}, false
 	}
+	c.qmu.Lock()
+	defer c.qmu.Unlock()
+	if c.n == 0 {
+		c.idle = true
+		return batch{}, false
+	}
+	b := c.queue[c.head]
+	c.queue[c.head] = batch{}
+	c.head = (c.head + 1) % len(c.queue)
+	c.n--
+	if c.room != nil && c.n < c.paceAt() {
+		close(c.room)
+		c.room = nil
+	}
+	return b, true
 }
 
 // paceAt is how many batches waiting hold up Serve's worker: half the
@@ -340,9 +344,8 @@ func (c *Conn) waitRoom() bool {
 	c.qmu.Lock()
 	for c.n >= c.paceAt() {
 		if c.room == nil {
-			c.room = make(chan struct{}, 1)
+			c.room = make(chan struct{})
 		}
-		c.paced = true
 		room := c.room
 		c.qmu.Unlock()
 		select {
@@ -567,18 +570,29 @@ func (c *Conn) ping() {
 	c.pingMu.Unlock()
 }
 
-// InboundQueue bounds the frames read from a connection and waiting for
-// its worker; a client that sends more waits for them.
-const InboundQueue = 64
+// InboundQueue is how many frames of the largest size a client may send
+// wait for a connection's worker at most (Options.Inbound); frameCost is
+// what each frame counts beside its bytes, so that tiny ones are bounded
+// too.
+const (
+	InboundQueue = 64
+	frameCost    = 64
+)
 
 // Serve reads frames with read until it fails or the connection stops.
 // The exact liveness ping is answered at once, without waiting for the
 // frames before it (§1). Every other frame goes to process, in order, each
 // to completion before the next, on a worker goroutine of the
-// connection's own, which makes auth a barrier (§3.2.2); the reader goes
-// on reading meanwhile, which keeps the transport's pings answered while
-// process works. Frames read before reading ended are still processed,
-// unless the connection is closing. Once reading ends, readDone runs, if
+// connection's own, which makes auth a barrier (§3.2.2). The reader never
+// waits for the worker, so that the transport's pings and close stay
+// answered however far ahead of it a client sends: the frames wait for
+// the worker up to Options.Inbound bytes, and one past them goes to
+// overflow instead, on the reader's goroutine. Overflow's answer waits for
+// room in the queue, as the worker's do, so that a burst of them cannot
+// overrun it; meanwhile the reader reads nothing, pings and close
+// included, until the client reads what is queued for it. Frames read
+// before reading ended are still processed, unless the connection is
+// closing. Once reading ends, readDone runs, if
 // set, and Serve returns when the worker has finished.
 //
 // The worker takes the next frame only while less than half of the
@@ -586,16 +600,45 @@ const InboundQueue = 64
 // requests queue for it, such as their replies, and the broadcasts of
 // what it posts, then waits for it to read, and its requests wait in turn,
 // so that a client that sends many at once, each before the result of the
-// one before, is paced by how fast it reads rather than disconnected. The
+// one before, is paced by how fast it reads rather than disconnected, and
+// so is the reader past Options.Inbound. The
 // other half is room for what others queue for it meanwhile, such as
 // their broadcasts, which a client that stops reading still falls behind
 // on.
-func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), readDone func()) {
-	frames := make(chan []byte, InboundQueue)
+func (c *Conn) Serve(read func() ([]byte, error), process, overflow func(payload []byte), readDone func()) {
+	// waiting are the frames read and not yet taken by the worker, from
+	// head on, which take held bytes (frameCost each more); ended is set
+	// once reading ended. All under mu, which wake waits on.
+	var (
+		mu      sync.Mutex
+		wake    = sync.NewCond(&mu)
+		waiting [][]byte
+		head    int
+		held    int
+		ended   bool
+	)
 	worked := make(chan struct{})
 	go func() {
 		defer close(worked)
-		for payload := range frames {
+		for {
+			mu.Lock()
+			for head == len(waiting) && !ended {
+				wake.Wait()
+			}
+			if head == len(waiting) {
+				mu.Unlock()
+				return
+			}
+			payload := waiting[head]
+			waiting[head], head, held = nil, head+1, held-len(payload)-frameCost
+			if head == len(waiting) {
+				// Emptied: kept for the next frames, unless a burst grew it.
+				waiting, head = waiting[:0], 0
+				if cap(waiting) > InboundQueue {
+					waiting = nil
+				}
+			}
+			mu.Unlock()
 			if !c.waitRoom() {
 				continue
 			}
@@ -608,12 +651,15 @@ func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), 
 		if readDone != nil {
 			readDone()
 		}
-		close(frames)
+		mu.Lock()
+		ended = true
+		wake.Signal()
+		mu.Unlock()
 		<-worked
 	}()
 	for {
 		payload, err := read()
-		if err != nil {
+		if err != nil || c.stopped.Load() {
 			return
 		}
 		c.lastFrame.Store(time.Now().UnixNano())
@@ -621,10 +667,21 @@ func (c *Conn) Serve(read func() ([]byte, error), process func(payload []byte), 
 			c.Pong()
 			continue
 		}
-		select {
-		case frames <- payload:
-		case <-c.done:
-			return
+		mu.Lock()
+		// One frame waits however large: it is no larger than a client may
+		// send.
+		fits := head == len(waiting) || held+len(payload)+frameCost <= c.options.Inbound
+		if fits {
+			waiting = append(waiting, payload)
+			held += len(payload) + frameCost
+			wake.Signal()
+		}
+		mu.Unlock()
+		// Overflow's answer waits for room as the worker's replies do, so
+		// that a client that sends far ahead without reading falls behind
+		// on its own requests, not on a burst of retry_after.
+		if !fits && !c.closing.Load() && c.waitRoom() {
+			overflow(payload)
 		}
 	}
 }

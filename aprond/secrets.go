@@ -32,8 +32,12 @@ import (
 
 // secretPrefix starts the store keys of an extension's secrets, which
 // are the server's (reservedKeyPrefix), so that the extension's KV
-// neither lists nor writes them.
+// neither lists nor writes them: + the secret's key (secretKey).
 const secretPrefix = reservedKeyPrefix + "secret/"
+
+// secretKey is the store key of the extension's secret key, or, of a
+// prefix of keys, the prefix of theirs.
+func secretKey(key string) string { return secretPrefix + key }
 
 // ErrNoSecretKey is the error of Secrets on a server without a key to
 // seal them with (Config.SecretKeys).
@@ -122,7 +126,7 @@ func (sec Secrets) reseal() {
 // sealed is the value kept under key, sealed.
 func (sec Secrets) sealed(key string) ([]byte, bool) {
 	var encoded string
-	if ok, err := sec.h.Store().Get(secretPrefix+key, &encoded); !ok || err != nil {
+	if ok, err := sec.h.Store().Get(secretKey(key), &encoded); !ok || err != nil {
 		return nil, false
 	}
 	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
@@ -152,7 +156,7 @@ func (sec Secrets) put(key, value string) error {
 	_, _ = rand.Read(nonce)
 	sealed := append(s.id[:], nonce...)
 	sealed = s.aead.Seal(sealed, nonce, []byte(value), sec.aad(key))
-	return sec.h.Store().put(secretPrefix+key, base64.RawURLEncoding.EncodeToString(sealed))
+	return sec.h.Store().put(secretKey(key), base64.RawURLEncoding.EncodeToString(sealed))
 }
 
 // Get returns the secret kept under key, and reports whether there is
@@ -188,7 +192,7 @@ func (sec Secrets) Delete(key string) error {
 	if _, err := sec.ready(); err != nil {
 		return err
 	}
-	return sec.h.Store().deleteKey(secretPrefix + key)
+	return sec.h.Store().deleteKey(secretKey(key))
 }
 
 // Keys lists the keys of the extension's secrets that start with prefix,
@@ -197,7 +201,7 @@ func (sec Secrets) Delete(key string) error {
 func (sec Secrets) Keys(prefix string) []string {
 	s := sec.h.s
 	s.mu.RLock()
-	keys := s.extData.Keys(sec.h.Store().kind(), secretPrefix+prefix)
+	keys := s.extData.Keys(sec.h.Store().kind(), secretKey(prefix))
 	s.mu.RUnlock()
 	for i, key := range keys {
 		keys[i] = strings.TrimPrefix(key, secretPrefix)

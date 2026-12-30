@@ -6,6 +6,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 )
 
 // Uptime is an extension with a setting of its own.
@@ -34,8 +35,18 @@ func (u *Uptime) Init(r *aprond.Registrar) error {
 	return nil
 }
 
-// A server of your own is aprond with extensions: this is all of its main
-// function.
+// A server of your own is aprond, its default extensions, and yours:
+// this is all of its main function.
 func ExampleMain() {
 	aproncmd.Main(&Uptime{})
+}
+
+// Stock aprond with an extension of your own, and without federation.
+func ExampleNew() {
+	aproncmd.New(ext.Defaults().Without("remote")).Main(&Uptime{})
+}
+
+// A server that runs your extension, and none of aprond's defaults.
+func ExampleNew_minimal() {
+	aproncmd.New(ext.Minimal()).Main(&Uptime{})
 }

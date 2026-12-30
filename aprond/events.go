@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"bytes"
 	"container/heap"
 	"context"
 	"encoding/json/jsontext"
@@ -161,11 +162,14 @@ func (r *Registrar) Follow(fn func(ctx context.Context, e Event) error) {
 
 // followCursorKey keeps Follow's cursor in the extension's KV, and
 // FollowBy's floor; followPartitionPrefix starts the keys of FollowBy's
-// partitions' cursors.
+// partitions' cursors (followPartitionKey).
 const (
 	followCursorKey       = reservedKeyPrefix + "follow"
 	followPartitionPrefix = followCursorKey + "/"
 )
+
+// followPartitionKey keeps the cursor of FollowBy's partition name.
+func followPartitionKey(name string) string { return followPartitionPrefix + name }
 
 // FollowBy is Follow with a place for each partition of the log, which
 // partition names for each event, such as the remote rooms it goes out
@@ -554,7 +558,7 @@ func (f *partitioned) handle(ctx context.Context, p *place) {
 			})
 			return
 		}
-		if f.kv.put(followPartitionPrefix+p.name, int64(e.LogID)) != nil {
+		if f.kv.put(followPartitionKey(p.name), int64(e.LogID)) != nil {
 			return // the store is closed
 		}
 		f.mu.Lock()
@@ -732,7 +736,7 @@ func (f *partitioned) advance(store bool) error {
 		return err
 	}
 	for _, name := range stale {
-		if err := f.kv.deleteKey(followPartitionPrefix + name); err != nil {
+		if err := f.kv.deleteKey(followPartitionKey(name)); err != nil {
 			return err
 		}
 	}
@@ -986,4 +990,66 @@ func decodeMessageRecord(record []byte) (apron.Message, bool) {
 		return apron.Message{}, false
 	}
 	return m, true
+}
+
+// recordDecoders keep the decoders of recordExt, which every save of a
+// message may call.
+var recordDecoders = sync.Pool{New: func() any { return new(recordDecoder) }}
+
+type recordDecoder struct {
+	r   bytes.Reader
+	dec jsontext.Decoder
+}
+
+// recordExt is a copy of the value under name in the ext of a record's
+// object, nil for none, read without decoding the rest. The server encodes
+// records, so a member's name is never escaped.
+func recordExt(record jsontext.Value, name string) jsontext.Value {
+	if len(record) == 0 {
+		return nil
+	}
+	d := recordDecoders.Get().(*recordDecoder)
+	defer func() {
+		d.r.Reset(nil)
+		d.dec.Reset(&d.r)
+		recordDecoders.Put(d)
+	}()
+	d.r.Reset(record)
+	d.dec.Reset(&d.r)
+	if found := member(&d.dec, "ext"); !found {
+		return nil
+	}
+	if found := member(&d.dec, name); !found {
+		return nil
+	}
+	value, err := d.dec.ReadValue()
+	if err != nil {
+		return nil
+	}
+	return bytes.Clone(value)
+}
+
+// member reads the start of the object at dec, then its members up to the
+// one of name, before whose value it leaves dec, and reports whether there
+// is one.
+func member(dec *jsontext.Decoder, name string) bool {
+	if dec.PeekKind() != '{' {
+		return false
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return false
+	}
+	for dec.PeekKind() == '"' {
+		quoted, err := dec.ReadValue()
+		if err != nil {
+			return false
+		}
+		if len(quoted) == len(name)+2 && string(quoted[1:len(quoted)-1]) == name {
+			return true
+		}
+		if err := dec.SkipValue(); err != nil {
+			return false
+		}
+	}
+	return false
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -33,7 +34,7 @@ func (e testExtension) Init(r *Registrar) error { return e.init(r) }
 
 func extensionConfig(extensions ...Extension) Config {
 	config := DefaultConfig()
-	config.Extensions = extensions
+	config.Extensions = defaults().Add(extensions...)
 	return config
 }
 
@@ -193,7 +194,7 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 			counted := &closeCounter{Store: store.NewMemory()}
 			config := extensionConfig(testExtension{"demo", init})
 			config.Store = counted
-			if app, err := Open(config); err == nil {
+			if app, err := openTest(config); err == nil {
 				_ = app.Shutdown(context.Background())
 				t.Fatal("Open succeeded")
 			}
@@ -202,8 +203,8 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"emoji", "Bad", ""} {
-		if app, err := Open(extensionConfig(testExtension{name, func(*Registrar) error { return nil }})); err == nil {
+	for _, name := range []string{"oauth", "Bad", ""} {
+		if app, err := openTest(extensionConfig(testExtension{name, func(*Registrar) error { return nil }})); err == nil {
 			_ = app.Shutdown(context.Background())
 			t.Fatalf("Open with extension %q succeeded", name)
 		}
@@ -215,14 +216,14 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 		return nil
 	}})
 	config.StaticDir = t.TempDir()
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("a route on / beside StaticDir was accepted")
 	}
 
 	// Registering after Init panics.
 	var kept *Registrar
-	app, err := Open(extensionConfig(testExtension{"demo", func(r *Registrar) error { kept = r; return nil }}))
+	app, err := openTest(extensionConfig(testExtension{"demo", func(r *Registrar) error { kept = r; return nil }}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +234,21 @@ func TestExtensionRegistrationErrors(t *testing.T) {
 		}
 	}()
 	kept.Command(Command{Name: "late", Run: run})
+}
+
+// account and emoji are the server's own, fused with its core: no
+// extension takes their names.
+func TestFusedExtensionNames(t *testing.T) {
+	for _, name := range []string{"account", "emoji"} {
+		app, err := openTest(extensionConfig(testExtension{name, func(*Registrar) error { return nil }}))
+		if err == nil {
+			app.Shutdown(t.Context())
+			t.Fatalf("an extension named %s opened", name)
+		}
+		if !strings.Contains(err.Error(), "fused") {
+			t.Errorf("an extension named %s: %v", name, err)
+		}
+	}
 }
 
 // closeCounter is a store that counts its closes.
@@ -307,7 +323,7 @@ func TestExtensionFilter(t *testing.T) {
 			filtered.Add(1)
 			switch {
 			case strings.Contains(d.Text(), "spam"):
-				return Denied("No spam, " + d.From.ID)
+				return Denied("No spam, " + d.From().ID)
 			case strings.Contains(d.Text(), "break the body"):
 				// An embed that is not JSON cannot be encoded.
 				d.Body.Embeds = []jsontext.Value{jsontext.Value("{")}
@@ -366,6 +382,50 @@ func TestExtensionFilter(t *testing.T) {
 	}
 	if filtered.Load() != before {
 		t.Fatal("a message to an unknown room was filtered")
+	}
+}
+
+// A profile filter sees a me request before it is applied, and may refuse
+// it.
+func TestExtensionFilterProfile(t *testing.T) {
+	_, httpServer := newTestServer(t, extensionConfig(testExtension{"tz", func(r *Registrar) error {
+		r.FilterProfile(func(_ context.Context, u User, p apron.MeParams) error {
+			var zone string
+			if p.Ext.Get("tz", &zone) && zone == "Europe/Atlantis" {
+				return InvalidParams(zone + " is no time zone, " + u.Name)
+			}
+			return nil
+		})
+		return nil
+	}}))
+	c := dialTestClient(t, httpServer)
+	c.result(t, "me", "name", map[string]any{"name": "Ada"})
+	frame := c.call(t, "me", "atlantis", map[string]any{"ext": map[string]any{"tz": "Europe/Atlantis"}})
+	if errorCode(frame) != CodeInvalidParams || frame["error"].(map[string]any)["message"] != "Europe/Atlantis is no time zone, Ada" {
+		t.Fatalf("me with no zone = %#v", frame)
+	}
+	if result := c.result(t, "me", "oslo", map[string]any{"ext": map[string]any{"tz": "Europe/Oslo"}}); !strings.Contains(fmt.Sprint(result), "Europe/Oslo") {
+		t.Fatalf("me = %#v", result)
+	}
+}
+
+// Before a sign-in that only some may make, the server frame lists what an
+// extension advertises publicly, and not the rest.
+func TestAdvertisePublic(t *testing.T) {
+	config := extensionConfig(
+		testExtension{"open", func(r *Registrar) error { return r.AdvertisePublic(map[string]any{"v": 1}) }},
+		testExtension{"closed", func(r *Registrar) error { return r.Advertise(nil) }},
+	)
+	config.DisableGuests = true
+	config.EmailSender = LogEmailSender{}
+	_, httpServer := newTestServer(t, config)
+	_, frame := dialRaw(t, httpServer)
+	params := frame["params"].(map[string]any)
+	if capabilities := asList(params["capabilities"]); !slices.Contains(capabilities, any("ext:open")) || slices.Contains(capabilities, any("ext:closed")) {
+		t.Fatalf("capabilities = %v, want ext:open and not ext:closed", capabilities)
+	}
+	if ext := params["ext"].(map[string]any); ext["open"].(map[string]any)["v"] != float64(1) {
+		t.Fatalf("ext = %#v", ext)
 	}
 }
 
@@ -490,7 +550,7 @@ func TestBotIDs(t *testing.T) {
 		return err
 	}})
 	config.Store = memory
-	if app, err := Open(config); err == nil {
+	if app, err := openTest(config); err == nil {
 		_ = app.Shutdown(context.Background())
 		t.Fatal("a bot took a guest's user_id")
 	}
@@ -551,7 +611,7 @@ func TestSessionRefusesReentrantCalls(t *testing.T) {
 		// same session: that waits on itself, so it is refused. The bot's
 		// own Post takes a connection of its own, so it is not.
 		r.FilterMessage(func(ctx context.Context, d *Draft) error {
-			if d.From.ID == "loop" && d.Text() == "first" {
+			if d.From().ID == "loop" && d.Text() == "first" {
 				_, err := session.Post(ctx, "general", "second")
 				reentrant <- err
 				_, err = bot.Post(ctx, "general", "third")

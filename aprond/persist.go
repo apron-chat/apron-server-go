@@ -249,8 +249,12 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		return nil, err
 	}
 
-	if err := s.rooms.RestoreMessages(entries[entryMessage], records); err != nil {
+	unreadable, err := s.rooms.RestoreMessages(entries[entryMessage], records)
+	if err != nil {
 		return nil, err
+	}
+	if len(unreadable) > 0 {
+		s.logger.Warn("records left out of their messages, as they cannot be read", "log_ids", unreadable)
 	}
 	s.restoreIndexLocked()
 
@@ -332,15 +336,17 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	for _, id := range s.users.IDs() {
 		if u := s.users.Get(id); !u.Account() {
 			s.retireLocked(u)
+		} else if u.IsRemote() && u.Forgotten {
+			// What an earlier version kept of a remote user its link
+			// forgot, which this one keeps nothing of (Link.Forget).
+			s.retireLocked(u)
 		} else {
 			if u.IsRemote() {
 				s.indexRemoteUserLocked(u)
+				s.countRemoteLocked(u, 1)
 			}
 			if u.Link != "" {
 				s.indexLinkAccountLocked(u)
-			}
-			if u.IsRemote() && !u.Forgotten {
-				s.remoteUsers++
 			}
 			s.grantRolesLocked(u)
 			s.viewChangedLocked(u)

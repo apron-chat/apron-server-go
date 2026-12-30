@@ -87,7 +87,7 @@ func TestExternalEndpointTokenSurvivesRestart(t *testing.T) {
 	identity := &Identity{Subject: "idp:6", Name: "Ida"}
 	memory, dir := store.NewMemory(), t.TempDir()
 	configure := func(c *Config) {
-		c.Extensions = []Extension{ssoExtension(identity)}
+		c.Extensions = defaults().Add(ssoExtension(identity))
 		c.AllowAnyOrigin = true
 	}
 	_, httpServer, stop := startWith(t, memory, dir, configure)
@@ -642,7 +642,7 @@ func must[T any](value T, err error) T {
 func TestExternalRemembersConsent(t *testing.T) {
 	identity := &Identity{Subject: "idp:7", Name: "Rem", UserID: "rem"}
 	memory, dir := store.NewMemory(), t.TempDir()
-	configure := func(c *Config) { c.Extensions = []Extension{ssoExtension(identity)} }
+	configure := func(c *Config) { c.Extensions = defaults().Add(ssoExtension(identity)) }
 	_, httpServer, stop := startWith(t, memory, dir, configure)
 	defer func() { stop() }()
 	client := func(redirect string) *oauthtest.Client {

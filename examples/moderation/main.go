@@ -87,16 +87,18 @@ func (m *Moderation) notePost(_ context.Context, e aprond.Event) {
 }
 
 // filter refuses links from new accounts, keeps slow mode, and masks
-// words. Bots are trusted; edits are not slowed down.
+// words, by who saves the message (By), who may be another than its
+// sender (From) where an Editor lets them. Bots are trusted; edits are not
+// slowed down.
 func (m *Moderation) filter(_ context.Context, d *aprond.Draft) error {
-	if d.From.Bot {
+	if d.By.Bot {
 		return nil
 	}
-	if linkPattern.MatchString(d.Text()) && !m.mayLink(d.From) {
+	if linkPattern.MatchString(d.Text()) && !m.mayLink(d.By) {
 		return aprond.Denied(fmt.Sprintf("New accounts can post links once they are %s old", m.Settings.LinkAge))
 	}
-	if d.MessageID == 0 && !moderates(d.From) {
-		if wait := m.slowed(d.RoomID, d.From.ID); wait > 0 {
+	if d.MessageID == 0 && !moderates(d.By) {
+		if wait := m.slowed(d.RoomID, d.By.ID); wait > 0 {
 			return aprond.RetryAfter("Slow mode is on in this room", wait)
 		}
 	}

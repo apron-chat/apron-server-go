@@ -6,6 +6,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 )
 
 // linkConn signs in to the owner as the mirror's link, with the latest
@@ -68,7 +69,7 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 	// The owner writes as dave@b.example, whom B never sent anything for:
 	// a message, and a reactions set on Carol's message.
 	conn := w.linkConn()
-	asDave := map[string]any{apron.RemoteExt: map[string]string{"user_id": "dave"}}
+	asDave := map[string]any{remote.Key: map[string]string{"user_id": "dave"}}
 	if _, err := conn.CallID(ctx, "forged:1", "message", map[string]any{"room_id": w.ownerRoom, "body": map[string]string{"text": "forged as dave"}, "ext": asDave}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestOwnerCannotWriteAsMirrorUsers(t *testing.T) {
 	// edit of Carol's copy, and his deletion of Bob's; Carol's edit of
 	// Bob's.
 	m := w.mirror()
-	dave := apron.User{UserID: "dave@b.example", Ext: apron.Ext{}.With(apron.RemoteExt, apron.Remote{Server: addressB, UserID: "dave"})}
+	dave := apron.User{UserID: "dave@b.example", Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: addressB, UserID: "dave"})}
 	carol := apron.User{UserID: "carol"}
 	forged := []apron.Message{
 		{MessageID: hers, LogID: hers + 1, RoomID: w.ownerRoom, From: dave, Body: apron.Body{Text: "hijacked by dave"}},

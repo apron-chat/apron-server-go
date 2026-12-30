@@ -14,6 +14,7 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/aprontest"
+	"github.com/apron-chat/apron-server-go/apron/ext/commandlist"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/apron/server/commands"
 )
@@ -56,14 +57,14 @@ func testRouter(t *testing.T) *commands.Router {
 	router.MustAdd(
 		commands.Command{
 			Name:  "echo",
-			Forms: []commands.Form{{Usage: "/echo   <text>\n more", Help: "say it\n  back", Group: commands.GroupAll}},
+			Forms: []commands.Form{{Usage: "/echo   <text>\n more", Help: "say it\n  back", Group: commandlist.GroupAll}},
 			Run:   echo,
 		},
 		commands.Command{
 			Name: "topic",
 			Forms: []commands.Form{{
 				Hint: "<text>", Help: "set the topic",
-				Uses: []string{commands.FieldRoom}, Requires: []string{commands.FieldRoom},
+				Uses: []string{commandlist.FieldRoom}, Requires: []string{commandlist.FieldRoom},
 				May: func(_ context.Context, _ *server.Conn, roomID string) bool { return roomID != "lobby" },
 			}},
 			Run: echo,
@@ -72,8 +73,8 @@ func testRouter(t *testing.T) *commands.Router {
 		commands.Command{
 			Name: "ban",
 			Forms: []commands.Form{{
-				Usage: "/ban @user", Help: "ban someone", Group: commands.GroupAdmin, May: admin,
-				Uses: []string{commands.FieldMentions}, Requires: []string{commands.FieldMentions},
+				Usage: "/ban @user", Help: "ban someone", Group: commandlist.GroupAdmin, May: admin,
+				Uses: []string{commandlist.FieldMentions}, Requires: []string{commandlist.FieldMentions},
 			}},
 			Run: func(_ context.Context, call *commands.Call) error {
 				if len(call.Params.Body.Mentions) != 1 {
@@ -97,13 +98,13 @@ func testRouter(t *testing.T) *commands.Router {
 
 func connect(t *testing.T, router *commands.Router) (*aprontest.Client, *aprontest.Client) {
 	srv := server.New(&backend{}, server.Config{Commands: router, Logger: slog.New(slog.DiscardHandler)})
-	srv.Handle(commands.ListMethod, router.ListHandler())
+	srv.Handle(commandlist.Method, router.ListHandler())
 	var clients []*aprontest.Client
 	for range 2 {
 		c, _ := aprontest.SignIn(t, srv, map[string]any{"scheme": "guest"})
 		clients = append(clients, c)
 	}
-	if !slices.Contains(clients[0].ServerInfo().Capabilities, commands.ListMethod) {
+	if !slices.Contains(clients[0].ServerInfo().Capabilities, commandlist.Method) {
 		t.Fatalf("capabilities: %v", clients[0].ServerInfo().Capabilities)
 	}
 	return clients[0], clients[1]
@@ -213,7 +214,7 @@ func TestHelpAndList(t *testing.T) {
 		}
 	}
 
-	raw, err := guest.Call(timeout(t), commands.ListMethod, nil)
+	raw, err := guest.Call(timeout(t), commandlist.Method, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +227,7 @@ func TestHelpAndList(t *testing.T) {
 	if string(raw) != want {
 		t.Errorf("list:\n%s\nwant\n%s", raw, want)
 	}
-	var list commands.ListResult
+	var list commandlist.Result
 	if err := json.Unmarshal(raw, &list); err != nil || len(list.Commands) != 5 {
 		t.Fatalf("list: %+v %v", list, err)
 	}
@@ -397,7 +398,7 @@ func TestBeforeAndSkipChecks(t *testing.T) {
 		commands.Command{
 			Name: "kick",
 			Forms: []commands.Form{{
-				Uses: []string{commands.FieldRoom, commands.FieldMentions}, Requires: []string{commands.FieldRoom, commands.FieldMentions},
+				Uses: []string{commandlist.FieldRoom, commandlist.FieldMentions}, Requires: []string{commandlist.FieldRoom, commandlist.FieldMentions},
 				May: admin,
 			}},
 			Run:        ran,
@@ -504,7 +505,7 @@ func TestDataSkipChecksAndUnlisted(t *testing.T) {
 	router.MustAdd(
 		commands.Command{
 			Name:  "ban",
-			Forms: []commands.Form{{Uses: []string{commands.FieldMentions}, Requires: []string{commands.FieldMentions}, May: admin}},
+			Forms: []commands.Form{{Uses: []string{commandlist.FieldMentions}, Requires: []string{commandlist.FieldMentions}, May: admin}},
 			Run:   run,
 		},
 		commands.Command{Name: "b", Forms: []commands.Form{{Help: "an alias", May: admin}}, Run: run, Unlisted: true},
@@ -543,7 +544,7 @@ func TestDataSkipChecksAndUnlisted(t *testing.T) {
 	if err != nil || len(texts) != 1 || strings.Contains(texts[0], "alias") || !strings.Contains(texts[0], "/ban") {
 		t.Errorf("/help: %q %v", texts, err)
 	}
-	raw, err := admin.Call(timeout(t), commands.ListMethod, nil)
+	raw, err := admin.Call(timeout(t), commandlist.Method, nil)
 	if want := `{"commands":[{"description":"list the commands you can use here","group":"all","name":"help"},{"name":"ban","requires":["body.mentions"],"uses":["body.mentions"]}]}`; err != nil || string(raw) != want {
 		t.Errorf("list: %s %v, want %s", raw, err, want)
 	}

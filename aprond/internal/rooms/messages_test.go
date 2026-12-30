@@ -102,7 +102,7 @@ func TestRedactedRestored(t *testing.T) {
 		}
 	}
 	again := newTable()
-	if err := again.RestoreMessages(entries, records); err != nil {
+	if _, err := again.RestoreMessages(entries, records); err != nil {
 		t.Fatal(err)
 	}
 	if got := redacted(again.Message("1")); !slices.Equal(got, []bool{true, true, false}) {
@@ -145,7 +145,7 @@ func TestReactions(t *testing.T) {
 		records[record.ID] = record
 	}
 	again := newTable()
-	if err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, records); err != nil {
+	if _, err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, records); err != nil {
 		t.Fatal(err)
 	}
 	restored := again.Message(m.ID())
@@ -156,7 +156,7 @@ func TestReactions(t *testing.T) {
 		t.Errorf("message is stored again as\n%s\nwant\n%s", stored.Value, entry.Value)
 	}
 	gone := newTable()
-	if err := gone.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, nil); err != nil || gone.Message(m.ID()) != nil {
+	if _, err := gone.RestoreMessages(map[string]jsontext.Value{m.ID(): entry.Value}, nil); err != nil || gone.Message(m.ID()) != nil {
 		t.Error("a message without its records was restored")
 	}
 }
@@ -190,7 +190,7 @@ func TestRemoteIDs(t *testing.T) {
 		records[record.ID] = record
 	}
 	again := newTable()
-	if err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entries[0].Value}, records); err != nil {
+	if _, err := again.RestoreMessages(map[string]jsontext.Value{m.ID(): entries[0].Value}, records); err != nil {
 		t.Fatal(err)
 	}
 	if got := again.Message(m.ID()).Remotes(); !slices.Equal(got, ids) {
@@ -239,7 +239,7 @@ func TestManyReactionsLag(t *testing.T) {
 	}
 	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": MessageEntry(m).Value} {
 		restored := newTable()
-		if err := restored.RestoreMessages(map[string]jsontext.Value{"1": entry}, records); err != nil {
+		if _, err := restored.RestoreMessages(map[string]jsontext.Value{"1": entry}, records); err != nil {
 			t.Fatal(err)
 		}
 		if got := restored.Message("1").Reactions(); !reflect.DeepEqual(got, want) {
@@ -268,7 +268,7 @@ func TestRestoredAuthorsShared(t *testing.T) {
 		entries[m.ID()] = MessageEntry(m).Value
 	}
 	again := newTable()
-	if err := again.RestoreMessages(entries, records); err != nil {
+	if _, err := again.RestoreMessages(entries, records); err != nil {
 		t.Fatal(err)
 	}
 	ext := func(id string) uintptr { return reflect.ValueOf(again.Message(id).From().Ext).Pointer() }
@@ -277,5 +277,99 @@ func TestRestoredAuthorsShared(t *testing.T) {
 	}
 	if from := again.Message("3").From(); !reflect.DeepEqual(from, authors[2]) {
 		t.Fatalf("restored %+v", from)
+	}
+}
+
+// A restore finds a message's snapshots from the current one its entry
+// names, each naming the one before; past one that is gone, as retention
+// can leave a moved message's, and in records stored before they named it,
+// by the message_id they carry, or as an entry of such a store lists them.
+// It leaves out, and returns, a record that is no message snapshot, and
+// leaves out one later than the current snapshot.
+func TestRestoreSnapshots(t *testing.T) {
+	table := newTable()
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	m := table.NewMessage("1", roomlog.Author{UserID: "ada"}, "ada")
+	for _, text := range []string{"one", "two", "three", "four"} {
+		snapshot(table, m, general.ID(), text)
+	}
+	kept := m.Records()
+	for i, record := range kept {
+		want := int64(0)
+		if i > 0 {
+			want = kept[i-1].ID
+		}
+		if record.Prev != want {
+			t.Fatalf("snapshot %d names %d as the previous one, want %d", i, record.Prev, want)
+		}
+	}
+	entry := MessageEntry(m).Value
+	odd := func(id int64, raw string) *roomlog.Record {
+		return &roomlog.Record{ID: id, Kind: roomlog.KindMessage, Raw: jsontext.Value(raw), Rooms: []string{general.ID()}}
+	}
+	last := kept[3].ID
+	later := `{"body":{"text":"later"},"from":{"user_id":"ada"},"log_id":"` + roomlog.FormatID(last+10) + `","message_id":"1","room_id":"general"}`
+	for _, c := range []struct {
+		name       string
+		entry      jsontext.Value
+		keep       []int
+		noPrev     bool
+		odd        []*roomlog.Record
+		want       []int
+		unreadable []int64
+	}{
+		{name: "chained", keep: []int{0, 1, 2, 3}, want: []int{0, 1, 2, 3}},
+		{name: "stored before prev", keep: []int{0, 1, 2, 3}, noPrev: true, want: []int{0, 1, 2, 3}},
+		{name: "listed", entry: jsontext.Value(string(entry[:len(entry)-1]) + `,"records":[` + roomlog.FormatID(kept[0].ID) + `,` + roomlog.FormatID(kept[1].ID) + `,` + roomlog.FormatID(kept[2].ID) + `,` + roomlog.FormatID(last) + `]}`),
+			keep: []int{0, 1, 2, 3}, noPrev: true, want: []int{0, 1, 2, 3}},
+		{name: "past a gap", keep: []int{0, 2, 3}, want: []int{0, 2, 3}},
+		{name: "current gone", keep: []int{0, 1, 2}, want: []int{0, 1, 2}},
+		{name: "unreadable", keep: []int{0, 1, 2, 3}, odd: []*roomlog.Record{odd(last+1, `"x"`), odd(last+2, `{"message_id":1}`)},
+			want: []int{0, 1, 2, 3}, unreadable: []int64{last + 1, last + 2}},
+		{name: "later", keep: []int{0, 1, 2, 3}, odd: []*roomlog.Record{odd(last+10, later)}, want: []int{0, 1, 2, 3}},
+		{name: "none kept", want: nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			records := map[int64]*roomlog.Record{}
+			for _, i := range c.keep {
+				// As the store keeps it: without Message or Redacted.
+				r := kept[i]
+				records[r.ID] = &roomlog.Record{ID: r.ID, Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Prev: r.Prev}
+				if c.noPrev {
+					records[r.ID].Prev = 0
+				}
+			}
+			for _, r := range c.odd {
+				records[r.ID] = r
+			}
+			if c.entry == nil {
+				c.entry = entry
+			}
+			again := newTable()
+			unreadable, err := again.RestoreMessages(map[string]jsontext.Value{"1": c.entry}, records)
+			if err != nil || !slices.Equal(unreadable, c.unreadable) {
+				t.Fatalf("unreadable %v, %v; want %v", unreadable, err, c.unreadable)
+			}
+			restored := again.Message("1")
+			if c.want == nil {
+				if restored != nil {
+					t.Fatal("a message none of whose records is kept was restored")
+				}
+				return
+			}
+			var got, want []int64
+			for _, r := range restored.Records() {
+				got = append(got, r.ID)
+			}
+			for _, i := range c.want {
+				want = append(want, kept[i].ID)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("records %v, want %v", got, want)
+			}
+			if text := restored.Current().Body.Text; text != []string{"one", "two", "three", "four"}[c.want[len(c.want)-1]] {
+				t.Fatalf("current %q", text)
+			}
+		})
 	}
 }

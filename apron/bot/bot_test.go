@@ -133,15 +133,9 @@ func (c *chat) RoomList(context.Context, *server.Conn, apron.RoomListParams, ser
 	return apron.Unsupported("No rooms")
 }
 
-// *server.Local is the in-process apron.Conn.
-var _ apron.Conn = (*server.Local)(nil)
-
 // local dials Local connections on s with options, as a bot's.
 func local(s *server.Server, options server.LocalOptions) apron.Dialer {
-	return func(_ context.Context, onFrame func(apron.Frame)) (apron.Conn, error) {
-		options.OnFrame = onFrame
-		return s.Local(options)
-	}
+	return s.Dialer(options)
 }
 
 func timeout(t *testing.T) context.Context {

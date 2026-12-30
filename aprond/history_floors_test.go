@@ -78,7 +78,7 @@ func TestOnHistory(t *testing.T) {
 		}
 		return nil
 	}}
-	bs := newBenchServer(t, Config{Store: st, HistoryRecords: 3, Extensions: []Extension{w}})
+	bs := newBenchServer(t, Config{Store: st, HistoryRecords: 3, Extensions: defaults().Add(w)})
 	if err := bs.s.settle(bs.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestOnHistoryRetries(t *testing.T) {
 			}
 			return nil
 		}}
-		bs := newBenchServer(t, Config{HistoryRecords: 3, Extensions: []Extension{w}})
+		bs := newBenchServer(t, Config{HistoryRecords: 3, Extensions: defaults().Add(w)})
 		postN(t, bs.guest(), 10)
 		retainNow(bs.s, time.Now())
 		synctest.Wait()

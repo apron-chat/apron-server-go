@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,6 +19,9 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/editors"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/aprondtest"
 	"github.com/apron-chat/apron-server-go/store"
@@ -206,9 +210,9 @@ func withText(text string) func(apron.Message) bool {
 }
 
 // remoteOf is a message's or a user's ext.remote.
-func remoteOf(ext apron.Ext) apron.Remote {
-	remote, _ := ext.Remote()
-	return remote
+func remoteOf(ext apron.Ext) remote.Ext {
+	origin, _ := remote.Of(ext)
+	return origin
 }
 
 func testContext(t *testing.T) context.Context {
@@ -229,9 +233,9 @@ func TestOwnerToMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied := find(t, w.bob, w.mirrorRoom, withText("hello from A"))
-	remote := remoteOf(copied.Ext)
-	if copied.From.UserID != "carol@a.example" || remote.Server != addressA || remote.RoomID != w.ownerRoom || remote.MessageID != id.String() || remote.At != id {
-		t.Fatalf("the copy: %+v, %+v", copied, remote)
+	origin := remoteOf(copied.Ext)
+	if copied.From.UserID != "carol@a.example" || origin.Server != addressA || origin.RoomID != w.ownerRoom || origin.MessageID != id.String() || origin.At != id {
+		t.Fatalf("the copy: %+v, %+v", copied, origin)
 	}
 	if from := remoteOf(copied.From.Ext); from.Server != addressA || from.UserID != "carol" {
 		t.Fatalf("the copy's author: %+v", copied.From)
@@ -445,6 +449,23 @@ func TestMemberships(t *testing.T) {
 	}
 }
 
+// A guest of the mirror's who joined a mirror room leaves it on the owner
+// too as it disconnects, though it is gone by the time its leave is sent.
+func TestGuestLeavesAsItGoes(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	guest := w.b.Guest("Gus")
+	if err := guest.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+		t.Fatal(err)
+	}
+	onOwner := guest.UserID + "@b.example"
+	eventually(t, "the guest's join on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), onOwner) })
+	if err := guest.Conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the guest's leave on A", func() bool { return !slices.Contains(memberIDs(t, w.carol, w.ownerRoom), onOwner) })
+}
+
 // mirrorThread is B's mirror thread of A's thread, waiting for it.
 func (w *world) mirrorThread(ownerThread string) string {
 	w.t.Helper()
@@ -518,7 +539,8 @@ func TestThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	onA := find(t, w.carol, ownerThread, withText("first question"))
-	if find(t, w.bob, bobs.RoomID, func(m apron.Message) bool { return m.MessageID == posted }).Ext.Remote(); remoteOf(onA.Ext).UserID != "bob" {
+	find(t, w.bob, bobs.RoomID, func(m apron.Message) bool { return m.MessageID == posted })
+	if remoteOf(onA.Ext).UserID != "bob" {
 		t.Fatalf("Bob's post on A: %+v", onA)
 	}
 	if err := w.bob.Call("room_set", map[string]any{"room_id": bobs.RoomID, "title": "Questions (renamed)"}, nil); err != nil {
@@ -734,7 +756,7 @@ func TestPrivateRooms(t *testing.T) {
 	if room := roomOf(t, w.dave, w.mirrorRoom); !room.Private || room.Title != "Ops" || room.Description != "Where ops happen" {
 		t.Fatalf("the mirror room: %+v", room)
 	}
-	if links := roomOf(t, w.carol, w.ownerRoom).Ext.RemoteLinks(); !slices.Equal(links, []string{addressB}) {
+	if links := remote.Links(roomOf(t, w.carol, w.ownerRoom).Ext); !slices.Equal(links, []string{addressB}) {
 		t.Fatalf("the owner's room's links: %v", links)
 	}
 	id, _ := w.carol.Post(w.ownerRoom, "secret")
@@ -805,6 +827,40 @@ func TestOwnerDown(t *testing.T) {
 	}
 	if len(messages(t, w.bob, w.mirrorRoom)) == 0 && false {
 		t.Fatal("no reads")
+	}
+}
+
+// Shared editing (ext:editors) does not cross the link: a mirror user's
+// message or save in a mirror room that carries ext.editors is refused
+// here, and so is a save of another's copy, with A down, so that neither
+// reached the owner; ext.editors in a local room is the server's.
+func TestEditorsStayHere(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	mine, err := w.bob.Post(w.mirrorRoom, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "carol's"); err != nil {
+		t.Fatal(err)
+	}
+	carols := find(t, w.bob, w.mirrorRoom, withText("carol's"))
+	_ = w.a.Shutdown(testContext(t))
+	grant := map[string]any{editors.Key: map[string]any{"body.text": editors.Mentioned}}
+	body := map[string]any{"text": "shared"}
+	for _, params := range []map[string]any{
+		{"room_id": w.mirrorRoom, "body": body, "ext": grant},
+		{"room_id": w.mirrorRoom, "message_id": mine, "body": body, "ext": grant},
+	} {
+		if e, ok := w.bob.Call("message", params, nil).(*apron.Error); !ok || e.Code != apron.CodeInvalidParams {
+			t.Fatalf("%v: %v", params, e)
+		}
+	}
+	if e, ok := w.bob.Edit(w.mirrorRoom, carols.MessageID, "bob's").(*apron.Error); !ok || e.Code != apron.CodeDenied {
+		t.Fatalf("a save of carol's: %v", e)
+	}
+	if err := w.bob.Call("message", map[string]any{"room_id": "general", "body": body, "ext": grant}, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -888,8 +944,347 @@ func TestRemoteList(t *testing.T) {
 		t.Fatal(err)
 	}
 	mirroring(MirrorRefused)
-	list(w.dave, "of a.example: mirroring, not connected: a.example refused its token, or /remote revoke forgot it")
+	list(w.dave, "of a.example: stopped: a.example refused its token, until a new /remote connect")
 	list(w.carol, "Ops (`"+w.ownerRoom+"`); not connected")
+}
+
+// A mirror whose token the owner refuses forgets it, and dials the owner
+// no more, across a restart too: its mirror rooms keep their copies, are
+// told why they stopped, and refuse writes, until a /remote connect with a
+// new invite, from which they go on from where they stopped.
+func TestRefusedMirrorStops(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.bob.Post(w.mirrorRoom, "before the refusal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror is refused", func() bool {
+		state, _ := w.fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	if !w.mirror().revoked() {
+		t.Fatal("the mirror keeps the token the owner refused")
+	}
+	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool {
+		return m.From.UserID == "~room" && strings.Contains(m.Body.Text, "which refused this server's link")
+	})
+	refused := func(c *aprondtest.Client) {
+		t.Helper()
+		_, err := c.Post(w.mirrorRoom, "after the refusal")
+		if e, ok := errors.AsType[*apron.Error](err); !ok || e.Code != apron.CodeDenied || !strings.Contains(e.Message, "a.example refused this server's link") {
+			t.Fatalf("a write in a stopped mirror room: %v", err)
+		}
+	}
+	refused(w.bob)
+	find(t, w.bob, w.mirrorRoom, withText("before the refusal"))
+
+	// A restart keeps it stopped.
+	_ = w.b.Shutdown(testContext(t))
+	if _, err := w.carol.Post(w.ownerRoom, "while stopped"); err != nil {
+		t.Fatal(err)
+	}
+	b, fb := serve(t, addressB, w.storeB, addressA+"="+w.a.WebSocketURL())
+	w.b, w.fb = b, fb
+	w.fa.dial[addressB] = b.WebSocketURL()
+	eventually(t, "the mirror is refused after a restart", func() bool {
+		state, _ := fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	dave := b.Member("dave2", aprond.RoleAdmin)
+	if err := dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused(dave)
+
+	// A new invite: the room goes on from where it stopped.
+	if notices, err := dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "from where it stopped") {
+		t.Fatalf("connect after the refusal: %q, %v", notices, err)
+	}
+	w.connected()
+	find(t, dave, w.mirrorRoom, withText("while stopped"))
+	if _, err := dave.Post(w.mirrorRoom, "after the new invite"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.carol, w.ownerRoom, withText("after the new invite"))
+}
+
+// The users of a server whose link ended for good go, on both sides:
+// once the owner revoked the mirror's tokens, its users there, and the
+// owner's users on the mirror, which the owner refuses then; while a
+// connection that only closed keeps them. What they wrote stays, and a
+// new invite makes them again: the mirror room takes the owner's members
+// from its list.
+func TestRevokeForgetsUsers(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.bob.Post(w.mirrorRoom, "from bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.carol, w.ownerRoom, withText("from bob"))
+	find(t, w.dave, w.mirrorRoom, withText("from carol"))
+	members := func(c *aprondtest.Client, room, userID string) bool {
+		return slices.Contains(memberIDs(t, c, room), userID)
+	}
+	if !members(w.carol, w.ownerRoom, "bob@b.example") || !members(w.dave, w.mirrorRoom, "carol@a.example") {
+		t.Fatal("the remote users are not members")
+	}
+	usersA, usersB := w.a.Stats().RemoteUsers, w.b.Stats().RemoteUsers
+	if usersA == 0 || usersB == 0 {
+		t.Fatalf("remote users: A %d, B %d", usersA, usersB)
+	}
+
+	// A connection that closes keeps them.
+	m := w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	w.disconnected()
+	w.connected()
+	if w.a.Stats().RemoteUsers != usersA || w.b.Stats().RemoteUsers != usersB || !members(w.carol, w.ownerRoom, "bob@b.example") {
+		t.Fatalf("a reconnection forgot users: A %d, B %d", w.a.Stats().RemoteUsers, w.b.Stats().RemoteUsers)
+	}
+
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both forget the other's users", func() bool {
+		return w.a.Stats().RemoteUsers == 0 && w.b.Stats().RemoteUsers == 0
+	})
+	if members(w.carol, w.ownerRoom, "bob@b.example") || members(w.dave, w.mirrorRoom, "carol@a.example") {
+		t.Fatal("a forgotten user is a member")
+	}
+	if _, ok := w.fa.host.User("bob@b.example"); ok {
+		t.Fatal("A keeps bob@b.example")
+	}
+	// Nor what the mirror noted of which user is which.
+	kv, m := w.fb.host.Store(), w.mirror()
+	if ids := append(kv.Keys(m.prefix(kindOwnerUser)), kv.Keys(m.prefix(kindLocalUser))...); len(ids) > 0 {
+		t.Fatalf("B keeps the ID map %v", ids)
+	}
+	if m := find(t, w.carol, w.ownerRoom, withText("from bob")); m.From.UserID != "bob@b.example" || m.From.Name == "" {
+		t.Fatalf("a forgotten user's message on A: %+v", m.From)
+	}
+	if m := find(t, w.dave, w.mirrorRoom, withText("from carol")); m.From.UserID != "carol@a.example" {
+		t.Fatalf("a forgotten user's message on B: %+v", m.From)
+	}
+
+	// A new invite makes them again.
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	w.connected()
+	eventually(t, "the owner's members are back in the mirror room", func() bool {
+		return members(w.dave, w.mirrorRoom, "carol@a.example")
+	})
+	if _, err := w.carol.Post(w.ownerRoom, "carol again"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("carol again"))
+	if _, err := w.bob.Post(w.mirrorRoom, "bob again"); err != nil {
+		t.Fatal(err)
+	}
+	if m := find(t, w.carol, w.ownerRoom, withText("bob again")); m.From.UserID != "bob@b.example" {
+		t.Fatalf("bob made again on A: %+v", m.From)
+	}
+}
+
+// The owner gets back the mirror's members that it lacks, as the mirror
+// compares its member list with the mirror room's as it connects: those
+// who never wrote too, once a revoke forgot them and a new invite links
+// the servers again, in each room; while a connection that only closed
+// joins no one.
+func TestMirrorRejoinsItsMembers(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	devRoom, err := w.carol.CreateRoom("Dev", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devMirror := w.share(devRoom)
+	frank := w.b.Member("frank")
+	if err := frank.Call("me", map[string]any{"name": "Frank"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range []string{w.mirrorRoom, devMirror} {
+		if err := w.dave.Call("room_join", map[string]string{"room_id": room, "user_id": "frank"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "frank's name is on A", func() bool { return w.nameOnA("frank") == "Frank" })
+	members := func(c *aprondtest.Client, room, userID string) bool {
+		return slices.Contains(memberIDs(t, c, room), userID)
+	}
+	inBoth := func() bool {
+		return members(w.carol, w.ownerRoom, "frank@b.example") && members(w.carol, devRoom, "frank@b.example")
+	}
+	eventually(t, "frank is a member of both rooms on A", inBoth)
+	before := memberIDs(t, w.carol, w.ownerRoom)
+
+	// A connection that closes joins no one again.
+	m := w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	w.disconnected()
+	w.connected()
+	if _, err := w.carol.Post(w.ownerRoom, "after the reconnection"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("after the reconnection"))
+	if got := memberIDs(t, w.carol, w.ownerRoom); !slices.Equal(got, before) {
+		t.Fatalf("members on A after a reconnection: %v, before %v", got, before)
+	}
+
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both forget the other's users", func() bool {
+		return w.a.Stats().RemoteUsers == 0 && w.b.Stats().RemoteUsers == 0
+	})
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	w.connected()
+	eventually(t, "frank, bob, and dave are members on A again", func() bool {
+		ids := memberIDs(t, w.carol, w.ownerRoom)
+		return slices.Contains(ids, "frank@b.example") && slices.Contains(ids, "bob@b.example") && slices.Contains(ids, "dave@b.example")
+	})
+	if u, ok := w.fa.host.User("frank@b.example"); !ok || u.Remote.UserID != "frank" {
+		t.Fatalf("frank on A: %+v", u)
+	}
+	// With their names, which the mirror sends again.
+	eventually(t, "frank's name is on A again", func() bool { return w.nameOnA("frank") == "Frank" })
+	// Each of those joins answered: one whose answer the closing below lost
+	// would be sent again with its request id, which the owner answers as it
+	// did, before it forgot.
+	eventually(t, "the joins that wait", func() bool { return len(w.fb.host.Store().Keys(w.mirror().prefix(kindPending))) == 0 })
+
+	// An owner that lost its remote users, as one that keeps them in
+	// memory alone does as it restarts, gets them back as the mirror
+	// connects again.
+	if _, err := w.fa.peer(addressB).link.ForgetUsers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if members(w.carol, w.ownerRoom, "frank@b.example") || members(w.carol, devRoom, "frank@b.example") {
+		t.Fatal("A kept frank")
+	}
+	m = w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	w.disconnected()
+	w.connected()
+	eventually(t, "frank is a member of both rooms on A once more", inBoth)
+	eventually(t, "frank's name is on A once more", func() bool { return w.nameOnA("frank") == "Frank" })
+}
+
+// A mirror's /remote revoke has the link leave the owner's rooms and
+// threads, while it is connected, so that the owner knows; and the names
+// of this server's users reach an owner that forgot them, with their
+// next requests, once a new invite connects it.
+func TestMirrorRevokeLeaves(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	ownerThread := w.thread(w.ownerRoom, "Plans")
+	w.mirrorThread(ownerThread)
+	if err := w.bob.Call("me", map[string]any{"name": "Bob B"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.bob.Post(w.mirrorRoom, "from bob"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "bob's name is on A", func() bool { return w.nameOnA("bob") == "Bob B" })
+	account, _ := w.fa.peer(addressB).link.AccountID()
+	member := func(room string) bool {
+		ids, _ := w.fa.host.MemberIDs(room)
+		return slices.Contains(ids, account)
+	}
+	for _, room := range []string{w.ownerRoom, ownerThread} {
+		if !member(room) {
+			t.Fatalf("the link is no member of %s on A", room)
+		}
+	}
+	if _, err := w.dave.Command("general", "/remote revoke "+addressA); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the link leaves the room and its thread on A", func() bool {
+		return !member(w.ownerRoom) && !member(ownerThread)
+	})
+	if s, ok := w.fb.shareOf(w.mirrorRoom); !ok || s.stopped() {
+		t.Fatalf("the mirror room stopped: %+v", s)
+	}
+
+	// A that forgot bob in between gets his name again.
+	if _, err := w.fa.peer(addressB).link.ForgetUsers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := w.dave.Command("general", "/remote connect "+w.inviteTo(w.ownerRoom)); err != nil || !strings.Contains(notices[0], "again") {
+		t.Fatalf("connect after revoke: %q, %v", notices, err)
+	}
+	w.connected()
+	eventually(t, "bob is back on A with his name", func() bool { return w.nameOnA("bob") == "Bob B" })
+}
+
+// The owner's users go from the mirror once every mirror room of its stops,
+// when this server shares no room with it.
+func TestStoppedMirrorForgetsUsers(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.carol.Post(w.ownerRoom, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, w.mirrorRoom, withText("from carol"))
+	if w.b.Stats().RemoteUsers == 0 {
+		t.Fatal("no remote users on B")
+	}
+	if _, err := w.carol.Command(w.ownerRoom, "/remote unshare"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror forgets the owner's users", func() bool { return w.b.Stats().RemoteUsers == 0 })
+	if m := find(t, w.dave, w.mirrorRoom, withText("from carol")); m.From.UserID != "carol@a.example" {
+		t.Fatalf("a forgotten user's message: %+v", m.From)
+	}
+}
+
+// A mirror at its link's cap on remote users leaves out what the owner
+// says of a new user, and applies the rest.
+func TestMirrorAtItsCap(t *testing.T) {
+	t.Parallel()
+	a, fa := serve(t, addressA, nil)
+	carol := a.Member("carol", aprond.RoleAdmin)
+	room, err := carol.CreateRoom("Ops", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, fb := serveTuned(t, addressB, nil, nil, func(f *Federation) { f.maxUsers = 1 }, addressA+"="+a.WebSocketURL())
+	fa.dial[addressB] = b.WebSocketURL()
+	w := &world{t: t, a: a, b: b, fa: fa, fb: fb, carol: carol, dave: b.Member("dave", aprond.RoleAdmin)}
+	mirrorRoom := w.share(room)
+	erin := a.Member("erin")
+	if err := carol.Call("room_join", map[string]string{"room_id": room, "user_id": "erin"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := erin.Post(room, "from erin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.Post(room, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.dave, mirrorRoom, withText("from carol"))
+	if n := b.Stats().RemoteUsers; n != 1 {
+		t.Fatalf("B has %d remote users, past its cap", n)
+	}
+	for _, m := range messages(t, w.dave, mirrorRoom) {
+		if m.Body.Text == "from erin" {
+			t.Fatalf("copied a message of a user past the cap: %+v", m)
+		}
+	}
 }
 
 // A room shared while the mirror reads the owner's log already is read
@@ -913,13 +1308,37 @@ func TestSecondShare(t *testing.T) {
 	find(t, w.bob, w.mirrorRoom, func(m apron.Message) bool { return remoteOf(m.Ext).MessageID == first.String() })
 }
 
-// A mirror with a linger closes its connection once it has nothing to do,
-// and the owner's webhook call wakes it for the owner's next record; its
-// users' writes wake it too.
-func TestMirrorSleepsAndWakes(t *testing.T) {
+// The mirror room of a room without a title starts with the owner's host
+// as its title.
+func TestUntitledShare(t *testing.T) {
 	t.Parallel()
-	// B's address is a listener of the test's, which passes the owner's
-	// webhook calls on to B: a link's webhook is on its server's host.
+	w := setUp(t, false)
+	var created apron.RoomSetResult
+	if err := w.carol.Call("room_set", map[string]any{"description": "no title"}, &created); err != nil {
+		t.Fatal(err)
+	}
+	if room := roomOf(t, w.carol, created.RoomID); room.Title != "" {
+		t.Fatalf("the owner's room has the title %q", room.Title)
+	}
+	if room := roomOf(t, w.dave, w.share(created.RoomID)); room.Title != "a.example" || room.Description != "no title" {
+		t.Fatalf("the mirror room: title %q, description %q", room.Title, room.Description)
+	}
+}
+
+// sleepy is a world whose mirror, B, sleeps: it closes its connection to
+// the owner after a linger with nothing to do, and the owner's webhook
+// call wakes it. B's address is a listener of the test's, which passes the
+// owner's webhook calls on to B, as a link's webhook is on its server's
+// host; B dials A through owner. account is the link's account on A.
+type sleepy struct {
+	*world
+	owner   *refusals
+	account string
+}
+
+// setUpSleepy sets a sleepy world up, with the mirror room, and waits until
+// the mirror sleeps.
+func setUpSleepy(t *testing.T) *sleepy {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -951,14 +1370,28 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 		t.Fatalf("/remote connect: %q, %v", notices, err)
 	}
 	w.mirrorRoom = regexp.MustCompile("room `([^`]+)`").FindStringSubmatch(notices[0])[1]
-	m := w.mirror()
-	asleep := func() bool {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.conn == nil && m.endpointID != ""
-	}
-	eventually(t, "the mirror sleeps", asleep)
-	hooks := w.fa.host.Webhooks("link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-"))
+	s := &sleepy{world: w, owner: owner, account: "link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-")}
+	eventually(t, "the mirror sleeps", s.asleep)
+	return s
+}
+
+// asleep reports whether the mirror sleeps: it has no connection to the
+// owner, and a webhook there.
+func (s *sleepy) asleep() bool {
+	m := s.mirror()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.conn == nil && m.endpointID != ""
+}
+
+// A mirror with a linger closes its connection once it has nothing to do,
+// and the owner's webhook call wakes it for the owner's next record; its
+// users' writes wake it too.
+func TestMirrorSleepsAndWakes(t *testing.T) {
+	t.Parallel()
+	s := setUpSleepy(t)
+	w, owner, asleep := s.world, s.owner, s.asleep
+	hooks := w.fa.host.Webhooks(s.account)
 	if len(hooks) != 1 || hooks[0].State != "on" {
 		t.Fatalf("the link's webhook on A: %+v", hooks)
 	}
@@ -999,6 +1432,71 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 	}
 	eventually(t, "Fay's join on A", func() bool {
 		return slices.ContainsFunc(memberIDs(t, w.carol, w.ownerRoom), func(id string) bool { return strings.HasPrefix(id, "fay@") })
+	})
+}
+
+// A rename while the mirror sleeps, which the owner's webhook wakes for
+// records alone, reaches the mirror from the owner's list once something
+// wakes it: Carol's, a user of the owner's, and Zed's, a user of a third
+// server, C, that the owner relays, as it relays a Cloudflare mirror's.
+func TestRenameWhileAsleep(t *testing.T) {
+	t.Parallel()
+	s := setUpSleepy(t)
+	w := s.world
+	ctx := testContext(t)
+	w.bob = w.b.Member("bob")
+	if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": "bob"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// C's link, which signs in to A as C's mirror would, writes as Zed.
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressC)
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("/remote invite: %q, %v", notices, err)
+	}
+	_, _, token, ok := parseInvite(regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1])
+	if !ok {
+		t.Fatalf("no invite in %q", notices[0])
+	}
+	c, err := client.Dial(ctx, w.a.WebSocketURL(), apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: addressC})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	asZed := func(name string) map[string]any {
+		return map[string]any{"remote": map[string]any{"user_id": "zed", "name": name}}
+	}
+	if _, err := c.Call(ctx, "room_join", map[string]any{"room_id": w.ownerRoom, "ext": asZed("Zed")}); err != nil {
+		t.Fatal(err)
+	}
+	names := func() map[string]string {
+		var listed apron.RoomListResult
+		if err := w.bob.Call("room_list", apron.RoomListParams{RoomID: w.mirrorRoom, Members: true}, &listed); err != nil {
+			t.Fatal(err)
+		}
+		names := make(map[string]string)
+		for _, u := range listed.Users {
+			names[u.UserID] = u.Name
+		}
+		return names
+	}
+	eventually(t, "Zed on B", func() bool { return names()["zed@c.example"] == "Zed" })
+	eventually(t, "the mirror sleeps again", s.asleep)
+
+	if _, err := c.Call(ctx, "me", map[string]any{"ext": asZed("Zed Renamed")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.carol.Call("me", map[string]any{"name": "Carol Renamed"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !s.asleep() {
+		t.Fatal("a rename woke the mirror")
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "wake up"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the new names on B", func() bool {
+		got := names()
+		return got["zed@c.example"] == "Zed Renamed" && got["carol@a.example"] == "Carol Renamed"
 	})
 }
 
@@ -1088,6 +1586,16 @@ func TestConnectTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.disconnected()
+	// It lists as revoked, and stays so, connecting no more.
+	for range 10 {
+		if state, _ := w.fb.Mirroring(addressA); state != MirrorRevoked {
+			t.Fatalf("the mirror is %s once revoked", state)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if notices, err := w.dave.Command("general", "/remote list"); err != nil || !strings.Contains(notices[0], "of a.example: mirroring, revoked") {
+		t.Fatalf("/remote list once revoked: %q, %v", notices, err)
+	}
 	if _, err := w.carol.Post(w.ownerRoom, "while revoked"); err != nil {
 		t.Fatal(err)
 	}
@@ -1095,6 +1603,9 @@ func TestConnectTwice(t *testing.T) {
 		t.Fatalf("connect after revoke: %q, %v", notices, err)
 	}
 	find(t, w.dave, w.mirrorRoom, withText("while revoked"))
+	if state, _ := w.fb.Mirroring(addressA); state != MirrorConnected {
+		t.Fatalf("the mirror is %s once connected again", state)
+	}
 	if _, err := w.bob.Post(w.mirrorRoom, "back"); err != nil {
 		t.Fatal(err)
 	}

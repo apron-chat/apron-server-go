@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/embeds"
 )
@@ -176,7 +177,7 @@ func mergeExt(kept, write extObject) extObject { return apron.MergeExt(kept, wri
 // clientExt drops them from every request's write, an Actor's included:
 // the server stamps a link's remote itself, from what the request named
 // (remoteOf).
-var serverExtKeys = []string{apron.RemoteExt}
+var serverExtKeys = []string{remote.Key}
 
 // clientExt is the ext that a request writes (§4.13), without the keys that
 // only the server writes (serverExtKeys). They are dropped, not refused: a

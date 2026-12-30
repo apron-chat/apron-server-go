@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
 )
 
@@ -152,33 +154,43 @@ func TestOwnerRefuses(t *testing.T) {
 	t.Parallel()
 	w, owner := setUpRefusing(t)
 
-	// A user whose name the owner refuses writes all the same, and the name is
-	// not sent again with each write, which the owner would put off in time.
+	// A user's name goes with each of the user's requests, in ext.remote,
+	// and with no me, which the owner could refuse or put off.
 	t.Run("name", func(t *testing.T) {
-		names := 0
-		owner.set(func(method string, _ jsontext.Value) *apron.Error {
-			if method != "me" {
-				return nil
+		var mu sync.Mutex
+		names, carried := 0, 0
+		owner.set(func(method string, params jsontext.Value) *apron.Error {
+			mu.Lock()
+			defer mu.Unlock()
+			if method == "me" {
+				names++
 			}
-			if names++; names > 1 {
-				return apron.RetryAfter("Slow down", time.Minute)
+			if strings.Contains(string(params), `"name":"Gwen"`) {
+				carried++
 			}
-			return apron.InvalidParams("That name is too long")
+			return nil
 		})
 		defer owner.set(nil)
 		gwen := w.b.Member("gwen")
+		if err := gwen.Call("me", map[string]any{"name": "Gwen"}, nil); err != nil {
+			t.Fatal(err)
+		}
 		if err := gwen.Call("room_join", map[string]string{"room_id": w.mirrorRoom}, nil); err != nil {
 			t.Fatal(err)
 		}
 		for i := range 3 {
-			if _, err := gwen.Post(w.mirrorRoom, fmt.Sprintf("from someone with a long name %d", i)); err != nil {
+			if _, err := gwen.Post(w.mirrorRoom, fmt.Sprintf("from Gwen %d", i)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		find(t, w.carol, w.ownerRoom, withText("from someone with a long name 2"))
+		find(t, w.carol, w.ownerRoom, withText("from Gwen 2"))
 		owner.set(nil)
-		if names != 1 {
-			t.Fatalf("the name was sent %d times", names)
+		mu.Lock()
+		defer mu.Unlock()
+		// The rename may still reach its queue after the join, as one me
+		// that carries the name too.
+		if names > 1 || carried != 4+names || w.nameOnA("gwen") != "Gwen" {
+			t.Fatalf("me sent %d times, the name carried %d times, Gwen on A as %q", names, carried, w.nameOnA("gwen"))
 		}
 	})
 
@@ -279,10 +291,27 @@ func TestOwnerRefuses(t *testing.T) {
 		}
 		eventually(t, "Fay's join on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "fay@b.example") })
 		m := w.mirror()
-		eventually(t, "the mirror gives up on Ann's join", func() bool { return len(w.fb.host.Store().Keys(m.key("pending", ""))) == 0 })
+		eventually(t, "the mirror gives up on Ann's join", func() bool { return len(w.fb.host.Store().Keys(m.prefix(kindPending))) == 0 })
 		owner.set(nil)
 		if failed != mostTries || history > 0 {
 			t.Fatalf("%d joins of Ann's sent, and %d history pages read", failed, history)
+		}
+	})
+
+	// A write that the owner puts off, as by its rate limit, is put off for
+	// the user as the owner says, not as one that could not reach it.
+	t.Run("write put off", func(t *testing.T) {
+		owner.set(func(method string, _ jsontext.Value) *apron.Error {
+			if method == "message" {
+				return apron.RetryAfter("Too many messages; slow down", 7*time.Second)
+			}
+			return nil
+		})
+		defer owner.set(nil)
+		_, err := w.dave.Post(w.mirrorRoom, "too soon")
+		e, _ := errors.AsType[*apron.Error](err)
+		if delay, ok := apron.RetryDelay(err); !ok || delay != 7*time.Second || e.Message != "Too many messages; slow down" {
+			t.Fatalf("a write that the owner put off: %v", err)
 		}
 	})
 
@@ -602,4 +631,119 @@ func TestRecordPastLimits(t *testing.T) {
 	if err := w.mirror().makeThread(testContext(t), thread, parent, 0, nil); err != nil {
 		t.Fatalf("the session ends, and the next one at the same record: %v", err)
 	}
+}
+
+// A mirror whose sign-in the owner refuses, with any error it would get
+// again, such as ssh-chat's unsupported Invalid invite, stops dialing, as
+// for denied; its auth names it in ext.remote.server.
+func TestOwnerRefusesSignIn(t *testing.T) {
+	t.Parallel()
+	w, owner := setUpRefusing(t)
+	var mu sync.Mutex
+	var named string
+	owner.set(func(method string, params jsontext.Value) *apron.Error {
+		if method != "auth" {
+			return nil
+		}
+		var auth apron.AuthParams
+		_ = json.Unmarshal(params, &auth)
+		origin, _ := remote.Of(auth.Ext)
+		mu.Lock()
+		named = origin.Server
+		mu.Unlock()
+		return apron.Unsupported("Invalid invite")
+	})
+	m := w.mirror()
+	m.mu.Lock()
+	m.conn.Close()
+	m.mu.Unlock()
+	eventually(t, "the mirror is refused", func() bool {
+		state, _ := w.fb.Mirroring(addressA)
+		return state == MirrorRefused
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if named != addressB {
+		t.Errorf("the auth's ext.remote.server: %q, want %s", named, addressB)
+	}
+}
+
+// The mirror's rejoin joins no user that the owner removed from the room
+// once its join is refused as removed, until the user joins the mirror
+// room again.
+func TestRejoinPassesOverRemoved(t *testing.T) {
+	t.Parallel()
+	w, owner := setUpRefusing(t)
+	var mu sync.Mutex
+	joins := map[string]int{}
+	owner.set(func(method string, params jsontext.Value) *apron.Error {
+		if method != "room_join" {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, user := range []string{"frank", "ivy"} {
+			if strings.Contains(string(params), `"user_id":"`+user+`"`) {
+				joins[user]++
+			}
+		}
+		if strings.Contains(string(params), `"user_id":"ivy"`) {
+			// Ivy, whom the owner always lacks, has rejoin send her join
+			// with each connection, after Frank's, if any.
+			return apron.Denied("Not Ivy")
+		}
+		return nil
+	})
+	joinsOf := func(user string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return joins[user]
+	}
+	join := func(user string) {
+		t.Helper()
+		if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": user}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconnect := func() {
+		t.Helper()
+		ivy := joinsOf("ivy")
+		m := w.mirror()
+		m.mu.Lock()
+		m.conn.Close()
+		m.mu.Unlock()
+		eventually(t, "the mirror joins Ivy again", func() bool { return joinsOf("ivy") > ivy })
+	}
+	w.b.Member("frank")
+	w.b.Member("ivy")
+	join("frank")
+	join("ivy")
+	eventually(t, "frank is a member on A", func() bool { return slices.Contains(memberIDs(t, w.carol, w.ownerRoom), "frank@b.example") })
+	// Ivy's own join, which the owner refuses, reaches it before the first
+	// reconnect, so that reconnect waits for the rejoin's, not for this one.
+	eventually(t, "the mirror sent Ivy's join", func() bool { return joinsOf("ivy") == 1 })
+	if err := w.carol.Call("room_leave", map[string]string{"room_id": w.ownerRoom, "user_id": "frank@b.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	reconnect()
+	if n := joinsOf("frank"); n != 2 {
+		t.Fatalf("%d joins of frank, want 2", n)
+	}
+	reconnect()
+	if n := joinsOf("frank"); n != 2 {
+		t.Fatalf("%d joins of frank, want 2", n)
+	}
+	if err := w.dave.Call("room_leave", map[string]string{"room_id": w.mirrorRoom, "user_id": "frank"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	join("frank")
+	eventually(t, "frank's own join goes", func() bool { return joinsOf("frank") == 3 })
+
+	// The mark goes with the rest of the owner's state once it revokes.
+	kv, m := w.fb.host.Store(), w.mirror()
+	eventually(t, "the owner refuses frank's join again", func() bool { return len(kv.Keys(m.prefix(kindRemoved))) == 1 })
+	if _, err := w.carol.Command("general", "/remote revoke "+addressB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror forgets the removal", func() bool { return len(kv.Keys(m.prefix(kindRemoved))) == 0 })
 }

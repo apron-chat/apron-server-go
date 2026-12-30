@@ -49,11 +49,27 @@ func newTestServer(t *testing.T, config Config) (*Server, *httptest.Server) {
 	return app, httpServer
 }
 
-// openServer opens a server, which the test's cleanup shuts down, within
-// timeout: generous, since -race on a busy machine slows every goroutine.
+// defaults returns aprond's default extensions, ext.Defaults(), which
+// defaults_test.go sets, as package aprond cannot import package ext.
+var defaults func() Set
+
+// openTest is Open, which runs the defaults first for a config whose
+// Extensions NewSet did not make: the zero Set, or one added to, such as
+// DefaultConfig's with config.Extensions.Add(extension).
+func openTest(config Config) (*Server, error) {
+	if set := config.Extensions; !set.made {
+		config.Extensions = defaults().Add(set.extensions...)
+		config.Extensions.errs = append(config.Extensions.errs, set.errs...)
+	}
+	return Open(config)
+}
+
+// openServer opens a server with openTest, which the test's cleanup shuts
+// down, within timeout: generous, since -race on a busy machine slows
+// every goroutine.
 func openServer(tb testing.TB, config Config, timeout time.Duration) *Server {
 	tb.Helper()
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -73,7 +89,7 @@ func openServer(tb testing.TB, config Config, timeout time.Duration) *Server {
 // the bubble's. httpDo dials over TCP, so such a test does not use it.
 func newMemoryServer(t *testing.T, config Config) (*Server, *httptest.Server) {
 	t.Helper()
-	app, err := Open(config)
+	app, err := openTest(config)
 	if err != nil {
 		t.Fatal(err)
 	}

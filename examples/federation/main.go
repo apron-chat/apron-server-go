@@ -48,9 +48,11 @@ import (
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/client"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
+	"github.com/apron-chat/apron-server-go/aprond/ext"
 	"github.com/apron-chat/apron-server-go/aprond/federation"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -169,7 +171,8 @@ func start(name, listen, dir string, linger time.Duration, logger *slog.Logger) 
 	// Email sign-in, whose codes the demo's sign-ins get from the mailbox.
 	mail := &mailbox{name: name, logger: config.Logger, waiting: make(map[string]chan string)}
 	config.EmailSender = mail
-	config.Extensions = []aprond.Extension{remote}
+	// aprond's defaults, with this federation in place of theirs.
+	config.Extensions = ext.Defaults().Replace(remote)
 	// An account, admin, which Token signs in as, as aprond's
 	// --admin-token-file makes it.
 	admin := &aproncmd.AdminToken{}
@@ -331,8 +334,8 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		return fail(err)
 	}
 	copied, err := d.Bob.await(ctx, d.Mirror, func(m apron.Message) bool {
-		remote, _ := m.Ext.Remote()
-		return remote.MessageID == posted.MessageID.String()
+		origin, _ := remote.Of(m.Ext)
+		return origin.MessageID == posted.MessageID.String()
 	})
 	if err != nil {
 		return fail(fmt.Errorf("the copy of Carol's message on B: %w", err))
@@ -368,16 +371,16 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 		if err != nil {
 			return fail(err)
 		}
-		remote, _ := room.Ext.Remote()
+		roomRemote, _ := remote.Of(room.Ext)
 		fmt.Fprintf(out, "\nOn %s, room %s (%q), as %s sees it:\n", side.s.Name, room.RoomID, room.Title, side.p.UserID())
-		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(remote), sharedLabel(remote))
+		fmt.Fprintf(out, "  ext.remote %s: %s\n", jsonOf(roomRemote), sharedLabel(roomRemote))
 		for _, m := range messages {
 			fmt.Fprintf(out, "  %-24s %s\n", m.From.UserID, m.Body.Text)
 			if len(m.Body.Mentions) > 0 {
 				fmt.Fprintf(out, "  %-24s mentions %s\n", "", jsonOf(m.Body.Mentions))
 			}
-			if remote, ok := m.Ext.Remote(); ok {
-				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(remote))
+			if origin, ok := remote.Of(m.Ext); ok {
+				fmt.Fprintf(out, "  %-24s ext.remote %s\n", "", jsonOf(origin))
 			}
 		}
 	}
@@ -400,16 +403,16 @@ func share(ctx context.Context, a, b *server, out io.Writer) (*demo, error) {
 // sharedLabel is how a client labels a room by its ext.remote, in the
 // recipe's suggested wording: a room another server hosts names its
 // server, and one shared with other servers, or networks, their hosts.
-func sharedLabel(remote apron.Remote) string {
+func sharedLabel(r remote.Ext) string {
 	var hosts []string
-	for _, link := range remote.Links {
-		hosts = append(hosts, apron.DisplayHost(link))
+	for _, link := range r.Links {
+		hosts = append(hosts, remote.DisplayHost(link))
 	}
 	switch {
-	case remote.Server != "" && len(hosts) > 0:
-		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server) + ", also with " + strings.Join(hosts, ", ")
-	case remote.Server != "":
-		return "Shared remote · hosted by " + apron.DisplayHost(remote.Server)
+	case r.Server != "" && len(hosts) > 0:
+		return "Shared remote · hosted by " + remote.DisplayHost(r.Server) + ", also with " + strings.Join(hosts, ", ")
+	case r.Server != "":
+		return "Shared remote · hosted by " + remote.DisplayHost(r.Server)
 	case len(hosts) > 0:
 		return "Shared host · with " + strings.Join(hosts, ", ")
 	}

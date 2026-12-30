@@ -507,5 +507,5 @@ func randomWrites(t *testing.T, seed uint64) {
 			t.Errorf("room %s (%+v) has\n%q\nwant\n%q", room, s, got, want)
 		}
 	}
-	eventually(t, "the joins that wait", func() bool { return len(c.fb.host.Store().Keys(m.key("pending", ""))) == 0 })
+	eventually(t, "the joins that wait", func() bool { return len(c.fb.host.Store().Keys(m.prefix(kindPending))) == 0 })
 }

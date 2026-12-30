@@ -19,7 +19,7 @@
 // server has IRCv3's draft/relaymsg (RELAYMSG), and else starts with
 // their name, <ada>, which highlights no one of that nick
 // (Identities.Unhighlight). An @id of someone who spoke in the channel
-// lately, as its author's origin reads (apron.Message.Mentioned), is their
+// lately, as its author's origin reads (remote.Mentioned), is their
 // nick, which highlights them; a line from IRC stays as said, and, as IRC
 // has no markup for mentions, mentions no one (a bridge could guess whom
 // it addresses, "bob: ...", with an aprond/bridge Mentioner). The bridge
@@ -38,9 +38,11 @@
 // account-tag gives with each line, where the server has it: alice's
 // account is alice@libera.chat here, whatever nick she speaks as, which
 // is her name. One who is signed in to no account, or on a server
-// without account-tag, is a remote user of their nick, ~bob as its exact
-// ID (aprond.Link.User), _bob@libera.chat, which no account's is, and
-// which no one here can claim. IRC compares accounts and nicks ignoring
+// without account-tag, is a remote user of their nick, !bob as its exact
+// ID (aprond.Link.User), _bob-6gsqwe@libera.chat, with the hash of !bob
+// that a user_id with the ! it cannot hold takes, which no account's is, and
+// which no one here can claim. (Not ~bob: a ~ starts a system identity's
+// user_id, so no remote user's exact ID starts with one.) IRC compares accounts and nicks ignoring
 // case, by the casemapping the server names in RPL_ISUPPORT: rfc1459,
 // the default, until it says, in which [ ] \ ~ are { } | ^ in another
 // case, rfc1459-strict, without ~, or ascii, with letters alone; so the
@@ -92,6 +94,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -235,8 +238,8 @@ func (b *Bridge) unclaim(ctx context.Context, call *aprond.CommandCall) (map[str
 }
 
 // validAccount reports whether account may be an IRC account's name, as
-// the services' names are nicks: not empty, without a space, !, @, or a
-// leading ~, which the bridge's IDs of nicks start with, and short.
+// the services' names are nicks: not empty, without a space, !, which the
+// bridge's IDs of nicks start with, @, or a leading ~, and short.
 func validAccount(account string) bool {
 	return account != "" && len(account) <= 64 && !strings.ContainsAny(account, " !@*") && !strings.HasPrefix(account, "~")
 }
@@ -301,11 +304,11 @@ func (b *Bridge) outbound(ctx context.Context, channel string, e aprond.Event) e
 
 // ircText is the text of the message m on IRC: each @id that mentions
 // someone who spoke in the channel lately, by the reading of text by its
-// author's origin (apron.Message.Mentioned), is their nick, which
+// author's origin (remote.Mentioned), is their nick, which
 // highlights them; any other @id stays text.
 func (b *Bridge) ircText(m apron.Message) string {
 	return bridge.MapMentions(m.Body.Text, m.Body.Format == apron.Markdown, func(id string) (string, bool) {
-		userID, ok := m.Mentioned(id)
+		userID, ok := remote.Mentioned(m, id)
 		if !ok {
 			return "", false
 		}
@@ -400,7 +403,7 @@ func (b *Bridge) inbound(ctx context.Context, nick, account, text string) error 
 	// IRC has no message IDs, but IRCv3's msgid tag: a bridge that asks
 	// for it names it as MessageID. The text is as it was said.
 	b.know(nick, actor.UserID())
-	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(apron.Remote{RoomID: b.Settings.Channel}))
+	_, err = actor.Post(ctx, b.Settings.Room, text, aprond.WithRemote(remote.Ext{RoomID: b.Settings.Channel}))
 	return err
 }
 
@@ -463,9 +466,9 @@ func (b *Bridge) setCasemapping(name string) {
 }
 
 // nickID is the exact ID of the remote user of a nick signed in to no
-// account: ~ and the nick, folded, which no account's ID is, as an
-// account's name holds no ~, and which no one claims (claim).
-func (b *Bridge) nickID(nick string) string { return "~" + b.fold(nick) }
+// account: ! and the nick, folded, which no account's ID is, as an
+// account's name holds no !, and which no one claims (claim).
+func (b *Bridge) nickID(nick string) string { return "!" + b.fold(nick) }
 
 // prove proves the claim of the account whose code text says, and
 // reports whether text was one, which is not relayed. A code said by a

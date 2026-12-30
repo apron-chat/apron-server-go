@@ -31,7 +31,7 @@
 //     or else as the app, by their name and avatar, which the app's
 //     chat:write.customize scope lets it set (bridge.Identities), each
 //     @id of someone on Slack as a Slack mention, <@U0456>, as the text's
-//     author's origin reads (apron.Message.Mentioned), in
+//     author's origin reads (remote.Mentioned), in
 //     parts of at most 4,000 bytes (bridge.Split), each of whose ts the
 //     bridge records against the message (bridge.Outbox,
 //     aprond.Link.Record), so that its edits and deletion reach them, and
@@ -137,6 +137,7 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aproncmd"
 	"github.com/apron-chat/apron-server-go/aprond"
 	"github.com/apron-chat/apron-server-go/aprond/bridge"
@@ -485,7 +486,7 @@ func (b *Bridge) post(ctx context.Context, team string, e slackEvent) error {
 	if err != nil {
 		return err
 	}
-	options := []aprond.PostOption{aprond.WithRemote(apron.Remote{RoomID: e.Channel, MessageID: e.TS, At: apron.LogID(tsMillis(e.TS))})}
+	options := []aprond.PostOption{aprond.WithRemote(remote.Ext{RoomID: e.Channel, MessageID: e.TS, At: apron.LogID(tsMillis(e.TS))})}
 	if e.ThreadTS != "" && e.ThreadTS != e.TS {
 		if parent, ok := b.link.Find(e.Channel, e.ThreadTS); ok && !parent.Deleted {
 			options = append(options, aprond.ReplyTo(parent.MessageID))
@@ -680,16 +681,16 @@ func (b *Bridge) fromSlack(team, text string, person bool) (string, []string) {
 // (fromSlack), and whom it mentions here: the person who claimed them,
 // while the link acts as them, or else their remote user.
 func (b *Bridge) mention(team, user string, person bool) (token, userID string) {
-	remote := remoteID(team, user)
-	userID, _ = b.link.UserID(aprond.RemoteUserKey{ID: remote})
+	id := remoteID(team, user)
+	userID, _ = b.link.UserID(aprond.RemoteUserKey{ID: id})
 	if userID == "" {
-		userID, _ = apron.RemoteUserID(remote, address)
+		userID, _ = remote.UserID(id, address)
 	}
 	// The ID on Slack, the origin, of the remote user: what its user_id
 	// starts with.
-	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+apron.IDHost(address)), remote)
-	if owner, ok := b.claims.Owner(remote); ok && b.link.Delegated(owner) {
-		switch here := apron.IDHost(b.Settings.RedirectURL); {
+	token = "@" + cmp.Or(strings.TrimSuffix(userID, "@"+remote.IDHost(address)), id)
+	if owner, ok := b.claims.Owner(id); ok && b.link.Delegated(owner) {
+		switch here := remote.IDHost(b.Settings.RedirectURL); {
 		case person:
 			token = "@" + owner
 		case here != "":
@@ -719,11 +720,11 @@ func toSlack(text string) string {
 
 // slackText is the text of the message m on Slack, escaped (toSlack): each
 // @id that mentions a user on Slack, by the reading of text by its
-// author's origin (apron.Message.Mentioned), is a Slack mention of them,
+// author's origin (remote.Mentioned), is a Slack mention of them,
 // <@U0456>, which notifies them there, and any other @id stays text.
 func (b *Bridge) slackText(m apron.Message) string {
 	return bridge.MapMentions(toSlack(m.Body.Text), m.Body.Format == apron.Markdown, func(id string) (string, bool) {
-		userID, ok := m.Mentioned(id)
+		userID, ok := remote.Mentioned(m, id)
 		if !ok {
 			return "", false
 		}

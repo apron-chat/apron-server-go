@@ -19,9 +19,9 @@ func TestRetentionForgetsCopies(t *testing.T) {
 	kv := w.fb.host.Store()
 	keysOf := func(id apron.LogID) []string {
 		var found []string
-		for _, kind := range []string{"copy", "seen", "reactions"} {
-			if ok, _ := kv.Get(m.key(kind, id.String()), new(any)); ok {
-				found = append(found, kind)
+		for _, k := range [][2]string{{"copy", m.copyKey(id)}, {"seen", m.seenKey(id)}, {"reactions", m.reactionsKey(id)}} {
+			if ok, _ := kv.Get(k[1], new(any)); ok {
+				found = append(found, k[0])
 			}
 		}
 		return found
@@ -71,7 +71,7 @@ func TestRetentionForgetsCopies(t *testing.T) {
 	if got := keysOf(ids[39]); !slices.Equal(got, []string{"copy", "seen", "reactions"}) {
 		t.Errorf("m39's keys after retention: %q", got)
 	}
-	if copies := len(kv.Keys(m.key("copy") + " ")); copies > 20 {
+	if copies := len(kv.Keys(m.prefix(kindCopy))); copies > 20 {
 		t.Errorf("%d copies' keys kept, past the 20 records B keeps", copies)
 	}
 
