@@ -1457,9 +1457,11 @@ const listPiece = 50 * time.Millisecond
 // those that the link is not in, which history leaves out without a word;
 // fills those that /remote connect made, or a crash left unfilled; and makes
 // the threads that lack a mirror thread, which were shared while the mirror
-// was away, or before their room was connected. A room that the link joined
-// or left, and a user that changed, since the list was asked for is as the
-// frame said (moved, renamed), which may be from after the list. It does a
+// was away, or before their room was connected; and gives the remote users
+// here the names the list has, which changed while the mirror was away
+// (renameListed). A room that the link joined or left, and a user that
+// changed, since the list was asked for is as the frame said (moved,
+// renamed), which may be from after the list. It does a
 // piece of that (listPiece), and reports whether it is the last: each begins
 // anew, with what is left to do.
 func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whole bool, err error) {
@@ -1567,6 +1569,7 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 		m.wakeUp()
 		return true, nil
 	}
+	m.renameListed(ctx, l.users)
 	clear(q.moved)
 	clear(q.renamed)
 	m.f.mu.Lock()

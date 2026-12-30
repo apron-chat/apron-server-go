@@ -4397,9 +4397,12 @@ the registration there. It registers whatever triggers the owner's
 `server.push.webhook` lists, as an owner that lets only links use
 `records` need not list it. It closes its connection once it has had
 nothing to do for the linger, and connects again for a call, for its
-users' writes, and every ten minutes, in case a call was lost. Without a
-webhook from the owner, or when the owner refuses it, it stays
-connected, and reconnects after an end, waiting from a second up to 30.
+users' writes, and every ten minutes, in case a call was lost. A rename
+is no record, so no call wakes it for one: the owner's list with members,
+which it reads as it connects, gives each remote user here whose name
+differs the owner's. Without a webhook from the owner, or when the owner
+refuses it, it stays connected, and reconnects after an end, waiting
+from a second up to 30.
 Without a linger, it removes the webhooks it registered before
 (`push_unregister` by `kind`), such as at a start with one.
 

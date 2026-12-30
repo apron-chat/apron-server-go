@@ -410,6 +410,37 @@ func (m *mirror) rename(ctx context.Context, u apron.User) {
 	}
 }
 
+// renameListed follows the owner's list of the link's rooms (applyList),
+// whose users are as the owner has them now: a remote user here whose
+// name differs takes the owner's, as the user notification of a rename
+// said, which the mirror missed when its connection was closed, as while
+// it slept: the owner's webhook wakes it for records alone, and a rename
+// is none.
+func (m *mirror) renameListed(ctx context.Context, users map[string]apron.User) {
+	for _, u := range users {
+		if u.Name == "" || strings.HasPrefix(u.UserID, "~") || isLink(u) {
+			continue
+		}
+		if _, own := m.ownUser(u); own {
+			continue
+		}
+		key, ok := m.userKey(u)
+		if !ok {
+			continue
+		}
+		id, ours := m.p.link.UserID(key)
+		if !ours {
+			continue
+		}
+		if here, ok := m.f.host.User(id); !ok || here.Name == u.Name {
+			continue
+		}
+		if _, _, err := m.remoteUser(ctx, u); err != nil {
+			m.f.host.Logger().Warn("renaming a remote user", "user", u.UserID, "error", err)
+		}
+	}
+}
+
 // ---- Messages ----
 
 // hidden reports whether a copy here is hidden.

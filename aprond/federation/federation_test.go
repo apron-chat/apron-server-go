@@ -19,6 +19,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/apron/client"
 	"github.com/apron-chat/apron-server-go/apron/ext/editors"
 	"github.com/apron-chat/apron-server-go/apron/ext/remote"
 	"github.com/apron-chat/apron-server-go/aprond"
@@ -1320,13 +1321,20 @@ func TestUntitledShare(t *testing.T) {
 	}
 }
 
-// A mirror with a linger closes its connection once it has nothing to do,
-// and the owner's webhook call wakes it for the owner's next record; its
-// users' writes wake it too.
-func TestMirrorSleepsAndWakes(t *testing.T) {
-	t.Parallel()
-	// B's address is a listener of the test's, which passes the owner's
-	// webhook calls on to B: a link's webhook is on its server's host.
+// sleepy is a world whose mirror, B, sleeps: it closes its connection to
+// the owner after a linger with nothing to do, and the owner's webhook
+// call wakes it. B's address is a listener of the test's, which passes the
+// owner's webhook calls on to B, as a link's webhook is on its server's
+// host; B dials A through owner. account is the link's account on A.
+type sleepy struct {
+	*world
+	owner   *refusals
+	account string
+}
+
+// setUpSleepy sets a sleepy world up, with the mirror room, and waits until
+// the mirror sleeps.
+func setUpSleepy(t *testing.T) *sleepy {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -1358,14 +1366,28 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 		t.Fatalf("/remote connect: %q, %v", notices, err)
 	}
 	w.mirrorRoom = regexp.MustCompile("room `([^`]+)`").FindStringSubmatch(notices[0])[1]
-	m := w.mirror()
-	asleep := func() bool {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.conn == nil && m.endpointID != ""
-	}
-	eventually(t, "the mirror sleeps", asleep)
-	hooks := w.fa.host.Webhooks("link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-"))
+	s := &sleepy{world: w, owner: owner, account: "link-" + strings.ReplaceAll(listener.Addr().String(), ":", "-")}
+	eventually(t, "the mirror sleeps", s.asleep)
+	return s
+}
+
+// asleep reports whether the mirror sleeps: it has no connection to the
+// owner, and a webhook there.
+func (s *sleepy) asleep() bool {
+	m := s.mirror()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.conn == nil && m.endpointID != ""
+}
+
+// A mirror with a linger closes its connection once it has nothing to do,
+// and the owner's webhook call wakes it for the owner's next record; its
+// users' writes wake it too.
+func TestMirrorSleepsAndWakes(t *testing.T) {
+	t.Parallel()
+	s := setUpSleepy(t)
+	w, owner, asleep := s.world, s.owner, s.asleep
+	hooks := w.fa.host.Webhooks(s.account)
 	if len(hooks) != 1 || hooks[0].State != "on" {
 		t.Fatalf("the link's webhook on A: %+v", hooks)
 	}
@@ -1406,6 +1428,71 @@ func TestMirrorSleepsAndWakes(t *testing.T) {
 	}
 	eventually(t, "Fay's join on A", func() bool {
 		return slices.ContainsFunc(memberIDs(t, w.carol, w.ownerRoom), func(id string) bool { return strings.HasPrefix(id, "fay@") })
+	})
+}
+
+// A rename while the mirror sleeps, which the owner's webhook wakes for
+// records alone, reaches the mirror from the owner's list once something
+// wakes it: Carol's, a user of the owner's, and Zed's, a user of a third
+// server, C, that the owner relays, as it relays a Cloudflare mirror's.
+func TestRenameWhileAsleep(t *testing.T) {
+	t.Parallel()
+	s := setUpSleepy(t)
+	w := s.world
+	ctx := testContext(t)
+	w.bob = w.b.Member("bob")
+	if err := w.dave.Call("room_join", map[string]string{"room_id": w.mirrorRoom, "user_id": "bob"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// C's link, which signs in to A as C's mirror would, writes as Zed.
+	notices, err := w.carol.Command(w.ownerRoom, "/remote invite "+addressC)
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("/remote invite: %q, %v", notices, err)
+	}
+	_, _, token, ok := parseInvite(regexp.MustCompile("`(https://link\\.apron\\.chat/#[^`]+)`").FindStringSubmatch(notices[0])[1])
+	if !ok {
+		t.Fatalf("no invite in %q", notices[0])
+	}
+	c, err := client.Dial(ctx, w.a.WebSocketURL(), apron.AuthParams{Scheme: "token", Token: token, Ext: apron.Ext{}.With(remote.Key, remote.Ext{Server: addressC})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	asZed := func(name string) map[string]any {
+		return map[string]any{"remote": map[string]any{"user_id": "zed", "name": name}}
+	}
+	if _, err := c.Call(ctx, "room_join", map[string]any{"room_id": w.ownerRoom, "ext": asZed("Zed")}); err != nil {
+		t.Fatal(err)
+	}
+	names := func() map[string]string {
+		var listed apron.RoomListResult
+		if err := w.bob.Call("room_list", apron.RoomListParams{RoomID: w.mirrorRoom, Members: true}, &listed); err != nil {
+			t.Fatal(err)
+		}
+		names := make(map[string]string)
+		for _, u := range listed.Users {
+			names[u.UserID] = u.Name
+		}
+		return names
+	}
+	eventually(t, "Zed on B", func() bool { return names()["zed@c.example"] == "Zed" })
+	eventually(t, "the mirror sleeps again", s.asleep)
+
+	if _, err := c.Call(ctx, "me", map[string]any{"ext": asZed("Zed Renamed")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.carol.Call("me", map[string]any{"name": "Carol Renamed"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !s.asleep() {
+		t.Fatal("a rename woke the mirror")
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "wake up"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the new names on B", func() bool {
+		got := names()
+		return got["zed@c.example"] == "Zed Renamed" && got["carol@a.example"] == "Carol Renamed"
 	})
 }
 
