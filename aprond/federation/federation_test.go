@@ -1160,6 +1160,10 @@ func TestMirrorRejoinsItsMembers(t *testing.T) {
 	}
 	// With their names, which the mirror sends again.
 	eventually(t, "frank's name is on A again", func() bool { return w.nameOnA("frank") == "Frank" })
+	// Each of those joins answered: one whose answer the closing below lost
+	// would be sent again with its request id, which the owner answers as it
+	// did, before it forgot.
+	eventually(t, "the joins that wait", func() bool { return len(w.fb.host.Store().Keys(w.mirror().prefix(kindPending))) == 0 })
 
 	// An owner that lost its remote users, as one that keeps them in
 	// memory alone does as it restarts, gets them back as the mirror
