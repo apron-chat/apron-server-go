@@ -93,10 +93,19 @@ type ExportReport struct {
 
 // ExportArchive writes the history st holds to w as one archive: every
 // room, the users their members and records name, and every record of
-// each room's history. st is a store of the format this aprond writes,
-// which no server has open, or one that is not written meanwhile.
+// each room's history. st is a store of the format this aprond writes. It
+// reads a snapshot of st when st is a store.Snapshotter, so a server may
+// have st open and write it meanwhile; otherwise none should.
 func ExportArchive(ctx context.Context, st store.Store, w io.Writer, o ExportOptions) (ExportReport, error) {
 	var report ExportReport
+	if snapshotter, ok := st.(store.Snapshotter); ok {
+		snapshot, err := snapshotter.Snapshot()
+		if err != nil {
+			return report, err
+		}
+		defer snapshot.Close()
+		st = snapshot
+	}
 	entries, err := loadEntries(st)
 	if err != nil {
 		return report, err
@@ -433,22 +442,20 @@ type ImportReport struct {
 	// Messages is how many messages it added.
 	Messages int
 	// Matched is how many of the archive's users have accounts here, and
-	// Placeholders how many it made accounts for (users.ImportOwner);
-	// Unplaced how many it could not, as their user_ids cannot be assigned
-	// here, whose records it imports without accounts, as those of a
-	// guest who left.
-	Matched, Placeholders, Unplaced int
+	// Placeholders how many it made accounts for (users.ImportOwner), of
+	// their own user_ids or others (Renamed).
+	Matched, Placeholders int
 	// Invalid is how many lines and records of the archive it skipped as
 	// not valid (archive.Reader.Skipped).
 	Invalid int
-	// Collisions are the log_ids whose records the store holds with other
-	// content, which refuse the import (ErrImportCollision).
-	Collisions []apron.LogID
+	// Moved are the log_ids of the archive's records that it wrote at
+	// others, by their log_ids in the archive: those whose log_ids the
+	// store holds other records at, and the ones after them that their
+	// moves reached. Renamed are the archive's users it gave other
+	// user_ids, whose own cannot be accounts here.
+	Moved   map[apron.LogID]apron.LogID
+	Renamed map[string]string
 }
-
-// ErrImportCollision refuses an import of a record whose log_id the store
-// holds a record of other content at (ImportReport.Collisions).
-var ErrImportCollision = errors.New("aprond: the archive has records at log_ids that the store holds other records at")
 
 // importBatchRecords is how many records an import writes in one batch.
 const importBatchRecords = 2000
@@ -461,6 +468,8 @@ type indexed struct {
 	// room is its room, and prevRoom a moved snapshot's prev_room_id;
 	// message is a snapshot's message, or that of a reactions record.
 	room, prevRoom, message string
+	// users are the users it names (recordUsers).
+	users []string
 	// sum is a hash of its canonical JSON, which tells a duplicate from a
 	// collision.
 	sum uint64
@@ -475,9 +484,17 @@ type indexed struct {
 // it is called, to st, with their records, their messages, and accounts
 // for their users: placeholders for those who have none. open is called
 // twice, as the archive is read twice. st is a store that no server has
-// open.
+// open: a server keeps its state in memory, and would not see what the
+// import writes, and would write over it. So it first takes st's lock
+// when st is a store.Locker, failing with store.ErrLocked while a server
+// holds it, and holds it until st is closed.
 func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadCloser, error), o ImportOptions) (ImportReport, error) {
 	var report ImportReport
+	if locker, ok := st.(store.Locker); ok {
+		if err := locker.Lock(); err != nil {
+			return report, err
+		}
+	}
 	entries, err := loadEntries(st)
 	if err != nil {
 		return report, err
@@ -514,7 +531,11 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 			profiles[u.UserID] = u
 		}
 		return eachRecord(line, func(r archivedRecord) {
-			index = append(index, indexed{id: r.id, kind: r.kind, room: in(r.room), prevRoom: in(r.prevRoom), message: r.message, sum: r.sum})
+			named := make([]string, len(r.users))
+			for i, id := range r.users {
+				named[i] = in(id)
+			}
+			index = append(index, indexed{id: r.id, kind: r.kind, room: in(r.room), prevRoom: in(r.prevRoom), message: r.message, users: slices.Compact(named), sum: r.sum})
 			if r.author.UserID != "" && r.author.Name != "" {
 				authors[r.author.UserID] = r.author.Name
 			}
@@ -623,7 +644,9 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		m.last, m.room = r.id, r.room
 	}
 
-	// Duplicates and collisions, against what the store holds.
+	// Duplicates and collisions, against what the store holds: a record
+	// it holds at the same log_id with the same content is written once,
+	// and one of other content moves to the next free log_id.
 	var ids []apron.LogID
 	at := make(map[apron.LogID]*indexed)
 	for i := range index {
@@ -632,45 +655,124 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 			at[r.id] = r
 		}
 	}
-	for chunk := range slices.Chunk(ids, 500) {
-		heldRecords, err := h.Records(ctx, chunk...)
+	occupied := make(map[apron.LogID]bool)
+	hold := func(logIDs []apron.LogID) (bool, error) {
+		found := false
+		for chunk := range slices.Chunk(logIDs, 500) {
+			heldRecords, err := h.Records(ctx, chunk...)
+			if err != nil {
+				return false, err
+			}
+			for _, stored := range heldRecords {
+				if slices.Contains(replaced, stored.LogID) || occupied[stored.LogID] {
+					continue
+				}
+				occupied[stored.LogID], found = true, true
+				if r := at[stored.LogID]; r != nil && !r.duplicate && stored.Kind == r.kind && canonicalSum(stored.Raw) == r.sum {
+					r.duplicate = true
+					report.Duplicates++
+				}
+			}
+		}
+		return found, nil
+	}
+	if _, err := hold(ids); err != nil {
+		return report, err
+	}
+	var remaining []apron.LogID // what it writes, in log order
+	for _, id := range ids {
+		if !at[id].duplicate {
+			remaining = append(remaining, id)
+		}
+	}
+	m := &idMap{users: make(map[string]string)}
+	for round := 0; ; round++ {
+		if round == 32 {
+			return report, errors.New("cannot find free log_ids for the archive's records that collide")
+		}
+		moved, err := nudgeLogIDs(remaining, func(id apron.LogID) bool { return occupied[id] })
 		if err != nil {
 			return report, err
 		}
-		for _, stored := range heldRecords {
-			r := at[stored.LogID]
-			if slices.Contains(replaced, stored.LogID) {
-				continue
-			}
-			if stored.Kind == r.kind && canonicalSum(stored.Raw) == r.sum {
-				r.duplicate = true
-				report.Duplicates++
-			} else {
-				report.Collisions = append(report.Collisions, stored.LogID)
-			}
+		var targets []apron.LogID
+		for _, to := range moved {
+			targets = append(targets, to)
+		}
+		slices.Sort(targets)
+		taken, err := hold(targets)
+		if err != nil {
+			return report, err
+		}
+		if !taken {
+			m.logIDs = moved
+			break
 		}
 	}
-	if len(report.Collisions) > 0 {
-		return report, fmt.Errorf("%w: %d of them, the first at %d", ErrImportCollision, len(report.Collisions), report.Collisions[0])
+	if len(m.logIDs) > 0 {
+		report.Moved = maps.Clone(m.logIDs)
+	}
+	written := make(map[apron.LogID]bool, len(remaining))
+	for _, id := range remaining {
+		written[m.logID(id)] = true
+	}
+
+	// The users: those the new rooms list and the records it writes name,
+	// each an account here of the same user_id, a placeholder of it, or,
+	// for one whose user_id cannot be an account here, a placeholder of
+	// another (placeholderBase). A user_id that a user here holds or once
+	// held, which is never assigned again (accounts.IDs), is taken.
+	named := make(map[string]bool)
+	for id := range starts {
+		for _, member := range listings[id].Members {
+			named[member.UserID] = true
+		}
+	}
+	for _, id := range ids {
+		for _, userID := range at[id].users {
+			named[userID] = true
+		}
+	}
+	heldUsers := entries[users.EntryKind]
+	taken := func(id string) bool {
+		return heldUsers[id] != nil || entries[accounts.UsedKind][strings.ToLower(id)] != nil
+	}
+	assigned := make(map[string]bool)
+	type placeholder struct{ from, id string }
+	var placeholders []placeholder
+	exists := make(map[string]bool)
+	for _, id := range slices.Sorted(maps.Keys(named)) {
+		switch {
+		case heldUsers[id] != nil:
+			report.Matched++
+			exists[id] = true
+		case apron.ValidID(id) && !strings.HasPrefix(id, "~") && !taken(id) && !assigned[strings.ToLower(id)]:
+			placeholders = append(placeholders, placeholder{id, id})
+		default:
+			to := freeUserID(placeholderBase(id), func(id string) bool { return taken(id) || assigned[strings.ToLower(id)] })
+			m.users[id] = to
+			placeholders = append(placeholders, placeholder{id, to})
+		}
+		if n := len(placeholders); n > 0 && placeholders[n-1].from == id {
+			assigned[strings.ToLower(placeholders[n-1].id)] = true
+			exists[placeholders[n-1].id] = true
+		}
+	}
+	if len(m.users) > 0 {
+		report.Renamed = maps.Clone(m.users)
 	}
 
 	// The messages the store has are left as they are.
-	messageIDs := slices.Sorted(maps.Keys(messages))
-	for chunk := range slices.Chunk(messageIDs, 500) {
+	byID := make(map[string]*message, len(messages))
+	for id, msg := range messages {
+		byID[m.logIDString(id)] = msg
+	}
+	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(byID)), 500) {
 		rows, err := h.Messages(ctx, chunk...)
 		if err != nil {
 			return report, err
 		}
 		for _, row := range rows {
-			delete(messages, row.MessageID)
-		}
-	}
-
-	// The users: those the rooms list and the records name.
-	named := make(map[string]bool)
-	for id := range starts {
-		for _, m := range listings[id].Members {
-			named[m.UserID] = true
+			delete(byID, row.MessageID)
 		}
 	}
 
@@ -698,11 +800,8 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 				return
 			}
 			r := &index[i]
-			for _, id := range a.users {
-				named[id] = true
-			}
-			if m := messages[r.message]; m != nil && r.kind == store.KindMessage && m.first == r.id {
-				m.from = a.author
+			if msg := messages[r.message]; msg != nil && r.kind == store.KindMessage && msg.first == r.id {
+				msg.from = a.author
 			}
 			if r.kind == store.KindRoom && listings[r.room].LogID == r.id {
 				roomRecords[r.room] = a.raw
@@ -711,8 +810,14 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 				return
 			}
 			r.duplicate = true // written: a later copy in the archive is not
+			roomIDs := make([]string, len(r.rooms))
+			for i, room := range r.rooms {
+				roomIDs[i] = m.roomID(room)
+			}
+			slices.Sort(roomIDs)
 			batch.Records = append(batch.Records, store.Record{
-				LogID: r.id, Kind: r.kind, RoomIDs: r.rooms, MessageID: r.message, PrevLogID: r.prev, Raw: a.raw,
+				LogID: m.logID(r.id), Kind: r.kind, RoomIDs: roomIDs, MessageID: m.logIDString(r.message),
+				PrevLogID: m.logID(r.prev), Raw: m.remapRecord(a.raw),
 			})
 			report.Records++
 			if len(batch.Records) >= importBatchRecords {
@@ -729,47 +834,35 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	// The last batch: the default room's creation that the archive's
 	// replaces, the messages, the users, the rooms, and the format.
 	for _, id := range replaced {
-		if at[id] == nil { // not one of the archive's, which replaced it
+		if !written[id] { // not one of the archive's, which replaced it
 			batch.Records = append(batch.Records, store.Record{LogID: id})
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(messages)) {
-		m := messages[id]
-		if m.from.UserID == "" {
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		msg := byID[id]
+		if msg.from.UserID == "" {
 			continue // its first snapshot was not valid
 		}
-		batch.Messages = append(batch.Messages, rooms.ImportedMessage(id, m.from, m.room, int64(m.last)))
+		from := msg.from
+		from.UserID = m.userID(from.UserID)
+		batch.Messages = append(batch.Messages, rooms.ImportedMessage(id, from, m.roomID(msg.room), int64(m.logID(msg.last))))
 		report.Messages++
 	}
-	heldUsers := entries[users.EntryKind]
-	exists := make(map[string]bool)
-	for _, id := range slices.Sorted(maps.Keys(named)) {
-		switch {
-		case heldUsers[id] != nil:
-			report.Matched++
-			exists[id] = true
-		case !apron.ValidID(id) || strings.HasPrefix(id, "~") || entries[accounts.UsedKind][strings.ToLower(id)] != nil:
-			// A system identity, no ID, or one assigned here before, which
-			// is never assigned again (accounts.IDs): no account stands
-			// for it.
-			report.Unplaced++
-		default:
-			u := profiles[id]
-			name := cmp.Or(u.Name, authors[id])
-			bot := slices.Contains(u.Roles, "bot")
-			batch.Entries = append(batch.Entries,
-				users.Imported(id, name, u.Avatar, u.Ext, bot, now),
-				store.Entry{Kind: accounts.UsedKind, ID: strings.ToLower(id), Value: jsontext.Value("true")})
-			report.Placeholders++
-			exists[id] = true
-		}
+	for _, p := range placeholders {
+		u := profiles[p.from]
+		name := cmp.Or(u.Name, authors[p.from])
+		bot := slices.Contains(u.Roles, "bot")
+		batch.Entries = append(batch.Entries, users.Imported(p.id, name, u.Avatar, u.Ext, bot, now))
+		report.Placeholders++
 	}
-	for _, id := range report.Rooms {
-		view := listings[id]
+	for i, archived := range report.Rooms {
+		view := m.remapListing(listings[archived])
+		id := view.RoomID
+		report.Rooms[i] = id
 		var members []string
-		for _, m := range view.Members {
-			if exists[m.UserID] {
-				members = append(members, m.UserID)
+		for _, member := range view.Members {
+			if exists[member.UserID] {
+				members = append(members, member.UserID)
 			}
 		}
 		if len(replaced) > 0 && id == defaultRoomID {
@@ -778,13 +871,13 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		// The room's latest record, as logged; or as listed, when the
 		// archive does not hold it, as below the room's stretch.
 		var record roomlog.RoomRecord
-		if raw := roomRecords[id]; raw == nil || json.Unmarshal(raw, &record) != nil || record.RoomID != id {
+		if raw := roomRecords[archived]; raw == nil || json.Unmarshal(m.remapRecord(raw), &record) != nil || record.RoomID != id {
 			record = roomlog.RoomRecord{
 				RoomID: id, LogID: roomlog.FormatID(int64(view.LogID)), PrevLogID: logIDString(view.PrevLogID),
 				ParentRoomID: view.ParentRoomID, Private: view.Private, Title: view.Title, Description: view.Description, Ext: view.Ext,
 			}
 		}
-		batch.Entries = append(batch.Entries, rooms.ImportedRoom(record, int64(view.LogID), int64(starts[id]), members))
+		batch.Entries = append(batch.Entries, rooms.ImportedRoom(record, int64(view.LogID), int64(m.logID(starts[archived])), members))
 	}
 	if fresh {
 		batch.Entries = append(batch.Entries, store.Entry{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})})

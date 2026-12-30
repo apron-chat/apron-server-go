@@ -346,7 +346,14 @@ func requestable(id string) bool { return accounts.Requestable(id) }
 // was never assigned, ignoring case, nor names a room; otherwise it assigns
 // the next unused guest_<n> (§3.2, accounts.IDs.Guest).
 func (s *Server) assignUserIDLocked(requested string) string {
-	return s.ids.Guest(requested, s.roomNamedLocked)
+	return s.ids.Guest(requested, s.idTakenLocked)
+}
+
+// idTakenLocked reports whether id may not be assigned to a new user, as
+// accounts.IDs asks besides the user_ids it reserves: it names a room
+// (roomNamedLocked), or a placeholder holds it, ignoring case.
+func (s *Server) idTakenLocked(id string) bool {
+	return s.roomNamedLocked(id) || s.placeholders[strings.ToLower(id)]
 }
 
 // roomNamedLocked reports whether id names a room, ignoring case, so a

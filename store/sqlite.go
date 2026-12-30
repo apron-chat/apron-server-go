@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,8 +22,13 @@ import (
 // by message, and by remote ID. Writes go through one connection; reads,
 // which do not block the writer, through a pool of their own.
 type SQLite struct {
-	path     string
-	db, read *sql.DB
+	path, dsn string
+	db, read  *sql.DB
+	// snapshot is set on a store of Snapshot's, which reads in one
+	// transaction and does not write.
+	snapshot bool
+	// lock is the lock file Lock holds, released on Close.
+	lock *os.File
 	// The statements of Apply, prepared once on the writer's connection.
 	putEntry, delEntry                            *sql.Stmt
 	putRecord, putRecordRoom, delRecord           *sql.Stmt
@@ -111,7 +117,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	read.SetMaxOpenConns(readConnections)
 	read.SetMaxIdleConns(readConnections)
-	s := &SQLite{path: path, db: db, read: read}
+	s := &SQLite{path: path, dsn: dsn, db: db, read: read}
 	prepare := func(stmt **sql.Stmt, query string) {
 		if err == nil {
 			*stmt, err = db.Prepare(query)
@@ -164,6 +170,9 @@ func (s *SQLite) Load(visit func(Entry) error) error {
 
 // Apply implements Store, in one transaction.
 func (s *SQLite) Apply(batch Batch) error {
+	if s.snapshot {
+		return errors.New("store: a snapshot is read-only")
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -602,15 +611,86 @@ func (s *SQLite) messageIDs(ctx context.Context, query string, args ...any) ([]s
 	return ids, rows.Err()
 }
 
-// Close implements Store, closing the database.
+// Close implements Store, closing the database, and releasing the lock
+// Lock took.
 func (s *SQLite) Close() error {
 	s.queries.Range(func(_, stmt any) bool {
 		stmt.(*sql.Stmt).Close()
 		return true
 	})
-	err := s.read.Close()
+	var err error
+	if s.snapshot {
+		_, err = s.db.Exec(`ROLLBACK`)
+	} else {
+		err = s.read.Close()
+	}
 	if dbErr := s.db.Close(); err == nil {
 		err = dbErr
 	}
+	if s.lock != nil {
+		if lockErr := s.lock.Close(); err == nil {
+			err = lockErr
+		}
+	}
 	return err
+}
+
+// Lock implements Locker with an exclusive lock on a file beside the
+// database, its path and .lock, which the operating system releases when
+// the process ends: a crash leaves no lock behind. It fails with
+// ErrLocked while another process holds it. On a system without file
+// locks it does nothing.
+func (s *SQLite) Lock() error {
+	if s.lock != nil {
+		return nil
+	}
+	f, err := os.OpenFile(s.path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return fmt.Errorf("%s: %w", s.path, err)
+	}
+	s.lock = f
+	return nil
+}
+
+// Unlock releases the lock Lock took, as the end of the process would,
+// such as for a test that stands for a crash while the store stays open.
+func (s *SQLite) Unlock() error {
+	if s.lock == nil {
+		return nil
+	}
+	err := s.lock.Close()
+	s.lock = nil
+	return err
+}
+
+// Snapshot implements Snapshotter: a store that reads the database as it
+// is now, in one read transaction on a connection of its own, which
+// writes do not wait for. It does not write; Close ends the transaction.
+func (s *SQLite) Snapshot() (Store, error) {
+	if s.snapshot {
+		return nil, errors.New("store: a snapshot of a snapshot")
+	}
+	db, err := sql.Open("sqlite", s.dsn+"&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	// One connection, kept open, holds the transaction.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+	var n int
+	if _, err = db.Exec(`BEGIN`); err == nil {
+		// A transaction reads from its first read on, in WAL mode.
+		err = db.QueryRow(`SELECT count(*) FROM entries`).Scan(&n)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &SQLite{path: s.path, dsn: s.dsn, db: db, read: db, snapshot: true}, nil
 }

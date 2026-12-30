@@ -1658,6 +1658,10 @@ func TestSeenAfterCrash(t *testing.T) {
 		return u.Shown && u.Seen == 0 && u.Status != nil && *u.Status == ""
 	})
 	crashed := time.Now().UnixMilli()
+	// The crash ends its process, which releases the store's lock.
+	if err := app.config.Store.(*store.SQLite).Unlock(); err != nil {
+		t.Fatal(err)
+	}
 	restarted, httpServer, _ := startWithStore(t, open(), filepath.Join(dir, "uploads"))
 	restored := time.Now().UnixMilli()
 	g := dialTestClient(t, httpServer)

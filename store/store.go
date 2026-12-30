@@ -205,6 +205,26 @@ type Store interface {
 	Close() error
 }
 
+// Locker is a Store that other processes could open at once, which takes
+// a lock that they cannot while it holds it, until Close. A server takes
+// it as it starts, and a command that writes, such as an import, before
+// it writes: a server keeps its state in memory and writes it through, so
+// another writer would go unseen, and be written over.
+type Locker interface {
+	Lock() error
+}
+
+// ErrLocked is the error of Lock while another process holds the lock.
+var ErrLocked = errors.New("store: another process holds the store's lock, such as a running aprond")
+
+// Snapshotter is a Store that can be read as it is at one moment while
+// others write it: Snapshot returns a store, which does not write, that
+// reads it as it was when Snapshot returned, until Close. Reading many
+// pages, as an export or a copy does, reads one state.
+type Snapshotter interface {
+	Snapshot() (Store, error)
+}
+
 // Open opens a store named by a URL-like string:
 //
 //	memory             entries kept only in this process

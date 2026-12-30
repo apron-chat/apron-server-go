@@ -3,6 +3,7 @@ package aproncmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,6 +64,27 @@ func TestCommands(t *testing.T) {
 	if err != nil || len(page.Records) == 0 {
 		t.Fatalf("copied history: %d records, %v", len(page.Records), err)
 	}
+
+	// While a server holds a store's lock, an import refuses, and an export
+	// and a copy read a snapshot.
+	held, err := store.OpenSQLite(filepath.Join(dir, "second.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := held.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(second, "import", fixture); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("import into a store a server holds: %v", err)
+	}
+	if out, err := run(second, "export", filepath.Join(dir, "live.jsonl")); err != nil || !strings.Contains(out, "exported 3 rooms") {
+		t.Fatalf("export of a store a server holds: %q, %v", out, err)
+	}
+	if out, err := run(second, "store", "copy", "sqlite:"+filepath.Join(dir, "fourth.db")); err != nil || !strings.Contains(out, "copied") {
+		t.Fatalf("copy of a store a server holds: %q, %v", out, err)
+	}
+
 	for _, args := range [][]string{{"export"}, {"store", "move", third}, {"frobnicate"}} {
 		if _, err := run(second, args...); err == nil {
 			t.Errorf("%v: no error", args)

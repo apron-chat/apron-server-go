@@ -78,7 +78,7 @@ func (l *Link) Account(ctx context.Context, options LinkAccountOptions) (*Bot, e
 	case u != nil:
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q is taken", userID)
-	case !s.ids.ClaimGranted(userID, s.roomNamedLocked):
+	case !s.ids.ClaimGranted(userID, s.idTakenLocked):
 		s.unlock()
 		return nil, fmt.Errorf("apron: user_id %q was used by someone else", userID)
 	}

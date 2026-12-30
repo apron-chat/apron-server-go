@@ -547,8 +547,17 @@ lock but the faults' own.
 `aprond export <file>` writes the history of the store `--store` names to
 one archive (apron-web's ARCHIVE.md, version 1; `-` for stdout, and a name
 ending in `.gz` compresses it with gzip), and `aprond import <file>...`
-adds the rooms of archives to it, gzipped or not. Both work on a store that
-no server has open: stop aprond first. They move a history between
+adds the rooms of archives to it, gzipped or not. An import needs a store
+that no server has open: aprond keeps its state in memory and writes it
+through, so it would not see what an import writes, and would write over
+it. A store that another process could open implements `store.Locker`,
+and aprond takes its lock as it starts, as an import does before it
+writes; `sqlite:` locks a file beside the database, `<path>.lock`, which
+the operating system releases when the process ends, so a crash leaves no
+lock behind. An import into the store of a running aprond fails
+(`store.ErrLocked`): stop aprond first. An export and a copy only read,
+from one snapshot of the store when it implements `store.Snapshotter`, as
+`sqlite:` does with one read transaction, so they run beside aprond. They move a history between
 servers, and between aprond and apron-server-cloudflare, whose backups
 are archives of the same layout: each imports the other's (aprond's
 `TestArchiveFromCloudflare`, and apron-server-cloudflare's
@@ -576,15 +585,25 @@ An import reads the archive twice, first to plan and then to write:
   and is left out.
 - Records keep their `log_id`s. One the store holds at the same `log_id`
   with the same content is a duplicate, written once; one it holds with
-  other content collides, and an import with any collision is refused
-  before it writes anything (`ErrImportCollision`), where
-  apron-server-cloudflare moves such a record to a free `log_id` instead.
+  other content moves to the next free `log_id`, and an imported record
+  after it that the move reaches moves on past it, so the records keep
+  their order (`ImportReport.Moved`), as apron-server-cloudflare's import
+  does. Every ID that names a moved record follows it, from one table of
+  fields as apron-server-cloudflare's: `prev_log_id`, `reply_to`, a
+  message's `message_id`, and the `room_id` of a thread or another room
+  made on a server, which are the `log_id`s of the records that made them.
+  Rooms that the store has are skipped whole, so a record moved into one
+  of them stays in its room there.
 - Each user a new room lists, or an imported record names, who has no
   account here gets a placeholder of the same user ID: an account owned by
   `~import`, which keeps their name, avatar, and rooms, and which nobody
-  signs in as. A user ID that cannot be one here, a system identity under
-  `~` or one this server assigned before, gets none, and their records
-  stay theirs, as a guest's who left.
+  signs in as. A placeholder holds its user ID while it exists, and new
+  users are not given it, but it does not reserve the ID for good, as the
+  IDs of real users are (`used_id`). A user ID that cannot be one here, a
+  system identity under `~`, or one a user here holds or once held, gets a
+  placeholder of another, `imported-` and the ID, as
+  apron-server-cloudflare's (`ImportReport.Renamed`), and every record and
+  listing that names the user names it.
 - The records are written in batches, then the rooms, users, and messages
   in a last one, so that an import that failed part of the way may run
   again: what it wrote is duplicates then.

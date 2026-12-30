@@ -238,8 +238,12 @@ type Server struct {
 	// ids assigns user_ids, none twice (§3.3), and never one Config.Roles
 	// names to a new identity unless already used; roleHolders are the
 	// principals Config.Roles grants each role, lowercased.
-	ids         *accounts.IDs
-	roleHolders map[string][]Principal
+	ids *accounts.IDs
+	// placeholders are the user_ids of the placeholders an archive's
+	// import made (users.ImportOwner), lowercased, which hold their IDs
+	// while they exist but reserve none (idTakenLocked).
+	placeholders map[string]bool
+	roleHolders  map[string][]Principal
 	// embeds are the hosted embeds, their writes, and the finished uploads
 	// oldest first, for eviction beyond MaxUploadStorageBytes (embeds.go),
 	// which name new embeds and order the finished uploads across restarts.
@@ -498,6 +502,13 @@ func Open(config Config) (*Server, error) {
 	}
 	if config.Store == nil {
 		config.Store = store.NewMemory()
+	}
+	// The server keeps its state in memory and writes it through: no other
+	// process may write the store meanwhile (store.Locker).
+	if locker, ok := config.Store.(store.Locker); ok {
+		if err := locker.Lock(); err != nil {
+			return fail(err)
+		}
 	}
 	log := roomlog.NewLog(config.Store)
 	s := &Server{

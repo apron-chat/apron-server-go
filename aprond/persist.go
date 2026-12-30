@@ -329,6 +329,14 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	// if their last connections had just closed, and writes that had not
 	// finished fail.
 	for _, id := range s.users.IDs() {
+		if u := s.users.Get(id); u.Owner == users.ImportOwner {
+			// A placeholder holds its user_id while it exists, without
+			// reserving it (roomNamedLocked).
+			if s.placeholders == nil {
+				s.placeholders = make(map[string]bool)
+			}
+			s.placeholders[strings.ToLower(id)] = true
+		}
 		if u := s.users.Get(id); !u.Account() {
 			s.retireLocked(u)
 		} else if u.IsRemote() && u.Forgotten {

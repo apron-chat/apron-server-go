@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"errors"
 	"flag"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +18,8 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron/archive"
+	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
+	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -140,6 +142,10 @@ func TestArchiveRoundTrip(t *testing.T) {
 			if report.Placeholders != 2 {
 				t.Errorf("placeholders: %d, want the owner and the guest", report.Placeholders)
 			}
+			// Placeholders hold their user_ids without reserving them.
+			if entries, err := loadEntries(st); err != nil || len(entries[accounts.UsedKind]) != 0 {
+				t.Errorf("user_ids reserved: %v, %v", entries[accounts.UsedKind], err)
+			}
 			if got, want := roomHistory(t, st, ids), roomHistory(t, src, ids); !reflect.DeepEqual(got, want) {
 				t.Fatalf("history after import:\n%v\nwant\n%v", got, want)
 			}
@@ -195,21 +201,76 @@ func TestArchiveRoundTrip(t *testing.T) {
 }
 
 func TestArchiveImportCollision(t *testing.T) {
-	src, _ := archiveSource(t)
+	src, ids := archiveSource(t)
 	first := exported(t, src)
 	st := store.NewMemory()
 	if _, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// Into a store whose rooms are other, the records collide.
-	renamed := bytes.ReplaceAll(first, []byte(`"general"`), []byte(`"general-2"`))
-	before := exported(t, st)
-	_, err := ImportArchive(context.Background(), st, opener(renamed), ImportOptions{})
-	if !errors.Is(err, ErrImportCollision) {
-		t.Fatalf("import of colliding records: %v", err)
+	before := roomHistory(t, st, ids)
+	// Another general, whose records the store holds others at: each
+	// moves to a free log_id, and every ID that names one follows it. A
+	// user whose ID cannot be an account here gets another.
+	other := bytes.ReplaceAll(first, []byte(`"general"`), []byte(`"general-2"`))
+	other = bytes.ReplaceAll(other, []byte(`"guest_2"`), []byte(`"~guest"`))
+	report, err := ImportArchive(context.Background(), st, opener(other), ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if after := exported(t, st); !bytes.Equal(after, before) {
-		t.Fatal("a refused import wrote")
+	if !reflect.DeepEqual(report.Rooms, []string{"general-2"}) || len(report.Skipped) != 2 || report.Duplicates != 0 || len(report.Moved) != report.Records {
+		t.Fatalf("report: %+v", report)
+	}
+	if !reflect.DeepEqual(report.Renamed, map[string]string{"~guest": "imported-guest"}) {
+		t.Fatalf("renamed: %v", report.Renamed)
+	}
+	// What the store held is as it was.
+	if after := roomHistory(t, st, ids); !reflect.DeepEqual(after, before) {
+		t.Fatalf("history after import:\n%v\nwant\n%v", after, before)
+	}
+	moved := roomHistory(t, st, []string{"general-2"})["general-2"]
+	if len(moved) != len(before["general"]) {
+		t.Fatalf("general-2: %d records, want %d", len(moved), len(before["general"]))
+	}
+	text := strings.Join(moved, "\n")
+	for from, to := range report.Moved {
+		if strings.Contains(text, `"`+strconv.FormatInt(int64(from), 10)+`"`) {
+			t.Errorf("general-2 still names %d, moved to %d:\n%s", from, to, text)
+		}
+	}
+	if !strings.Contains(text, `"user_id":"imported-guest"`) || strings.Contains(text, "~guest") {
+		t.Errorf("general-2's records name the renamed user as:\n%s", text)
+	}
+
+	// A server serves the records moved, and their messages.
+	app, httpServer, _ := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+	c := dialTestClient(t, httpServer)
+	page := historyPage(t, c, "general-2", map[string]any{"limit": 100})
+	var reply map[string]any
+	for _, m := range records(t, page, "messages") {
+		if m := m.(map[string]any); m["reply_to"] != nil {
+			reply = m
+		}
+	}
+	if reply == nil {
+		t.Fatalf("no reply in %v", page)
+	}
+	// The message it replies to is the copy it imported, at the log_id it
+	// moved to; it moved on into the thread the store holds, whose ID is
+	// the archive's, as the thread was not imported.
+	targetID := reply["reply_to"].(map[string]any)["message_id"].(string)
+	movedFrom := false
+	for _, to := range report.Moved {
+		movedFrom = movedFrom || strconv.FormatInt(int64(to), 10) == targetID
+	}
+	app.mu.RLock()
+	target := app.rooms.Message(targetID)
+	author := app.users.Get("imported-guest")
+	app.mu.RUnlock()
+	if !movedFrom || target == nil || target.RoomID() != ids[1] {
+		t.Fatalf("replied-to message %s: moved %v, found %v", targetID, movedFrom, target != nil)
+	}
+	if author == nil || author.Owner != users.ImportOwner {
+		t.Fatalf("renamed author %+v", author)
 	}
 }
 

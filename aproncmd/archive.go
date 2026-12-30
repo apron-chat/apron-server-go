@@ -125,14 +125,11 @@ func serverURL(options Options) string {
 func importArchive(ctx context.Context, st store.Store, path string, stdout io.Writer) error {
 	open := func() (io.ReadCloser, error) { return openArchive(path) }
 	report, err := aprond.ImportArchive(ctx, st, open, aprond.ImportOptions{})
-	if errors.Is(err, aprond.ErrImportCollision) {
-		return fmt.Errorf("%w (log_ids %v); nothing was imported", err, report.Collisions[:min(len(report.Collisions), 10)])
-	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "%s: added %d rooms %v, %d records (%d held already), %d messages; %d users have accounts here, %d placeholders made, %d without an account",
-		path, len(report.Rooms), report.Rooms, report.Records, report.Duplicates, report.Messages, report.Matched, report.Placeholders, report.Unplaced)
+	fmt.Fprintf(stdout, "%s: added %d rooms %v, %d records (%d held already, %d moved to free log_ids), %d messages; %d users have accounts here, %d placeholders made (%d renamed)",
+		path, len(report.Rooms), report.Rooms, report.Records, report.Duplicates, len(report.Moved), report.Messages, report.Matched, report.Placeholders, len(report.Renamed))
 	if len(report.Skipped) > 0 {
 		fmt.Fprintf(stdout, "; skipped %d rooms held here already or without history %v", len(report.Skipped), report.Skipped)
 	}

@@ -513,10 +513,13 @@ func (l *Log) markRedacted(records []*Record) {
 // Store is the store the log's records are kept in.
 func (l *Log) Store() store.History { return l.store }
 
-// RestoreLast restores the log_id of the latest record from the store.
+// RestoreLast restores the log_id of the latest record from the store, and
+// resumes the sequence after it: records an import wrote may be later than
+// the sequence the store kept (RestoreSequence).
 func (l *Log) RestoreLast() {
 	if latest, _ := l.History(store.HistoryParams{Limit: 1, WithoutRaw: true}); len(latest) > 0 {
 		l.last = max(l.last, latest[0].ID)
+		l.clock.Restore(apron.LogID(latest[0].ID))
 	}
 }
 

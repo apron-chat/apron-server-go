@@ -1,10 +1,14 @@
 package store_test
 
 import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/store"
 	"github.com/apron-chat/apron-server-go/store/storetest"
 )
@@ -43,4 +47,71 @@ func TestOpenUnknown(t *testing.T) {
 	if _, err := store.Open("postgres://x"); err == nil {
 		t.Fatal("unknown store scheme accepted")
 	}
+}
+
+func TestSQLiteLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aprond.db")
+	a, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Lock(); err != nil {
+		t.Fatalf("locking again: %v", err)
+	}
+	b, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := b.Lock(); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("lock while another holds it: %v", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Lock(); err != nil {
+		t.Fatalf("lock after the other closed: %v", err)
+	}
+}
+
+func TestSQLiteSnapshot(t *testing.T) {
+	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "aprond.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	put := func(id string, logID apron.LogID) {
+		t.Helper()
+		err := s.Apply(store.Batch{
+			Entries: []store.Entry{{Kind: "k", ID: id, Value: jsontext.Value(`1`)}},
+			Records: []store.Record{{LogID: logID, Kind: store.KindMessage, RoomIDs: []string{"general"}, MessageID: logID.String(), Raw: jsontext.Value(`{}`)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a", 1)
+	snapshot, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("b", 2)
+	var ids []string
+	if err := snapshot.Load(func(e store.Entry) error { ids = append(ids, e.ID); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	result, err := snapshot.History(context.Background(), store.HistoryParams{RoomIDs: []string{"general"}, Limit: 10})
+	if err != nil || len(ids) != 1 || len(result.Records) != 1 {
+		t.Fatalf("snapshot reads entries %v and %d records, %v; want what was there before", ids, len(result.Records), err)
+	}
+	if err := snapshot.Apply(store.Batch{Entries: []store.Entry{{Kind: "k", ID: "c", Value: jsontext.Value(`1`)}}}); err == nil {
+		t.Fatal("a snapshot wrote")
+	}
+	if err := snapshot.Close(); err != nil {
+		t.Fatal(err)
+	}
+	put("c", 3)
 }
