@@ -9,7 +9,6 @@ import (
 	"iter"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -346,7 +345,7 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 	// A message's current snapshot is the record its entry names, and
 	// each snapshot names the one before (Record.Prev), so that a restore
 	// finds a message's snapshots without decoding any.
-	authors := make(authors)
+	authors := authors{kept: make(map[string]roomlog.Author)}
 	var found []*roomlog.Record
 	var empty []string
 	for id, raw := range entries {
@@ -417,27 +416,28 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 // authors interns the authors of restored messages, so that the messages
 // of one author share its strings and ext, as those of a live author do,
 // rather than keep a copy each: by the author's fields, its ext's
-// included.
-type authors map[string]roomlog.Author
+// included, which key spells, kept from one author to the next so that
+// an author already kept costs no allocation.
+type authors struct {
+	kept map[string]roomlog.Author
+	key  []byte
+}
 
-func (a authors) intern(from roomlog.Author) roomlog.Author {
+func (a *authors) intern(from roomlog.Author) roomlog.Author {
 	if from.Unknown != nil {
 		return from
 	}
-	var key strings.Builder
-	key.WriteString(from.UserID)
-	key.WriteByte(0)
-	key.WriteString(from.Name)
-	for _, name := range slices.Sorted(maps.Keys(from.Ext)) {
-		key.WriteByte(0)
-		key.WriteString(name)
-		key.WriteByte(0)
-		key.Write(from.Ext[name])
+	key := append(append(append(a.key[:0], from.UserID...), 0), from.Name...)
+	if len(from.Ext) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(from.Ext)) {
+			key = append(append(append(append(key, 0), name...), 0), from.Ext[name]...)
+		}
 	}
-	if kept, ok := a[key.String()]; ok {
+	a.key = key
+	if kept, ok := a.kept[string(key)]; ok {
 		return kept
 	}
-	a[key.String()] = from
+	a.kept[string(key)] = from
 	return from
 }
 
