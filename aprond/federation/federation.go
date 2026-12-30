@@ -192,6 +192,13 @@ func (f *Federation) Init(r *aprond.Registrar) error {
 			return err
 		}
 	}
+	// The users of a link that ended go now, if a crash came between the
+	// end and their going (retire).
+	for _, p := range f.peers {
+		if _, err := f.retire(r.Context(), p); err != nil {
+			return err
+		}
+	}
 	r.Command(aprond.Command{
 		Name:      "remote",
 		Usage:     "/remote invite <address> | connect <invite> | unshare | list | revoke <address>",
