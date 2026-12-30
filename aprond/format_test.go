@@ -369,7 +369,7 @@ func TestUnreadableMessageRecord(t *testing.T) {
 	app.mu.RLock()
 	records := len(app.rooms.Message(id.String()).Records())
 	app.mu.RUnlock()
-	if records != 2 || !strings.Contains(logged.String(), "message records left out") || !strings.Contains(logged.String(), roomlog.FormatID(bad)) {
+	if records != 2 || !strings.Contains(logged.String(), "records left out of their messages") || !strings.Contains(logged.String(), roomlog.FormatID(bad)) {
 		t.Fatalf("the message has %d records, want 2; logged %s", records, &logged)
 	}
 }

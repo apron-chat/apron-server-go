@@ -254,7 +254,7 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 		return nil, err
 	}
 	if len(unreadable) > 0 {
-		s.logger.Warn("message records left out, as they are not message snapshots", "log_ids", unreadable)
+		s.logger.Warn("records left out of their messages, as they cannot be read", "log_ids", unreadable)
 	}
 	s.restoreIndexLocked()
 

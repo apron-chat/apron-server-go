@@ -340,7 +340,8 @@ func MessageEntry(m *Message) store.Entry {
 // with their snapshots among records, the log's records by log_id, once
 // the rooms and the log are restored. A message none of whose records is
 // kept cannot be served, and is left out. It returns the log_ids of the
-// message records it cannot read, which it leaves out.
+// message and reactions records it cannot read, which no message gets;
+// the rooms' logs still hold them.
 func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records map[int64]*roomlog.Record) (unreadable []int64, err error) {
 	// A message's current snapshot is the record its entry names, and
 	// each snapshot names the one before (Record.Prev), so that a restore
@@ -383,8 +384,9 @@ func (t *Table[U, M]) RestoreMessages(entries map[string]jsontext.Value, records
 			}
 		case record.Kind == roomlog.KindReactions:
 			var r roomlog.Reactions
-			if err := json.Unmarshal(record.Raw, &r); err != nil {
-				return nil, fmt.Errorf("stored reactions record %d: %w", id, err)
+			if json.Unmarshal(record.Raw, &r) != nil {
+				unreadable = append(unreadable, id)
+				continue
 			}
 			reactions[r.MessageID] = append(reactions[r.MessageID], loggedReactions{id: id, sets: r.Reactions})
 		}

@@ -525,10 +525,10 @@ func (s *Server) ServeTransport(ctx context.Context, t Transport, remote net.Add
 	// own. The reader never waits for it, which keeps the transport's pings
 	// and close answered however far ahead of the worker a client sends:
 	// a request past the frames that wait, up to core.InboundQueue frames
-	// of ReadLimit bytes, is answered retry_after at once (overflow). Frames
-	// read before the client closed
-	// the connection are still processed, so that a request sent just
-	// before, such as a sign-out's, takes effect.
+	// of ReadLimit bytes, is answered retry_after (overflow), as soon as
+	// the client has read enough of what is queued for it. Frames read
+	// before the client closed the connection are still processed, so that
+	// a request sent just before, such as a sign-out's, takes effect.
 	read := func() ([]byte, error) {
 		frame, err := t.Read(ctx)
 		return bytes.Clone(frame), err

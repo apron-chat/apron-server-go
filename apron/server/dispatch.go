@@ -323,9 +323,9 @@ func (s *Server) afterReply(ctx context.Context, method string, err error) {
 type sender struct{ as, dedupID string }
 
 // overflow answers a frame that came while as many frames as the
-// connection holds waited for its worker (core.Conn.Serve), at once, on the
-// reader's goroutine, so that the reader goes on reading, and the
-// transport's pings and close stay answered: a request gets retry_after,
+// connection holds waited for its worker (core.Conn.Serve), on the
+// reader's goroutine, without waiting for the worker, once the client has
+// read enough of what is queued for it: a request gets retry_after,
 // unprocessed, and a notification is dropped, but a ping, which is
 // answered (§1).
 func (s *Server) overflow(c *Conn, payload []byte) {

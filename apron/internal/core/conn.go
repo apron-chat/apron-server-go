@@ -587,10 +587,12 @@ const (
 // waits for the worker, so that the transport's pings and close stay
 // answered however far ahead of it a client sends: the frames wait for
 // the worker up to Options.Inbound bytes, and one past them goes to
-// overflow instead, on the reader's goroutine, which answers it at once,
-// as soon as the queue has room for its answer, as the worker's do.
-// Frames read before reading ended are still processed,
-// unless the connection is closing. Once reading ends, readDone runs, if
+// overflow instead, on the reader's goroutine. Overflow's answer waits for
+// room in the queue, as the worker's do, so that a burst of them cannot
+// overrun it; meanwhile the reader reads nothing, pings and close
+// included, until the client reads what is queued for it. Frames read
+// before reading ended are still processed, unless the connection is
+// closing. Once reading ends, readDone runs, if
 // set, and Serve returns when the worker has finished.
 //
 // The worker takes the next frame only while less than half of the

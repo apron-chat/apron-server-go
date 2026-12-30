@@ -652,8 +652,8 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
   log and deleted from the store. A message none of whose snapshots is
   left goes with them: its state, its store entry, and its reactions; its
   uploads are released, as a deletion releases them, and their files are
-  removed. A message keeps its snapshots that are left, the current one
-  among them, and history no longer has its older ones, so walking its
+  removed. A message keeps its snapshots that are left, usually the
+  newest of them, and history no longer has its older ones, so walking its
   edits back through `prev_log_id` stops at the first discarded one.
 - **What is being written.** The records of a message whose embeds are not
   finished, an upload not yet written or live text still being written,
@@ -3467,8 +3467,10 @@ rest of the server does:
   its reads: while an extension's command, method, or filter runs, the
   connection keeps answering pings, and a connection that closes cancels
   the request's context. A request that comes while as many bytes wait as
-  64 frames of the largest size hold is answered `retry_after` at once,
-  unprocessed.
+  64 frames of the largest size hold is answered `retry_after`,
+  unprocessed, without waiting for those frames; if what the server sends
+  the client piles up meanwhile, the server reads nothing more, pings
+  included, until the client reads it.
 - Its message filters see each `message` a person or bot saves to a room
   they may see, except a deletion, and the opening text of `/embed-append`.
   They may change the body, which is checked again, and the extension's own
