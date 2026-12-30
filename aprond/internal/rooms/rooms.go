@@ -1037,8 +1037,8 @@ func (t *Table[U, M]) Forget(discarded []*roomlog.Record) []M {
 			t.forgottenMessages = append(t.forgottenMessages, m.id)
 			forgotten = append(forgotten, holder)
 		case goneOf > 0:
+			// Its entry, which lists no records, stays as it is.
 			m.records = slices.DeleteFunc(m.records, func(r *roomlog.Record) bool { return gone[r] })
-			t.dirtyMessages[m.id] = m
 		}
 	}
 	return forgotten

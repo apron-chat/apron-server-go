@@ -27,11 +27,6 @@ import (
 // up, and storeUpgrades gets the step that brings the previous version's
 // entries to it.
 //
-// For the next version's step: delete push entries of kind relay, which
-// protocol version 11 retired. The server neither loads nor deletes them,
-// as for any kind it does not implement (knownPushKinds), and they may
-// still hold a relay's token. They are not worth a version of their own.
-//
 // Version 2 has owned users: users a principal manages, which carry its
 // ID in owner, such as ~ext:irc-bridge for an extension, with bot set for
 // an extension's bot, and remote, a remote user's origin (ext:remote),
@@ -53,7 +48,18 @@ import (
 // a link relays from another server has via, the link's address, beside
 // server, its own server's (users.Remote), which a server of version 2
 // would take for a user of a link to that server.
-const storeFormat = 3
+//
+// Version 4 no longer lists the log_ids of a message's snapshots in its
+// entry, in records, which grew with each edit and was stored again whole
+// with it: a restore finds them in the log, by the message_id they carry
+// (rooms.Table.RestoreMessages), and a server of version 3 would drop a
+// message whose entry lists none. The upgrade changes no message entry,
+// as the records of an older one are ignored, and are dropped once it is
+// stored again; it deletes push registrations of kind relay, which protocol
+// version 11 retired, and which may still hold a relay's token, as the
+// server neither loads nor deletes a kind it does not implement
+// (knownPushKinds).
+const storeFormat = 4
 
 // entryFormat is the meta entry that says a store's format.
 const entryFormat = "format"
@@ -69,6 +75,7 @@ type storedFormat struct {
 var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) ([]store.Entry, error){
 	upgradeOwners,
 	upgradeRemotes,
+	upgradeRelays,
 }
 
 // upgradeOwners brings users from format 1 to 2: a bot's extension moves
@@ -144,6 +151,22 @@ func upgradeRemotes(entries map[string]map[string]jsontext.Value) ([]store.Entry
 		raw = encodeJSON(fields)
 		entries[entryMessage][id] = raw
 		changed = append(changed, store.Entry{Kind: entryMessage, ID: id, Value: raw})
+	}
+	return changed, nil
+}
+
+// upgradeRelays brings a store from format 3 to 4: it deletes the push
+// registrations of kind relay. Message entries stay as they are.
+func upgradeRelays(entries map[string]map[string]jsontext.Value) ([]store.Entry, error) {
+	var changed []store.Entry
+	for _, id := range slices.Sorted(maps.Keys(entries[entryPush])) {
+		var p struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(entries[entryPush][id], &p) == nil && p.Kind == "relay" {
+			delete(entries[entryPush], id)
+			changed = append(changed, store.Entry{Kind: entryPush, ID: id})
+		}
 	}
 	return changed, nil
 }

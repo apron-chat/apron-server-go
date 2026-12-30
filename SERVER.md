@@ -449,7 +449,7 @@ accounts are converted when they load, and every account is still stored with
 those fields too, so an older server can read what a newer one stored.
 
 A store says which format its entries are in, with one entry (meta
-`format`, `{"version": 3}`), written when the server first writes to a new
+`format`, `{"version": 4}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
 format 1. Format 2 has
 [owned users](#links-remote-users-and-delegation): a user a principal
@@ -465,7 +465,7 @@ starts);
 and an account keeps the links it lets act as it in `delegations`, by the
 remote server's address (`{"principal", "at"}`). The upgrade from format
 1 moves each bot's extension to `owner`, as `~ext:<name>`, and stores
-those users with the new format at once. Format 3, today's, keeps each
+those users with the new format at once. Format 3 keeps each
 entry of the links' message index, in a message's `remotes`, as an
 object, `{"link", "room", "message"}` with `part` and `kind` when they
 are not zero, where format 2 kept a `[link, room, message]` triple,
@@ -475,8 +475,16 @@ link and remote room in a message for the next part, as a message sent
 in parts recorded them. Format 3 also has a remote user's `via`, the
 address of the link that relays it from its server (`remote` `{"server",
 "via", "user_id"}`), which a server of format 2 would take for a user of
-a link to that server. A server from before format versions does not
-read the version, so open a store of format 2 or 3 with none of those. aprond opens a store of its format, or of
+a link to that server. Format 4, today's, no longer lists the `log_id`s
+of a message's snapshots in its entry (`records`), which grew with each
+edit and was stored again whole with it: the server finds them in the
+log, by the `message_id` they carry, and a server of format 3 would drop
+a message whose entry lists none. The upgrade from format 3 leaves
+message entries as they are, their `records` ignored until each is
+stored again, and deletes push registrations of kind `relay`, which
+protocol version 11 retired. A server from before format versions does
+not read the version, so open a store of format 2 or later with none of
+those. aprond opens a store of its format, or of
 an older one,
 which it upgrades as it loads, a step for each version, and refuses one of
 a newer format, naming both versions: run an aprond that knows it, as an

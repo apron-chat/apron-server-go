@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -36,7 +37,7 @@ func TestStoreFormat(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFormatOf(t, st); got != `{"version":3}` {
+	if got := storedFormatOf(t, st); got != `{"version":4}` {
 		t.Fatalf("a new store's format is %q", got)
 	}
 
@@ -53,11 +54,11 @@ func TestStoreFormat(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFormatOf(t, old); got != `{"version":3}` {
+	if got := storedFormatOf(t, old); got != `{"version":4}` {
 		t.Fatalf("an unversioned store's format is %q once opened", got)
 	}
 
-	// A store of format 1 opens, and says format 3 once opened.
+	// A store of format 1 opens, and says format 4 once opened.
 	one := store.NewMemory()
 	_ = one.Apply(append(loadStoredLog(t), store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)}))
 	s, err = openTest(Config{Store: one})
@@ -67,13 +68,13 @@ func TestStoreFormat(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFormatOf(t, one); got != `{"version":3}` {
+	if got := storedFormatOf(t, one); got != `{"version":4}` {
 		t.Fatalf("a format 1 store's format is %q once opened", got)
 	}
 
 	newer := store.NewMemory()
-	_ = newer.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":4}`)}})
-	if _, err := openTest(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 4, newer than this aprond's 3") {
+	_ = newer.Apply([]store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":5}`)}})
+	if _, err := openTest(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 5, newer than this aprond's 4") {
 		t.Fatalf("a newer store opened: %v", err)
 	}
 	broken := store.NewMemory()
@@ -143,7 +144,7 @@ func TestStoreUpgradeOwners(t *testing.T) {
 		if got := storedEntry(t, memory, users.EntryKind, "helper-bot"); !strings.Contains(got, `"owner":"~ext:maker"`) || !strings.Contains(got, `"bot":true`) {
 			t.Fatalf("%s: stored %s", when, got)
 		}
-		if got := storedFormatOf(t, memory); got != `{"version":3}` {
+		if got := storedFormatOf(t, memory); got != `{"version":4}` {
 			t.Fatalf("%s: format %s", when, got)
 		}
 	}
@@ -204,8 +205,110 @@ func TestStoreUpgradeRemotes(t *testing.T) {
 		if got := storedEntry(t, memory, entryMessage, id.String()); !strings.Contains(got, `{"link":"`+ircAddress+`","room":"#general","message":"p1","part":1}`) {
 			t.Fatalf("%s: stored %s", when, got)
 		}
-		if got := storedFormatOf(t, memory); got != `{"version":3}` {
+		if got := storedFormatOf(t, memory); got != `{"version":4}` {
 			t.Fatalf("%s: format %s", when, got)
 		}
+	}
+}
+
+// A store of format 3 lists the log_ids of a message's snapshots in its
+// entry, which format 4 ignores, finding them in the log: a message has
+// every snapshot once upgraded, and after a restart, a deleted one its
+// earlier ones redacted, and its entry, stored again with its next edit,
+// lists none.
+func TestStoreUpgradeRecords(t *testing.T) {
+	ctx := context.Background()
+	memory := store.NewMemory()
+	hosts, links := map[string]*Host{}, map[string]*Link{}
+	config := linksConfig(hosts, links, binding{"irc", []string{ircAddress}})
+	config.Store = memory
+	app, err := openTest(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := alice.Post(ctx, "general", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := alice.Post(ctx, "general", "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func() error{
+		func() error { return alice.Edit(ctx, edited, "two") },
+		func() error { return alice.Edit(ctx, edited, "three") },
+		func() error { return alice.Edit(ctx, deleted, "going") },
+		func() error { return alice.Delete(ctx, deleted) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	records := func(app *Server, id apron.LogID) (ids []int64, redacted []bool) {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		for _, record := range app.rooms.Message(id.String()).Records() {
+			ids = append(ids, record.ID)
+			redacted = append(redacted, record.Redacted)
+		}
+		return ids, redacted
+	}
+	want := map[apron.LogID][]int64{}
+	for _, id := range []apron.LogID{edited, deleted} {
+		want[id], _ = records(app, id)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The messages as format 3 kept them, listing their records.
+	var upgrade []store.Entry
+	for id, ids := range want {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(storedEntry(t, memory, entryMessage, id.String())), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["records"]; ok {
+			t.Fatalf("format 4 stored the records of %s", id)
+		}
+		fields["records"] = ids
+		upgrade = append(upgrade, store.Entry{Kind: entryMessage, ID: id.String(), Value: encodeJSON(fields)})
+	}
+	_ = memory.Apply(append(upgrade, store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":3}`)}))
+	for _, when := range []string{"once upgraded", "after a restart"} {
+		app, err := openTest(config)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		for id, ids := range want {
+			got, redacted := records(app, id)
+			if !slices.Equal(got, ids) {
+				t.Fatalf("%s: %s has the records %v, want %v", when, id, got, ids)
+			}
+			if wantRedacted := []bool{true, true, false}; id == deleted && !slices.Equal(redacted, wantRedacted) {
+				t.Fatalf("%s: the deleted message's records are redacted %v, want %v", when, redacted, wantRedacted)
+			}
+		}
+		if when == "after a restart" {
+			alice, err := links[ircAddress].User(ctx, RemoteUserKey{ID: "alice"}, RemoteUserOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := alice.Edit(ctx, edited, "four"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := app.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedFormatOf(t, memory); got != `{"version":4}` {
+			t.Fatalf("%s: format %s", when, got)
+		}
+	}
+	if got := storedEntry(t, memory, entryMessage, edited.String()); strings.Contains(got, `"records"`) {
+		t.Fatalf("the edited message is stored again as %s", got)
 	}
 }
