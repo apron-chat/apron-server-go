@@ -127,13 +127,12 @@ type Conn struct {
 	// writer is writeLoop, made once, which a go statement starts without
 	// allocating.
 	writer func()
-	// paced is set while Serve's worker waits for the queue to drain below
-	// half (paceAt), for a token on room, which is made the first time it
-	// waits.
-	paced bool
-	room  chan struct{}
-	done  chan struct{}
-	stop  sync.Once
+	// room, while Serve's worker or reader waits for the queue to drain
+	// below paceAt (waitRoom), is closed once it does, which wakes them
+	// all.
+	room chan struct{}
+	done chan struct{}
+	stop sync.Once
 	// stopped is set as done is closed, for enqueue to tell without a
 	// channel operation.
 	stopped atomic.Bool
@@ -328,12 +327,9 @@ func (c *Conn) next() (batch, bool) {
 	c.queue[c.head] = batch{}
 	c.head = (c.head + 1) % len(c.queue)
 	c.n--
-	if c.paced && c.n < c.paceAt() {
-		c.paced = false
-		select {
-		case c.room <- struct{}{}:
-		default:
-		}
+	if c.room != nil && c.n < c.paceAt() {
+		close(c.room)
+		c.room = nil
 	}
 	return b, true
 }
@@ -348,9 +344,8 @@ func (c *Conn) waitRoom() bool {
 	c.qmu.Lock()
 	for c.n >= c.paceAt() {
 		if c.room == nil {
-			c.room = make(chan struct{}, 1)
+			c.room = make(chan struct{})
 		}
-		c.paced = true
 		room := c.room
 		c.qmu.Unlock()
 		select {
@@ -592,8 +587,9 @@ const (
 // waits for the worker, so that the transport's pings and close stay
 // answered however far ahead of it a client sends: the frames wait for
 // the worker up to Options.Inbound bytes, and one past them goes to
-// overflow instead, on the reader's goroutine, which answers it at once
-// without blocking. Frames read before reading ended are still processed,
+// overflow instead, on the reader's goroutine, which answers it at once,
+// as soon as the queue has room for its answer, as the worker's do.
+// Frames read before reading ended are still processed,
 // unless the connection is closing. Once reading ends, readDone runs, if
 // set, and Serve returns when the worker has finished.
 //
@@ -602,7 +598,8 @@ const (
 // requests queue for it, such as their replies, and the broadcasts of
 // what it posts, then waits for it to read, and its requests wait in turn,
 // so that a client that sends many at once, each before the result of the
-// one before, is paced by how fast it reads rather than disconnected. The
+// one before, is paced by how fast it reads rather than disconnected, and
+// so is the reader past Options.Inbound. The
 // other half is room for what others queue for it meanwhile, such as
 // their broadcasts, which a client that stops reading still falls behind
 // on.
@@ -678,7 +675,10 @@ func (c *Conn) Serve(read func() ([]byte, error), process, overflow func(payload
 			wake.Signal()
 		}
 		mu.Unlock()
-		if !fits && !c.closing.Load() {
+		// Overflow's answer waits for room as the worker's replies do, so
+		// that a client that sends far ahead without reading falls behind
+		// on its own requests, not on a burst of retry_after.
+		if !fits && !c.closing.Load() && c.waitRoom() {
 			overflow(payload)
 		}
 	}
