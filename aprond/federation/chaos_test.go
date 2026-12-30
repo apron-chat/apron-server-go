@@ -749,6 +749,61 @@ func TestSharedAgainWhileAway(t *testing.T) {
 	}
 }
 
+// TestBackBeforeTheList: the link is out of a thread for a while, as the
+// mirror is away, and in it again by the next connection, before which the
+// owner put off the list that says so each time: the thread is read again
+// from where it may lack what the owner said, and has it in the owner's
+// order, before what arrives.
+func TestBackBeforeTheList(t *testing.T) {
+	t.Parallel()
+	c := setUpChaos(t)
+	owner := &refusals{}
+	c.dial = owner.proxy(t, c.relay.url())
+	c.restartMirror(nil)
+	thread := c.thread(c.ownerRoom, "Deploys")
+	mirrorThread := c.mirrorThread(thread)
+	away := func(meanwhile func()) {
+		c.relay.set(func(r *relay) { r.down = true })
+		c.relay.cut()
+		c.disconnected()
+		meanwhile()
+		c.relay.set(func(r *relay) { r.down = false })
+		c.connected()
+	}
+	owner.set(func(method string, _ jsontext.Value) *apron.Error {
+		if method == "room_list" {
+			return apron.RetryAfter("Slow down", time.Second)
+		}
+		return nil
+	})
+	away(func() {
+		if err := c.carol.Call("room_leave", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.carol.Post(thread, "while out"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.carol.Post(c.ownerRoom, "past it"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	c.caughtUp(c.carol, c.ownerRoom)
+	away(func() {
+		if err := c.carol.Call("room_join", map[string]string{"room_id": thread, "user_id": "link-b.example"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := c.carol.Post(thread, "back"); err != nil {
+		t.Fatal(err)
+	}
+	c.caughtUp(c.carol, thread)
+	owner.set(nil)
+	eventually(t, "both in the mirror thread, in order", func() bool {
+		got := summary(messages(t, c.dave, mirrorThread))
+		return slices.Equal(got, []string{"carol@a.example: while out", "carol@a.example: back"})
+	})
+}
+
 // TestOwnerWritesDuringShutdown: the link's writes that A answers as it
 // shuts down are answered with an error that a mirror sends again
 // (retry_after, internal_error), or by the connection's end, never as a

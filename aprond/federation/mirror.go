@@ -1067,7 +1067,15 @@ func (m *mirror) session(ctx context.Context) error {
 	if token == "" {
 		return errRevoked
 	}
-	q.unlisted, m.unlisted = m.unlisted, true
+	if m.unlisted {
+		// The link may have been out of any room since the last list, and in
+		// it again by now: each share reads again what it may lack before it
+		// takes what arrives, so that it has the owner's records in order.
+		if err := m.lacks(m.sharesList()...); err != nil {
+			return err
+		}
+	}
+	m.unlisted = true
 	sleeps := m.registerWake(ctx, conn)
 	if err := m.catchUp(ctx, conn); err != nil {
 		return err
@@ -1503,12 +1511,6 @@ func (m *mirror) applyList(ctx context.Context, q *frameQueue, l *listing) (whol
 			unfilled = append(unfilled, s)
 		}
 	}
-	if q.unlisted {
-		if err := m.lacks(m.sharesList()...); err != nil {
-			return false, err
-		}
-		q.unlisted = false
-	}
 	if err := m.rejoin(l, joined); err != nil {
 		return false, err
 	}
@@ -1817,12 +1819,12 @@ func (m *mirror) applyQueued(ctx context.Context, q *frameQueue) error {
 type frameQueue struct {
 	// moved are the owner's rooms that the link joined or left, and renamed its
 	// users that changed, by a frame applied since the last list was, list the
-	// one being applied, if any, listed whether one was, and unlisted whether
-	// none was on the connection before. The session's alone.
-	moved            map[string]moved
-	renamed          map[string]renamed
-	list             *listing
-	listed, unlisted bool
+	// one being applied, if any, and listed whether one was. The session's
+	// alone.
+	moved   map[string]moved
+	renamed map[string]renamed
+	list    *listing
+	listed  bool
 
 	mu     sync.Mutex
 	queued []queued
