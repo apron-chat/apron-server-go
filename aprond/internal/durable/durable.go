@@ -11,7 +11,7 @@
 // nothing more is written, so the store keeps a consistent state as of the
 // batches it applied before the failure, and every fence after them fails.
 //
-// The Writer knows nothing of what the entries hold. Its methods but Err are
+// The Writer knows nothing of what the writes hold. Its methods but Err are
 // called holding the server's lock, which orders the batches.
 package durable
 
@@ -29,15 +29,21 @@ import (
 // waits for the store.
 const queueLength = 1024
 
-// mergeEntries bounds the entries of the batches waiting that the writer
+// mergeEntries bounds the writes of the batches waiting that the writer
 // applies as one.
 const mergeEntries = 4096
 
-// batch is what one Queue hands the writer: the entries to apply as one,
-// and the fences that wait for them.
+// batch is what one Queue hands the writer: the writes to apply as one,
+// the fences that wait for them, and its sequence number.
 type batch struct {
-	entries []store.Entry
-	fences  []*Fence
+	writes store.Batch
+	fences []*Fence
+	seq    int64
+}
+
+// size counts a batch's writes.
+func (b batch) size() int {
+	return len(b.writes.Entries) + len(b.writes.Records) + len(b.writes.Messages)
 }
 
 // Fence is released once the batch it waits for, and every batch before
@@ -84,12 +90,16 @@ type Writer struct {
 
 	batches chan batch
 	done    chan struct{}
-	// stopped, fences, and whole are guarded by the server's lock: fences
-	// wait for the next batch queued, and whole is set when one of them
-	// waits for every change made so far (Fenced).
+	// stopped, fences, whole, and queued are guarded by the server's lock:
+	// fences wait for the next batch queued, whole is set when one of them
+	// waits for every change made so far (Fenced), and queued is the
+	// sequence number of the latest batch queued.
 	stopped bool
 	fences  []*Fence
 	whole   bool
+	queued  int64
+	// applied is the sequence number of the latest batch applied.
+	applied atomic.Int64
 	// err is the store's first failure, after which nothing more is
 	// written.
 	err atomic.Pointer[error]
@@ -137,10 +147,20 @@ func (w *Writer) Fenced() bool { return w.whole }
 // Called holding the server's lock.
 func (w *Writer) Stopped() bool { return w.stopped }
 
-// Queue hands the writer entries to apply as one batch, with the fences
-// made since the last Queue; once stopped, it drops them and releases the
-// fences with the closed error. Called holding the server's lock.
-func (w *Writer) Queue(entries []store.Entry) {
+// Next is the sequence number the next Queue gives its batch, which
+// Applied reports once it is applied. Called holding the server's lock.
+func (w *Writer) Next() int64 { return w.queued + 1 }
+
+// Applied is the sequence number of the latest batch applied, every batch
+// before it applied too: what the store answers holds their writes. It
+// may be called without the server's lock.
+func (w *Writer) Applied() int64 { return w.applied.Load() }
+
+// Queue hands the writer writes to apply as one batch, with the fences
+// made since the last Queue, as the batch numbered Next; once stopped, it
+// drops them and releases the fences with the closed error. Called holding
+// the server's lock.
+func (w *Writer) Queue(writes store.Batch) {
 	fences := w.fences
 	w.fences, w.whole = nil, false
 	if w.stopped {
@@ -149,8 +169,9 @@ func (w *Writer) Queue(entries []store.Entry) {
 		}
 		return
 	}
-	if len(entries) > 0 || len(fences) > 0 {
-		w.batches <- batch{entries: entries, fences: fences}
+	if !writes.Empty() || len(fences) > 0 {
+		w.queued++
+		w.batches <- batch{writes: writes, fences: fences, seq: w.queued}
 	}
 }
 
@@ -183,8 +204,8 @@ func (w *Writer) run() {
 	for b := range w.batches {
 		b = w.merge(b)
 		err := w.Err()
-		if err == nil && len(b.entries) > 0 {
-			if applyErr := w.store.Apply(b.entries); applyErr != nil {
+		if err == nil && !b.writes.Empty() {
+			if applyErr := w.store.Apply(b.writes); applyErr != nil {
 				err = fmt.Errorf("%w: %w", w.failedErr, applyErr)
 				w.err.Store(&err)
 				w.logger.Error("cannot write to the store; the server writes nothing more", "error", applyErr)
@@ -195,6 +216,9 @@ func (w *Writer) run() {
 				}
 			}
 		}
+		if err == nil {
+			w.applied.Store(b.seq)
+		}
 		for _, f := range b.fences {
 			f.release(err)
 		}
@@ -202,11 +226,11 @@ func (w *Writer) run() {
 }
 
 // merge appends the batches already waiting after b to it, in order, up to
-// mergeEntries entries, so that they are applied as one, with all their
+// mergeEntries writes, so that they are applied as one, with all their
 // fences released after it.
 func (w *Writer) merge(b batch) batch {
 	merged := false
-	for len(b.entries) < mergeEntries {
+	for b.size() < mergeEntries {
 		var next batch
 		var ok bool
 		select {
@@ -218,33 +242,38 @@ func (w *Writer) merge(b batch) batch {
 			break
 		}
 		if !merged {
-			// The first batch's slice is the server's; a copy is appended to.
-			b.entries = slices.Clip(b.entries)
+			// The first batch's slices are the server's; copies are
+			// appended to.
+			b.writes.Entries = slices.Clip(b.writes.Entries)
+			b.writes.Records = slices.Clip(b.writes.Records)
+			b.writes.Messages = slices.Clip(b.writes.Messages)
 			merged = true
 		}
-		b.entries = append(b.entries, next.entries...)
+		b.writes.Append(next.writes)
 		b.fences = append(b.fences, next.fences...)
+		b.seq = next.seq
 	}
 	if merged {
-		b.entries = latest(b.entries)
+		b.writes.Entries = latest(b.writes.Entries, func(e store.Entry) any { return [2]string{e.Kind, e.ID} })
+		b.writes.Records = latest(b.writes.Records, func(r store.Record) any { return r.LogID })
+		b.writes.Messages = latest(b.writes.Messages, func(m store.Message) any { return m.MessageID })
 	}
 	return b
 }
 
-// latest keeps the last of the entries with each kind and ID, in order: a
-// merged batch applies as one, so an entry that a later one replaces, such
-// as a room's for each message posted in it, need not be written.
-func latest(entries []store.Entry) []store.Entry {
-	type key struct{ kind, id string }
-	seen := make(map[key]bool, len(entries))
-	kept := entries
-	n := len(entries)
-	for i := len(entries) - 1; i >= 0; i-- {
-		k := key{entries[i].Kind, entries[i].ID}
+// latest keeps the last of the writes with each key, in order: a merged
+// batch applies as one, so a write that a later one replaces, such as a
+// room's entry for each message posted in it, need not be made.
+func latest[T any](writes []T, key func(T) any) []T {
+	seen := make(map[any]bool, len(writes))
+	kept := writes
+	n := len(writes)
+	for i := len(writes) - 1; i >= 0; i-- {
+		k := key(writes[i])
 		if !seen[k] {
 			seen[k] = true
 			n--
-			kept[n] = entries[i]
+			kept[n] = writes[i]
 		}
 	}
 	return kept[n:]

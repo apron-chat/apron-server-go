@@ -91,7 +91,15 @@ func (s *Server) recountLocked(u *userState, r *roomState, now time.Time) int {
 	}
 	count := 0
 	seen := make(map[*messageState]bool)
-	for _, record := range r.Log().Since(since, maxUnreadScan) {
+	records := r.Log().Since(s.log, since, maxUnreadScan)
+	ids := make([]string, 0, len(records))
+	for _, record := range records {
+		if record.Kind == roomlog.KindMessage {
+			ids = append(ids, record.Message)
+		}
+	}
+	s.rooms.Preload(ids)
+	for _, record := range records {
 		if record.Kind != roomlog.KindMessage {
 			continue
 		}

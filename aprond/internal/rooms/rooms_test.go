@@ -22,7 +22,57 @@ func (u *user) MemberScope() *Scope        { return u.scope }
 func (u *user) from() roomlog.Author       { return roomlog.Author{UserID: u.id} }
 func (u *user) MemberFrom() roomlog.Author { return u.from() }
 
-func newTable() *Table[*user, *Message] { return NewTable[*user](roomlog.NewLog(), (*Message).Kept) }
+func newTable() *Table[*user, *Message] {
+	return NewTable[*user](roomlog.NewLog(store.NewMemory()), (*Message).Kept)
+}
+
+// st is the memory store a table's log reads.
+func st(t *Table[*user, *Message]) *store.Memory { return t.log.Store().(*store.Memory) }
+
+// flush writes what the table and its log changed to the store, as the
+// store writer would, and lets the table let go of what the store has.
+func flush(t *Table[*user, *Message]) {
+	batch := int64(len(st(t).Dump().Entries) + 1)
+	entries, messages := t.Entries(batch)
+	_ = st(t).Apply(store.Batch{Entries: entries, Records: t.log.Entries(batch), Messages: messages})
+	t.log.Applied(batch)
+	t.Applied(batch)
+}
+
+// reopen is a new table over what the table's store holds, as after a
+// restart.
+func reopen(t *Table[*user, *Message], member func(r *Room[*user], id string) (*user, bool)) *Table[*user, *Message] {
+	flush(t)
+	log := roomlog.NewLog(st(t))
+	log.RestoreLast()
+	again := NewTable[*user](log, (*Message).Kept)
+	rooms := make(map[string]jsontext.Value)
+	_ = st(t).Load(func(e store.Entry) error {
+		if e.Kind == EntryKind {
+			rooms[e.ID] = e.Value
+		}
+		return nil
+	})
+	if err := again.Restore(rooms); err != nil {
+		panic(err)
+	}
+	if member == nil {
+		member = func(_ *Room[*user], id string) (*user, bool) { return &user{id: id}, true }
+	}
+	if err := again.RestoreMembers(member); err != nil {
+		panic(err)
+	}
+	return again
+}
+
+// messageRows are the messages of a table's changes.
+func messageRows(_ []store.Entry, messages []store.Message) []store.Message { return messages }
+
+// noChanges reports whether the table has no change to store.
+func noChanges(t *Table[*user, *Message]) bool {
+	entries, messages := t.Entries(1)
+	return len(entries) == 0 && len(messages) == 0
+}
 
 func join(t *testing.T, table *Table[*user, *Message], r *Room[*user], users ...*user) {
 	t.Helper()
@@ -183,8 +233,8 @@ func TestStoreRoundTrip(t *testing.T) {
 	join(t, table, thread, ada)
 	table.Read(general, "ada", Cursor{From: ada.from(), MessageID: "9", ID: 9})
 	table.Update(general, roomlog.RoomRecord{Title: "General 2"})
-	entries := table.Entries()
-	if len(entries) != 2 || table.Entries() != nil {
+	entries, _ := table.Entries(1)
+	if len(entries) != 2 || !noChanges(table) {
 		t.Fatalf("%d entries, then more", len(entries))
 	}
 	values := make(map[string]jsontext.Value)
@@ -204,7 +254,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	if r := restored.Get(thread.ID()); r.Parent() != restored.Get("general") || len(restored.Get("general").Children()) != 1 {
 		t.Error("a thread lost its parent")
 	}
-	if restored.Entries() != nil {
+	if !noChanges(restored) {
 		t.Error("restoring changed rooms")
 	}
 }
@@ -278,7 +328,7 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	}
 	join(t, table, big, members...)
 	join(t, table, small, members[0])
-	ids := func(entries []store.Entry) []string {
+	ids := func(entries []store.Entry, _ []store.Message) []string {
 		var ids []string
 		for _, e := range entries {
 			if e.Kind == EntryKind {
@@ -289,7 +339,7 @@ func TestLargeRoomEntryLags(t *testing.T) {
 		return ids
 	}
 	start := time.Now()
-	if got := ids(table.EntriesDue(start)); !slices.Equal(got, []string{"big", "small"}) {
+	if got := ids(table.EntriesDue(start, 1)); !slices.Equal(got, []string{"big", "small"}) {
 		t.Fatalf("joins stored %v at once, want both rooms", got)
 	}
 	post := func(r *Room[*user], logID int64) {
@@ -299,16 +349,16 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	post(big, table.log.NextID())
 	post(small, table.log.NextID())
 	table.Read(big, members[1].id, Cursor{MessageID: "1", ID: 1})
-	if got := ids(table.EntriesDue(start)); !slices.Equal(got, []string{"small"}) {
+	if got := ids(table.EntriesDue(start, 1)); !slices.Equal(got, []string{"small"}) {
 		t.Fatalf("posts stored %v at once, want only the small room", got)
 	}
 	if due, lagging := table.Lagging(); !lagging || due.Before(start.Add(EntryDelay)) {
 		t.Fatalf("lagging until %v (%v), want at least %v", due, lagging, EntryDelay)
 	}
-	if got := ids(table.EntriesDue(start.Add(EntryDelay / 2))); got != nil {
+	if got := ids(table.EntriesDue(start.Add(EntryDelay/2), 1)); got != nil {
 		t.Fatalf("stored %v before the delay", got)
 	}
-	if got := ids(table.EntriesDue(start.Add(EntryDelay))); !slices.Equal(got, []string{"big"}) {
+	if got := ids(table.EntriesDue(start.Add(EntryDelay), 1)); !slices.Equal(got, []string{"big"}) {
 		t.Fatalf("stored %v after the delay, want the big room", got)
 	}
 	if _, lagging := table.Lagging(); lagging {
@@ -317,15 +367,15 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	// A join lags too; a room record does not, and Entries takes it all.
 	post(big, table.log.NextID())
 	join(t, table, big, &user{id: "late"})
-	if got := ids(table.EntriesDue(start)); got != nil {
+	if got := ids(table.EntriesDue(start, 1)); got != nil {
 		t.Fatalf("a join stored %v at once", got)
 	}
 	table.Update(big, roomlog.RoomRecord{Title: "Big"})
-	if got := ids(table.EntriesDue(start)); !slices.Equal(got, []string{"big"}) {
+	if got := ids(table.EntriesDue(start, 1)); !slices.Equal(got, []string{"big"}) {
 		t.Fatalf("a room record stored %v, want the big room", got)
 	}
 	post(big, table.log.NextID())
-	if got := ids(table.Entries()); !slices.Equal(got, []string{"big"}) {
+	if got := ids(table.Entries(1)); !slices.Equal(got, []string{"big"}) {
 		t.Fatalf("Entries stored %v, want the big room", got)
 	}
 }
@@ -347,16 +397,10 @@ func TestLargeRoomMembersRestored(t *testing.T) {
 	table.Leave(big, members[1], members[1].from())
 	join(t, table, big, members[1])
 	want := Entry(big).Value
-	records := make(map[string]jsontext.Value)
-	for _, e := range table.log.Entries() {
-		records[e.ID] = e.Value
-	}
+	_ = st(table).Apply(store.Batch{Records: table.log.Entries(1)})
 	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": want} {
-		restored := newTable()
+		restored := NewTable[*user](roomlog.NewLog(st(table)), (*Message).Kept)
 		if err := restored.Restore(map[string]jsontext.Value{"big": entry}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := restored.log.Restore(records, func(id string) *roomlog.Timeline { return restored.Get(id).Log() }); err != nil {
 			t.Fatal(err)
 		}
 		if err := restored.RestoreMembers(func(_ *Room[*user], id string) (*user, bool) { return &user{id: id}, true }); err != nil {

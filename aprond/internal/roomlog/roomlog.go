@@ -17,11 +17,13 @@
 package roomlog
 
 import (
+	"bytes"
 	"cmp"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"maps"
+	"math"
 	"slices"
 	"strconv"
 
@@ -52,13 +54,13 @@ type Record struct {
 	Raw  jsontext.Value
 	// Rooms are the rooms whose logs hold the record, which Append sets.
 	Rooms []string
-	// Message is the message_id of a message snapshot.
-	Message string
+	// Message is the message_id of a message snapshot, and ReactedTo that
+	// of a reactions record's message.
+	Message, ReactedTo string
 	// Prev is the log_id of the previous snapshot of a message snapshot's
 	// message, its prev_log_id (§4.3.1), 0 for its first; the store keeps
-	// it beside Raw, so that a restore finds a message's snapshots without
-	// decoding them (rooms.Table.RestoreMessages). It is 0 too for a
-	// snapshot stored before store format 4 had it.
+	// it beside Raw (store.Record.PrevLogID). It is 0 too for a snapshot
+	// stored before store format 4 had it.
 	Prev int64
 	// Link is the address of the link whose act wrote the record, "" for
 	// any other (Log.Writer); LinkRoom is the room on the link's remote
@@ -92,15 +94,24 @@ func encode(value any) jsontext.Value {
 // FormatID is a log_id as records spell it.
 func FormatID(id int64) string { return strconv.FormatInt(id, 10) }
 
-// Log is the server's log: every record in log_id order, and the sequence
-// that issues log_ids.
+// Log is the server's log: its records, kept in a store (store.History)
+// rather than in memory, but for those written since the store last
+// applied them (the overlay), which every read lays over what the store
+// answers; and the sequence that issues log_ids.
 type Log struct {
 	// clock issues the single log_id sequence shared by every record kind
 	// and room.
-	clock   server.Clock
-	records []*Record
+	clock server.Clock
+	// store holds the records the store writer applied (Applied).
+	store store.History
+	// last is the log_id of the latest record, 0 for none.
+	last int64
 	// changed is closed and replaced when a record is added.
 	changed chan struct{}
+	// overlay are the records written, rewritten, or forgotten (a nil
+	// record) since the store last applied them, by log_id, each with
+	// the batch that writes it (0 until Entries takes it).
+	overlay map[int64]overlaid
 	// dirty are the records changed since Entries last took them, and
 	// forgotten those discarded since (Forget).
 	dirty     map[*Record]struct{}
@@ -111,6 +122,9 @@ type Log struct {
 	// OnAppend, if set, is called with each record Append adds, once it is
 	// in the log of each of its rooms.
 	OnAppend func(*Record)
+	// OnError, if set, is called with a read of the store that failed,
+	// which the read answers without.
+	OnError func(error)
 	// Writer is the address of the link whose act writes the records
 	// appended meanwhile, which Append sets as their Link: the server sets
 	// it while it serves such an act, and clears it after.
@@ -122,9 +136,16 @@ type Log struct {
 	LinkRoom func(address string, rooms []string) string
 }
 
-// NewLog returns an empty log.
-func NewLog() *Log {
-	return &Log{changed: make(chan struct{}), dirty: make(map[*Record]struct{})}
+// overlaid is a record of the overlay, nil for one forgotten, and the
+// batch that writes it.
+type overlaid struct {
+	record *Record
+	batch  int64
+}
+
+// NewLog returns an empty log whose records are kept in st.
+func NewLog(st store.History) *Log {
+	return &Log{store: st, changed: make(chan struct{}), overlay: make(map[int64]overlaid), dirty: make(map[*Record]struct{})}
 }
 
 // NextID returns the next log_id in the server-wide sequence: the commit
@@ -141,20 +162,14 @@ func (l *Log) RestoreSequence(last int64) { l.clock.Restore(apron.LogID(last)) }
 // Append adds a committed record to the log, and to the log of each room
 // it belongs to, whose latest_log_id it becomes.
 func (l *Log) Append(record *Record, rooms ...*Timeline) {
-	// log_ids rise, so a record almost always goes last.
 	if record.Link == "" {
 		record.Link = l.Writer
 	}
-	i := len(l.records)
-	if i > 0 && l.records[i-1].ID > record.ID {
-		i, _ = slices.BinarySearchFunc(l.records, record.ID, compareID)
-	}
-	l.records = slices.Insert(l.records, i, record)
+	l.last = max(l.last, record.ID)
 	close(l.changed)
 	l.changed = make(chan struct{})
 	for _, t := range rooms {
-		t.records = append(t.records, record)
-		t.latest = record.ID
+		t.latest = max(t.latest, record.ID)
 		if record.Rooms == nil {
 			// Most records are one room's: they share its list of one,
 			// which a second room's append copies, as its capacity is one.
@@ -166,10 +181,16 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 	if record.Link != "" && record.LinkRoom == "" && l.LinkRoom != nil {
 		record.LinkRoom = l.LinkRoom(record.Link, record.Rooms)
 	}
-	l.dirty[record] = struct{}{}
+	l.touch(record)
 	if l.OnAppend != nil {
 		l.OnAppend(record)
 	}
+}
+
+// touch marks record as changed, in the overlay until the store has it.
+func (l *Log) touch(record *Record) {
+	l.dirty[record] = struct{}{}
+	l.overlay[record.ID] = overlaid{record: record}
 }
 
 // Redact rewrites a message snapshot into a tombstone at its log_id
@@ -190,57 +211,34 @@ func (l *Log) Redact(record *Record, earlier bool) {
 	delete(fields, "ext")
 	fields["deleted"] = jsontext.Value("true")
 	record.Raw = encode(fields)
-	l.dirty[record] = struct{}{}
+	l.touch(record)
 }
 
 // Last is the log_id of the latest record, 0 for none.
-func (l *Log) Last() int64 {
-	if n := len(l.records); n > 0 {
-		return l.records[n-1].ID
-	}
-	return 0
-}
+func (l *Log) Last() int64 { return l.last }
+
+// Changed is a channel closed once a record is added.
+func (l *Log) Changed() <-chan struct{} { return l.changed }
 
 // After returns at most n records after the log_id cursor, in order, and a
 // channel closed once a record is added.
 func (l *Log) After(cursor int64, n int) ([]*Record, <-chan struct{}) {
-	i, found := slices.BinarySearchFunc(l.records, cursor, compareID)
-	if found {
-		i++
-	}
-	return slices.Clone(l.records[i:min(len(l.records), i+n)]), l.changed
-}
-
-func compareID(record *Record, id int64) int {
-	return cmp.Compare(record.ID, id)
+	records, _ := l.History(store.HistoryParams{After: apron.At(apron.LogID(cursor + 1)), Limit: n})
+	return records, l.changed
 }
 
 // Forget takes records that no room's log holds any more (Timeline.Discard)
-// out of the log, and marks them to be deleted from the store.
-func (l *Log) Forget(records map[*Record]bool) {
-	if len(records) == 0 {
-		return
-	}
-	// What goes is mostly the oldest: only the records up to the latest
-	// of them are looked at, and the rest moves down.
-	var last int64
-	for r := range records {
-		last = max(last, r.ID)
-	}
-	end, _ := slices.BinarySearchFunc(l.records, last+1, compareID)
-	kept := slices.DeleteFunc(l.records[:end], func(r *Record) bool { return records[r] })
-	l.records = append(kept, l.records[end:]...)
-	clear(l.records[len(l.records):cap(l.records)][:end-len(kept)])
-	for r := range records {
-		delete(l.dirty, r)
-		l.forgotten = append(l.forgotten, r.ID)
-		l.discarded = max(l.discarded, r.ID)
+// out of the log, by log_id, and marks them to be deleted from the store.
+func (l *Log) Forget(ids map[int64]bool) {
+	for id := range ids {
+		if o, ok := l.overlay[id]; ok && o.record != nil {
+			delete(l.dirty, o.record)
+		}
+		l.overlay[id] = overlaid{}
+		l.forgotten = append(l.forgotten, id)
+		l.discarded = max(l.discarded, id)
 	}
 }
-
-// Records lists the log's records in log_id order. The caller does not
-// modify them.
-func (l *Log) Records() []*Record { return l.records }
 
 // RestoreDiscarded restores Discarded as of before a restart.
 func (l *Log) RestoreDiscarded(id int64) { l.discarded = max(l.discarded, id) }
@@ -249,12 +247,243 @@ func (l *Log) RestoreDiscarded(id int64) { l.discarded = max(l.discarded, id) }
 // a follower of the log behind it missed records.
 func (l *Log) Discarded() int64 { return l.discarded }
 
-// Timeline is one room's log: the records it holds, in log_id order.
+// Applied lets go of the overlay's records that the batch applied, and
+// those before it, wrote to the store (durable.Writer.Applied).
+func (l *Log) Applied(batch int64) {
+	for id, o := range l.overlay {
+		if o.batch != 0 && o.batch <= batch {
+			delete(l.overlay, id)
+		}
+	}
+}
+
+// Overlaid counts the records of the overlay.
+func (l *Log) Overlaid() int { return len(l.overlay) }
+
+// failed reports a read of the store that failed.
+func (l *Log) failed(err error) {
+	if err != nil && l.OnError != nil {
+		l.OnError(err)
+	}
+}
+
+// fromStore is a record the store answered with.
+func fromStore(r store.Record) *Record {
+	record := &Record{ID: int64(r.LogID), Kind: Kind(r.Kind), Raw: r.Raw, Rooms: r.RoomIDs, Link: r.Link, LinkRoom: r.LinkRoom, Prev: int64(r.PrevLogID)}
+	switch record.Kind {
+	case KindMessage:
+		record.Message = r.MessageID
+	case KindReactions:
+		record.ReactedTo = r.MessageID
+	}
+	return record
+}
+
+// toStore is a record as the store keeps it.
+func toStore(r *Record) store.Record {
+	return store.Record{
+		LogID: apron.LogID(r.ID), Kind: store.Kind(r.Kind), RoomIDs: r.Rooms, MessageID: r.About(),
+		PrevLogID: apron.LogID(r.Prev), Link: r.Link, LinkRoom: r.LinkRoom, Raw: r.Raw,
+	}
+}
+
+// About is the message_id of the message a record is about: a snapshot's,
+// or a reaction set's; "" for another.
+func (r *Record) About() string {
+	if r.Kind == KindReactions {
+		return r.ReactedTo
+	}
+	return r.Message
+}
+
+// matches reports whether an overlay's record is one the query selects,
+// but for its bounds.
+func matches(r *Record, p store.HistoryParams) bool {
+	if len(p.Kinds) > 0 && !slices.Contains(p.Kinds, store.Kind(r.Kind)) {
+		return false
+	}
+	if len(p.RoomIDs) == 0 {
+		return true
+	}
+	for _, id := range r.Rooms {
+		if slices.Contains(p.RoomIDs, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// History returns the slice of the log a query selects (store.History), in
+// log_id order, and whether more records match beyond it: what the store
+// answers, with the overlay laid over it.
+func (l *Log) History(p store.HistoryParams) ([]*Record, bool) {
+	lower := max(p.After.Or(0), p.Floor)
+	upper := p.Before.Or(apron.LogID(math.MaxInt64))
+	var mine []*Record
+	hidden := 0
+	for id, o := range l.overlay {
+		if apron.LogID(id) < lower || apron.LogID(id) > upper {
+			continue
+		}
+		hidden++
+		if o.record != nil && matches(o.record, p) {
+			mine = append(mine, o.record)
+		}
+	}
+	q := p
+	q.MaxBytes = 0
+	if q.Limit > 0 {
+		q.Limit += hidden
+	}
+	var res store.HistoryResult
+	if l.store != nil {
+		var err error
+		res, err = l.store.History(context.Background(), q)
+		l.failed(err)
+	}
+	records := mine
+	var stored []*Record
+	for _, r := range res.Records {
+		if _, over := l.overlay[int64(r.LogID)]; !over {
+			stored = append(stored, fromStore(r))
+		}
+	}
+	l.markRedacted(stored)
+	records = append(records, stored...)
+	slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
+	more := res.More
+	if p.Limit > 0 && len(records) > p.Limit {
+		more = true
+		if p.After.Set {
+			records = records[:p.Limit]
+		} else {
+			records = records[len(records)-p.Limit:]
+		}
+	}
+	records, trimmed := trimBytes(records, p.After.Set, p.MaxBytes)
+	return records, more || trimmed
+}
+
+// trimBytes ends a slice of records once they reach maxBytes, from the end
+// it starts at, keeping at least one, so that one request cannot render an
+// unbounded reply, and reports whether it did.
+func trimBytes(records []*Record, forward bool, maxBytes int) ([]*Record, bool) {
+	if maxBytes <= 0 {
+		return records, false
+	}
+	size := 0
+	for i := range records {
+		k := i
+		if !forward {
+			k = len(records) - 1 - i
+		}
+		if size += len(records[k].Raw); size > maxBytes && i > 0 {
+			if forward {
+				return records[:k], true
+			}
+			return records[k+1:], true
+		}
+	}
+	return records, false
+}
+
+// Records returns the records of these log_ids that the log holds, in
+// log_id order.
+func (l *Log) Records(ids ...int64) []*Record {
+	var records []*Record
+	var rest []apron.LogID
+	for _, id := range ids {
+		if o, ok := l.overlay[id]; ok {
+			if o.record != nil {
+				records = append(records, o.record)
+			}
+			continue
+		}
+		rest = append(rest, apron.LogID(id))
+	}
+	if len(rest) > 0 && l.store != nil {
+		got, err := l.store.Records(context.Background(), rest...)
+		l.failed(err)
+		stored := make([]*Record, len(got))
+		for i, r := range got {
+			stored[i] = fromStore(r)
+		}
+		l.markRedacted(stored)
+		records = append(records, stored...)
+	}
+	slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
+	return slices.CompactFunc(records, func(a, b *Record) bool { return a.ID == b.ID })
+}
+
+// MessageRecords returns the records about these messages, their
+// snapshots and reaction sets, in log_id order: the overlay's own, those
+// it has, and the store's for the rest.
+func (l *Log) MessageRecords(ids ...string) []*Record {
+	var records []*Record
+	if l.store != nil && len(ids) > 0 {
+		got, err := l.store.MessageRecords(context.Background(), ids...)
+		l.failed(err)
+		for _, r := range got {
+			if _, over := l.overlay[int64(r.LogID)]; !over {
+				records = append(records, fromStore(r))
+			}
+		}
+	}
+	for _, o := range l.overlay {
+		if o.record != nil && o.record.About() != "" && slices.Contains(ids, o.record.About()) {
+			records = append(records, o.record)
+		}
+	}
+	slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
+	return records
+}
+
+// tombstone is in the encoded snapshot of a deleted message.
+var tombstone = []byte(`"deleted":true`)
+
+// markRedacted sets Redacted on the message snapshots among records, read
+// from the store, that a later snapshot of their message redacted (Redact),
+// which the store does not keep: tombstones that are not their message's
+// current snapshot, as the store has it.
+func (l *Log) markRedacted(records []*Record) {
+	var ids []string
+	for _, r := range records {
+		if r.Kind == KindMessage && r.Message != "" && bytes.Contains(r.Raw, tombstone) {
+			ids = append(ids, r.Message)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	messages, err := l.store.Messages(context.Background(), ids...)
+	l.failed(err)
+	current := make(map[string]int64, len(messages))
+	for _, m := range messages {
+		current[m.MessageID] = int64(m.LogID)
+	}
+	for _, r := range records {
+		if logID, ok := current[r.Message]; ok && r.Kind == KindMessage && r.ID != logID && bytes.Contains(r.Raw, tombstone) {
+			r.Redacted = true
+		}
+	}
+}
+
+// Store is the store the log's records are kept in.
+func (l *Log) Store() store.History { return l.store }
+
+// RestoreLast restores the log_id of the latest record from the store.
+func (l *Log) RestoreLast() {
+	if latest, _ := l.History(store.HistoryParams{Limit: 1, WithoutRaw: true}); len(latest) > 0 {
+		l.last = max(l.last, latest[0].ID)
+	}
+}
+
+// Timeline is one room's log: where it starts, and its latest record. Its
+// records are the log's, which the store indexes by room.
 type Timeline struct {
 	room string
 	// only is the Rooms of a record of this room alone.
 	only    []string
-	records []*Record
 	created int64
 	latest  int64
 	// retained is the log_id from which the room's history is retained,
@@ -269,6 +498,9 @@ func NewTimeline(room string, created, latest int64) *Timeline {
 	return &Timeline{room: room, only: []string{room}, created: created, latest: latest}
 }
 
+// Room is the room's room_id.
+func (t *Timeline) Room() string { return t.room }
+
 // Created is the log_id of the room's creation record.
 func (t *Timeline) Created() int64 { return t.created }
 
@@ -280,164 +512,77 @@ func (t *Timeline) HistoryID() int64 { return max(t.created, t.retained) }
 // part of it was discarded, 0 before, as the room's entry keeps it.
 func (t *Timeline) Retained() int64 { return t.retained }
 
-// Before counts the records of the room's log before the log_id id.
-func (t *Timeline) Before(id int64) int {
-	n, _ := slices.BinarySearchFunc(t.records, id, compareID)
-	return n
-}
-
-// Records counts the records the room's log holds.
-func (t *Timeline) Records() int { return len(t.records) }
-
-// At is the log_id of the room's record at index i, counted from its
-// oldest retained one.
-func (t *Timeline) At(i int) int64 { return t.records[i].ID }
-
-// Discard takes the records before the log_id before out of the room's log,
-// whose retained history then starts at before (§4.3.3), and returns them;
-// with none before it, it does nothing. before never moves back.
-func (t *Timeline) Discard(before int64) []*Record {
+// Discard moves the start of the room's retained history to the log_id
+// before (§4.3.3), and returns the records before it that the room's log
+// held, without their Raw, which Forget takes out of the log once no room
+// holds them; with none before it, it does nothing. before never moves
+// back.
+func (t *Timeline) Discard(l *Log, before int64) []*Record {
 	if before <= t.HistoryID() {
 		return nil
 	}
-	end, _ := slices.BinarySearchFunc(t.records, before, compareID)
-	if end == 0 {
-		return nil
-	}
-	discarded := slices.Clone(t.records[:end])
-	t.records = slices.Delete(t.records, 0, end)
+	records, _ := l.History(store.HistoryParams{
+		RoomIDs: t.only, After: apron.At(apron.LogID(t.HistoryID())), Before: apron.At(apron.LogID(before - 1)), WithoutRaw: true,
+	})
 	t.retained = before
-	return discarded
+	return records
 }
 
 // RestoreRetained sets where the room's retained history starts, as its
 // entry kept it.
 func (t *Timeline) RestoreRetained(retained int64) { t.retained = retained }
 
+// RestoreLatest sets the room's latest_log_id from the store, whose latest
+// record of the room may be past what its entry kept.
+func (t *Timeline) RestoreLatest(l *Log) {
+	if latest, _ := l.History(store.HistoryParams{RoomIDs: t.only, Limit: 1, WithoutRaw: true}); len(latest) > 0 {
+		t.latest = max(t.latest, latest[0].ID)
+	}
+}
+
 // Latest is the room's latest_log_id: its latest record's.
 func (t *Timeline) Latest() int64 { return t.latest }
 
-// Since returns the records after the log_id since, at most the last limit
-// of them.
-func (t *Timeline) Since(since int64, limit int) []*Record {
-	start, _ := slices.BinarySearchFunc(t.records, since+1, compareID)
-	start = max(start, len(t.records)-limit)
-	return t.records[start:]
+// Since returns the room's records after the log_id since, from its
+// retained history on, at most the last limit of them, every one for 0.
+func (t *Timeline) Since(l *Log, since int64, limit int) []*Record {
+	records, _ := l.History(store.HistoryParams{RoomIDs: t.only, Floor: apron.LogID(max(since+1, t.HistoryID())), Limit: limit})
+	return records
 }
 
-// window returns the records of a log within the query's inclusive bounds.
-func (t *Timeline) window(q Query) []*Record {
-	log := t.records
-	if q.HasAfter {
-		start, _ := slices.BinarySearchFunc(log, q.After, compareID)
-		log = log[start:]
+// IDs returns the log_ids of the room's records from its retained history
+// on and before the log_id before, in order, at most limit of them from
+// the oldest, for counting them.
+func (t *Timeline) IDs(l *Log, before int64, limit int) []int64 {
+	if before <= t.HistoryID() {
+		return nil
 	}
-	if q.Floor > 0 {
-		start, _ := slices.BinarySearchFunc(log, q.Floor, compareID)
-		log = log[start:]
+	records, _ := l.History(store.HistoryParams{
+		RoomIDs: t.only, After: apron.At(apron.LogID(t.HistoryID())), Before: apron.At(apron.LogID(before - 1)), Limit: limit, WithoutRaw: true,
+	})
+	ids := make([]int64, len(records))
+	for i, r := range records {
+		ids[i] = r.ID
 	}
-	if q.HasBefore {
-		end, found := slices.BinarySearchFunc(log, q.Before, compareID)
-		if found {
-			end++
-		}
-		log = log[:end]
-	}
-	return log
+	return ids
 }
 
-// Query selects a history page (§4.3): the records within the inclusive
-// bounds that are set, Limit of them from the After end when it is set, and
-// else from the Before end, and no more than MaxBytes of them, keeping at
-// least one.
-type Query struct {
-	After, Before       int64
-	HasAfter, HasBefore bool
-	Limit, MaxBytes     int
-	// Floor, when set, leaves out the records before it, as below the
-	// lower bound of the log of several rooms (§4.3.3).
-	Floor int64
+// Newest returns the log_id of the room's nth newest record, and false
+// when it holds n or fewer records from its retained history on.
+func (t *Timeline) Newest(l *Log, n int) (int64, bool) {
+	records, more := l.History(store.HistoryParams{RoomIDs: t.only, Floor: apron.LogID(t.HistoryID()), Limit: n, WithoutRaw: true})
+	if !more || len(records) == 0 {
+		return 0, false
+	}
+	return records[0].ID, true
 }
 
-// Page merges the rooms' logs into one, by log_id, and returns the page of
-// it the query selects, in log_id order, and whether more records are past
-// its far end. A record in two of the logs, such as a move snapshot, is
-// one record and comes once.
-func Page(rooms []*Timeline, q Query) (page []*Record, more bool) {
-	// The rooms' windows merge by log_id from the end the page starts at,
-	// until Limit+1 records.
-	windows := make([][]*Record, 0, len(rooms))
-	for _, t := range rooms {
-		if records := t.window(q); len(records) > 0 {
-			windows = append(windows, records)
-		}
-	}
-	matching := make([]*Record, 0, min(q.Limit+1, 64))
-	for len(matching) <= q.Limit {
-		var next *Record
-		for _, records := range windows {
-			if len(records) == 0 {
-				continue
-			}
-			head := records[0]
-			if !q.HasAfter {
-				head = records[len(records)-1]
-			}
-			if next == nil || (q.HasAfter && head.ID < next.ID) || (!q.HasAfter && head.ID > next.ID) {
-				next = head
-			}
-		}
-		if next == nil {
-			break
-		}
-		matching = append(matching, next)
-		for i, records := range windows {
-			switch {
-			case len(records) == 0:
-			case q.HasAfter && records[0] == next:
-				windows[i] = records[1:]
-			case !q.HasAfter && records[len(records)-1] == next:
-				windows[i] = records[:len(records)-1]
-			}
-		}
-	}
-	if !q.HasAfter {
-		slices.Reverse(matching)
-	}
-	more = len(matching) > q.Limit
-	if more {
-		if q.HasAfter {
-			matching = matching[:q.Limit]
-		} else {
-			matching = matching[1:]
-		}
-	}
-	// A page also stops at MaxBytes of records, keeping at least one, so
-	// that one request cannot render an unbounded reply.
-	size := 0
-	for i := range matching {
-		k := i
-		if !q.HasAfter {
-			k = len(matching) - 1 - i
-		}
-		if size += len(matching[k].Raw); size > q.MaxBytes && i > 0 {
-			if q.HasAfter {
-				matching = matching[:k]
-			} else {
-				matching = matching[k+1:]
-			}
-			more = true
-			break
-		}
-	}
-	return matching, more
-}
-
-// EntryKind is the kind of the store entries that hold records, each named
-// by its log_id.
+// EntryKind is the kind of the store entries that held records, each
+// named by its log_id, before store format 5 kept them as the store's
+// own (store.Record).
 const EntryKind = "record"
 
-// stored is a record as the store keeps it.
+// stored is a record as a store before format 5 kept it.
 type stored struct {
 	Kind  Kind           `json:"kind"`
 	Raw   jsontext.Value `json:"raw"`
@@ -451,34 +596,35 @@ type stored struct {
 	Prev int64 `json:"prev,omitzero"`
 }
 
-// Entry is the store entry that keeps a record.
-func Entry(r *Record) store.Entry {
-	return store.Entry{Kind: EntryKind, ID: FormatID(r.ID), Value: encode(stored{Kind: r.Kind, Raw: r.Raw, Rooms: r.Rooms, Link: r.Link, LinkRoom: r.LinkRoom, Prev: r.Prev})}
-}
+// ToStore is a record as the store keeps it.
+func ToStore(r *Record) store.Record { return toStore(r) }
 
-// Entries returns the entries of the records added or rewritten since it
-// was last called.
-func (l *Log) Entries() []store.Entry {
+// Entries returns the records added or rewritten since it was last called,
+// and those forgotten, which are deleted (a nil Raw): the batch writes
+// them, which the overlay keeps them for until Applied.
+func (l *Log) Entries(batch int64) []store.Record {
 	if len(l.dirty) == 0 && len(l.forgotten) == 0 {
 		return nil
 	}
-	entries := make([]store.Entry, 0, len(l.dirty)+len(l.forgotten))
+	records := make([]store.Record, 0, len(l.dirty)+len(l.forgotten))
 	for r := range l.dirty {
-		entries = append(entries, Entry(r))
+		records = append(records, toStore(r))
+		l.overlay[r.ID] = overlaid{record: r, batch: batch}
 	}
-	// A record forgotten is deleted from the store.
 	for _, id := range l.forgotten {
-		entries = append(entries, store.Entry{Kind: EntryKind, ID: FormatID(id)})
+		records = append(records, store.Record{LogID: apron.LogID(id)})
+		if o := l.overlay[id]; o.record == nil {
+			l.overlay[id] = overlaid{batch: batch}
+		}
 	}
 	clear(l.dirty)
 	l.forgotten = l.forgotten[:0]
-	return entries
+	return records
 }
 
-// Restore rebuilds the log from the store's record entries, by log_id, and
-// adds each record to the log of each of its rooms that room returns, in
-// log_id order. It returns the records by log_id.
-func (l *Log) Restore(entries map[string]jsontext.Value, room func(id string) *Timeline) (map[int64]*Record, error) {
+// LegacyRecords decodes the record entries of a store before format 5, by
+// log_id.
+func LegacyRecords(entries map[string]jsontext.Value) (map[int64]*Record, error) {
 	records := make(map[int64]*Record, len(entries))
 	for id, raw := range entries {
 		var s stored
@@ -487,20 +633,6 @@ func (l *Log) Restore(entries map[string]jsontext.Value, room func(id string) *T
 		}
 		logID, _ := strconv.ParseInt(id, 10, 64)
 		records[logID] = &Record{ID: logID, Kind: s.Kind, Raw: s.Raw, Rooms: s.Rooms, Link: s.Link, LinkRoom: s.LinkRoom, Prev: s.Prev}
-	}
-	for _, logID := range slices.Sorted(maps.Keys(records)) {
-		record := records[logID]
-		l.records = append(l.records, record)
-		for _, id := range record.Rooms {
-			// A move snapshot that one of its rooms discarded is kept for
-			// the other (Discard).
-			if t := room(id); t != nil && record.ID >= t.HistoryID() {
-				t.records = append(t.records, record)
-				// A large room's entry may lag behind its latest record
-				// (rooms.Table.EntriesDue).
-				t.latest = max(t.latest, record.ID)
-			}
-		}
 	}
 	return records, nil
 }

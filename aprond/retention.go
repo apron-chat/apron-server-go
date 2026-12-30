@@ -22,7 +22,8 @@ import (
 // record of every current member, each joined. A record that no room
 // holds any more is taken out of the server's log and deleted from the
 // store, and a message none of whose snapshots is held any more goes
-// with it, its uploads with it. The log of the joined rooms, which history
+// with it, its uploads with it. The records counted and discarded are read
+// from the store, without their bodies. The log of the joined rooms, which history
 // without room_id pages, starts where the latest of the rooms' retained
 // histories that discarded anything starts, so that every room's records
 // after it are there.
@@ -145,8 +146,14 @@ func (s *Server) retainLocked(now time.Time) int {
 	for _, r := range s.rooms.All() {
 		log := r.Log()
 		var before int64
-		if n := s.config.HistoryRecords; n > 0 && log.Records() > n {
-			before = log.At(log.Records() - n)
+		if n := s.config.HistoryRecords; n > 0 && log.Latest() > s.retainedAt[r.ID()] {
+			// The nth newest record stays; the room is looked at again
+			// once it has a record past those it held then.
+			if nth, ok := log.Newest(s.log, n); ok {
+				before = nth
+			} else {
+				s.retainedAt[r.ID()] = log.Latest()
+			}
 		}
 		if age := s.config.HistoryMaxAge; age > 0 {
 			before = max(before, int64(apron.LogIDAt(now.Add(-age))))
@@ -156,17 +163,22 @@ func (s *Server) retainLocked(now time.Time) int {
 		}
 		// A room's latest record stays (rooms.Table.Retain).
 		before = min(before, log.Latest())
-		due := log.Before(before)
-		switch {
-		case due == 0:
+		if before <= log.HistoryID() {
 			continue
-		case budget == 0:
-			backlog += due
+		}
+		if budget == 0 {
+			backlog += len(log.IDs(s.log, before, 0))
 			continue
-		case due > budget:
+		}
+		ids := log.IDs(s.log, before, budget+1)
+		due := len(ids)
+		if due == 0 {
+			continue
+		}
+		if due > budget {
 			// The rest goes in the next pass.
-			before = log.At(budget)
-			backlog += due - budget
+			backlog += len(log.IDs(s.log, before, 0)) - budget
+			before = ids[budget]
 			due = budget
 		}
 		budget -= due
@@ -181,7 +193,6 @@ func (s *Server) retainLocked(now time.Time) int {
 	}
 	gone := s.rooms.Forget(discarded)
 	for _, m := range gone {
-		s.unindexLocked(m)
 		// Its uploads are released, as a deletion's are (§4.4): only one
 		// with embeds needs its snapshot decoded.
 		records := m.Records()

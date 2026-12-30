@@ -400,13 +400,24 @@ type countingStore struct {
 	batches, entries, bytes atomic.Int64
 }
 
-func (c *countingStore) Apply(batch []store.Entry) error {
+func (c *countingStore) Apply(batch store.Batch) error {
 	c.batches.Add(1)
-	c.entries.Add(int64(len(batch)))
-	for _, e := range batch {
+	c.entries.Add(int64(batchLen(batch)))
+	for _, e := range batch.Entries {
 		c.bytes.Add(int64(len(e.Kind) + len(e.ID) + len(e.Value)))
 	}
+	for _, r := range batch.Records {
+		c.bytes.Add(int64(len(r.Raw)))
+	}
+	for _, m := range batch.Messages {
+		c.bytes.Add(int64(len(m.MessageID) + len(m.Value)))
+	}
 	return c.Store.Apply(batch)
+}
+
+// batchLen counts the writes of a batch: entries, records, and messages.
+func batchLen(batch store.Batch) int {
+	return len(batch.Entries) + len(batch.Records) + len(batch.Messages)
 }
 
 // reportStore reports what the store was handed per operation since the
@@ -425,12 +436,14 @@ func (c *countingStore) reset() {
 // text200 is a message text of 200 bytes, as apron-hammer's flood posts.
 var text200 = strings.Repeat("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ", 3)[:200]
 
-// discardStore is a store that keeps nothing.
-type discardStore struct{}
+// discardStore is a store that keeps the history, which the server reads
+// back, and no entry of the state.
+type discardStore struct{ *store.Memory }
 
-func (discardStore) Load(func(store.Entry) error) error { return nil }
-func (discardStore) Apply([]store.Entry) error          { return nil }
-func (discardStore) Close() error                       { return nil }
+func (d discardStore) Apply(batch store.Batch) error {
+	batch.Entries = nil
+	return d.Memory.Apply(batch)
+}
 
 // batchStore is a countingStore that keeps the largest batch it applied.
 type batchStore struct {
@@ -438,16 +451,16 @@ type batchStore struct {
 	max atomic.Int64
 }
 
-func (s *batchStore) Apply(batch []store.Entry) error {
-	if n := int64(len(batch)); n > s.max.Load() {
+func (s *batchStore) Apply(batch store.Batch) error {
+	if n := int64(batchLen(batch)); n > s.max.Load() {
 		s.max.Store(n)
 	}
 	return s.countingStore.Apply(batch)
 }
 
-// longHistory is the entries of a store that holds n messages in general,
-// made once for the benchmarks that open it.
-func longHistory(b *testing.B, n int) []store.Entry {
+// longHistory is a store that holds n messages in general, made once for
+// the benchmarks that open a copy of it (store.Copy).
+func longHistory(b *testing.B, n int) store.Store {
 	b.Helper()
 	st := store.NewMemory()
 	bs := newBenchServer(b, Config{Store: st, OutgoingQueue: 4096})
@@ -465,7 +478,5 @@ func longHistory(b *testing.B, n int) []store.Entry {
 	if err := bs.sync(); err != nil {
 		b.Fatal(err)
 	}
-	var entries []store.Entry
-	_ = st.Load(func(e store.Entry) error { entries = append(entries, e); return nil })
-	return entries
+	return st
 }

@@ -226,7 +226,7 @@ func TestLegacyUsersAreStoredAgain(t *testing.T) {
 			continue
 		}
 		want[line.ID] = line.Stored
-		if err := memory.Apply([]store.Entry{{Kind: line.Kind, ID: line.ID, Value: line.Value}}); err != nil {
+		if err := memory.Apply(store.Batch{Entries: []store.Entry{{Kind: line.Kind, ID: line.ID, Value: line.Value}}}); err != nil {
 			t.Fatal(err)
 		}
 	}

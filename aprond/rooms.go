@@ -13,6 +13,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
+	"github.com/apron-chat/apron-server-go/store"
 )
 
 // maxListedRooms caps `not_joined` in a room_list result; `joined` is never
@@ -896,10 +897,10 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 			}
 		}
 	}
-	logs := make([]*roomlog.Timeline, len(rooms))
+	ids := make([]string, len(rooms))
 	var latest int64
 	for i, r := range rooms {
-		logs[i] = r.Log()
+		ids[i] = r.ID()
 		latest = max(latest, r.Log().Latest())
 	}
 	// With room_id, the room's log starts at its history_log_id: its
@@ -913,13 +914,22 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	var floor int64
 	if hasRoom {
 		created = rooms[0].Log().HistoryID()
+		floor = created
 	} else if s.logFloor > 0 {
 		floor = created
 	}
-	matching, more := roomlog.Page(logs, roomlog.Query{
-		After: after, HasAfter: hasAfter, Before: before, HasBefore: hasBefore,
-		Limit: limit, MaxBytes: maxHistoryReplyBytes, Floor: floor,
-	})
+	var matching []*roomlog.Record
+	var more bool
+	if len(rooms) > 0 {
+		q := store.HistoryParams{RoomIDs: ids, Limit: limit, MaxBytes: maxHistoryReplyBytes, Floor: apron.LogID(floor)}
+		if hasAfter {
+			q.After = apron.At(apron.LogID(after))
+		}
+		if hasBefore {
+			q.Before = apron.At(apron.LogID(before))
+		}
+		matching, more = s.log.History(q)
+	}
 	if len(rooms) == 0 {
 		latest = created - 1
 	}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
-	"github.com/apron-chat/apron-server-go/store"
 )
 
 func snapshot(t *Table[*user, *Message], m *Message, room, text string) (*roomlog.Record, []*Room[*user], bool) {
@@ -95,7 +94,7 @@ func TestRedactedRestored(t *testing.T) {
 	entries := map[string]jsontext.Value{}
 	records := map[int64]*roomlog.Record{}
 	for _, m := range []*Message{deleted, edited} {
-		entries[m.ID()] = MessageEntry(m).Value
+		entries[m.ID()] = MessageRow(m).Value
 		for _, record := range m.Records() {
 			// As the store keeps it: without Redacted.
 			records[record.ID] = &roomlog.Record{ID: record.ID, Kind: record.Kind, Raw: record.Raw, Rooms: record.Rooms}
@@ -121,7 +120,7 @@ func TestReactions(t *testing.T) {
 	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
 	m := table.NewMessage("1", ada.from(), "ada")
 	snapshot(table, m, general.ID(), "hi")
-	table.Entries()
+	table.Entries(1)
 	record, r := table.React(m, bob.from(), []string{"👍", "❤️"})
 	if r != general || record.Kind != roomlog.KindReactions || general.Log().Latest() != record.ID {
 		t.Fatalf("reactions %s in %v", record.Raw, r)
@@ -134,10 +133,10 @@ func TestReactions(t *testing.T) {
 	if got := m.Reactions(); len(got) != 1 || got[0].From.UserID != "bob" || !slices.Equal(m.Emojis("bob"), []string{"👍", "❤️"}) {
 		t.Errorf("reactions %+v", got)
 	}
-	entry := MessageEntry(m)
+	entry := MessageRow(m)
 	// The room's entry changes too, with its latest record.
-	entries := slices.DeleteFunc(table.Entries(), func(e store.Entry) bool { return e.Kind != MessageEntryKind })
-	if len(entries) != 1 || !bytes.Equal(entries[0].Value, entry.Value) || table.Entries() != nil {
+	entries := messageRows(table.Entries(1))
+	if len(entries) != 1 || !bytes.Equal(entries[0].Value, entry.Value) || !noChanges(table) {
 		t.Errorf("reacting stored %d messages, want the message once", len(entries))
 	}
 	records := map[int64]*roomlog.Record{}
@@ -152,7 +151,7 @@ func TestReactions(t *testing.T) {
 	if restored == nil {
 		t.Fatal("the message was not restored")
 	}
-	if stored := MessageEntry(restored); !bytes.Equal(stored.Value, entry.Value) {
+	if stored := MessageRow(restored); !bytes.Equal(stored.Value, entry.Value) {
 		t.Errorf("message is stored again as\n%s\nwant\n%s", stored.Value, entry.Value)
 	}
 	gone := newTable()
@@ -169,7 +168,7 @@ func TestRemoteIDs(t *testing.T) {
 	ada := &user{id: "ada"}
 	m := table.NewMessage("1", ada.from(), "ada")
 	snapshot(table, m, general.ID(), "hi")
-	table.Entries()
+	table.Entries(1)
 	ids := []Remote{
 		{RemoteID: RemoteID{"irc://x", "#a", ""}},
 		{RemoteID: RemoteID{"https://y", "C1", "17.2"}},
@@ -179,7 +178,7 @@ func TestRemoteIDs(t *testing.T) {
 	for _, id := range ids {
 		table.AddRemote(m, id)
 	}
-	entries := slices.DeleteFunc(table.Entries(), func(e store.Entry) bool { return e.Kind != MessageEntryKind })
+	entries := messageRows(table.Entries(1))
 	if len(entries) != 1 || !strings.Contains(string(entries[0].Value), `"remotes":[{"link":"irc://x","room":"#a","message":""},`+
 		`{"link":"https://y","room":"C1","message":"17.2"},{"link":"https://y","room":"C1","message":"17.3","part":1},`+
 		`{"link":"https://y","room":"C1","message":"F1","kind":"file"}]`) {
@@ -214,30 +213,28 @@ func TestManyReactionsLag(t *testing.T) {
 	for _, u := range reactors[:LaterReactions] {
 		table.React(m, u.from(), []string{"👍"})
 	}
-	messages := func(entries []store.Entry) []store.Entry {
-		return slices.DeleteFunc(entries, func(e store.Entry) bool { return e.Kind != MessageEntryKind })
-	}
+	messages := messageRows
 	start := time.Now()
 	// Up to LaterReactions sets, each reaction stores the entry at once.
-	if got := messages(table.EntriesDue(start)); len(got) != 1 {
+	if got := messages(table.EntriesDue(start, 1)); len(got) != 1 {
 		t.Fatalf("stored %d message entries, want 1", len(got))
 	}
-	stale := MessageEntry(m)
+	stale := MessageRow(m)
 	table.React(m, reactors[LaterReactions].from(), []string{"🎉"})
 	table.React(m, reactors[0].from(), nil)
 	table.React(m, reactors[1].from(), []string{"❤️"})
-	if got := messages(table.EntriesDue(start)); len(got) != 0 {
+	if got := messages(table.EntriesDue(start, 1)); len(got) != 0 {
 		t.Fatalf("stored %d message entries at once, want none", len(got))
 	}
-	if got := messages(table.EntriesDue(start.Add(EntryDelay))); len(got) != 1 {
+	if got := messages(table.EntriesDue(start.Add(EntryDelay), 1)); len(got) != 1 {
 		t.Fatalf("stored %d message entries after the delay, want 1", len(got))
 	}
 	want := m.Reactions()
 	records := map[int64]*roomlog.Record{}
-	for _, r := range general.Log().Since(0, 1<<30) {
+	for _, r := range general.Log().Since(table.log, 0, 0) {
 		records[r.ID] = r
 	}
-	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": MessageEntry(m).Value} {
+	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": MessageRow(m).Value} {
 		restored := newTable()
 		if _, err := restored.RestoreMessages(map[string]jsontext.Value{"1": entry}, records); err != nil {
 			t.Fatal(err)
@@ -265,7 +262,7 @@ func TestRestoredAuthorsShared(t *testing.T) {
 		for _, record := range m.Records() {
 			records[record.ID] = record
 		}
-		entries[m.ID()] = MessageEntry(m).Value
+		entries[m.ID()] = MessageRow(m).Value
 	}
 	again := newTable()
 	if _, err := again.RestoreMessages(entries, records); err != nil {
@@ -303,7 +300,7 @@ func TestRestoreSnapshots(t *testing.T) {
 			t.Fatalf("snapshot %d names %d as the previous one, want %d", i, record.Prev, want)
 		}
 	}
-	entry := MessageEntry(m).Value
+	entry := MessageRow(m).Value
 	odd := func(id int64, raw string) *roomlog.Record {
 		return &roomlog.Record{ID: id, Kind: roomlog.KindMessage, Raw: jsontext.Value(raw), Rooms: []string{general.ID()}}
 	}
@@ -371,5 +368,66 @@ func TestRestoreSnapshots(t *testing.T) {
 				t.Fatalf("current %q", text)
 			}
 		})
+	}
+}
+
+// Once the store has a message, the table lets go of it, unless it is
+// pinned, and loads it again when asked for: with its snapshots, the
+// deleted one's redacted, its reaction sets, and its remote IDs, which
+// find it, the later of two copies of one remote message.
+func TestMessagesLoaded(t *testing.T) {
+	table := newTable()
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	ada, bob := &user{id: "ada"}, &user{id: "bob"}
+	m := table.NewMessage("1", ada.from(), "ada")
+	snapshot(table, m, general.ID(), "one")
+	snapshot(table, m, general.ID(), "two")
+	table.React(m, bob.from(), []string{"👍"})
+	slack := Remote{RemoteID: RemoteID{"https://y", "C1", "17.2"}}
+	table.AddRemote(m, slack)
+	gone := table.NewMessage("2", ada.from(), "ada")
+	snapshot(table, gone, general.ID(), "gone")
+	logID := table.log.NextID()
+	table.Snapshot(gone, &roomlog.Message{MessageID: "2", LogID: roomlog.FormatID(logID), RoomID: general.ID(), From: gone.From(), Deleted: true}, logID)
+	table.Redact(gone)
+	copied := table.NewMessage("3", ada.from(), "ada")
+	snapshot(table, copied, general.ID(), "copy")
+	table.AddRemote(copied, slack)
+	pinned := table.NewMessage("4", ada.from(), "ada")
+	snapshot(table, pinned, general.ID(), "pinned")
+	table.Pinned = func(m *Message) bool { return m == pinned }
+	if found := table.RemoteMessage(slack.RemoteID); found != copied {
+		t.Fatalf("before the store has them, %v has %v", slack, found)
+	}
+	flush(table)
+	if held := table.Held(); held != 1 || table.Message("4") != pinned {
+		t.Fatalf("the table holds %d messages once stored, want the pinned one", held)
+	}
+	loaded := table.Message("1")
+	if loaded == nil || loaded == m || len(loaded.Records()) != 2 || loaded.Current().Body.Text != "two" {
+		t.Fatalf("loaded %+v", loaded)
+	}
+	if !slices.Equal(loaded.Emojis("bob"), []string{"👍"}) || !slices.Equal(loaded.Remotes(), []Remote{slack}) {
+		t.Fatalf("loaded reactions %v, remotes %v", loaded.Reactions(), loaded.Remotes())
+	}
+	var redacted []bool
+	for _, r := range table.Message("2").Records() {
+		redacted = append(redacted, r.Redacted)
+	}
+	if !slices.Equal(redacted, []bool{true, false}) {
+		t.Fatalf("the deleted message's records loaded redacted %v", redacted)
+	}
+	if found := table.RemoteMessage(slack.RemoteID); found == nil || found.ID() != "3" {
+		t.Fatalf("%v loads %v, want message 3", slack, found)
+	}
+	if got := table.RemoteMessages("https://y"); len(got) != 2 {
+		t.Fatalf("the link's messages: %d, want 2", len(got))
+	}
+	if table.Message("9") != nil {
+		t.Fatal("a message the store does not have loaded")
+	}
+	again := reopen(table, nil)
+	if m := again.Message("1"); m == nil || len(m.Records()) != 2 || !slices.Equal(m.Emojis("bob"), []string{"👍"}) {
+		t.Fatalf("after a restart, message 1 is %+v", m)
 	}
 }

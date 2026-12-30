@@ -141,13 +141,12 @@ func TestStoredLogIsUnchanged(t *testing.T) {
 	app, httpServer := newTestServer(t, config)
 	storedLogScenario(t, app, dialTestClient(t, httpServer), dialTestClient(t, httpServer))
 	var entries []store.Entry
-	_ = mem.Load(func(e store.Entry) error {
+	for _, e := range legacyEntries(mem) {
 		switch e.Kind {
 		case roomlog.EntryKind, entryRoom, entryMessage:
 			entries = append(entries, e)
 		}
-		return nil
-	})
+	}
 	got := normalizeLogIDs(entries)
 	for key, value := range want {
 		if got[key] != value {
@@ -181,7 +180,7 @@ func TestStoredShapesRoundTrip(t *testing.T) {
 		}
 	}
 	// Rooms are restored with every member they name, and stored again.
-	log := roomlog.NewLog()
+	log := roomlog.NewLog(store.NewMemory())
 	table := rooms.NewTable[*userState](log, holdMessage)
 	if err := table.Restore(stored); err != nil {
 		t.Fatal(err)
@@ -192,39 +191,49 @@ func TestStoredShapesRoundTrip(t *testing.T) {
 			t.Errorf("room %s is stored again as\n%s\nwant\n%s", id, again, value)
 		}
 	}
-	restored, err := log.Restore(records, func(string) *roomlog.Timeline { return nil })
+	legacy, err := roomlog.LegacyRecords(records)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Messages are restored with their records, found in the log, and
-	// stored again, without the list of them.
-	if _, err := table.RestoreMessages(messages, restored); err != nil {
+	// Messages are stored again as the store's own (format 5), without the
+	// list of their records, each record naming its message.
+	rows, migrated, _, err := table.MigrateHistory(messages, legacy)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for id, value := range messages {
-		m := table.Message(id)
-		if m == nil {
-			t.Fatalf("message %s was not restored", id)
+	byMessage := make(map[string][]int64)
+	for _, row := range rows {
+		if row.Kind == store.KindMessage {
+			byMessage[row.MessageID] = append(byMessage[row.MessageID], int64(row.LogID))
 		}
-		if again := rooms.MessageEntry(m.Message).Value; !bytes.Equal(again, stripped[id]) {
-			t.Errorf("message %s is stored again as\n%s\nwant\n%s", id, again, stripped[id])
+	}
+	if len(migrated) != len(messages) {
+		t.Fatalf("%d messages migrated, want %d", len(migrated), len(messages))
+	}
+	for _, row := range migrated {
+		id := row.MessageID
+		if !bytes.Equal(row.Value, stripped[id]) {
+			t.Errorf("message %s is stored again as\n%s\nwant\n%s", id, row.Value, stripped[id])
 		}
 		var listed struct {
 			Records []int64 `json:"records"`
 		}
-		_ = json.Unmarshal(value, &listed)
-		var found []int64
-		for _, record := range m.Records() {
-			found = append(found, record.ID)
-		}
-		if !slices.Equal(found, listed.Records) {
-			t.Errorf("message %s has the records %v, want %v as its entry listed", id, found, listed.Records)
+		_ = json.Unmarshal(messages[id], &listed)
+		if !slices.Equal(byMessage[id], listed.Records) {
+			t.Errorf("message %s has the records %v, want %v as its entry listed", id, byMessage[id], listed.Records)
 		}
 	}
-	for _, record := range restored {
-		entry := roomlog.Entry(record)
-		if !bytes.Equal(entry.Value, records[entry.ID]) {
-			t.Errorf("record %s is stored again as\n%s\nwant\n%s", entry.ID, entry.Value, records[entry.ID])
+	for _, row := range rows {
+		record := legacy[int64(row.LogID)]
+		var kept struct {
+			Raw      jsontext.Value `json:"raw"`
+			Rooms    []string       `json:"rooms"`
+			Link     string         `json:"link,omitzero"`
+			LinkRoom string         `json:"link_room,omitzero"`
+		}
+		_ = json.Unmarshal(records[formatID(int64(row.LogID))], &kept)
+		if !bytes.Equal(row.Raw, kept.Raw) || !slices.Equal(row.RoomIDs, kept.Rooms) || row.Link != kept.Link || row.LinkRoom != kept.LinkRoom {
+			t.Errorf("record %d is stored again as %+v, want %+v", row.LogID, row, kept)
 		}
 		var shape any
 		switch record.Kind {

@@ -1000,7 +1000,7 @@ func TestRedactedEvents(t *testing.T) {
 	// Live: the records before the deletion are Redacted now.
 	app.mu.RLock()
 	var live []seen
-	for _, r := range app.log.Records() {
+	for _, r := range logRecords(app) {
 		if e := eventOf(r); e.Kind == EventMessage {
 			m, _ := DecodeMessage(e)
 			if m.MessageID == id {

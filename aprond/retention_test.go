@@ -86,7 +86,7 @@ func TestHistoryRetention(t *testing.T) {
 	iv.check(t, s)
 	s.mu.RLock()
 	uploadGone, embedGone, firstGone := s.rooms.Message(uploadID) == nil, s.embeds.Get(embedID) == nil, s.rooms.Message(first) == nil
-	records := s.rooms.Get(defaultRoomID).Log().Records()
+	records := len(roomRecords(s, s.rooms.Get(defaultRoomID)))
 	s.mu.RUnlock()
 	if !uploadGone || !embedGone || !firstGone || records > 6 {
 		t.Fatalf("upload message gone %v, its embed gone %v, first gone %v, %d records", uploadGone, embedGone, firstGone, records)
@@ -115,17 +115,10 @@ func TestHistoryRetention(t *testing.T) {
 	if err := s.Sync(bs.ctx); err != nil {
 		t.Fatal(err)
 	}
-	var entries []store.Entry
-	_ = st.Load(func(e store.Entry) error {
-		entries = append(entries, e)
-		if e.Kind == entryMessage && e.ID == first {
-			t.Error("the store still has the discarded message")
-		}
-		return nil
-	})
-	snapshot := store.NewMemory()
-	_ = snapshot.Apply(entries)
-	restored, err := openTest(Config{Store: snapshot})
+	if got, _ := st.Messages(context.Background(), first); len(got) > 0 {
+		t.Error("the store still has the discarded message")
+	}
+	restored, err := openTest(Config{Store: snapshotStore(t, st)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +151,7 @@ func TestHistoryMaxAge(t *testing.T) {
 	retainNow(bs.s, time.Now().Add(2*time.Hour))
 	iv.check(t, bs.s)
 	bs.s.mu.RLock()
-	log := bs.s.rooms.Get(defaultRoomID).Log()
-	latest, records := log.Since(0, 1)[0], log.Records()
+	latest, records := latestRecord(bs.s, bs.s.rooms.Get(defaultRoomID)), len(roomRecords(bs.s, bs.s.rooms.Get(defaultRoomID)))
 	bs.s.mu.RUnlock()
 	// What is left is the latest message, and the record of the members
 	// after it, for the discarded memberships.
@@ -217,14 +209,14 @@ func TestRetentionPasses(t *testing.T) {
 	var iv invariants
 	iv.check(t, s)
 	s.mu.RLock()
-	log := s.rooms.Get(defaultRoomID).Log()
 	members := 0
-	for _, record := range log.Since(0, 1<<30) {
+	held := roomRecords(s, s.rooms.Get(defaultRoomID))
+	for _, record := range held {
 		if record.Kind == roomlog.KindMembership && bytes.Count(record.Raw, []byte(`"joined":true`)) == 20 {
 			members++
 		}
 	}
-	records := log.Records()
+	records := len(held)
 	s.mu.RUnlock()
 	if status.Passes < 10 || status.Floor == 0 || records > 7 || members != 1 {
 		t.Fatalf("after catching up: %+v, %d records, %d records of the members", status, records, members)

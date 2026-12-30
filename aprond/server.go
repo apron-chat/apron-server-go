@@ -277,7 +277,11 @@ type Server struct {
 	formatDue bool
 	upgraded  []store.Entry
 	retention RetentionStatus
-	sweeping  sync.WaitGroup
+	// retainedAt is, by room_id, the latest_log_id of a room when history
+	// retention last found it holding no more than Config.HistoryRecords
+	// records, which it counts again once the room has a later one.
+	retainedAt map[string]int64
+	sweeping   sync.WaitGroup
 	// pushes are the users' push registrations (push.go).
 	pushes   *push.Table
 	closed   bool
@@ -409,9 +413,6 @@ type Server struct {
 	// sealers seal and open extensions' secrets (Config.SecretKeys,
 	// secrets.go), the first sealing; set at Open.
 	sealers []sealer
-	// remoteIndex is the links' message index, from a remote message to
-	// the message here (index.go); the messages keep the other direction.
-	remoteIndex map[rooms.RemoteID]*messageState
 	// remoteIDs are the remote users' user_ids by their identity, their
 	// server and exact ID there (Link.User).
 	remoteIDs map[remoteKey]string
@@ -498,11 +499,12 @@ func Open(config Config) (*Server, error) {
 	if config.Store == nil {
 		config.Store = store.NewMemory()
 	}
-	log := roomlog.NewLog()
+	log := roomlog.NewLog(config.Store)
 	s := &Server{
 		config:      config,
 		log:         log,
 		rooms:       rooms.NewTable[*userState](log, holdMessage),
+		retainedAt:  make(map[string]int64),
 		clients:     make(map[*client]struct{}),
 		pushStats:   make(map[string]PushStats),
 		ids:         accounts.NewIDs(),
@@ -610,6 +612,11 @@ func Open(config Config) (*Server, error) {
 	}
 	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes, s.logger)
 	s.faults.logger = s.logger
+	// A message whose push waits for its live text stays held, as the
+	// wait is the held message's (wakeNewLocked).
+	s.rooms.Pinned = func(m *messageState) bool { return m.pushHeld }
+	historyFailed := func(err error) { s.logger.Error("cannot read the stored history", "error", err) }
+	s.log.OnError, s.rooms.OnError = historyFailed, historyFailed
 	s.store = durable.Start(config.Store, s.logger, func(err error) {
 		s.faults.set("store", err.Error(), 0)
 		if config.OnStoreError != nil {

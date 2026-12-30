@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -62,7 +63,17 @@ import (
 // of kind relay, which protocol version 11 retired, and which may still
 // hold a relay's token, as the server neither loads nor deletes a kind it
 // does not implement (knownPushKinds).
-const storeFormat = 4
+//
+// Version 5 keeps the history as the store's own records and messages
+// (store.Record, store.Message), which the store indexes by room, by
+// message, and by remote ID, and which the server reads when it needs
+// them rather than holding all of them in memory: version 4 kept them as
+// entries, kinds record and message, which a server of version 4 would
+// find none of. The upgrade (migrateHistoryLocked) reads them as version
+// 4 did, writes them as the store's own, each snapshot naming the one
+// before it (prev_log_id), and deletes the entries, in one batch with the
+// format.
+const storeFormat = 5
 
 // entryFormat is the meta entry that says a store's format.
 const entryFormat = "format"
@@ -79,6 +90,9 @@ var storeUpgrades = []func(entries map[string]map[string]jsontext.Value) ([]stor
 	upgradeOwners,
 	upgradeRemotes,
 	upgradeRelays,
+	// Format 4 to 5 moves the history out of the entries, which needs the
+	// rooms (migrateHistoryLocked).
+	func(map[string]map[string]jsontext.Value) ([]store.Entry, error) { return nil, nil },
 }
 
 // upgradeOwners brings users from format 1 to 2: a bot's extension moves
@@ -214,4 +228,39 @@ func (s *Server) formatEntryLocked() []store.Entry {
 	entries := append(s.upgraded, store.Entry{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})})
 	s.upgraded = nil
 	return entries
+}
+
+// migrateHistoryLocked brings the history of a store before format 5, kept
+// as entries of kinds record and message, into the store's own records and
+// messages, and deletes those entries, in one batch with the format and
+// the entries the other upgrades changed, applied before the server writes
+// anything else (storeFormat).
+func (s *Server) migrateHistoryLocked(entries map[string]map[string]jsontext.Value) error {
+	if len(entries[roomlog.EntryKind]) == 0 && len(entries[entryMessage]) == 0 {
+		return nil
+	}
+	records, err := roomlog.LegacyRecords(entries[roomlog.EntryKind])
+	if err != nil {
+		return err
+	}
+	rows, messages, unreadable, err := s.rooms.MigrateHistory(entries[entryMessage], records)
+	if err != nil {
+		return err
+	}
+	if len(unreadable) > 0 {
+		s.logger.Warn("records left out of their messages, as they cannot be read", "log_ids", unreadable)
+	}
+	writes := store.Batch{Records: rows, Messages: messages}
+	for _, kind := range []string{roomlog.EntryKind, entryMessage} {
+		for _, id := range slices.Sorted(maps.Keys(entries[kind])) {
+			writes.Entries = append(writes.Entries, store.Entry{Kind: kind, ID: id})
+		}
+		delete(entries, kind)
+	}
+	writes.Entries = append(writes.Entries, s.formatEntryLocked()...)
+	if err := s.config.Store.Apply(writes); err != nil {
+		return fmt.Errorf("upgrading the store's history to format version %d: %w", storeFormat, err)
+	}
+	s.logger.Info("upgraded the store's history", "records", len(rows), "messages", len(messages), "format", storeFormat)
+	return nil
 }

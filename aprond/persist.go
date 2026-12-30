@@ -15,7 +15,6 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/invitations"
 	"github.com/apron-chat/apron-server-go/aprond/internal/profile"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
-	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/services"
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
@@ -122,40 +121,50 @@ func (s *Server) flushLocked() {
 	// A large room's entry, which lists every member, lags behind what
 	// changes with each message for a moment (rooms.EntryDelay), unless a
 	// fence waits for every change so far, or the store is closing.
+	batch := s.store.Next()
 	var roomEntries []store.Entry
+	var messages []store.Message
 	if s.store.Fenced() || s.closingStore || s.flushAll {
 		s.flushAll = false
-		roomEntries = s.rooms.Entries()
+		roomEntries, messages = s.rooms.Entries(batch)
 	} else {
-		roomEntries = s.rooms.EntriesDue(time.Now())
+		roomEntries, messages = s.rooms.EntriesDue(time.Now(), batch)
 		if due, lagging := s.rooms.Lagging(); lagging && s.roomEntryTimer == nil && !s.closed {
 			s.roomEntryTimer = time.AfterFunc(time.Until(due), s.flushRoomEntries)
 		}
 	}
-	batch := slices.Concat(
-		s.formatEntryLocked(),
-		s.ids.Entries(),
-		s.log.Entries(),
-		roomEntries,
-		s.users.Entries(avatarEmbedID),
-		s.pushes.Entries(),
-		s.extData.Entries(),
-		s.sessions.Entries(userID),
-		s.devices.Entries(userID),
-		s.services.Entries(userID),
-		s.invitations.Entries(),
-		s.emoji.Entries(),
-		s.embeds.Entries(avatarOwner),
-		s.storedVAPID.Entries(),
-		s.webhookKeyEntries(false),
-		s.profile.Entries(),
-		s.linkAliasEntries(),
-	)
+	writes := store.Batch{
+		Entries: slices.Concat(
+			s.formatEntryLocked(),
+			s.ids.Entries(),
+			roomEntries,
+			s.users.Entries(avatarEmbedID),
+			s.pushes.Entries(),
+			s.extData.Entries(),
+			s.sessions.Entries(userID),
+			s.devices.Entries(userID),
+			s.services.Entries(userID),
+			s.invitations.Entries(),
+			s.emoji.Entries(),
+			s.embeds.Entries(avatarOwner),
+			s.storedVAPID.Entries(),
+			s.webhookKeyEntries(false),
+			s.profile.Entries(),
+			s.linkAliasEntries(),
+		),
+		Records:  s.log.Entries(batch),
+		Messages: messages,
+	}
 	if meta := s.metaLocked(); meta != s.storedMeta {
 		s.storedMeta = meta
-		batch = append(batch, store.Entry{Kind: entryMeta, ID: "counters", Value: encodeJSON(meta)})
+		writes.Entries = append(writes.Entries, store.Entry{Kind: entryMeta, ID: "counters", Value: encodeJSON(meta)})
 	}
-	s.store.Queue(batch)
+	s.store.Queue(writes)
+	// What the store applied since the last batch is read from it again:
+	// the records and messages held for it until then are let go of.
+	applied := s.store.Applied()
+	s.log.Applied(applied)
+	s.rooms.Applied(applied)
 }
 
 // flushRoomEntries writes the entries of the large rooms that lag behind,
@@ -236,27 +245,13 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	}
 	s.ids.Restore(entries[accounts.UsedKind])
 
+	if err := s.migrateHistoryLocked(entries); err != nil {
+		return nil, err
+	}
 	if err := s.rooms.Restore(entries[rooms.EntryKind]); err != nil {
 		return nil, err
 	}
-	records, err := s.log.Restore(entries[roomlog.EntryKind], func(id string) *roomlog.Timeline {
-		if r := s.rooms.Get(id); r != nil {
-			return r.Log()
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	unreadable, err := s.rooms.RestoreMessages(entries[entryMessage], records)
-	if err != nil {
-		return nil, err
-	}
-	if len(unreadable) > 0 {
-		s.logger.Warn("records left out of their messages, as they cannot be read", "log_ids", unreadable)
-	}
-	s.restoreIndexLocked()
+	s.log.RestoreLast()
 
 	now := time.Now()
 	avatarEmbeds, err := s.users.Restore(entries[users.EntryKind], restoredUser, now)

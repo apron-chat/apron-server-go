@@ -4,6 +4,7 @@
 package aprond
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -107,7 +108,7 @@ func underWrites(b *testing.B, writers []*benchClient, run func()) {
 // fixed count, such as -benchtime=20000x.
 func BenchmarkLogRetained(b *testing.B) {
 	// A store that keeps nothing, so that what is measured is the server's.
-	bs := newBenchServer(b, Config{Store: discardStore{}, OutgoingQueue: 4096})
+	bs := newBenchServer(b, Config{Store: discardStore{store.NewMemory()}, OutgoingQueue: 4096})
 	poster := bs.guest()
 	params := map[string]any{"body": map[string]any{"text": text200}}
 	var before, after runtime.MemStats
@@ -216,10 +217,8 @@ func BenchmarkRetentionCatchUp(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			for start := 0; start < len(history); start += 10_000 {
-				if err := sqlite.Apply(history[start:min(start+10_000, len(history))]); err != nil {
-					b.Fatal(err)
-				}
+			if err := store.Copy(context.Background(), sqlite, history); err != nil {
+				b.Fatal(err)
 			}
 			st := &batchStore{countingStore: countingStore{Store: sqlite}}
 			began := time.Now()

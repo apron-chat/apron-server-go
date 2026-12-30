@@ -1,15 +1,21 @@
 package roomlog
 
 import (
+	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"github.com/apron-chat/apron-server-go/apron"
 	"slices"
-	"strings"
 	"testing"
+
+	"github.com/apron-chat/apron-server-go/apron"
+	"github.com/apron-chat/apron-server-go/store"
 )
 
 func ids(records []*Record) []int64 {
+	if records == nil {
+		return []int64{}
+	}
 	var out []int64
 	for _, r := range records {
 		out = append(out, r.ID)
@@ -18,8 +24,11 @@ func ids(records []*Record) []int64 {
 }
 
 // twoRooms logs records 1–6 in rooms a and b; 4 is a move snapshot in both.
-func twoRooms() (*Log, *Timeline, *Timeline) {
-	l := NewLog()
+// With applied, the store has them all, as once the writer applied them;
+// otherwise the log holds them, as before.
+func twoRooms(applied bool) (*Log, *Timeline, *Timeline) {
+	st := store.NewMemory()
+	l := NewLog(st)
 	a, b := NewTimeline("a", 1, 0), NewTimeline("b", 2, 0)
 	for _, step := range []struct {
 		id    int64
@@ -27,44 +36,106 @@ func twoRooms() (*Log, *Timeline, *Timeline) {
 	}{{1, []*Timeline{a}}, {2, []*Timeline{b}}, {3, []*Timeline{a}}, {4, []*Timeline{a, b}}, {5, []*Timeline{b}}, {6, []*Timeline{a}}} {
 		l.Append(New(step.id, KindMessage, map[string]any{"log_id": FormatID(step.id)}), step.rooms...)
 	}
+	if applied {
+		apply(l, st)
+	}
 	return l, a, b
 }
 
-func TestPage(t *testing.T) {
-	_, a, b := twoRooms()
-	for _, tc := range []struct {
-		name  string
-		rooms []*Timeline
-		q     Query
-		want  []int64
-		more  bool
-	}{
-		{"latest", []*Timeline{a, b}, Query{Limit: 3, MaxBytes: 1 << 20}, []int64{4, 5, 6}, true},
-		{"all once", []*Timeline{a, b}, Query{Limit: 10, MaxBytes: 1 << 20}, []int64{1, 2, 3, 4, 5, 6}, false},
-		{"after", []*Timeline{a, b}, Query{After: 2, HasAfter: true, Limit: 2, MaxBytes: 1 << 20}, []int64{2, 3}, true},
-		{"before", []*Timeline{a}, Query{Before: 4, HasBefore: true, Limit: 2, MaxBytes: 1 << 20}, []int64{3, 4}, true},
-		{"one log_id", []*Timeline{b}, Query{After: 4, HasAfter: true, Before: 4, HasBefore: true, Limit: 10, MaxBytes: 1 << 20}, []int64{4}, false},
-		{"bytes keep one", []*Timeline{a, b}, Query{Limit: 10, MaxBytes: 1}, []int64{6}, true},
-		{"bytes from after", []*Timeline{a, b}, Query{After: 0, HasAfter: true, Limit: 10, MaxBytes: 1}, []int64{1}, true},
-	} {
-		page, more := Page(tc.rooms, tc.q)
-		if got := ids(page); !slices.Equal(got, tc.want) || more != tc.more {
-			t.Errorf("%s: page %v more %v, want %v %v", tc.name, got, more, tc.want, tc.more)
+// apply writes what the log changed to st as batch 1, and lets go of it.
+func apply(l *Log, st *store.Memory) {
+	_ = st.Apply(store.Batch{Records: l.Entries(1)})
+	l.Applied(1)
+}
+
+func TestHistory(t *testing.T) {
+	for _, applied := range []bool{false, true} {
+		l, a, b := twoRooms(applied)
+		if applied && l.Overlaid() != 0 {
+			t.Fatalf("the log holds %d records the store has", l.Overlaid())
+		}
+		for _, tc := range []struct {
+			name string
+			p    store.HistoryParams
+			want []int64
+			more bool
+		}{
+			{"latest", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 3, MaxBytes: 1 << 20}, []int64{4, 5, 6}, true},
+			{"all once", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 10, MaxBytes: 1 << 20}, []int64{1, 2, 3, 4, 5, 6}, false},
+			{"after", store.HistoryParams{RoomIDs: []string{"a", "b"}, After: apron.At(2), Limit: 2, MaxBytes: 1 << 20}, []int64{2, 3}, true},
+			{"before", store.HistoryParams{RoomIDs: []string{"a"}, Before: apron.At(4), Limit: 2, MaxBytes: 1 << 20}, []int64{3, 4}, true},
+			{"one log_id", store.HistoryParams{RoomIDs: []string{"b"}, After: apron.At(4), Before: apron.At(4), Limit: 10, MaxBytes: 1 << 20}, []int64{4}, false},
+			{"bytes keep one", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 10, MaxBytes: 1}, []int64{6}, true},
+			{"bytes from after", store.HistoryParams{RoomIDs: []string{"a", "b"}, After: apron.At(0), Limit: 10, MaxBytes: 1}, []int64{1}, true},
+			{"floor", store.HistoryParams{RoomIDs: []string{"a"}, Floor: 4, Limit: 10}, []int64{4, 6}, false},
+			{"whole log", store.HistoryParams{Limit: 2}, []int64{5, 6}, true},
+		} {
+			page, more := l.History(tc.p)
+			if got := ids(page); !slices.Equal(got, tc.want) || more != tc.more {
+				t.Errorf("applied %v, %s: page %v more %v, want %v %v", applied, tc.name, got, more, tc.want, tc.more)
+			}
+		}
+		if a.Latest() != 6 || b.Latest() != 5 || a.Created() != 1 {
+			t.Fatalf("latest %d %d, created %d", a.Latest(), b.Latest(), a.Created())
+		}
+		if got := ids(a.Since(l, 3, 10)); !slices.Equal(got, []int64{4, 6}) {
+			t.Fatalf("Since(3) = %v", got)
+		}
+		if got := ids(a.Since(l, 0, 2)); !slices.Equal(got, []int64{4, 6}) {
+			t.Fatalf("Since(0, 2) = %v", got)
+		}
+		if got := a.IDs(l, 6, 0); !slices.Equal(got, []int64{1, 3, 4}) {
+			t.Fatalf("IDs(6) = %v", got)
+		}
+		if nth, ok := a.Newest(l, 2); !ok || nth != 4 {
+			t.Fatalf("Newest(2) = %d %v", nth, ok)
+		}
+		if _, ok := a.Newest(l, 4); ok {
+			t.Fatal("Newest(4) of 4 records")
 		}
 	}
-	if a.Latest() != 6 || b.Latest() != 5 || a.Created() != 1 {
-		t.Fatalf("latest %d %d, created %d", a.Latest(), b.Latest(), a.Created())
+}
+
+// A record rewritten, or forgotten, after the store has it reads as the
+// log has it until the store applies it.
+func TestOverlay(t *testing.T) {
+	st := store.NewMemory()
+	l, a, _ := twoRooms(false)
+	l.store = st
+	apply(l, st)
+	r := l.Records(3)[0]
+	l.Redact(r, true)
+	l.Forget(map[int64]bool{1: true})
+	if got := ids(a.Since(l, 0, 10)); !slices.Equal(got, []int64{3, 4, 6}) {
+		t.Fatalf("a = %v", got)
 	}
-	if got := ids(a.Since(3, 10)); !slices.Equal(got, []int64{4, 6}) {
-		t.Fatalf("Since(3) = %v", got)
+	if got := l.Records(1, 3); len(got) != 1 || !bytes.Contains(got[0].Raw, []byte(`"deleted":true`)) {
+		t.Fatalf("records 1, 3 = %v", got)
 	}
-	if got := ids(a.Since(0, 2)); !slices.Equal(got, []int64{4, 6}) {
-		t.Fatalf("Since(0, 2) = %v", got)
+	records := l.Entries(2)
+	if len(records) != 2 {
+		t.Fatalf("entries %+v", records)
+	}
+	// Until batch 2 is applied, the store does not have them.
+	if stored, _ := st.Records(context.Background(), 1); len(stored) != 1 {
+		t.Fatal("the store applied batch 2 early")
+	}
+	l.Applied(1)
+	if got := ids(a.Since(l, 0, 10)); !slices.Equal(got, []int64{3, 4, 6}) || l.Overlaid() != 2 {
+		t.Fatalf("a = %v, %d held", got, l.Overlaid())
+	}
+	_ = st.Apply(store.Batch{Records: records})
+	l.Applied(2)
+	if got := ids(a.Since(l, 0, 10)); !slices.Equal(got, []int64{3, 4, 6}) || l.Overlaid() != 0 {
+		t.Fatalf("a = %v, %d held", got, l.Overlaid())
+	}
+	if got := l.Records(3); len(got) != 1 || !bytes.Contains(got[0].Raw, []byte(`"deleted":true`)) {
+		t.Fatalf("record 3 = %v", got)
 	}
 }
 
 func TestFeedAndEntries(t *testing.T) {
-	l, _, _ := twoRooms()
+	l, _, _ := twoRooms(false)
 	if l.Last() != 6 {
 		t.Fatalf("Last = %d", l.Last())
 	}
@@ -72,10 +143,10 @@ func TestFeedAndEntries(t *testing.T) {
 	if got := ids(records); !slices.Equal(got, []int64{3, 4}) {
 		t.Fatalf("After(2, 2) = %v", got)
 	}
-	if got := l.records[3].Rooms; !slices.Equal(got, []string{"a", "b"}) {
+	if got := records[1].Rooms; !slices.Equal(got, []string{"a", "b"}) {
 		t.Fatalf("a move snapshot's rooms are %v", got)
 	}
-	if entries := l.Entries(); len(entries) != 6 || len(l.Entries()) != 0 {
+	if entries := l.Entries(1); len(entries) != 6 || len(l.Entries(2)) != 0 {
 		t.Fatalf("Entries gave %d, then more", len(entries))
 	}
 	l.Append(New(7, KindRoom, RoomRecord{RoomID: "a", LogID: "7"}))
@@ -84,32 +155,27 @@ func TestFeedAndEntries(t *testing.T) {
 	default:
 		t.Fatal("an append left followers waiting")
 	}
-	if entries := l.Entries(); len(entries) != 1 || string(entries[0].Value) != `{"kind":0,"raw":{"log_id":"7","room_id":"a"},"rooms":[]}` {
+	if entries := l.Entries(3); len(entries) != 1 || string(entries[0].Raw) != `{"log_id":"7","room_id":"a"}` || len(entries[0].RoomIDs) != 0 {
 		t.Fatalf("entries %v", entries)
 	}
 }
 
 func TestRedact(t *testing.T) {
-	l := NewLog()
+	l := NewLog(store.NewMemory())
 	r := New(5, KindMessage, map[string]any{
 		"message_id": "5", "log_id": "5", "room_id": "a", "from": Author{UserID: "ada", Name: "Ada"},
 		"body": map[string]any{"text": "oops"}, "ext": map[string]any{"x": 1}, "reply_to": map[string]any{"message_id": "3"},
 	})
-	r.Prev = 4
+	r.Message, r.Prev = "5", 4
 	l.Redact(r, true)
 	const want = `{"deleted":true,"from":{"name":"Ada","user_id":"ada"},"log_id":"5","message_id":"5","reply_to":{"message_id":"3"},"room_id":"a"}`
 	if string(r.Raw) != want || !r.Redacted {
 		t.Fatalf("redacted %s, %v, want %s", r.Raw, r.Redacted, want)
 	}
-	// It is stored with the previous snapshot it names, which a restore
-	// reads back.
-	entries := l.Entries()
-	if len(entries) != 1 || !strings.HasSuffix(string(entries[0].Value), `,"prev":4}`) {
-		t.Fatalf("a redaction is stored as %v", entries)
-	}
-	restored, err := NewLog().Restore(map[string]jsontext.Value{entries[0].ID: entries[0].Value}, func(string) *Timeline { return nil })
-	if err != nil || restored[5] == nil || restored[5].Prev != 4 {
-		t.Fatalf("restored %v, %v", restored[5], err)
+	// It is stored with the message and the previous snapshot it names.
+	entries := l.Entries(1)
+	if len(entries) != 1 || entries[0].PrevLogID != 4 || entries[0].MessageID != "5" {
+		t.Fatalf("a redaction is stored as %+v", entries)
 	}
 	// A copy's, or a remote user's, remote goes with the rest of ext
 	// (§4.13), while from keeps its user's: it is a user object, which
@@ -156,25 +222,15 @@ func TestShapesKeepUnknownMembers(t *testing.T) {
 // A room whose entry lags behind its records is restored with the
 // latest_log_id of its latest record.
 func TestRestoreLatest(t *testing.T) {
-	l, _, _ := twoRooms()
-	entries := make(map[string][]byte)
-	for _, e := range l.Entries() {
-		entries[e.ID] = e.Value
-	}
-	restored := NewLog()
+	l, _, _ := twoRooms(true)
+	restored := NewLog(l.store)
+	restored.RestoreLast()
 	// a's entry was stored at its record 3, b's at its latest.
 	a, b := NewTimeline("a", 1, 3), NewTimeline("b", 2, 5)
-	values := make(map[string]jsontext.Value, len(entries))
-	for id, v := range entries {
-		values[id] = v
-	}
-	if _, err := restored.Restore(values, func(id string) *Timeline {
-		return map[string]*Timeline{"a": a, "b": b}[id]
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if a.Latest() != 6 || b.Latest() != 5 {
-		t.Fatalf("restored latest %d %d, want 6 5", a.Latest(), b.Latest())
+	a.RestoreLatest(restored)
+	b.RestoreLatest(restored)
+	if a.Latest() != 6 || b.Latest() != 5 || restored.Last() != 6 {
+		t.Fatalf("restored latest %d %d, last %d, want 6 5 6", a.Latest(), b.Latest(), restored.Last())
 	}
 }
 
@@ -240,29 +296,19 @@ func BenchmarkMessageRecord(b *testing.B) {
 	}
 }
 
-// A move snapshot that one of its rooms discarded is restored only into
-// the other, which keeps it.
-func TestRestoreDiscardedMove(t *testing.T) {
-	l, a, b := twoRooms()
+// A move snapshot that one of its rooms discarded is read only from the
+// other, which keeps it.
+func TestDiscardedMove(t *testing.T) {
+	l, a, b := twoRooms(true)
 	// a keeps from 5 on; 4, the move, is b's alone now.
-	a.Discard(5)
-	entries := make(map[string]jsontext.Value)
-	for _, e := range l.Entries() {
-		entries[e.ID] = e.Value
+	if gone := ids(a.Discard(l, 5)); !slices.Equal(gone, []int64{1, 3, 4}) {
+		t.Fatalf("discarded %v", gone)
 	}
-	restored := NewLog()
-	ra, rb := NewTimeline("a", 1, 6), NewTimeline("b", 2, 5)
-	ra.RestoreRetained(a.Retained())
-	if _, err := restored.Restore(entries, func(id string) *Timeline {
-		return map[string]*Timeline{"a": ra, "b": rb}[id]
-	}); err != nil {
-		t.Fatal(err)
+	l.Forget(map[int64]bool{1: true, 3: true})
+	if got := ids(a.Since(l, 0, 10)); !slices.Equal(got, []int64{6}) {
+		t.Errorf("a holds %v, want [6]", got)
 	}
-	if got := ids(ra.Since(0, 10)); !slices.Equal(got, []int64{6}) {
-		t.Errorf("a restored %v, want [6]", got)
+	if got := ids(b.Since(l, 0, 10)); !slices.Equal(got, []int64{2, 4, 5}) {
+		t.Errorf("b holds %v, want [2 4 5]", got)
 	}
-	if got := ids(rb.Since(0, 10)); !slices.Equal(got, []int64{2, 4, 5}) {
-		t.Errorf("b restored %v, want [2 4 5]", got)
-	}
-	_ = b
 }

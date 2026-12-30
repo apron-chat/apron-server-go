@@ -594,21 +594,7 @@ func BenchmarkBridgeRestore(b *testing.B) {
 					}
 				}
 				s.mu.Lock()
-				b.ReportMetric(float64(len(s.remoteIndex)), "index-entries")
-				if kind == "bridged" {
-					// The in-memory index alone: rebuilt from the messages.
-					s.remoteIndex = nil
-					indexBase := heapInUse()
-					s.restoreIndexLocked()
-					b.ReportMetric(float64(heapInUse()-indexBase)/float64(m), "indexmap-B/entry")
-					for _, msg := range s.rooms.Messages() {
-						if len(msg.Records()) > 0 && m == 1000 {
-							b.Logf("record: %s", msg.Records()[0].Raw)
-							b.Logf("remotes: %+v", msg.Remotes())
-							break
-						}
-					}
-				}
+				b.ReportMetric(float64(s.rooms.Held()), "held-messages")
 				s.mu.Unlock()
 				_ = s.Shutdown(context.Background())
 			})

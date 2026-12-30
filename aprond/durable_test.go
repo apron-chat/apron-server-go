@@ -22,7 +22,7 @@ type failingStore struct {
 	gate sync.Mutex
 }
 
-func (f *failingStore) Apply(batch []store.Entry) error {
+func (f *failingStore) Apply(batch store.Batch) error {
 	f.gate.Lock()
 	defer f.gate.Unlock()
 	f.applied.Add(1)

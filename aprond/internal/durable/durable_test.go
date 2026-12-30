@@ -12,7 +12,11 @@ import (
 )
 
 // failing is a store whose Apply fails from the failAt-th batch on.
+// history is the part of a store the writer does not read.
+type history = store.History
+
 type failing struct {
+	history
 	mu      sync.Mutex
 	applied [][]store.Entry
 	failAt  int
@@ -20,13 +24,13 @@ type failing struct {
 
 func (f *failing) Load(func(store.Entry) error) error { return nil }
 func (f *failing) Close() error                       { return nil }
-func (f *failing) Apply(batch []store.Entry) error {
+func (f *failing) Apply(batch store.Batch) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failAt > 0 && len(f.applied)+1 >= f.failAt {
 		return errors.New("disk full")
 	}
-	f.applied = append(f.applied, batch)
+	f.applied = append(f.applied, batch.Entries)
 	return nil
 }
 
@@ -35,8 +39,8 @@ var (
 	errFailed = errors.New("failed")
 )
 
-func entry(id string) []store.Entry {
-	return []store.Entry{{Kind: "k", ID: id, Value: []byte(`true`)}}
+func entry(id string) store.Batch {
+	return store.Batch{Entries: []store.Entry{{Kind: "k", ID: id, Value: []byte(`true`)}}}
 }
 
 func TestFencesWaitForEarlierBatches(t *testing.T) {
@@ -55,7 +59,7 @@ func TestFencesWaitForEarlierBatches(t *testing.T) {
 	}
 	// A fence with nothing to write still waits for what came before.
 	f = w.Fence()
-	w.Queue(nil)
+	w.Queue(store.Batch{})
 	if err := f.Wait(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +130,7 @@ type blocking struct {
 	once             sync.Once
 }
 
-func (b *blocking) Apply(batch []store.Entry) error {
+func (b *blocking) Apply(batch store.Batch) error {
 	b.once.Do(func() {
 		close(b.started)
 		<-b.release

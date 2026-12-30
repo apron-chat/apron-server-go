@@ -24,9 +24,9 @@ import (
 	"fmt"
 	"iter"
 	"maps"
-	"math"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -528,10 +528,25 @@ func ThreadTitle(description string) string {
 type Table[U Member, M MessageHolder] struct {
 	log   *roomlog.Log
 	rooms map[string]*Room[U]
-	// messages are every message, and hold, wraps a new or restored one in
-	// the server's M.
+	// messages are the messages the table holds in memory, and hold wraps
+	// a new or loaded one in the server's M: a message is loaded from the
+	// store when asked for (Message), and let go of once it is unchanged,
+	// the store has it, and the server does not pin it (Applied, Pinned).
+	// mu guards messages, which a reader holding the server's lock for
+	// reading may load into.
+	mu       sync.Mutex
 	messages map[string]M
 	hold     func(*Message) M
+	// written are the messages changed, and gone those forgotten (Forget),
+	// by the batch that writes them (Entries), until Applied: a message
+	// is not loaded again from the store before it has them.
+	written, gone map[string]int64
+	// Pinned, if set, reports whether the server holds on to a message
+	// beyond its lock, which keeps the table from letting go of it.
+	Pinned func(M) bool
+	// OnError, if set, is called with a read of the store that failed,
+	// which the table answers without.
+	OnError func(error)
 	// dirty are the rooms, and dirtyMessages the messages, changed since
 	// Entries last took them.
 	dirty         map[string]struct{}
@@ -547,8 +562,10 @@ type Table[U Member, M MessageHolder] struct {
 	laterMessages map[string]*Message
 	laterSince    time.Time
 	// restoring are the stored members of each room, from Restore until
-	// RestoreMembers.
-	restoring map[string][]string
+	// RestoreMembers, and restoringLatest the latest_log_id its entry
+	// kept.
+	restoring       map[string][]string
+	restoringLatest map[string]int64
 }
 
 // NewTable returns an empty table whose records go to log, which keeps
@@ -556,6 +573,7 @@ type Table[U Member, M MessageHolder] struct {
 func NewTable[U Member, M MessageHolder](log *roomlog.Log, hold func(*Message) M) *Table[U, M] {
 	return &Table[U, M]{
 		log: log, rooms: make(map[string]*Room[U]), messages: make(map[string]M), hold: hold,
+		written: make(map[string]int64), gone: make(map[string]int64),
 		dirty: make(map[string]struct{}), dirtyMessages: make(map[string]*Message),
 		later: make(map[string]struct{}), laterMessages: make(map[string]*Message),
 	}
@@ -803,21 +821,21 @@ func Entry[U Member](r *Room[U]) store.Entry {
 	return store.Entry{Kind: EntryKind, ID: r.id, Value: value}
 }
 
-// Entries returns the entries of the rooms and messages changed since it
-// was last called.
-func (t *Table[U, M]) Entries() []store.Entry {
-	return t.entries(true)
+// Entries returns the entries of the rooms, and the messages, changed since
+// it was last called, which the batch writes.
+func (t *Table[U, M]) Entries(batch int64) ([]store.Entry, []store.Message) {
+	return t.entries(true, batch)
 }
 
 // EntriesDue is Entries but for the large rooms that changed only in what
 // their entries may lag behind (touchLater), which it leaves out until
 // EntryDelay has passed since the first of them changed, as of now.
-func (t *Table[U, M]) EntriesDue(now time.Time) []store.Entry {
+func (t *Table[U, M]) EntriesDue(now time.Time, batch int64) ([]store.Entry, []store.Message) {
 	lagging := t.lagging()
 	if lagging && t.laterSince.IsZero() {
 		t.laterSince = now
 	}
-	return t.entries(lagging && now.Sub(t.laterSince) >= EntryDelay)
+	return t.entries(lagging && now.Sub(t.laterSince) >= EntryDelay, batch)
 }
 
 func (t *Table[U, M]) lagging() bool { return len(t.later) > 0 || len(t.laterMessages) > 0 }
@@ -831,7 +849,7 @@ func (t *Table[U, M]) Lagging() (time.Time, bool) {
 	return t.laterSince.Add(EntryDelay), true
 }
 
-func (t *Table[U, M]) entries(withLater bool) []store.Entry {
+func (t *Table[U, M]) entries(withLater bool, batch int64) ([]store.Entry, []store.Message) {
 	if withLater {
 		for id := range t.later {
 			t.dirty[id] = struct{}{}
@@ -851,12 +869,14 @@ func (t *Table[U, M]) entries(withLater bool) []store.Entry {
 			t.laterSince = time.Time{}
 		}
 	}
-	if len(t.dirty) == 0 && len(t.dirtyMessages) == 0 && len(t.forgottenMessages) == 0 {
-		return nil
+	var entries []store.Entry
+	var messages []store.Message
+	if len(t.dirtyMessages)+len(t.forgottenMessages) > 0 {
+		messages = make([]store.Message, 0, len(t.dirtyMessages)+len(t.forgottenMessages))
 	}
-	entries := make([]store.Entry, 0, len(t.dirty)+len(t.dirtyMessages)+len(t.forgottenMessages))
 	for _, id := range t.forgottenMessages {
-		entries = append(entries, store.Entry{Kind: MessageEntryKind, ID: id})
+		messages = append(messages, store.Message{MessageID: id})
+		t.gone[id] = batch
 	}
 	t.forgottenMessages = t.forgottenMessages[:0]
 	for id := range t.dirty {
@@ -865,11 +885,53 @@ func (t *Table[U, M]) entries(withLater bool) []store.Entry {
 		}
 	}
 	for _, m := range t.dirtyMessages {
-		entries = append(entries, MessageEntry(m))
+		messages = append(messages, MessageRow(m))
+		t.written[m.id] = batch
 	}
 	clear(t.dirty)
 	clear(t.dirtyMessages)
-	return entries
+	return entries, messages
+}
+
+// Applied lets go of the messages that are unchanged since the batch
+// applied, or one before it, wrote them, and that the server does not pin
+// (Pinned): those asked for again are loaded from the store
+// (durable.Writer.Applied).
+func (t *Table[U, M]) Applied(batch int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, b := range t.gone {
+		if b <= batch {
+			delete(t.gone, id)
+		}
+	}
+	for id, b := range t.written {
+		if b <= batch {
+			delete(t.written, id)
+		}
+	}
+	for id, m := range t.messages {
+		if _, dirty := t.dirtyMessages[id]; dirty {
+			continue
+		}
+		if _, later := t.laterMessages[id]; later {
+			continue
+		}
+		if _, writing := t.written[id]; writing {
+			continue
+		}
+		if t.Pinned != nil && t.Pinned(m) {
+			continue
+		}
+		delete(t.messages, id)
+	}
+}
+
+// Held counts the messages the table holds in memory.
+func (t *Table[U, M]) Held() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.messages)
 }
 
 // Restore rebuilds the rooms from the store's room entries, without their
@@ -877,6 +939,7 @@ func (t *Table[U, M]) entries(withLater bool) []store.Entry {
 // rooms' logs are empty until the server's log is restored into them.
 func (t *Table[U, M]) Restore(entries map[string]jsontext.Value) error {
 	t.restoring = make(map[string][]string, len(entries))
+	t.restoringLatest = make(map[string]int64, len(entries))
 	parents := make(map[string]string)
 	for id, raw := range entries {
 		var s stored
@@ -895,8 +958,12 @@ func (t *Table[U, M]) Restore(entries map[string]jsontext.Value) error {
 		for userID, cursor := range s.Reads {
 			r.reads[userID] = Cursor{From: cursor.From, MessageID: cursor.MessageID, ID: cursor.ID}
 		}
+		// A large room's entry may lag behind its latest record
+		// (EntriesDue).
+		r.log.RestoreLatest(t.log)
 		t.rooms[id] = r
 		t.restoring[id] = s.Members
+		t.restoringLatest[id] = s.LatestID
 		parents[id] = s.Parent
 	}
 	// Threads are listed oldest first, as they were made.
@@ -924,10 +991,13 @@ func (t *Table[U, M]) RestoreMembers(member func(r *Room[U], id string) (U, bool
 		for _, id := range t.restoring[r.id] {
 			ids[id] = true
 		}
-		for _, record := range r.log.Since(0, math.MaxInt) {
-			if record.Kind != roomlog.KindMembership {
-				continue
-			}
+		// The memberships after the entry's latest record are what it may
+		// lag behind.
+		memberships, _ := t.log.History(store.HistoryParams{
+			RoomIDs: []string{r.id}, After: apron.At(apron.LogID(max(r.log.HistoryID(), t.restoringLatest[r.id]))),
+			Kinds: []store.Kind{store.KindMembership},
+		})
+		for _, record := range memberships {
 			var m roomlog.Membership
 			if err := json.Unmarshal(record.Raw, &m); err != nil {
 				return fmt.Errorf("stored membership record %d: %w", record.ID, err)
@@ -951,7 +1021,7 @@ func (t *Table[U, M]) RestoreMembers(member func(r *Room[U], id string) (U, bool
 		}
 		r.listed.Store(nil)
 	}
-	t.restoring = nil
+	t.restoring, t.restoringLatest = nil, nil
 	return nil
 }
 
@@ -971,7 +1041,7 @@ func restoredTimeline(id string, s stored) *roomlog.Timeline {
 // discarded, which Forget takes out of the log once no room holds them.
 func (t *Table[U, M]) Retain(r *Room[U], before int64) []*roomlog.Record {
 	before = min(before, r.log.Latest())
-	discarded := r.log.Discard(before)
+	discarded := r.log.Discard(t.log, before)
 	if len(discarded) == 0 {
 		return nil
 	}
@@ -997,7 +1067,8 @@ func (t *Table[U, M]) Retain(r *Room[U], before int64) []*roomlog.Record {
 // them the messages none of whose snapshots is held any more, which it
 // returns: the server lets go of what it keeps of them.
 func (t *Table[U, M]) Forget(discarded []*roomlog.Record) []M {
-	gone := make(map[*roomlog.Record]bool)
+	gone := make(map[int64]bool)
+	var about []string
 	for _, record := range discarded {
 		held := false
 		for _, id := range record.Rooms {
@@ -1007,23 +1078,28 @@ func (t *Table[U, M]) Forget(discarded []*roomlog.Record) []M {
 			}
 		}
 		if !held {
-			gone[record] = true
+			gone[record.ID] = true
+			if record.Kind == roomlog.KindMessage {
+				about = append(about, record.Message)
+			}
+		}
+	}
+	// The messages are loaded before their records go.
+	t.Preload(about)
+	held := make(map[string]M, len(about))
+	for _, id := range about {
+		if m := t.Message(id); m != *new(M) {
+			held[id] = m
 		}
 	}
 	t.log.Forget(gone)
 	var forgotten []M
-	for record := range gone {
-		if record.Kind != roomlog.KindMessage {
-			continue
-		}
-		holder, ok := t.messages[record.Message]
-		if !ok {
-			continue
-		}
+	for _, id := range slices.Sorted(maps.Keys(held)) {
+		holder := held[id]
 		m := holder.Kept()
 		goneOf := 0
 		for _, r := range m.records {
-			if gone[r] {
+			if gone[r.ID] {
 				goneOf++
 			}
 		}
@@ -1031,14 +1107,15 @@ func (t *Table[U, M]) Forget(discarded []*roomlog.Record) []M {
 		case goneOf == len(m.records):
 			// The message keeps its snapshots, for what the server lets
 			// go of with it, such as its uploads.
+			t.mu.Lock()
 			delete(t.messages, m.id)
+			t.mu.Unlock()
 			delete(t.dirtyMessages, m.id)
 			delete(t.laterMessages, m.id)
 			t.forgottenMessages = append(t.forgottenMessages, m.id)
 			forgotten = append(forgotten, holder)
 		case goneOf > 0:
-			// Its entry, which lists no records, stays as it is.
-			m.records = slices.DeleteFunc(m.records, func(r *roomlog.Record) bool { return gone[r] })
+			m.records = slices.DeleteFunc(m.records, func(r *roomlog.Record) bool { return gone[r.ID] })
 		}
 	}
 	return forgotten

@@ -17,10 +17,10 @@ import (
 // get the roles granted to either.
 func TestStoredIdentitiesConvert(t *testing.T) {
 	memory := store.NewMemory()
-	if err := memory.Apply([]store.Entry{
+	if err := memory.Apply(store.Batch{Entries: []store.Entry{
 		{Kind: entryUser, ID: "ada", Value: []byte(`{"name":"Ada","email":"ada@example.com"}`)},
 		{Kind: entryUser, ID: "bob", Value: []byte(`{"name":"Bob","external":"github:7"}`)},
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	config := DefaultConfig()

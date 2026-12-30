@@ -357,11 +357,17 @@ shuts them all down, telling open WebSockets to reconnect shortly.
 ## Storage
 
 The server keeps its working state in memory and writes every change
-through to a store. Each request's changes, and each timer's or upload's,
+through to a store. Its history is the exception: the records of rooms'
+logs, and the messages, live in the store, which the server reads when it
+needs them, such as for a history page, an edit, or an extension's
+follower, rather than holding all of them in memory. It holds only the
+messages and records it changed until the store has them, those it read
+for the request it is serving, and a message whose push waits for its live
+text. Each request's changes, and each timer's or upload's,
 form one batch that the store applies atomically; a single writer applies
 batches in order, outside the server's lock, so a slow disk delays
-persistence rather than requests. At start the server rebuilds its state
-from the store.
+persistence rather than requests. At start the server rebuilds its state,
+but for the history, from the store.
 
 Most answers do not wait for the store: a crash can lose the latest changes
 the server had acknowledged. Those that must not, the answers that make an
@@ -400,13 +406,23 @@ memory, none of which survives a restart; aprond shuts down, and a program
 embedding the server should stop it too, then fix the store and start it
 again.
 
-The store holds opaque entries by kind and ID (`store`), so a
-backend only keeps entries and applies batches:
+The store (`store.Store`) holds the state as opaque entries by kind and
+ID, and the history as records and messages of its own, which it answers
+history's questions about (`store.History`): a slice of one or more rooms'
+logs, or of the whole log, shaped as the protocol's `history` request is
+(PROTOCOL.md §4.3); records by `log_id`; a message's records, its
+snapshots and reaction sets; a message's state; and the messages that
+have a remote ID (`ext.remote`):
 
 - `sqlite:<path>` ([modernc.org/sqlite](https://modernc.org/sqlite), pure
-  Go) keeps them in one table of a WAL-mode database file, created with
-  mode `0600` because it holds passkey credentials and session hashes.
-- `memory` keeps them in the process; a new server starts empty.
+  Go) keeps them in tables of a WAL-mode database file, indexed by room,
+  by message, and by remote ID, created with mode `0600` because it holds
+  passkey credentials and session hashes. It reads on a pool of
+  connections of its own, beside the writer's.
+- `memory` keeps them in the process; a new server starts empty, and a
+  stopped one keeps nothing, which suits a quick test.
+
+`store/storetest` checks that a backend answers as these do.
 
 What survives a restart: rooms and threads with their complete logs (or
 what [history retention](#history-retention) keeps of them), message
@@ -449,7 +465,7 @@ accounts are converted when they load, and every account is still stored with
 those fields too, so an older server can read what a newer one stored.
 
 A store says which format its entries are in, with one entry (meta
-`format`, `{"version": 4}`), written when the server first writes to a new
+`format`, `{"version": 5}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
 format 1. Format 2 has
 [owned users](#links-remote-users-and-delegation): a user a principal
@@ -475,7 +491,7 @@ link and remote room in a message for the next part, as a message sent
 in parts recorded them. Format 3 also has a remote user's `via`, the
 address of the link that relays it from its server (`remote` `{"server",
 "via", "user_id"}`), which a server of format 2 would take for a user of
-a link to that server. Format 4, today's, no longer lists the `log_id`s
+a link to that server. Format 4 no longer lists the `log_id`s
 of a message's snapshots in its entry (`records`), which grew with each
 edit and was stored again whole with it: the record of each snapshot
 after the first names the one before (`prev`, its `prev_log_id`), and
@@ -485,7 +501,15 @@ lists none. The upgrade from format 3 leaves message entries and records
 as they are: the server reads an entry's `records` until it is stored
 again without them, and finds the snapshots whose records name no
 previous one by the `message_id` they carry. It deletes push
-registrations of kind `relay`, which protocol version 11 retired. A server from before format versions does
+registrations of kind `relay`, which protocol version 11 retired.
+Format 5, today's, keeps the history as the store's own records and
+messages, which a server of format 4 would find none of, where format 4
+kept them as entries of kinds `record` and `message`. The upgrade from
+format 4 reads those entries as format 4 did, writes each record, naming
+its message and the snapshot before it, and each message that kept a
+snapshot, as the store's own, and deletes the entries, in one batch with
+the format, before the server writes anything else: a large store takes
+as long to upgrade as it took to load before. A server from before format versions does
 not read the version, so open a store of format 2 or later with none of
 those. aprond opens a store of its format, or of
 an older one,
@@ -676,14 +700,15 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
   followers, so an event before its room's floor that comes after it is
   ignored. `Host.HistoryLogID` reads a room's `history_log_id` at any
   time.
-- **The store.** Discarded records' and messages' entries are deleted in
-  the sweep's batch, with the rooms' new `history_log_id`s (kept in each
+- **The store.** Discarded records and messages are deleted in the
+  sweep's batch, which counts and reads them from the store, without
+  their bodies, with the rooms' new `history_log_id`s (kept in each
   room's entry as `retained_id`) and every entry that lagged behind its
   records (see Storage): a restart restores what was retained, and nothing
   else. SQLite reuses the space of deleted rows for new ones, but does not
   shrink the file: `sqlite3 aprond.db VACUUM` does, with the server stopped.
-  An older aprond can read a store this one discarded from, but reports
-  each room's `history_log_id` as its creation.
+  A room that has held no more than `--history.records` since a pass
+  last counted it is not counted again until it has a newer record.
 
 `--debug-addr` shows what retention did in expvar, under
 `aprond.retention` (`Server.RetentionStatus`): whether it is on, the floor
