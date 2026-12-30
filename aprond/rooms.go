@@ -918,8 +918,7 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	} else if s.logFloor > 0 {
 		floor = created
 	}
-	var matching []*roomlog.Record
-	var more bool
+	var read *roomlog.HistoryRead
 	if len(rooms) > 0 {
 		q := store.HistoryParams{RoomIDs: ids, Limit: limit, MaxBytes: maxHistoryReplyBytes, Floor: apron.LogID(floor)}
 		if hasAfter {
@@ -928,18 +927,33 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 		if hasBefore {
 			q.Before = apron.At(apron.LogID(before))
 		}
-		matching, more = s.log.History(q)
+		read = s.log.Prepare(q)
 	}
 	if len(rooms) == 0 {
 		latest = created - 1
 	}
 	// The log of no rooms has no history: its history_log_id is null.
-	result := server.RawHistory{More: more, LatestLogID: apron.LogID(latest)}
+	result := server.RawHistory{LatestLogID: apron.LogID(latest)}
 	if len(rooms) > 0 {
 		result.HistoryLogID = apron.LogID(created)
 	}
+	// The page is read from the store without the lock, in the place its
+	// result has among the connection's frames now: it has every record
+	// committed before, which the connection was not sent live, and may
+	// have later ones, which it is sent live too (§2.3).
+	_ = reply.Reserve()
+	s.mu.RUnlock()
+	locked = false
+	var matching []*roomlog.Record
+	if read != nil {
+		matching, result.More = read.Read()
+	}
 	if len(matching) > 0 {
 		result.FirstLogID, result.LastLogID = apron.LogID(matching[0].ID), apron.LogID(matching[len(matching)-1].ID)
+	}
+	hasRooms := slices.ContainsFunc(matching, func(r *roomlog.Record) bool { return r.Kind == roomlog.KindRoom && len(r.Rooms) > 0 })
+	if hasRooms {
+		s.mu.RLock()
 	}
 	// The records go as the log keeps them, as their broadcasts did, without
 	// decoding them for the result's typed arrays to encode again: their
@@ -962,12 +976,9 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 			result.Memberships = append(result.Memberships, record.Raw)
 		}
 	}
-	// A record's Raw is replaced, never modified (roomlog): the page's
-	// bytes stay as they are, and are encoded without the lock, in the
-	// place its result has among the connection's frames now.
-	_ = reply.Reserve()
-	s.mu.RUnlock()
-	locked = false
+	if hasRooms {
+		s.mu.RUnlock()
+	}
 	_ = server.SendRawHistory(reply, result)
 	return nil
 }

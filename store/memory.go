@@ -173,11 +173,13 @@ func within(ids []apron.LogID, lower, upper apron.LogID) []apron.LogID {
 	return ids[start:end]
 }
 
-// copyRecord is a record as a query returns it.
+// copyRecord is a record as a query returns it: sharing the store's
+// slices, which Apply replaces and never changes, clipped so that an
+// append to one copies it.
 func copyRecord(r Record, withRaw bool) Record {
-	r.RoomIDs = slices.Clone(r.RoomIDs)
+	r.RoomIDs = slices.Clip(r.RoomIDs)
 	if withRaw {
-		r.Raw = bytes.Clone(r.Raw)
+		r.Raw = slices.Clip(r.Raw)
 	} else {
 		r.Raw = nil
 	}

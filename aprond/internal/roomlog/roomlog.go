@@ -223,8 +223,9 @@ func (l *Log) Changed() <-chan struct{} { return l.changed }
 // After returns at most n records after the log_id cursor, in order, and a
 // channel closed once a record is added.
 func (l *Log) After(cursor int64, n int) ([]*Record, <-chan struct{}) {
-	records, _ := l.History(store.HistoryParams{After: apron.At(apron.LogID(cursor + 1)), Limit: n})
-	return records, l.changed
+	read, changed := l.PrepareAfter(cursor, n)
+	records, _ := read.Read()
+	return records, changed
 }
 
 // Forget takes records that no room's log holds any more (Timeline.Discard)
@@ -316,24 +317,54 @@ func matches(r *Record, p store.HistoryParams) bool {
 // History returns the slice of the log a query selects (store.History), in
 // log_id order, and whether more records match beyond it: what the store
 // answers, with the overlay laid over it.
-func (l *Log) History(p store.HistoryParams) ([]*Record, bool) {
+func (l *Log) History(p store.HistoryParams) ([]*Record, bool) { return l.Prepare(p).Read() }
+
+// HistoryRead is a read of the log that Prepare took what it needs of the
+// overlay for, holding the server's lock, and that Read finishes from the
+// store without it.
+type HistoryRead struct {
+	l *Log
+	p store.HistoryParams
+	// mine are the overlay's records the query selects, and hidden the
+	// log_ids within its bounds that the overlay holds, whose records the
+	// store's answer may not have yet, or no longer should.
+	mine   []*Record
+	hidden map[int64]struct{}
+}
+
+// Prepare takes what a read of the log needs of the overlay: called
+// holding the server's lock, which Read does not need. Read answers with
+// every record committed before Prepare, and may answer with later ones.
+func (l *Log) Prepare(p store.HistoryParams) *HistoryRead {
 	lower := max(p.After.Or(0), p.Floor)
 	upper := p.Before.Or(apron.LogID(math.MaxInt64))
-	var mine []*Record
-	hidden := 0
+	h := &HistoryRead{l: l, p: p}
 	for id, o := range l.overlay {
 		if apron.LogID(id) < lower || apron.LogID(id) > upper {
 			continue
 		}
-		hidden++
+		if h.hidden == nil {
+			h.hidden = make(map[int64]struct{})
+		}
+		h.hidden[id] = struct{}{}
 		if o.record != nil && matches(o.record, p) {
-			mine = append(mine, o.record)
+			// A copy, whose Raw Read reads without the lock, as Redact
+			// replaces a record's.
+			record := *o.record
+			h.mine = append(h.mine, &record)
 		}
 	}
+	return h
+}
+
+// Read finishes the read from the store, which it may do without the
+// server's lock. The records of the overlay it answers with are copies.
+func (h *HistoryRead) Read() ([]*Record, bool) {
+	l, p := h.l, h.p
 	q := p
 	q.MaxBytes = 0
 	if q.Limit > 0 {
-		q.Limit += hidden
+		q.Limit += len(h.hidden)
 	}
 	var res store.HistoryResult
 	if l.store != nil {
@@ -341,16 +372,20 @@ func (l *Log) History(p store.HistoryParams) ([]*Record, bool) {
 		res, err = l.store.History(context.Background(), q)
 		l.failed(err)
 	}
-	records := mine
+	records := h.mine
 	var stored []*Record
 	for _, r := range res.Records {
-		if _, over := l.overlay[int64(r.LogID)]; !over {
+		if _, over := h.hidden[int64(r.LogID)]; !over {
 			stored = append(stored, fromStore(r))
 		}
 	}
 	l.markRedacted(stored)
-	records = append(records, stored...)
-	slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
+	if len(records) == 0 {
+		records = stored // in order already
+	} else {
+		records = append(records, stored...)
+		slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
+	}
 	more := res.More
 	if p.Limit > 0 && len(records) > p.Limit {
 		more = true
@@ -362,6 +397,13 @@ func (l *Log) History(p store.HistoryParams) ([]*Record, bool) {
 	}
 	records, trimmed := trimBytes(records, p.After.Set, p.MaxBytes)
 	return records, more || trimmed
+}
+
+// PrepareAfter is After's Prepare: a read of at most n records after the
+// log_id cursor, in order, which Read finishes without the server's lock,
+// and a channel closed once a record is added.
+func (l *Log) PrepareAfter(cursor int64, n int) (*HistoryRead, <-chan struct{}) {
+	return l.Prepare(store.HistoryParams{After: apron.At(apron.LogID(cursor + 1)), Limit: n}), l.changed
 }
 
 // trimBytes ends a slice of records once they reach maxBytes, from the end

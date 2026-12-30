@@ -163,7 +163,8 @@ type HistoryResult struct {
 
 // History is what a store answers about the history it holds. Its methods
 // may be called from any goroutine, concurrently with Apply, and answer
-// with what Apply committed before they were called, or since.
+// with what Apply committed before they were called, or since. What they
+// return may share memory with the store, and callers do not modify it.
 type History interface {
 	// History selects a slice of the log as §4.3.2 does.
 	History(ctx context.Context, p HistoryParams) (HistoryResult, error)

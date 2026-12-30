@@ -436,12 +436,13 @@ func (f *partitioned) run(ctx context.Context) {
 	var starting []*place
 	for {
 		s.mu.RLock()
-		records, changed := s.log.After(cursor, eventBatch)
+		read, changed := s.log.PrepareAfter(cursor, eventBatch)
+		s.mu.RUnlock()
+		records, _ := read.Read()
 		batch := make([]Event, 0, len(records))
 		for _, r := range records {
 			batch = append(batch, eventOf(r))
 		}
-		s.mu.RUnlock()
 		if len(batch) == 0 {
 			select {
 			case <-changed:
@@ -636,7 +637,9 @@ func (f *partitioned) catchUp(ctx context.Context) {
 				return
 			}
 			s.mu.RLock()
-			records, _ := s.log.After(cursor, eventBatch)
+			read, _ := s.log.PrepareAfter(cursor, eventBatch)
+			s.mu.RUnlock()
+			records, _ := read.Read()
 			batch := make([]Event, 0, len(records))
 			for _, r := range records {
 				if r.ID > upto {
@@ -644,7 +647,6 @@ func (f *partitioned) catchUp(ctx context.Context) {
 				}
 				batch = append(batch, eventOf(r))
 			}
-			s.mu.RUnlock()
 			if len(batch) == 0 {
 				// History retention discarded the rest.
 				cursor = upto
@@ -790,7 +792,7 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 		warned := false
 		for {
 			s.mu.RLock()
-			records, changed := s.log.After(cursor, eventBatch)
+			read, changed := s.log.PrepareAfter(cursor, eventBatch)
 			// A follower that keeps its place across restarts is told once
 			// when history retention discarded records it had not handled
 			// (Config.HistoryRecords, HistoryMaxAge).
@@ -798,11 +800,12 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 				warned = true
 				h.logger.Warn("history retention discarded events before this follower handled them", "after", cursor, "through", discarded)
 			}
+			s.mu.RUnlock()
+			records, _ := read.Read()
 			batch := make([]Event, 0, len(records))
 			for _, r := range records {
 				batch = append(batch, eventOf(r))
 			}
-			s.mu.RUnlock()
 			if len(batch) == 0 {
 				select {
 				case <-changed:
