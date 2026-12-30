@@ -42,7 +42,7 @@ type world struct {
 	t                     *testing.T
 	a, b                  *aprondtest.Server
 	fa, fb                *Federation
-	storeB                *store.Memory
+	storeA, storeB        *store.Memory
 	carol, dave, bob      *aprondtest.Client
 	ownerRoom, mirrorRoom string
 	// invite is the latest invite Carol gave.
@@ -89,8 +89,8 @@ func setUp(t *testing.T, private bool) *world {
 
 // setUpWith is setUp with B's config changed by configureB, if not nil.
 func setUpWith(t *testing.T, private bool, configureB func(*aprond.Config)) *world {
-	w := &world{t: t, storeB: store.NewMemory()}
-	w.a, w.fa = serve(t, addressA, nil)
+	w := &world{t: t, storeA: store.NewMemory(), storeB: store.NewMemory()}
+	w.a, w.fa = serve(t, addressA, w.storeA)
 	w.carol = w.a.Member("carol", aprond.RoleAdmin)
 	var err error
 	if w.ownerRoom, err = w.carol.CreateRoom("Ops", private); err != nil {
@@ -1249,6 +1249,54 @@ func TestStoppedMirrorForgetsUsers(t *testing.T) {
 	eventually(t, "the mirror forgets the owner's users", func() bool { return w.b.Stats().RemoteUsers == 0 })
 	if m := find(t, w.dave, w.mirrorRoom, withText("from carol")); m.From.UserID != "carol@a.example" {
 		t.Fatalf("a forgotten user's message: %+v", m.From)
+	}
+}
+
+// The users of a server whose link ended go at the next start, on both
+// sides, when a crash came between the end and their going: after a
+// /remote revoke had revoked the owner's tokens, or forgotten the mirror's
+// token, and before it forgot the users.
+func TestEndedLinkForgetsUsersAtStart(t *testing.T) {
+	t.Parallel()
+	w := setUp(t, false)
+	if _, err := w.bob.Post(w.mirrorRoom, "from bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.carol.Post(w.ownerRoom, "from carol"); err != nil {
+		t.Fatal(err)
+	}
+	find(t, w.carol, w.ownerRoom, withText("from bob"))
+	find(t, w.dave, w.mirrorRoom, withText("from carol"))
+	// What /remote revoke does first on each side, the mirror's first, so
+	// that it does not dial again and find its token refused.
+	m := w.mirror()
+	w.fb.mu.Lock()
+	m.token = ""
+	err := m.saveLocked()
+	w.fb.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := w.fa.peer(addressB).account
+	for _, token := range account.ServiceTokens() {
+		if _, err := account.RevokeToken(testContext(t), token.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w.a.Stats().RemoteUsers == 0 || w.b.Stats().RemoteUsers == 0 {
+		t.Fatal("the users went before the restart")
+	}
+	_ = w.b.Shutdown(testContext(t))
+	_ = w.a.Shutdown(testContext(t))
+
+	a, _ := serve(t, addressA, w.storeA)
+	b, fb := serve(t, addressB, w.storeB, addressA+"="+a.WebSocketURL())
+	if a.Stats().RemoteUsers != 0 || b.Stats().RemoteUsers != 0 {
+		t.Fatalf("remote users after the restart: A %d, B %d", a.Stats().RemoteUsers, b.Stats().RemoteUsers)
+	}
+	kv, m := fb.host.Store(), fb.peers[addressA].mirror
+	if ids := append(kv.Keys(m.prefix(kindOwnerUser)), kv.Keys(m.prefix(kindLocalUser))...); len(ids) > 0 {
+		t.Fatalf("B keeps the ID map %v", ids)
 	}
 }
 
