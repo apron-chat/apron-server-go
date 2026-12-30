@@ -1,0 +1,328 @@
+package aprond
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/apron-chat/apron-server-go/apron/archive"
+	"github.com/apron-chat/apron-server-go/store"
+)
+
+// archiveSource writes a history with every kind of record into a memory
+// store: messages, an edit, reactions, a deletion, a thread, a private
+// room, a move into the thread, and a guest who leaves, retired; and
+// returns the store, once its server stopped, and the rooms.
+func archiveSource(t *testing.T) (store.Store, []string) {
+	t.Helper()
+	st := store.NewMemory()
+	_, httpServer, stop := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+	owner, _ := dialOrigin(t, httpServer, testPasskeyOrigin)
+	registerTestPasskey(t, owner, newTestAuthenticator(t))
+	guest := dialTestClient(t, httpServer)
+	owner.drain(t)
+
+	hello, _ := save(t, owner, "hello", map[string]any{"body": map[string]any{"text": "Hello <world> & all"}})
+	guest.drain(t)
+	react(t, guest, "react", hello, "👍")
+	owner.drain(t)
+	save(t, owner, "edit", map[string]any{"message_id": hello, "body": map[string]any{"text": "Hello, edited"}})
+	guest.drain(t)
+	reply, _ := save(t, guest, "reply", map[string]any{"body": map[string]any{"text": "a reply"}, "reply_to": map[string]any{"message_id": hello}})
+	owner.drain(t)
+	gone, _ := save(t, owner, "gone", map[string]any{"body": map[string]any{"text": "Secret"}})
+	guest.drain(t)
+	owner.request(t, "message", "delete", map[string]any{"room_id": "general", "message_id": gone, "deleted": true})
+	guest.drain(t)
+	thread, _ := saveRoom(t, owner, "thread", map[string]any{"parent_room_id": "general", "description": "Hello thread"})
+	guest.drain(t)
+	owner.request(t, "message", "move", map[string]any{"message_id": hello, "room_id": thread, "body": map[string]any{"text": "Hello, moved"}})
+	guest.drain(t)
+	ops, _ := saveRoom(t, owner, "ops", map[string]any{"title": "Ops", "private": true})
+	save(t, owner, "secret", map[string]any{"room_id": ops, "body": map[string]any{"text": "ops only"}})
+	_ = reply
+	owner.drain(t)
+	guest.drain(t)
+	_ = guest.ws.Close(websocket.StatusNormalClosure, "bye")
+	expectMembership(t, owner, "general", guest.userID, false)
+	owner.expectQuiet(t)
+	stop()
+	return st, []string{"general", thread, ops}
+}
+
+// exported is the archive ExportArchive writes of st, at a fixed time.
+func exported(t *testing.T, st store.Store) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if _, err := ExportArchive(context.Background(), st, &b, ExportOptions{Server: "wss://chat.example/ws", Now: time.UnixMilli(1e12)}); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// opener opens an archive held in memory.
+func opener(b []byte) func() (io.ReadCloser, error) {
+	return func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
+}
+
+// roomHistory is every record of each room the store holds, from its
+// history_log_id on, raw.
+func roomHistory(t *testing.T, st store.Store, ids []string) map[string][]string {
+	t.Helper()
+	entries, err := loadEntries(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := make(map[string][]string)
+	for _, id := range ids {
+		raw := entries[entryRoom][id]
+		if raw == nil {
+			t.Fatalf("no room %s", id)
+		}
+		page, err := st.History(context.Background(), store.HistoryParams{RoomIDs: []string{id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Records {
+			history[id] = append(history[id], string(r.Raw))
+		}
+	}
+	return history
+}
+
+func TestArchiveRoundTrip(t *testing.T) {
+	src, ids := archiveSource(t)
+	first := exported(t, src)
+	if !bytes.HasPrefix(first, []byte(`{"apron_archive":1,"server":"wss://chat.example/ws","exported_at":"2001-09-09T01:46:40.000Z"}`+"\n")) {
+		t.Fatalf("header: %s", first[:bytes.IndexByte(first, '\n')])
+	}
+	// Every line is an archive's part, which package archive reads back.
+	whole, err := archive.Read(bytes.NewReader(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(whole.Rooms) != len(ids) {
+		t.Fatalf("archive rooms: %d, want %d", len(whole.Rooms), len(ids))
+	}
+
+	for name, dst := range map[string]func(t *testing.T) store.Store{
+		// A store nothing wrote.
+		"empty": func(*testing.T) store.Store { return store.NewMemory() },
+		// A new server's, whose general room the archive's replaces.
+		"new server": func(t *testing.T) store.Store {
+			st := store.NewMemory()
+			_, _, stop := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+			stop()
+			return st
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := dst(t)
+			report, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(report.Rooms, []string{"general", ids[2], ids[1]}) && len(report.Rooms) != 3 || len(report.Skipped) != 0 || report.Invalid != 0 || report.Duplicates != 0 {
+				t.Fatalf("report: %+v", report)
+			}
+			if report.Placeholders != 2 {
+				t.Errorf("placeholders: %d, want the owner and the guest", report.Placeholders)
+			}
+			if got, want := roomHistory(t, st, ids), roomHistory(t, src, ids); !reflect.DeepEqual(got, want) {
+				t.Fatalf("history after import:\n%v\nwant\n%v", got, want)
+			}
+			// The import's export is the export it imported, but for the
+			// guest who left, whom the source keeps nothing of but their
+			// records, and who has a placeholder here.
+			again := exported(t, st)
+			var kept []string
+			for line := range strings.Lines(string(again)) {
+				if !strings.HasPrefix(line, `{"users":[{"user_id":"guest_2"}]}`) {
+					kept = append(kept, line)
+				}
+			}
+			if strings.Join(kept, "") != string(first) {
+				t.Fatalf("export after import:\n%s\nwant\n%s", again, first)
+			}
+			// Exported again from where it is imported, it is the same.
+			copied := store.NewMemory()
+			if _, err := ImportArchive(context.Background(), copied, opener(again), ImportOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if third := exported(t, copied); !bytes.Equal(third, again) {
+				t.Fatalf("export after import:\n%s\nwant\n%s", third, again)
+			}
+
+			// Again, it finds the rooms here, and adds nothing.
+			report, err = ImportArchive(context.Background(), st, opener(first), ImportOptions{})
+			if err != nil || len(report.Rooms) != 0 || len(report.Skipped) != 3 || report.Records != 0 {
+				t.Fatalf("import again: %+v, %v", report, err)
+			}
+
+			// A server serves the history imported, and its messages.
+			app, httpServer, _ := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+			c := dialTestClient(t, httpServer)
+			page := historyPage(t, c, ids[1], map[string]any{"limit": 100})
+			messages := records(t, page, "messages")
+			if len(messages) == 0 {
+				t.Fatalf("thread history: %v", page)
+			}
+			moved := messages[len(messages)-1].(map[string]any)
+			if moved["prev_room_id"] != "general" {
+				t.Fatalf("moved message: %v", moved)
+			}
+			c.request(t, "reactions", "react", map[string]any{"message_id": moved["message_id"], "emojis": []any{"🎉"}})
+			app.mu.RLock()
+			m := app.rooms.Message(moved["message_id"].(string))
+			app.mu.RUnlock()
+			if m == nil || m.RoomID() != ids[1] || len(m.Reactions()) != 2 {
+				t.Fatalf("imported message: %+v", m)
+			}
+		})
+	}
+}
+
+func TestArchiveImportCollision(t *testing.T) {
+	src, _ := archiveSource(t)
+	first := exported(t, src)
+	st := store.NewMemory()
+	if _, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Into a store whose rooms are other, the records collide.
+	renamed := bytes.ReplaceAll(first, []byte(`"general"`), []byte(`"general-2"`))
+	before := exported(t, st)
+	_, err := ImportArchive(context.Background(), st, opener(renamed), ImportOptions{})
+	if !errors.Is(err, ErrImportCollision) {
+		t.Fatalf("import of colliding records: %v", err)
+	}
+	if after := exported(t, st); !bytes.Equal(after, before) {
+		t.Fatal("a refused import wrote")
+	}
+}
+
+func TestArchiveSkipsInvalid(t *testing.T) {
+	src, _ := archiveSource(t)
+	first := exported(t, src)
+	lines := strings.SplitAfter(string(first), "\n")
+	// A line that is not JSON, and a record without its log_id.
+	broken := lines[0] + "not json\n" + `{"messages":[{"room_id":"general","message_id":"x","from":{"user_id":"a"}}]}` + "\n" + strings.Join(lines[1:], "")
+	st := store.NewMemory()
+	report, err := ImportArchive(context.Background(), st, opener([]byte(broken)), ImportOptions{})
+	if err != nil || report.Invalid < 2 || len(report.Rooms) != 3 {
+		t.Fatalf("report: %+v, %v", report, err)
+	}
+}
+
+// updateArchive writes testdata/archive/aprond.jsonl again: the archive
+// of archiveSource's history, which apron-server-cloudflare's tests import
+// (packages/archive/test/fixtures/aprond.jsonl there).
+var updateArchive = flag.Bool("update-archive", false, "write testdata/archive/aprond.jsonl again")
+
+// archiveRecords are the records of an archive's lines, each as its
+// canonical JSON, sorted.
+func archiveRecords(t *testing.T, b []byte) []string {
+	t.Helper()
+	var all []string
+	for line := range bytes.Lines(b) {
+		if err := eachRecord(jsontext.Value(bytes.TrimSpace(line)), func(r archivedRecord) {
+			canonical := slices.Clone(r.raw)
+			if err := canonical.Canonicalize(); err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, string(canonical))
+		}, new(int)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
+func TestArchiveFixture(t *testing.T) {
+	path := filepath.Join("testdata", "archive", "aprond.jsonl")
+	if *updateArchive {
+		src, _ := archiveSource(t)
+		if err := os.WriteFile(path, exported(t, src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An archive an earlier aprond wrote imports, and exports again as it
+	// was.
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.NewMemory()
+	report, err := ImportArchive(context.Background(), st, opener(b), ImportOptions{})
+	if err != nil || len(report.Rooms) != 3 || report.Invalid != 0 {
+		t.Fatalf("import: %+v, %v", report, err)
+	}
+	if got, want := archiveRecords(t, exported(t, st)), archiveRecords(t, b); !reflect.DeepEqual(got, want) {
+		t.Fatalf("records exported again:\n%v\nwant\n%v", got, want)
+	}
+}
+
+// TestArchiveFromCloudflare imports archives that apron-server-cloudflare's
+// exportArchive wrote (testdata/archive/cloudflare-export.ts), and serves
+// their history.
+func TestArchiveFromCloudflare(t *testing.T) {
+	paths, _ := filepath.Glob(filepath.Join("testdata", "archive", "cloudflare-*.jsonl"))
+	if len(paths) == 0 {
+		t.Fatal("no archives of apron-server-cloudflare's")
+	}
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, err := archive.Read(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := archiveRecords(t, b)
+			st := store.NewMemory()
+			report, err := ImportArchive(context.Background(), st, opener(b), ImportOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Rooms) != len(whole.Rooms) || len(report.Skipped) != 0 || report.Invalid != 0 || report.Records != len(want) || report.Placeholders == 0 {
+				t.Fatalf("report: %+v, want %d rooms and %d records", report, len(whole.Rooms), len(want))
+			}
+			// Exported again, it holds the same records.
+			if got := archiveRecords(t, exported(t, st)); !reflect.DeepEqual(got, want) {
+				t.Fatalf("records exported again:\n%v\nwant\n%v", got, want)
+			}
+			// A server serves them: each public room's history is the
+			// archive's records of it, and each room lists its members.
+			_, httpServer, _ := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+			c := dialTestClient(t, httpServer)
+			for id, room := range whole.Rooms {
+				if room.Private {
+					continue
+				}
+				page := historyPage(t, c, id, map[string]any{"limit": 1000})
+				n := 0
+				for _, key := range []string{"rooms", "messages", "reactions", "memberships"} {
+					n += len(records(t, page, key))
+				}
+				if n == 0 {
+					t.Errorf("room %s: no history served", id)
+				}
+			}
+		})
+	}
+}

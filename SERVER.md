@@ -542,6 +542,53 @@ server measures, such as its history retention, is reported apart
 (`RetentionStatus`), so that a check that asks for health often takes no
 lock but the faults' own.
 
+## Export and import
+
+`aprond export <file>` writes the history of the store `--store` names to
+one archive (apron-web's ARCHIVE.md, version 1; `-` for stdout, and a name
+ending in `.gz` compresses it with gzip), and `aprond import <file>...`
+adds the rooms of archives to it, gzipped or not. Both work on a store that
+no server has open: stop aprond first. They move a history between
+servers, and between aprond and apron-server-cloudflare, whose backups
+are archives of the same layout: each imports the other's (aprond's
+`TestArchiveFromCloudflare`, and apron-server-cloudflare's
+store-restore test of an aprond export). `aprond store copy <store>`
+copies the store, entries, records, and messages, to another one that
+holds nothing, such as from `sqlite:old.db` to `sqlite:new.db`. An
+embedding program calls `aprond.ExportArchive`, `aprond.ImportArchive`,
+and `store.Copy`.
+
+An export holds every room, as `not_joined`, with its members, at most
+10,000 of them in user ID order (`member_count` keeps their number, as a
+listing is one line), then each room's records from its `history_log_id`
+on, a page at a time, each page after the users it names that no earlier
+part did; a move, which both of its rooms' logs hold, is written once.
+The users are as far as the store knows them: a guest who left keeps no
+user, and is named only by their records.
+
+An import reads the archive twice, first to plan and then to write:
+
+- A room the store has is skipped, with its records, but the default room
+  with nothing logged past its creation, which a new server seeds: the
+  archive's replaces it. A room listed with no history (`history_log_id`
+  null) is skipped too. A record of a room the archive does not list, or
+  below its listing's `history_log_id`, is a reference (ARCHIVE.md §3.1),
+  and is left out.
+- Records keep their `log_id`s. One the store holds at the same `log_id`
+  with the same content is a duplicate, written once; one it holds with
+  other content collides, and an import with any collision is refused
+  before it writes anything (`ErrImportCollision`), where
+  apron-server-cloudflare moves such a record to a free `log_id` instead.
+- Each user a new room lists, or an imported record names, who has no
+  account here gets a placeholder of the same user ID: an account owned by
+  `~import`, which keeps their name, avatar, and rooms, and which nobody
+  signs in as. A user ID that cannot be one here, a system identity under
+  `~` or one this server assigned before, gets none, and their records
+  stay theirs, as a guest's who left.
+- The records are written in batches, then the rooms, users, and messages
+  in a last one, so that an import that failed part of the way may run
+  again: what it wrote is duplicates then.
+
 ## Connections and liveness
 
 The server answers the liveness ping `{"method":"ping"}` with
@@ -619,11 +666,13 @@ they are not in.
 
 ## History retention
 
-By default the server keeps every record, in memory and in the store, so a
-server's memory grows with its history: about 700 bytes for each message
-of 200 bytes of text, its record and what the server keeps of the message
-(`BenchmarkLogRetained`), and as much again in a SQLite store. History
-retention bounds it, and is off unless one of these is set:
+By default the server keeps every record in its store, so the store grows
+with the history, about 700 bytes for each message of 200 bytes of text in
+a SQLite store; its memory does not, as it reads the history from the
+store (a SQLite store of 100,000 messages opens in about 3 ms, holding
+about 0.2 MiB of it, where a server that kept history in memory took
+680 ms and 74 MiB: `BenchmarkStoreOpen`). History retention bounds the
+store, and is off unless one of these is set:
 
 - `--history.records <n>` (TOML `[history] records`, `Config.HistoryRecords`)
   keeps each room's newest `n` records, of every kind;
@@ -744,9 +793,9 @@ keeps it.
 ### Design: an archive below retention (not implemented)
 
 A server that wants all of its history kept, but only the recent part in
-memory and in its store, would give retention somewhere to put what it
-discards: an archive sink, a tier of history below the hot log, which
-replaces loading old history from the store on demand.
+its store, would give retention somewhere to put what it discards: an
+archive sink, a tier of history below the store's, read on demand as the
+store is.
 
 - **Layout.** Chunks of the whole log, every room's records over a stretch
   of `log_id`s, about 10,000 records each, each one complete ARCHIVE.md v1

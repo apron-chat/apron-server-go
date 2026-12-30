@@ -220,7 +220,8 @@ func (c *Command) Main(extensions ...aprond.Extension) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if _, err := parser.Parse(); err != nil {
+	args, err := parser.Parse()
+	if err != nil {
 		if flagErr, ok := err.(*flags.Error); ok && flagErr.Type == flags.ErrHelp {
 			os.Exit(0)
 		}
@@ -235,6 +236,14 @@ func (c *Command) Main(extensions ...aprond.Extension) {
 	markParsed(targets)
 	if options.PrintConfig {
 		if err := printConfig(os.Stdout, parser); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if ran, err := runCommand(context.Background(), args, options, os.Stdout); ran {
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
