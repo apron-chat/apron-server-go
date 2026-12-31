@@ -169,7 +169,9 @@ type HistoryResult struct {
 // committed before they were called, or since. What they return is the
 // caller's, which it may keep and modify.
 type Log interface {
-	// History selects a slice of the log as §4.3.2 does.
+	// History selects a slice of the log as §4.3.2 does, from one state
+	// of the store: what Apply committed before some moment, all rooms'
+	// slices alike.
 	History(ctx context.Context, p HistoryParams) (HistoryResult, error)
 	// Records returns the records of these log_ids that are held, in
 	// ascending log_id order: history with after equal to before (§4.3.1),

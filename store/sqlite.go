@@ -318,6 +318,21 @@ func decodeRooms(rooms string) ([]string, error) {
 // query returns the read pool's statement of the SQL query, preparing it
 // the first time.
 func (s *SQLite) query(ctx context.Context, query string) (*sql.Stmt, error) {
+	if tx, ok := ctx.Value(readTx{}).(*sql.Tx); ok {
+		// The read's own, which the transaction closes. One not prepared
+		// yet is prepared on the transaction's connection: preparing it on
+		// the pool would wait for a connection, which reads in
+		// transactions may hold every one of.
+		if stmt, ok := s.queries.Load(query); ok {
+			return tx.StmtContext(ctx, stmt.(*sql.Stmt)), nil
+		}
+		return tx.PrepareContext(ctx, query)
+	}
+	return s.prepared(ctx, query)
+}
+
+// prepared is query's statement, prepared once on the reader.
+func (s *SQLite) prepared(ctx context.Context, query string) (*sql.Stmt, error) {
 	if stmt, ok := s.queries.Load(query); ok {
 		return stmt.(*sql.Stmt), nil
 	}
@@ -330,6 +345,25 @@ func (s *SQLite) query(ctx context.Context, query string) (*sql.Stmt, error) {
 		return other.(*sql.Stmt), nil
 	}
 	return stmt, nil
+}
+
+// readTx is the context key of a read transaction (inOneRead), whose
+// statements query uses.
+type readTx struct{}
+
+// inOneRead returns ctx for a read of several statements that answer from
+// one state of the database, as History does: in one read transaction on a
+// connection of the read pool, which done ends. A snapshot reads in one
+// transaction already.
+func (s *SQLite) inOneRead(ctx context.Context) (_ context.Context, done func(), err error) {
+	if s.snapshot {
+		return ctx, func() {}, nil
+	}
+	tx, err := s.read.BeginTx(ctx, nil)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return context.WithValue(ctx, readTx{}, tx), func() { _ = tx.Rollback() }, nil
 }
 
 // recordColumns are the columns of a record a query reads, with raw, and
@@ -414,7 +448,20 @@ func (s *SQLite) History(ctx context.Context, p HistoryParams) (HistoryResult, e
 			slices.Reverse(records)
 		}
 	} else {
-		stmt, err := s.query(ctx, `SELECT log_id FROM record_rooms WHERE room_id = ? AND log_id BETWEEN ? AND ?`+kindFilter("kind", p.Kinds)+` ORDER BY log_id `+order+` LIMIT ?`)
+		// The rooms' slices, and their records, from one state: a batch
+		// applied between two of them would leave a record of the first
+		// out of a page with a later one of the second.
+		query := `SELECT log_id FROM record_rooms WHERE room_id = ? AND log_id BETWEEN ? AND ?` + kindFilter("kind", p.Kinds) + ` ORDER BY log_id ` + order + ` LIMIT ?`
+		// Prepared on the pool before the transaction holds a connection.
+		if _, err := s.prepared(ctx, query); err != nil {
+			return HistoryResult{}, err
+		}
+		ctx, done, err := s.inOneRead(ctx)
+		if err != nil {
+			return HistoryResult{}, err
+		}
+		defer done()
+		stmt, err := s.query(ctx, query)
 		if err != nil {
 			return HistoryResult{}, err
 		}
