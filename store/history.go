@@ -66,29 +66,6 @@ func mergeIDs(lists [][]apron.LogID, forward bool, limit int, keep func(apron.Lo
 	return picked, more
 }
 
-// trimBytes ends a slice of records, in ascending order, once their Raw
-// reach maxBytes, from the end it starts at, keeping at least one, and
-// reports whether it did.
-func trimBytes(records []Record, forward bool, maxBytes int) ([]Record, bool) {
-	if maxBytes <= 0 {
-		return records, false
-	}
-	size := 0
-	for i := range records {
-		k := i
-		if !forward {
-			k = len(records) - 1 - i
-		}
-		if size += len(records[k].Raw); size > maxBytes && i > 0 {
-			if forward {
-				return records[:k], true
-			}
-			return records[k+1:], true
-		}
-	}
-	return records, false
-}
-
 // result is the HistoryResult of a slice.
 func result(records []Record, more bool) HistoryResult {
 	r := HistoryResult{Records: records, More: more}

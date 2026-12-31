@@ -26,6 +26,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/server"
@@ -106,12 +107,17 @@ type Log struct {
 	store store.History
 	// last is the log_id of the latest record, 0 for none.
 	last int64
-	// changed is closed and replaced when a record is added.
-	changed chan struct{}
+	// changed holds a channel closed and replaced when a record is added,
+	// which reads take without the server's lock.
+	changed atomic.Pointer[chan struct{}]
 	// overlay are the records written, rewritten, or forgotten (a nil
 	// record) since the store last applied them, by log_id, each with
-	// the batch that writes it (0 until Entries takes it).
+	// the batch that writes it (0 until Entries takes it). The server's
+	// lock guards it; reads use view.
 	overlay map[int64]overlaid
+	// view is the overlay as reads see it without the server's lock
+	// (Read).
+	view atomic.Pointer[overlayView]
 	// dirty are the records changed since Entries last took them, and
 	// forgotten those discarded since (Forget).
 	dirty     map[*Record]struct{}
@@ -143,9 +149,40 @@ type overlaid struct {
 	batch  int64
 }
 
+// overlayView is the overlay as reads see it, without the server's lock,
+// copy-on-write: its entries in the order they were made, each a copy of a
+// record as it was then, never changed after, or a log_id forgotten (a nil
+// record), a later entry for a log_id in place of an earlier one. A change
+// appends an entry past the entries of every view published before, which
+// none of them reads, and publishes the longer view; Applied publishes a
+// new one of the entries left.
+type overlayView struct {
+	entries []viewEntry
+}
+
+type viewEntry struct {
+	id     int64
+	record *Record
+}
+
 // NewLog returns an empty log whose records are kept in st.
 func NewLog(st store.History) *Log {
-	return &Log{store: st, changed: make(chan struct{}), overlay: make(map[int64]overlaid), dirty: make(map[*Record]struct{})}
+	l := &Log{store: st, overlay: make(map[int64]overlaid), dirty: make(map[*Record]struct{})}
+	changed := make(chan struct{})
+	l.changed.Store(&changed)
+	l.view.Store(&overlayView{})
+	return l
+}
+
+// publish adds a change of the overlay to its view: a copy of record, as it
+// is now, at id, or nil for id forgotten.
+func (l *Log) publish(id int64, record *Record) {
+	if record != nil {
+		c := *record
+		record = &c
+	}
+	v := l.view.Load()
+	l.view.Store(&overlayView{entries: append(v.entries, viewEntry{id: id, record: record})})
 }
 
 // NextID returns the next log_id in the server-wide sequence: the commit
@@ -166,8 +203,6 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 		record.Link = l.Writer
 	}
 	l.last = max(l.last, record.ID)
-	close(l.changed)
-	l.changed = make(chan struct{})
 	for _, t := range rooms {
 		t.latest = max(t.latest, record.ID)
 		if record.Rooms == nil {
@@ -182,6 +217,9 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 		record.LinkRoom = l.LinkRoom(record.Link, record.Rooms)
 	}
 	l.touch(record)
+	// Once reads see the record (touch), followers waiting are woken.
+	changed := make(chan struct{})
+	close(*l.changed.Swap(&changed))
 	if l.OnAppend != nil {
 		l.OnAppend(record)
 	}
@@ -191,6 +229,7 @@ func (l *Log) Append(record *Record, rooms ...*Timeline) {
 func (l *Log) touch(record *Record) {
 	l.dirty[record] = struct{}{}
 	l.overlay[record.ID] = overlaid{record: record}
+	l.publish(record.ID, record)
 }
 
 // Redact rewrites a message snapshot into a tombstone at its log_id
@@ -217,14 +256,16 @@ func (l *Log) Redact(record *Record, earlier bool) {
 // Last is the log_id of the latest record, 0 for none.
 func (l *Log) Last() int64 { return l.last }
 
-// Changed is a channel closed once a record is added.
-func (l *Log) Changed() <-chan struct{} { return l.changed }
+// Changed is a channel closed once a record is added. It may be called
+// without the server's lock.
+func (l *Log) Changed() <-chan struct{} { return *l.changed.Load() }
 
 // After returns at most n records after the log_id cursor, in order, and a
-// channel closed once a record is added; or the store's error.
-func (l *Log) After(cursor int64, n int) ([]*Record, <-chan struct{}, error) {
-	read, changed := l.PrepareAfter(cursor, n)
-	records, _, err := read.Read()
+// channel closed once a record is added after them; or the store's error.
+// It may be called without the server's lock.
+func (l *Log) After(ctx context.Context, cursor int64, n int) ([]*Record, <-chan struct{}, error) {
+	changed := l.Changed()
+	records, _, err := l.Read(ctx, store.HistoryParams{AllRooms: true, After: apron.At(apron.LogID(cursor + 1)), Limit: n})
 	return records, changed, err
 }
 
@@ -236,6 +277,7 @@ func (l *Log) Forget(ids map[int64]bool) {
 			delete(l.dirty, o.record)
 		}
 		l.overlay[id] = overlaid{}
+		l.publish(id, nil)
 		l.forgotten = append(l.forgotten, id)
 		l.discarded = max(l.discarded, id)
 	}
@@ -251,11 +293,28 @@ func (l *Log) Discarded() int64 { return l.discarded }
 // Applied lets go of the overlay's records that the batch applied, and
 // those before it, wrote to the store (durable.Writer.Applied).
 func (l *Log) Applied(batch int64) {
+	gone := false
 	for id, o := range l.overlay {
 		if o.batch != 0 && o.batch <= batch {
 			delete(l.overlay, id)
+			gone = true
 		}
 	}
+	if !gone {
+		return
+	}
+	// The view of what is left: what the overlay holds, each record as it
+	// is now, which its last change published already.
+	entries := make([]viewEntry, 0, len(l.overlay))
+	for id, o := range l.overlay {
+		record := o.record
+		if record != nil {
+			c := *record
+			record = &c
+		}
+		entries = append(entries, viewEntry{id: id, record: record})
+	}
+	l.view.Store(&overlayView{entries: entries})
 }
 
 // Overlaid counts the records of the overlay.
@@ -314,81 +373,65 @@ func matches(r *Record, p store.HistoryParams) bool {
 	return false
 }
 
-// History returns the slice of the log a query selects (store.History), in
-// log_id order, and whether more records match beyond it: what the store
-// answers, with the overlay laid over it.
-func (l *Log) History(p store.HistoryParams) ([]*Record, bool, error) { return l.Prepare(p).Read() }
-
-// HistoryRead is a read of the log that Prepare took what it needs of the
-// overlay for, holding the server's lock, and that Read finishes from the
-// store without it.
-type HistoryRead struct {
-	l *Log
-	p store.HistoryParams
-	// mine are the overlay's records the query selects, and hidden the
-	// log_ids within its bounds that the overlay holds, whose records the
-	// store's answer may not have yet, or no longer should.
-	mine   []*Record
-	hidden map[int64]struct{}
+// History is Read without a context.
+func (l *Log) History(p store.HistoryParams) ([]*Record, bool, error) {
+	return l.Read(context.Background(), p)
 }
 
-// Prepare takes what a read of the log needs of the overlay: called
-// holding the server's lock, which Read does not need. Read answers with
-// every record committed before Prepare, and may answer with later ones.
-func (l *Log) Prepare(p store.HistoryParams) *HistoryRead {
+// Read returns the slice of the log a query selects (store.History), in
+// log_id order, and whether more records match beyond it: what the store
+// answers, with the overlay laid over it. It may be called without the
+// server's lock, and answers with every record appended before it was
+// called, and maybe later ones. When the store fails, it answers with its
+// error and no records, never a part of the slice that would pass for all
+// of it. The records are copies, which the caller may keep, and does not
+// modify.
+//
+// It takes the overlay's view first, then asks the store: a record that
+// left the overlay in between was in the store before it did (Applied).
+func (l *Log) Read(ctx context.Context, p store.HistoryParams) ([]*Record, bool, error) {
 	lower := max(p.After.Or(0), p.Floor)
 	upper := p.Before.Or(apron.LogID(math.MaxInt64))
-	h := &HistoryRead{l: l, p: p}
-	for id, o := range l.overlay {
-		if apron.LogID(id) < lower || apron.LogID(id) > upper {
+	var over map[int64]*Record // the view's latest entry of each log_id within the bounds
+	for _, e := range l.view.Load().entries {
+		if apron.LogID(e.id) < lower || apron.LogID(e.id) > upper {
 			continue
 		}
-		if h.hidden == nil {
-			h.hidden = make(map[int64]struct{})
+		if over == nil {
+			over = make(map[int64]*Record)
 		}
-		h.hidden[id] = struct{}{}
-		if o.record != nil && matches(o.record, p) {
-			// A copy, whose Raw Read reads without the lock, as Redact
-			// replaces a record's.
-			record := *o.record
-			h.mine = append(h.mine, &record)
+		over[e.id] = e.record
+	}
+	var mine []*Record
+	for _, r := range over {
+		if r != nil && matches(r, p) {
+			c := *r
+			mine = append(mine, &c)
 		}
 	}
-	return h
-}
-
-// Read finishes the read from the store, which it may do without the
-// server's lock. The records of the overlay it answers with are copies.
-// When the store fails, it answers with its error and no records, never a
-// part of the slice that would pass for all of it.
-func (h *HistoryRead) Read() ([]*Record, bool, error) {
-	l, p := h.l, h.p
 	q := p
-	q.MaxBytes = 0
 	if q.Limit > 0 {
-		q.Limit += len(h.hidden)
+		// The store's answer may hold records the overlay replaces.
+		q.Limit += len(over)
 	}
 	var res store.HistoryResult
 	if l.store != nil {
 		var err error
-		res, err = l.store.History(context.Background(), q)
-		if err != nil {
+		if res, err = l.store.History(ctx, q); err != nil {
 			l.failed(err)
 			return nil, false, err
 		}
 	}
-	records := h.mine
 	var stored []*Record
 	for _, r := range res.Records {
-		if _, over := h.hidden[int64(r.LogID)]; !over {
+		if _, replaced := over[int64(r.LogID)]; !replaced {
 			stored = append(stored, fromStore(r))
 		}
 	}
-	l.markRedacted(stored)
-	if len(records) == 0 {
-		records = stored // in order already
-	} else {
-		records = append(records, stored...)
+	l.markRedacted(ctx, stored)
+	records := stored // in order already
+	if len(mine) > 0 {
+		records = append(mine, stored...)
 		slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
 	}
 	more := res.More
@@ -400,21 +443,13 @@ func (h *HistoryRead) Read() ([]*Record, bool, error) {
 			records = records[len(records)-p.Limit:]
 		}
 	}
-	records, trimmed := trimBytes(records, p.After.Set, p.MaxBytes)
-	return records, more || trimmed, nil
+	return records, more, nil
 }
 
-// PrepareAfter is After's Prepare: a read of at most n records after the
-// log_id cursor, in order, which Read finishes without the server's lock,
-// and a channel closed once a record is added.
-func (l *Log) PrepareAfter(cursor int64, n int) (*HistoryRead, <-chan struct{}) {
-	return l.Prepare(store.HistoryParams{AllRooms: true, After: apron.At(apron.LogID(cursor + 1)), Limit: n}), l.changed
-}
-
-// trimBytes ends a slice of records once they reach maxBytes, from the end
-// it starts at, keeping at least one, so that one request cannot render an
-// unbounded reply, and reports whether it did.
-func trimBytes(records []*Record, forward bool, maxBytes int) ([]*Record, bool) {
+// TrimBytes ends a slice of records once their Raw reach maxBytes, from
+// the end it starts at, forward or back, keeping at least one, so that one
+// request cannot render an unbounded reply, and reports whether it did.
+func TrimBytes(records []*Record, forward bool, maxBytes int) ([]*Record, bool) {
 	if maxBytes <= 0 {
 		return records, false
 	}
@@ -455,7 +490,7 @@ func (l *Log) Records(ids ...int64) []*Record {
 		for i, r := range got {
 			stored[i] = fromStore(r)
 		}
-		l.markRedacted(stored)
+		l.markRedacted(context.Background(), stored)
 		records = append(records, stored...)
 	}
 	slices.SortFunc(records, func(a, b *Record) int { return cmp.Compare(a.ID, b.ID) })
@@ -492,7 +527,7 @@ var tombstone = []byte(`"deleted":true`)
 // from the store, that a later snapshot of their message redacted (Redact),
 // which the store does not keep: tombstones that are not their message's
 // current snapshot, as the store has it.
-func (l *Log) markRedacted(records []*Record) {
+func (l *Log) markRedacted(ctx context.Context, records []*Record) {
 	var ids []string
 	for _, r := range records {
 		if r.Kind == KindMessage && r.Message != "" && bytes.Contains(r.Raw, tombstone) {
@@ -502,7 +537,7 @@ func (l *Log) markRedacted(records []*Record) {
 	if len(ids) == 0 {
 		return
 	}
-	messages, err := l.store.Messages(context.Background(), ids...)
+	messages, err := l.store.Messages(ctx, ids...)
 	l.failed(err)
 	current := make(map[string]int64, len(messages))
 	for _, m := range messages {

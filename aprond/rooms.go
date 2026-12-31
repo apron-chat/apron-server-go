@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -918,16 +919,12 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	} else if s.logFloor > 0 {
 		floor = created
 	}
-	var read *roomlog.HistoryRead
-	if len(rooms) > 0 {
-		q := store.HistoryParams{RoomIDs: ids, Limit: limit, MaxBytes: maxHistoryReplyBytes, Floor: apron.LogID(floor)}
-		if hasAfter {
-			q.After = apron.At(apron.LogID(after))
-		}
-		if hasBefore {
-			q.Before = apron.At(apron.LogID(before))
-		}
-		read = s.log.Prepare(q)
+	q := store.HistoryParams{RoomIDs: ids, Limit: limit, Floor: apron.LogID(floor)}
+	if hasAfter {
+		q.After = apron.At(apron.LogID(after))
+	}
+	if hasBefore {
+		q.Before = apron.At(apron.LogID(before))
 	}
 	if len(rooms) == 0 {
 		latest = created - 1
@@ -937,21 +934,28 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	if len(rooms) > 0 {
 		result.HistoryLogID = apron.LogID(created)
 	}
-	// The page is read from the store without the lock, in the place its
-	// result has among the connection's frames now: it has every record
-	// committed before, which the connection was not sent live, and may
-	// have later ones, which it is sent live too (§2.3).
+	// The page is read without the lock, in the place its result has
+	// among the connection's frames now: it has every record appended
+	// before, which the connection was not sent live, and may have later
+	// ones, which it is sent live too (§2.3).
 	_ = reply.Reserve()
 	s.mu.RUnlock()
 	locked = false
 	var matching []*roomlog.Record
-	if read != nil {
+	if len(rooms) > 0 {
+		ctx := context.Background()
+		if r := reply.Request(); r != nil && r.Conn() != nil {
+			ctx = r.Conn().Context() // a connection that ends ends the read
+		}
 		var err error
-		if matching, result.More, err = read.Read(); err != nil {
+		if matching, result.More, err = s.log.Read(ctx, q); err != nil {
 			// Never a part of the page that would pass for all of it.
 			_ = reply.Fail(err)
 			return nil
 		}
+		var trimmed bool
+		matching, trimmed = roomlog.TrimBytes(matching, hasAfter, maxHistoryReplyBytes)
+		result.More = result.More || trimmed
 	}
 	if len(matching) > 0 {
 		result.FirstLogID, result.LastLogID = apron.LogID(matching[0].ID), apron.LogID(matching[len(matching)-1].ID)

@@ -435,10 +435,7 @@ func (f *partitioned) run(ctx context.Context) {
 	cursor := f.floor
 	var starting []*place
 	for {
-		s.mu.RLock()
-		read, changed := s.log.PrepareAfter(cursor, eventBatch)
-		s.mu.RUnlock()
-		records, _, err := read.Read()
+		records, changed, err := s.log.After(ctx, cursor, eventBatch)
 		if err != nil {
 			if !waitReadRetry(ctx) {
 				return
@@ -642,10 +639,7 @@ func (f *partitioned) catchUp(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			s.mu.RLock()
-			read, _ := s.log.PrepareAfter(cursor, eventBatch)
-			s.mu.RUnlock()
-			records, _, err := read.Read()
+			records, _, err := s.log.After(ctx, cursor, eventBatch)
 			if err != nil {
 				// Not a part retention discarded: read it again.
 				if !waitReadRetry(ctx) {
@@ -805,7 +799,6 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 		warned := false
 		for {
 			s.mu.RLock()
-			read, changed := s.log.PrepareAfter(cursor, eventBatch)
 			// A follower that keeps its place across restarts is told once
 			// when history retention discarded records it had not handled
 			// (Config.HistoryRecords, HistoryMaxAge).
@@ -814,7 +807,7 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 				h.logger.Warn("history retention discarded events before this follower handled them", "after", cursor, "through", discarded)
 			}
 			s.mu.RUnlock()
-			records, _, err := read.Read()
+			records, changed, err := s.log.After(ctx, cursor, eventBatch)
 			if err != nil {
 				if !waitReadRetry(ctx) {
 					return

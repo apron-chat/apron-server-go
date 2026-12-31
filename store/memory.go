@@ -210,8 +210,7 @@ func (m *Memory) History(_ context.Context, p HistoryParams) (HistoryResult, err
 	for i, id := range ids {
 		records[i] = copyRecord(m.records[id], !p.WithoutRaw)
 	}
-	records, trimmed := trimBytes(records, forward(p), p.MaxBytes)
-	return result(records, more || trimmed), nil
+	return result(records, more), nil
 }
 
 // Records implements History.

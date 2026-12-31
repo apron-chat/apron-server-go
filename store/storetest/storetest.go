@@ -110,7 +110,7 @@ func history() []store.Record {
 }
 
 // testHistory checks history slices: bounds, direction, limit, rooms
-// merged with a move once, kinds, and MaxBytes.
+// merged with a move once, and kinds.
 func testHistory(t *testing.T, s store.Store) {
 	defer s.Close()
 	ctx := context.Background()
@@ -171,22 +171,6 @@ func testHistory(t *testing.T, s store.Store) {
 	}
 	if len(got.Records) != 1 || got.Records[0].Raw != nil || got.Records[0].MessageID != "12" || len(got.Records[0].RoomIDs) != 2 {
 		t.Fatalf("without raw = %+v", got.Records)
-	}
-	// MaxBytes keeps at least one record, from the end the slice starts at.
-	size := len(records[0].Raw)
-	got, err = s.History(ctx, store.HistoryParams{RoomIDs: []string{"a"}, After: at(0), Limit: 5, MaxBytes: 2*size + 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g := ids(got.Records); !slices.Equal(g, []int64{10, 11}) || !got.More {
-		t.Errorf("max bytes forward: %v more %v", g, got.More)
-	}
-	got, err = s.History(ctx, store.HistoryParams{RoomIDs: []string{"b"}, Limit: 5, MaxBytes: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g := ids(got.Records); !slices.Equal(g, []int64{25}) || !got.More {
-		t.Errorf("max bytes backward: %v more %v", g, got.More)
 	}
 	// Records by log_id, those held, in order, each once.
 	byID, err := s.Records(ctx, 21, 99, 12, 21)

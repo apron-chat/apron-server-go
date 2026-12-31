@@ -407,8 +407,7 @@ func (s *SQLite) History(ctx context.Context, p HistoryParams) (HistoryResult, e
 			return HistoryResult{}, err
 		}
 	}
-	records, trimmed := trimBytes(records, forward(p), p.MaxBytes)
-	return result(records, more || trimmed), nil
+	return result(records, more), nil
 }
 
 // scanIDs reads the log_ids a query returns.

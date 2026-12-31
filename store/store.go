@@ -142,9 +142,6 @@ type HistoryParams struct {
 	// direction: where the rooms' retained history starts (§4.3.3), as
 	// their history_log_id says.
 	Floor apron.LogID
-	// MaxBytes, when above 0, ends the slice once its records' Raw reach
-	// it, keeping at least one, with More set.
-	MaxBytes int
 	// Kinds, when set, selects only records of these kinds, and Limit
 	// counts only them.
 	Kinds []Kind

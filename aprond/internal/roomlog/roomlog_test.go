@@ -60,13 +60,11 @@ func TestHistory(t *testing.T) {
 			want []int64
 			more bool
 		}{
-			{"latest", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 3, MaxBytes: 1 << 20}, []int64{4, 5, 6}, true},
-			{"all once", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 10, MaxBytes: 1 << 20}, []int64{1, 2, 3, 4, 5, 6}, false},
-			{"after", store.HistoryParams{RoomIDs: []string{"a", "b"}, After: apron.At(2), Limit: 2, MaxBytes: 1 << 20}, []int64{2, 3}, true},
-			{"before", store.HistoryParams{RoomIDs: []string{"a"}, Before: apron.At(4), Limit: 2, MaxBytes: 1 << 20}, []int64{3, 4}, true},
-			{"one log_id", store.HistoryParams{RoomIDs: []string{"b"}, After: apron.At(4), Before: apron.At(4), Limit: 10, MaxBytes: 1 << 20}, []int64{4}, false},
-			{"bytes keep one", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 10, MaxBytes: 1}, []int64{6}, true},
-			{"bytes from after", store.HistoryParams{RoomIDs: []string{"a", "b"}, After: apron.At(0), Limit: 10, MaxBytes: 1}, []int64{1}, true},
+			{"latest", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 3}, []int64{4, 5, 6}, true},
+			{"all once", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 10}, []int64{1, 2, 3, 4, 5, 6}, false},
+			{"after", store.HistoryParams{RoomIDs: []string{"a", "b"}, After: apron.At(2), Limit: 2}, []int64{2, 3}, true},
+			{"before", store.HistoryParams{RoomIDs: []string{"a"}, Before: apron.At(4), Limit: 2}, []int64{3, 4}, true},
+			{"one log_id", store.HistoryParams{RoomIDs: []string{"b"}, After: apron.At(4), Before: apron.At(4), Limit: 10}, []int64{4}, false},
 			{"floor", store.HistoryParams{RoomIDs: []string{"a"}, Floor: 4, Limit: 10}, []int64{4, 6}, false},
 			{"whole log", store.HistoryParams{AllRooms: true, Limit: 2}, []int64{5, 6}, true},
 		} {
@@ -139,7 +137,7 @@ func TestFeedAndEntries(t *testing.T) {
 	if l.Last() != 6 {
 		t.Fatalf("Last = %d", l.Last())
 	}
-	records, changed, _ := l.After(2, 2)
+	records, changed, _ := l.After(context.Background(), 2, 2)
 	if got := ids(records); !slices.Equal(got, []int64{3, 4}) {
 		t.Fatalf("After(2, 2) = %v", got)
 	}
@@ -310,5 +308,28 @@ func TestDiscardedMove(t *testing.T) {
 	}
 	if got := ids(b.Since(l, 0, 10)); !slices.Equal(got, []int64{2, 4, 5}) {
 		t.Errorf("b holds %v, want [2 4 5]", got)
+	}
+}
+
+// TrimBytes keeps at least one record, from the end the slice starts at.
+func TestTrimBytes(t *testing.T) {
+	records := []*Record{{ID: 1, Raw: []byte("aaaa")}, {ID: 2, Raw: []byte("bbbb")}, {ID: 3, Raw: []byte("cccc")}}
+	for _, tc := range []struct {
+		forward bool
+		max     int
+		want    []int64
+		trimmed bool
+	}{
+		{true, 9, []int64{1, 2}, true},
+		{false, 9, []int64{2, 3}, true},
+		{true, 1, []int64{1}, true},
+		{false, 1, []int64{3}, true},
+		{true, 12, []int64{1, 2, 3}, false},
+		{true, 0, []int64{1, 2, 3}, false},
+	} {
+		got, trimmed := TrimBytes(records, tc.forward, tc.max)
+		if g := ids(got); !slices.Equal(g, tc.want) || trimmed != tc.trimmed {
+			t.Errorf("TrimBytes(forward %v, %d) = %v %v, want %v %v", tc.forward, tc.max, g, trimmed, tc.want, tc.trimmed)
+		}
 	}
 }
