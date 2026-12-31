@@ -3,6 +3,7 @@
 package federation
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -70,7 +71,7 @@ func TestScaleCatchUp(t *testing.T) {
 			elapsed := time.Since(start)
 			t.Logf("catch-up of %d messages: %v, %.0f µs a message", k, elapsed, float64(elapsed.Microseconds())/float64(k))
 			counts := make(map[string]int)
-			_ = w.storeB.Load(func(e store.Entry) error {
+			_ = w.storeB.Load(context.Background(), func(e store.Entry) error {
 				if e.Kind == "ext/"+Name {
 					kind, _, _ := strings.Cut(e.ID, " ")
 					counts[kind]++
