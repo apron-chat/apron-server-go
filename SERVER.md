@@ -357,11 +357,17 @@ shuts them all down, telling open WebSockets to reconnect shortly.
 ## Storage
 
 The server keeps its working state in memory and writes every change
-through to a store. Each request's changes, and each timer's or upload's,
+through to a store. Its history is the exception: the records of rooms'
+logs, and the messages, live in the store, which the server reads when it
+needs them, such as for a history page, an edit, or an extension's
+follower, rather than holding all of them in memory. It holds only the
+messages and records it changed until the store has them, those it read
+for the request it is serving, and a message whose push waits for its live
+text. Each request's changes, and each timer's or upload's,
 form one batch that the store applies atomically; a single writer applies
 batches in order, outside the server's lock, so a slow disk delays
-persistence rather than requests. At start the server rebuilds its state
-from the store.
+persistence rather than requests. At start the server rebuilds its state,
+but for the history, from the store.
 
 Most answers do not wait for the store: a crash can lose the latest changes
 the server had acknowledged. Those that must not, the answers that make an
@@ -400,13 +406,35 @@ memory, none of which survives a restart; aprond shuts down, and a program
 embedding the server should stop it too, then fix the store and start it
 again.
 
-The store holds opaque entries by kind and ID (`store`), so a
-backend only keeps entries and applies batches:
+The store (`store.Store`) holds the state as opaque entries by kind and
+ID, and the history as records and messages of its own, which it answers
+history's questions about (`store.History`). They come in two parts, so
+that a store of records alone, such as a read-only tier of older history,
+answers only the first. `store.Log` reads the log: a slice of one or more
+rooms' logs, or of the whole log with `AllRooms`, shaped as the protocol's
+`history` request is (PROTOCOL.md §4.3); records by `log_id`; and a
+message's records, its snapshots and reaction sets. `store.MessageState`
+reads what changes: a message's state, and the messages that have a remote
+ID (`ext.remote`). A read the store fails is an error, never a part of a
+page that would pass for all of it: a `history` request replies with an
+error, a follower reads again, and a retention pass stops where it is.
+`Apply` writes a batch whole or not at all, by key, so one applied again
+writes the same. What a read returns is the caller's. The server reads
+history without its lock: what it has written that the store has not yet
+applied, it keeps in a copy-on-write view, which a read takes before it
+asks the store. `store.Open` opens a store to write, locked so that one
+process at a time has it, and `store.OpenReader` one to read only, as it
+is at one moment, without the lock (`store.Reader`):
 
 - `sqlite:<path>` ([modernc.org/sqlite](https://modernc.org/sqlite), pure
-  Go) keeps them in one table of a WAL-mode database file, created with
-  mode `0600` because it holds passkey credentials and session hashes.
-- `memory` keeps them in the process; a new server starts empty.
+  Go) keeps them in tables of a WAL-mode database file, indexed by room,
+  by message, and by remote ID, created with mode `0600` because it holds
+  passkey credentials and session hashes. It reads on a pool of
+  connections of its own, beside the writer's.
+- `memory` keeps them in the process; a new server starts empty, and a
+  stopped one keeps nothing, which suits a quick test.
+
+`store/storetest` checks that a backend answers as these do.
 
 What survives a restart: rooms and threads with their complete logs (or
 what [history retention](#history-retention) keeps of them), message
@@ -449,7 +477,7 @@ accounts are converted when they load, and every account is still stored with
 those fields too, so an older server can read what a newer one stored.
 
 A store says which format its entries are in, with one entry (meta
-`format`, `{"version": 4}`), written when the server first writes to a new
+`format`, `{"version": 5}`), written when the server first writes to a new
 store, or opens one without it: every server before format versions wrote
 format 1. Format 2 has
 [owned users](#links-remote-users-and-delegation): a user a principal
@@ -475,7 +503,7 @@ link and remote room in a message for the next part, as a message sent
 in parts recorded them. Format 3 also has a remote user's `via`, the
 address of the link that relays it from its server (`remote` `{"server",
 "via", "user_id"}`), which a server of format 2 would take for a user of
-a link to that server. Format 4, today's, no longer lists the `log_id`s
+a link to that server. Format 4 no longer lists the `log_id`s
 of a message's snapshots in its entry (`records`), which grew with each
 edit and was stored again whole with it: the record of each snapshot
 after the first names the one before (`prev`, its `prev_log_id`), and
@@ -485,7 +513,15 @@ lists none. The upgrade from format 3 leaves message entries and records
 as they are: the server reads an entry's `records` until it is stored
 again without them, and finds the snapshots whose records name no
 previous one by the `message_id` they carry. It deletes push
-registrations of kind `relay`, which protocol version 11 retired. A server from before format versions does
+registrations of kind `relay`, which protocol version 11 retired.
+Format 5, today's, keeps the history as the store's own records and
+messages, which a server of format 4 would find none of, where format 4
+kept them as entries of kinds `record` and `message`. The upgrade from
+format 4 reads those entries as format 4 did, writes each record, naming
+its message and the snapshot before it, and each message that kept a
+snapshot, as the store's own, and deletes the entries, in one batch with
+the format, before the server writes anything else: a large store takes
+as long to upgrade as it took to load before. A server from before format versions does
 not read the version, so open a store of format 2 or later with none of
 those. aprond opens a store of its format, or of
 an older one,
@@ -517,6 +553,81 @@ begins, and once as it is resolved. Health is about health alone: what the
 server measures, such as its history retention, is reported apart
 (`RetentionStatus`), so that a check that asks for health often takes no
 lock but the faults' own.
+
+## Export and import
+
+`aprond export <file>` writes the history of the store `--store` names to
+one archive (apron-web's ARCHIVE.md, version 1; `-` for stdout, and a name
+ending in `.gz` compresses it with gzip), and `aprond import <file>...`
+adds the rooms of archives to it, gzipped or not. An import needs a store
+that no server has open: aprond keeps its state in memory and writes it
+through, so it would not see what an import writes, and would write over
+it. `store.Open` locks a store that another process could open, as aprond
+and an import do: `sqlite:` locks a file beside the database,
+`<path>.lock`, which the operating system releases when the process ends,
+so a crash leaves no lock behind. An import into the store of a running
+aprond fails (`store.ErrLocked`): stop aprond first. An export and the
+source of a copy only read, opened with `store.OpenReader`, which reads one
+state of the store, as `sqlite:` does with one read transaction, so they
+run beside aprond. They move a history between
+servers, and between aprond and apron-server-cloudflare, whose backups
+are archives of the same layout: each imports the other's (aprond's
+`TestArchiveFromCloudflare`, and apron-server-cloudflare's
+store-restore test of an aprond export). `aprond store copy <store>`
+copies the store, entries, records, and messages, to another one that
+holds nothing, such as from `sqlite:old.db` to `sqlite:new.db`. An
+embedding program calls `archive.Export` and `archive.Import`, of the
+`aprond/archive` package, and `store.Copy`.
+
+An export holds every room, as `not_joined`, with its members, at most
+10,000 of them in user ID order (`member_count` keeps their number, as a
+listing is one line), then each room's records from its `history_log_id`
+on, a page at a time, each page after the users it names that no earlier
+part did; a move, which both of its rooms' logs hold, is written once.
+The users are as far as the store knows them: a guest who left keeps no
+user, and is named only by their records.
+
+An import reads the archive twice, first to plan and then to write:
+
+- A room the store has is skipped, with its records, but the default room
+  with nothing logged past its creation, which a new server seeds: the
+  archive's replaces it. A room listed with no history (`history_log_id`
+  null) is skipped too. A record of a room the archive does not list, or
+  below its listing's `history_log_id`, is a reference (ARCHIVE.md §3.1),
+  and is left out.
+- Records keep their `log_id`s. One the store holds at the same `log_id`
+  with the same content is a duplicate, written once; one it holds with
+  other content moves to the next free `log_id`, and an imported record
+  after it that the move reaches moves on past it, so the records keep
+  their order (`ImportReport.Moved`), as apron-server-cloudflare's import
+  does. Every ID that names a moved record follows it, from one table of
+  fields as apron-server-cloudflare's: `prev_log_id`, `reply_to`, a
+  message's `message_id`, and the `room_id` of a thread or another room
+  made on a server, which are the `log_id`s of the records that made them.
+  Rooms that the store has are skipped whole, so a record moved into one
+  of them stays in its room there.
+- Each user a new room lists, or an imported record names, who has no
+  account here gets a placeholder of the same user ID: an account owned by
+  `~import`, which keeps their name, avatar, and rooms, and which nobody
+  signs in as. A placeholder holds its user ID while it exists, and new
+  users are not given it, but it does not reserve the ID for good, as the
+  IDs of real users are (`used_id`). A user ID that cannot be one here, a
+  system identity under `~`, or one a user here holds or once held, gets a
+  placeholder of another, `imported-` and the ID, as
+  apron-server-cloudflare's (`ImportReport.Renamed`), and every record and
+  listing that names the user names it.
+- The import's plan is written first, as a meta entry (`import`): a hash
+  of the archive, the rooms it adds, the default room it replaces, and
+  where the records that collided move. Then the records are written in
+  batches, and the rooms, users, and messages in a last one, which takes
+  the plan away. An import that failed part of the way leaves the plan:
+  aprond does not start on the store, nor does an export read it
+  (`ErrImportUnfinished`), until an import of the same archive goes on
+  with the plan, as what it wrote would change what it decides, and writes
+  the same; one of another archive is refused.
+- A record whose `log_id` is past 2^53, or more than a day past now, is not
+  valid: it would hold the server's sequence of `log_id`s there, or stop
+  it from starting.
 
 ## Connections and liveness
 
@@ -595,11 +706,13 @@ they are not in.
 
 ## History retention
 
-By default the server keeps every record, in memory and in the store, so a
-server's memory grows with its history: about 700 bytes for each message
-of 200 bytes of text, its record and what the server keeps of the message
-(`BenchmarkLogRetained`), and as much again in a SQLite store. History
-retention bounds it, and is off unless one of these is set:
+By default the server keeps every record in its store, so the store grows
+with the history, about 700 bytes for each message of 200 bytes of text in
+a SQLite store; its memory does not, as it reads the history from the
+store (a SQLite store of 100,000 messages opens in about 3 ms, holding
+about 0.2 MiB of it, where a server that kept history in memory took
+680 ms and 74 MiB: `BenchmarkStoreOpen`). History retention bounds the
+store, and is off unless one of these is set:
 
 - `--history.records <n>` (TOML `[history] records`, `Config.HistoryRecords`)
   keeps each room's newest `n` records, of every kind;
@@ -676,14 +789,15 @@ What retention discards, and what goes with it (PROTOCOL.md §4.3.3):
   followers, so an event before its room's floor that comes after it is
   ignored. `Host.HistoryLogID` reads a room's `history_log_id` at any
   time.
-- **The store.** Discarded records' and messages' entries are deleted in
-  the sweep's batch, with the rooms' new `history_log_id`s (kept in each
+- **The store.** Discarded records and messages are deleted in the
+  sweep's batch, which counts and reads them from the store, without
+  their bodies, with the rooms' new `history_log_id`s (kept in each
   room's entry as `retained_id`) and every entry that lagged behind its
   records (see Storage): a restart restores what was retained, and nothing
   else. SQLite reuses the space of deleted rows for new ones, but does not
   shrink the file: `sqlite3 aprond.db VACUUM` does, with the server stopped.
-  An older aprond can read a store this one discarded from, but reports
-  each room's `history_log_id` as its creation.
+  A room that has held no more than `--history.records` since a pass
+  last counted it is not counted again until it has a newer record.
 
 `--debug-addr` shows what retention did in expvar, under
 `aprond.retention` (`Server.RetentionStatus`): whether it is on, the floor
@@ -719,9 +833,9 @@ keeps it.
 ### Design: an archive below retention (not implemented)
 
 A server that wants all of its history kept, but only the recent part in
-memory and in its store, would give retention somewhere to put what it
-discards: an archive sink, a tier of history below the hot log, which
-replaces loading old history from the store on demand.
+its store, would give retention somewhere to put what it discards: an
+archive sink, a tier of history below the store's, read on demand as the
+store is.
 
 - **Layout.** Chunks of the whole log, every room's records over a stretch
   of `log_id`s, about 10,000 records each, each one complete ARCHIVE.md v1

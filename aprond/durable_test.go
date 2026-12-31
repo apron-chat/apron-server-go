@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,14 +23,14 @@ type failingStore struct {
 	gate sync.Mutex
 }
 
-func (f *failingStore) Apply(batch []store.Entry) error {
+func (f *failingStore) Apply(ctx context.Context, batch store.Batch) error {
 	f.gate.Lock()
 	defer f.gate.Unlock()
 	f.applied.Add(1)
 	if f.failing.Load() {
 		return errors.New("disk full")
 	}
-	return f.Memory.Apply(batch)
+	return f.Memory.Apply(ctx, batch)
 }
 
 func TestSyncWaitsForTheStore(t *testing.T) {
@@ -60,7 +61,7 @@ func TestSyncWaitsForTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var found bool
-	_ = backing.Load(func(e store.Entry) error {
+	_ = backing.Load(context.Background(), func(e store.Entry) error {
 		found = found || (e.Kind == "ext/durable" && e.ID == "k")
 		return nil
 	})
@@ -155,5 +156,39 @@ func TestOnStoreErrorMayShutDown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Shutdown from OnStoreError did not return")
+	}
+}
+
+// unreadableStore is a memory store whose history reads fail once failing
+// is set.
+type unreadableStore struct {
+	*store.Memory
+	failing atomic.Bool
+}
+
+func (u *unreadableStore) History(ctx context.Context, p store.HistoryParams) (store.HistoryResult, error) {
+	if u.failing.Load() {
+		return store.HistoryResult{}, errors.New("the disk is unreadable")
+	}
+	return u.Memory.History(ctx, p)
+}
+
+// A history read the store fails is an error, never a short page that
+// would pass for all the history there is (§4.3.2).
+func TestHistoryReadFails(t *testing.T) {
+	backing := &unreadableStore{Memory: store.NewMemory()}
+	_, httpServer, _ := startWithStore(t, backing, filepath.Join(t.TempDir(), "uploads"))
+	c := dialTestClient(t, httpServer)
+	c.drain(t)
+	c.request(t, "message", "m1", map[string]any{"room_id": "general", "body": map[string]any{"text": "hello"}})
+	time.Sleep(50 * time.Millisecond) // the writer commits the post
+	backing.failing.Store(true)
+	reply := c.call(t, "history", "h1", map[string]any{"room_id": "general", "limit": 10})
+	if reply["error"] == nil || reply["result"] != nil {
+		t.Fatalf("history while the store fails: %v", reply)
+	}
+	backing.failing.Store(false)
+	if page := historyPage(t, c, "general", map[string]any{"limit": 10}); len(records(t, page, "messages")) == 0 {
+		t.Fatalf("history once the store reads again: %v", page)
 	}
 }

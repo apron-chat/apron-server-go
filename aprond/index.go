@@ -21,8 +21,9 @@ import (
 // they survive restarts and deletions as the message does: a tombstone
 // keeps them, so that a delete or a post that the network sends again
 // finds the message, and history retention lets go of them with the
-// message. The server keeps the other direction in memory, built at
-// start (restoreIndexLocked).
+// message. The store keeps the other direction, which it finds a message
+// by (store.History.Remote), and the server finds those of the messages
+// it holds that the store may not have yet (rooms.Table.RemoteMessage).
 //
 // The index is what makes a link's writes safe to send again: a post
 // whose remote message is indexed returns the message posted before
@@ -38,47 +39,15 @@ import (
 // indexRemoteLocked gives m the ID id on its link's remote network.
 func (s *Server) indexRemoteLocked(m *messageState, id rooms.Remote) {
 	s.mustHoldLock()
-	if s.remoteIndex == nil {
-		s.remoteIndex = make(map[rooms.RemoteID]*messageState)
-	}
 	s.rooms.AddRemote(m.Message, id)
-	s.remoteIndex[id.RemoteID] = m
 }
 
 // remoteMessageLocked is the message the link's index maps id to, nil for
-// none: one it never had, or one history retention let go of.
-func (s *Server) remoteMessageLocked(id rooms.RemoteID) *messageState {
-	m := s.remoteIndex[id]
-	if m != nil && s.rooms.Message(m.ID()) != m {
-		return nil
-	}
-	return m
-}
-
-// restoreIndexLocked builds the index from the messages restored. A
-// remote message indexed as two messages here, copied into two rooms
+// none: one it never had, or one history retention let go of. A remote
+// message indexed as two messages here, copied into two rooms
 // (replayLocked), maps to the later one, as it did when it was indexed.
-func (s *Server) restoreIndexLocked() {
-	for _, m := range s.rooms.Messages() {
-		for _, id := range m.Remotes() {
-			if s.remoteIndex == nil {
-				s.remoteIndex = make(map[rooms.RemoteID]*messageState)
-			}
-			if other := s.remoteIndex[id.RemoteID]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
-				s.remoteIndex[id.RemoteID] = m
-			}
-		}
-	}
-}
-
-// unindexLocked forgets the index entries of a message that history
-// retention let go of.
-func (s *Server) unindexLocked(m *messageState) {
-	for _, id := range m.Remotes() {
-		if s.remoteIndex[id.RemoteID] == m {
-			delete(s.remoteIndex, id.RemoteID)
-		}
-	}
+func (s *Server) remoteMessageLocked(id rooms.RemoteID) *messageState {
+	return s.rooms.RemoteMessage(id)
 }
 
 // Linked is the message here that a link's index maps a remote message

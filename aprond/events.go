@@ -435,13 +435,17 @@ func (f *partitioned) run(ctx context.Context) {
 	cursor := f.floor
 	var starting []*place
 	for {
-		s.mu.RLock()
-		records, changed := s.log.After(cursor, eventBatch)
+		records, changed, err := s.log.After(ctx, cursor, eventBatch)
+		if err != nil {
+			if !waitReadRetry(ctx) {
+				return
+			}
+			continue
+		}
 		batch := make([]Event, 0, len(records))
 		for _, r := range records {
 			batch = append(batch, eventOf(r))
 		}
-		s.mu.RUnlock()
 		if len(batch) == 0 {
 			select {
 			case <-changed:
@@ -635,8 +639,14 @@ func (f *partitioned) catchUp(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			s.mu.RLock()
-			records, _ := s.log.After(cursor, eventBatch)
+			records, _, err := s.log.After(ctx, cursor, eventBatch)
+			if err != nil {
+				// Not a part retention discarded: read it again.
+				if !waitReadRetry(ctx) {
+					return
+				}
+				continue
+			}
 			batch := make([]Event, 0, len(records))
 			for _, r := range records {
 				if r.ID > upto {
@@ -644,7 +654,6 @@ func (f *partitioned) catchUp(ctx context.Context) {
 				}
 				batch = append(batch, eventOf(r))
 			}
-			s.mu.RUnlock()
 			if len(batch) == 0 {
 				// History retention discarded the rest.
 				cursor = upto
@@ -790,7 +799,6 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 		warned := false
 		for {
 			s.mu.RLock()
-			records, changed := s.log.After(cursor, eventBatch)
 			// A follower that keeps its place across restarts is told once
 			// when history retention discarded records it had not handled
 			// (Config.HistoryRecords, HistoryMaxAge).
@@ -798,11 +806,18 @@ func (r *Registrar) follow(what string, after int64, deliver func(ctx context.Co
 				warned = true
 				h.logger.Warn("history retention discarded events before this follower handled them", "after", cursor, "through", discarded)
 			}
+			s.mu.RUnlock()
+			records, changed, err := s.log.After(ctx, cursor, eventBatch)
+			if err != nil {
+				if !waitReadRetry(ctx) {
+					return
+				}
+				continue
+			}
 			batch := make([]Event, 0, len(records))
 			for _, r := range records {
 				batch = append(batch, eventOf(r))
 			}
-			s.mu.RUnlock()
 			if len(batch) == 0 {
 				select {
 				case <-changed:
@@ -1052,4 +1067,18 @@ func member(dec *jsontext.Decoder, name string) bool {
 		}
 	}
 	return false
+}
+
+// readRetry is how long a follower waits to read the log again after a
+// read of the store failed (Log.OnError reports it).
+var readRetry = time.Second
+
+// waitReadRetry waits readRetry, reporting false once ctx is done first.
+func waitReadRetry(ctx context.Context) bool {
+	select {
+	case <-time.After(readRetry):
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }

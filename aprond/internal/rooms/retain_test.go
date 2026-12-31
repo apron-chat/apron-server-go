@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
-	"github.com/apron-chat/apron-server-go/store"
 )
 
 // Retain discards the start of a room's log: history_log_id moves past it
@@ -25,16 +24,17 @@ func TestRetain(t *testing.T) {
 		record, _, _ := snapshot(table, m, general.ID(), "hi")
 		posted = append(posted, record)
 	}
-	table.Entries()
+	flush(table)
 	log := general.Log()
 	created := log.HistoryID()
 	before := posted[2].ID
-	discarded := table.Retain(general, before)
+	discarded, _ := table.Retain(general, before)
 	// The creation record, two joins, and two messages.
 	if len(discarded) != 5 || log.HistoryID() != before || log.Retained() != before {
 		t.Fatalf("discarded %d, history_log_id %d (created %d), want 5 and %d", len(discarded), log.HistoryID(), created, before)
 	}
-	latest := log.Since(0, 1)[0]
+	since, _ := log.Since(table.log, 0, 1)
+	latest := since[0]
 	if latest.Kind != roomlog.KindMembership || log.Latest() != latest.ID {
 		t.Fatalf("the latest record is %s, want the members'", latest.Raw)
 	}
@@ -43,15 +43,16 @@ func TestRetain(t *testing.T) {
 	if len(members.Members) != 2 || members.Members[0].User.UserID != "ada" || !members.Members[0].Joined || !members.Members[1].Joined {
 		t.Fatalf("the members' record is %s", latest.Raw)
 	}
-	if table.Retain(general, before-1) != nil || log.HistoryID() != before {
+	if again, _ := table.Retain(general, before-1); again != nil || log.HistoryID() != before {
 		t.Fatal("history_log_id moved back")
 	}
 	// A part without memberships goes without another members' record,
 	// and the latest record always stays.
-	n := log.Records()
-	discarded = table.Retain(general, log.Latest()+100)
-	if len(discarded) != n-1 || log.Records() != 1 || log.HistoryID() != latest.ID {
-		t.Fatalf("discarded %d of %d, %d left from %d", len(discarded), n, log.Records(), log.HistoryID())
+	held := func() int { since, _ := log.Since(table.log, 0, 0); return len(since) }
+	n := held()
+	discarded, _ = table.Retain(general, log.Latest()+100)
+	if len(discarded) != n-1 || held() != 1 || log.HistoryID() != latest.ID {
+		t.Fatalf("discarded %d of %d, %d left from %d", len(discarded), n, held(), log.HistoryID())
 	}
 }
 
@@ -71,38 +72,40 @@ func TestForget(t *testing.T) {
 	if !moved {
 		t.Fatal("no move")
 	}
-	table.Entries()
-	table.log.Entries()
+	flush(table)
 	// a lets go of everything but its latest record, the move.
-	gone := table.Forget(table.Retain(a, a.Log().Latest()))
-	if len(gone) != 1 || gone[0] != goes || table.Message("2") != nil {
+	gone := table.Forget(must(table.Retain(a, a.Log().Latest())))
+	if len(gone) != 1 || gone[0].ID() != goes.ID() || table.Message("2") != nil {
 		t.Fatalf("forgot %v, want message 2", gone)
 	}
 	if kept := table.Message("1"); kept == nil || len(kept.Records()) != 1 {
 		t.Fatalf("message 1 kept %v", kept)
 	}
-	deleted := func(entries []store.Entry, kind string) []string {
-		var ids []string
-		for _, e := range entries {
-			if e.Kind == kind && e.Value == nil {
-				ids = append(ids, e.ID)
-			}
+	var deletedMessages []string
+	_, messages := table.Entries(2)
+	for _, m := range messages {
+		if m.Value == nil {
+			deletedMessages = append(deletedMessages, m.MessageID)
 		}
-		slices.Sort(ids)
-		return ids
 	}
-	if got := deleted(table.Entries(), MessageEntryKind); !slices.Equal(got, []string{"2"}) {
-		t.Errorf("deleted messages %v, want 2", got)
+	if !slices.Equal(deletedMessages, []string{"2"}) {
+		t.Errorf("deleted messages %v, want 2", deletedMessages)
 	}
 	// Room a's creation record and both first snapshots go; the move stays
 	// in a, and b's creation record in b.
-	if got := deleted(table.log.Entries(), roomlog.EntryKind); len(got) != 3 {
-		t.Errorf("deleted records %v, want three", got)
+	var deletedRecords []int64
+	for _, r := range table.log.Entries(2) {
+		if r.Raw == nil {
+			deletedRecords = append(deletedRecords, int64(r.LogID))
+		}
+	}
+	if len(deletedRecords) != 3 {
+		t.Errorf("deleted records %v, want three", deletedRecords)
 	}
 	// b lets go of all but its latest record, the move: still held by a,
 	// which keeps its own latest, it stays.
-	table.Forget(table.Retain(b, b.Log().Latest()))
-	if table.Message("1") == nil || b.Log().Records() != 1 {
+	table.Forget(must(table.Retain(b, b.Log().Latest())))
+	if table.Message("1") == nil || len(must(b.Log().Since(table.log, 0, 0))) != 1 {
 		t.Fatal("the move snapshot went while a room held it")
 	}
 }
@@ -127,4 +130,12 @@ func TestRetainedStored(t *testing.T) {
 	if got := restored.Get("general").Log().HistoryID(); got != record.ID {
 		t.Fatalf("restored history_log_id %d, want %d", got, record.ID)
 	}
+}
+
+// must is v, for a read of the log that does not fail.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

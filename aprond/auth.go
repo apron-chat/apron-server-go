@@ -914,7 +914,7 @@ func webSocketURL(base string) string {
 // assignAccountIDLocked honors a requested user_id as assignUserIDLocked
 // does, and otherwise assigns the next unused user_<n>.
 func (s *Server) assignAccountIDLocked(requested string) string {
-	return s.ids.Account(requested, s.roomNamedLocked)
+	return s.ids.Account(requested, s.idTakenLocked)
 }
 
 // normalizeRoles lowercases and sorts roles, without blanks or repeats.

@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/apron-chat/apron-server-go/apron/server"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
+	"github.com/apron-chat/apron-server-go/store"
 )
 
 // maxListedRooms caps `not_joined` in a room_list result; `joined` is never
@@ -896,10 +898,10 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 			}
 		}
 	}
-	logs := make([]*roomlog.Timeline, len(rooms))
+	ids := make([]string, len(rooms))
 	var latest int64
 	for i, r := range rooms {
-		logs[i] = r.Log()
+		ids[i] = r.ID()
 		latest = max(latest, r.Log().Latest())
 	}
 	// With room_id, the room's log starts at its history_log_id: its
@@ -913,23 +915,54 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	var floor int64
 	if hasRoom {
 		created = rooms[0].Log().HistoryID()
+		floor = created
 	} else if s.logFloor > 0 {
 		floor = created
 	}
-	matching, more := roomlog.Page(logs, roomlog.Query{
-		After: after, HasAfter: hasAfter, Before: before, HasBefore: hasBefore,
-		Limit: limit, MaxBytes: maxHistoryReplyBytes, Floor: floor,
-	})
+	q := store.HistoryParams{RoomIDs: ids, Limit: limit, Floor: apron.LogID(floor)}
+	if hasAfter {
+		q.After = apron.At(apron.LogID(after))
+	}
+	if hasBefore {
+		q.Before = apron.At(apron.LogID(before))
+	}
 	if len(rooms) == 0 {
 		latest = created - 1
 	}
 	// The log of no rooms has no history: its history_log_id is null.
-	result := server.RawHistory{More: more, LatestLogID: apron.LogID(latest)}
+	result := server.RawHistory{LatestLogID: apron.LogID(latest)}
 	if len(rooms) > 0 {
 		result.HistoryLogID = apron.LogID(created)
 	}
+	// The page is read without the lock, in the place its result has
+	// among the connection's frames now: it has every record appended
+	// before, which the connection was not sent live, and may have later
+	// ones, which it is sent live too (§2.3).
+	_ = reply.Reserve()
+	s.mu.RUnlock()
+	locked = false
+	var matching []*roomlog.Record
+	if len(rooms) > 0 {
+		ctx := context.Background()
+		if r := reply.Request(); r != nil && r.Conn() != nil {
+			ctx = r.Conn().Context() // a connection that ends ends the read
+		}
+		var err error
+		if matching, result.More, err = s.log.Read(ctx, q); err != nil {
+			// Never a part of the page that would pass for all of it.
+			_ = reply.Fail(err)
+			return nil
+		}
+		var trimmed bool
+		matching, trimmed = roomlog.TrimBytes(matching, hasAfter, maxHistoryReplyBytes)
+		result.More = result.More || trimmed
+	}
 	if len(matching) > 0 {
 		result.FirstLogID, result.LastLogID = apron.LogID(matching[0].ID), apron.LogID(matching[len(matching)-1].ID)
+	}
+	hasRooms := slices.ContainsFunc(matching, func(r *roomlog.Record) bool { return r.Kind == roomlog.KindRoom && len(r.Rooms) > 0 })
+	if hasRooms {
+		s.mu.RLock()
 	}
 	// The records go as the log keeps them, as their broadcasts did, without
 	// decoding them for the result's typed arrays to encode again: their
@@ -952,12 +985,9 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 			result.Memberships = append(result.Memberships, record.Raw)
 		}
 	}
-	// A record's Raw is replaced, never modified (roomlog): the page's
-	// bytes stay as they are, and are encoded without the lock, in the
-	// place its result has among the connection's frames now.
-	_ = reply.Reserve()
-	s.mu.RUnlock()
-	locked = false
+	if hasRooms {
+		s.mu.RUnlock()
+	}
 	_ = server.SendRawHistory(reply, result)
 	return nil
 }

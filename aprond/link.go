@@ -478,10 +478,14 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 			}
 		}
 	}
-	for key := range s.remoteIndex {
-		if key.Link == from {
-			if _, ok := s.remoteIndex[rooms.RemoteID{Link: to, Room: key.Room, Message: key.Message}]; ok {
-				return fmt.Errorf("apron: the link to %s has the remote message %s of %s already", to, key.Message, key.Room)
+	relinked := s.rooms.RemoteMessages(from)
+	for _, m := range relinked {
+		for _, id := range m.Remotes() {
+			if id.Link != from {
+				continue
+			}
+			if s.remoteMessageLocked(rooms.RemoteID{Link: to, Room: id.Room, Message: id.Message}) != nil {
+				return fmt.Errorf("apron: the link to %s has the remote message %s of %s already", to, id.Message, id.Room)
 			}
 		}
 	}
@@ -526,9 +530,6 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 			s.users.Touch(u.id)
 		}
 	}
-	// A remote message copied into two rooms maps to the later copy, as
-	// it did, and as a restart has it (restoreIndexLocked), whichever
-	// order the messages come in.
 	// from is to's from now on, and so is every address that was from's.
 	if s.linkAliases == nil {
 		s.linkAliases = make(map[string]string)
@@ -541,21 +542,10 @@ func (s *Server) moveLinkLocked(h *Host, from, to string) error {
 	s.linkAliases[from] = to
 	delete(s.linkAliases, to)
 	s.linkAliasesDirty = true
-	for _, m := range s.rooms.Messages() {
-		if s.rooms.Relink(m.Message, from, to) {
-			for _, id := range m.Remotes() {
-				if id.Link != to {
-					continue
-				}
-				old := rooms.RemoteID{Link: from, Room: id.Room, Message: id.Message}
-				if s.remoteIndex[old] == m {
-					delete(s.remoteIndex, old)
-				}
-				if other := s.remoteIndex[id.RemoteID]; other == nil || logIDOf(other.ID()) < logIDOf(m.ID()) {
-					s.remoteIndex[id.RemoteID] = m
-				}
-			}
-		}
+	// The messages' entries move to to; a remote message copied into two
+	// rooms maps to the later copy, as it did.
+	for _, m := range relinked {
+		s.rooms.Relink(m.Message, from, to)
 	}
 	return nil
 }

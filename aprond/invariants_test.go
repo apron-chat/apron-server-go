@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"math"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -40,7 +40,7 @@ func (iv *invariants) check(tb testing.TB, s *Server) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	held := make(map[*roomlog.Record]bool)
+	held := make(map[int64]bool)
 	var latestRetained int64
 	for _, r := range s.rooms.All() {
 		log := r.Log()
@@ -53,11 +53,8 @@ func (iv *invariants) check(tb testing.TB, s *Server) {
 		}
 		iv.history[r.ID()] = h
 		latestRetained = max(latestRetained, log.Retained())
-		for _, record := range log.Since(0, math.MaxInt) {
-			if record.ID < h {
-				tb.Errorf("H3: room %s holds record %d before its history_log_id %d", r.ID(), record.ID, h)
-			}
-			held[record] = true
+		for _, record := range roomRecords(s, r) {
+			held[record.ID] = true
 		}
 		if view := s.roomViewOfLocked(r); int64(view.HistoryLogID.ID) != h {
 			tb.Errorf("H3: room %s's view says history_log_id %d, its log %d", r.ID(), view.HistoryLogID.ID, h)
@@ -67,28 +64,28 @@ func (iv *invariants) check(tb testing.TB, s *Server) {
 		tb.Errorf("H2: the log's floor is %d, was %d, want %d", s.logFloor, iv.floor, latestRetained)
 	}
 	iv.floor = s.logFloor
-	records := s.log.Records()
+	records := logRecords(s)
 	if !slices.IsSortedFunc(records, func(a, b *roomlog.Record) int { return int(a.ID - b.ID) }) || len(records) != len(held) {
 		tb.Errorf("H4: the log has %d records, its rooms %d", len(records), len(held))
 	}
-	inLog := make(map[*roomlog.Record]bool, len(records))
+	inLog := make(map[int64]bool, len(records))
 	for _, record := range records {
-		inLog[record] = true
-		if !held[record] {
+		inLog[record.ID] = true
+		if !held[record.ID] {
 			tb.Errorf("H4: the log holds record %d that no room does", record.ID)
 		}
 		if record.Kind == roomlog.KindMessage {
-			if m := s.rooms.Message(record.Message); m == nil || !slices.Contains(m.Records(), record) {
+			if m := s.rooms.Message(record.Message); m == nil || !slices.Contains(recordIDs(m.Records()), record.ID) {
 				tb.Errorf("H5: snapshot %d is not its message %s's", record.ID, record.Message)
 			}
 		}
 	}
-	for id, m := range s.rooms.Messages() {
+	for id, m := range allMessages(s) {
 		if len(m.Records()) == 0 {
 			tb.Errorf("H5: message %s has no snapshot", id)
 		}
 		for _, record := range m.Records() {
-			if !inLog[record] {
+			if !inLog[record.ID] {
 				tb.Errorf("H5: message %s's snapshot %d is not in the log", id, record.ID)
 			}
 		}
@@ -110,16 +107,12 @@ func sameState(tb testing.TB, want, got *Server) {
 		var b bytes.Buffer
 		for _, r := range s.rooms.All() {
 			fmt.Fprintf(&b, "room %s from %d to %d:", r.ID(), r.Log().HistoryID(), r.Log().Latest())
-			for _, record := range r.Log().Since(0, math.MaxInt) {
+			for _, record := range roomRecords(s, r) {
 				fmt.Fprintf(&b, " %d", record.ID)
 			}
 			b.WriteByte('\n')
 		}
-		ids := make([]string, 0)
-		for id := range s.rooms.Messages() {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
+		ids := slices.Sorted(maps.Keys(allMessages(s)))
 		fmt.Fprintf(&b, "messages %v floor %d\n", ids, s.logFloor)
 		return b.String()
 	}
@@ -174,11 +167,7 @@ func TestRetentionInvariants(t *testing.T) {
 			if err := bs.s.Sync(bs.ctx); err != nil {
 				t.Fatal(err)
 			}
-			var entries []store.Entry
-			_ = st.Load(func(e store.Entry) error { entries = append(entries, e); return nil })
-			snapshot := store.NewMemory()
-			_ = snapshot.Apply(entries)
-			restored, err := openTest(Config{Store: snapshot})
+			restored, err := openTest(Config{Store: snapshotStore(t, st)})
 			if err != nil {
 				t.Fatal(err)
 			}

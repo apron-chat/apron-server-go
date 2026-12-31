@@ -114,7 +114,7 @@ func storedAccountsScenario(t *testing.T) []store.Entry {
 		t.Fatal(err)
 	}
 	var entries []store.Entry
-	_ = backing.Load(func(e store.Entry) error {
+	_ = backing.Load(context.Background(), func(e store.Entry) error {
 		if slices.Contains(storedAccountKinds, e.Kind) {
 			entries = append(entries, e)
 		}

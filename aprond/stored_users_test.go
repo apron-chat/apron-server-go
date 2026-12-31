@@ -226,7 +226,7 @@ func TestLegacyUsersAreStoredAgain(t *testing.T) {
 			continue
 		}
 		want[line.ID] = line.Stored
-		if err := memory.Apply([]store.Entry{{Kind: line.Kind, ID: line.ID, Value: line.Value}}); err != nil {
+		if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{{Kind: line.Kind, ID: line.ID, Value: line.Value}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -243,7 +243,7 @@ func TestLegacyUsersAreStoredAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []store.Entry
-	_ = memory.Load(func(e store.Entry) error {
+	_ = memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryUser {
 			got = append(got, e)
 		}

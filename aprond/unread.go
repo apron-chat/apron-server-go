@@ -83,15 +83,27 @@ func (s *Server) countsLocked(u *userState, r *roomState, m *messageState, now t
 	return target != nil && target.Owner() == u.id
 }
 
-// recountLocked counts u's unread messages in r from the log.
-func (s *Server) recountLocked(u *userState, r *roomState, now time.Time) int {
+// recountLocked counts u's unread messages in r from the log, reporting
+// false when the store failed, for a count not to keep.
+func (s *Server) recountLocked(u *userState, r *roomState, now time.Time) (int, bool) {
 	since, counted := s.readPositionLocked(u, r)
 	if !counted || !r.VisibleTo(u) {
-		return 0
+		return 0, true
 	}
 	count := 0
 	seen := make(map[*messageState]bool)
-	for _, record := range r.Log().Since(since, maxUnreadScan) {
+	records, err := r.Log().Since(s.log, since, maxUnreadScan)
+	if err != nil {
+		return 0, false
+	}
+	ids := make([]string, 0, len(records))
+	for _, record := range records {
+		if record.Kind == roomlog.KindMessage {
+			ids = append(ids, record.Message)
+		}
+	}
+	s.rooms.Preload(ids)
+	for _, record := range records {
 		if record.Kind != roomlog.KindMessage {
 			continue
 		}
@@ -104,7 +116,7 @@ func (s *Server) recountLocked(u *userState, r *roomState, now time.Time) int {
 			count++
 		}
 	}
-	return count
+	return count, true
 }
 
 // unreadLocked returns u's unread count, counting again the rooms whose
@@ -131,8 +143,10 @@ func (s *Server) unreadLocked(u *userState, now time.Time) int {
 	for _, id := range slices.Sorted(maps.Keys(rooms)) {
 		count, known := u.unread[id]
 		if !known {
-			count = s.recountLocked(u, rooms[id], now)
-			u.unread[id] = count
+			var ok bool
+			if count, ok = s.recountLocked(u, rooms[id], now); ok {
+				u.unread[id] = count
+			}
 		}
 		if total += count; total >= maxUnread {
 			return maxUnread

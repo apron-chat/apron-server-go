@@ -22,7 +22,8 @@ import (
 // record of every current member, each joined. A record that no room
 // holds any more is taken out of the server's log and deleted from the
 // store, and a message none of whose snapshots is held any more goes
-// with it, its uploads with it. The log of the joined rooms, which history
+// with it, its uploads with it. The records counted and discarded are read
+// from the store, without their bodies. The log of the joined rooms, which history
 // without room_id pages, starts where the latest of the rooms' retained
 // histories that discarded anything starts, so that every room's records
 // after it are there.
@@ -142,11 +143,25 @@ func (s *Server) retainLocked(now time.Time) int {
 	var discarded []*roomlog.Record
 	var moved []string
 	budget, backlog := s.config.pace.Budget, 0
+	// A read of the store that fails ends the pass where it is: what it
+	// discarded until then goes, and the next pass goes on (Log.OnError
+	// reports the failure).
+rooms:
 	for _, r := range s.rooms.All() {
 		log := r.Log()
 		var before int64
-		if n := s.config.HistoryRecords; n > 0 && log.Records() > n {
-			before = log.At(log.Records() - n)
+		if n := s.config.HistoryRecords; n > 0 && log.Latest() > s.retainedAt[r.ID()] {
+			// The nth newest record stays; the room is looked at again
+			// once it has a record past those it held then.
+			nth, ok, err := log.Newest(s.log, n)
+			switch {
+			case err != nil:
+				break rooms
+			case ok:
+				before = nth
+			default:
+				s.retainedAt[r.ID()] = log.Latest()
+			}
 		}
 		if age := s.config.HistoryMaxAge; age > 0 {
 			before = max(before, int64(apron.LogIDAt(now.Add(-age))))
@@ -156,21 +171,41 @@ func (s *Server) retainLocked(now time.Time) int {
 		}
 		// A room's latest record stays (rooms.Table.Retain).
 		before = min(before, log.Latest())
-		due := log.Before(before)
-		switch {
-		case due == 0:
+		if before <= log.HistoryID() {
 			continue
-		case budget == 0:
-			backlog += due
+		}
+		if budget == 0 {
+			ids, err := log.IDs(s.log, before, 0)
+			if err != nil {
+				break rooms
+			}
+			backlog += len(ids)
 			continue
-		case due > budget:
+		}
+		ids, err := log.IDs(s.log, before, budget+1)
+		if err != nil {
+			break rooms
+		}
+		due := len(ids)
+		if due == 0 {
+			continue
+		}
+		if due > budget {
 			// The rest goes in the next pass.
-			before = log.At(budget)
-			backlog += due - budget
+			all, err := log.IDs(s.log, before, 0)
+			if err != nil {
+				break rooms
+			}
+			backlog += len(all) - budget
+			before = ids[budget]
 			due = budget
 		}
 		budget -= due
-		if part := s.rooms.Retain(r, before); len(part) > 0 {
+		part, err := s.rooms.Retain(r, before)
+		if err != nil {
+			break rooms
+		}
+		if len(part) > 0 {
 			discarded = append(discarded, part...)
 			moved = append(moved, r.ID())
 		}
@@ -181,7 +216,6 @@ func (s *Server) retainLocked(now time.Time) int {
 	}
 	gone := s.rooms.Forget(discarded)
 	for _, m := range gone {
-		s.unindexLocked(m)
 		// Its uploads are released, as a deletion's are (§4.4): only one
 		// with embeds needs its snapshot decoded.
 		records := m.Records()

@@ -17,10 +17,10 @@ import (
 // get the roles granted to either.
 func TestStoredIdentitiesConvert(t *testing.T) {
 	memory := store.NewMemory()
-	if err := memory.Apply([]store.Entry{
+	if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{
 		{Kind: entryUser, ID: "ada", Value: []byte(`{"name":"Ada","email":"ada@example.com"}`)},
 		{Kind: entryUser, ID: "bob", Value: []byte(`{"name":"Bob","external":"github:7"}`)},
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	config := DefaultConfig()
@@ -45,7 +45,7 @@ func TestStoredIdentitiesConvert(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stored users.Stored
-	if err := memory.Load(func(e store.Entry) error {
+	if err := memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryUser && e.ID == "ada" {
 			return json.Unmarshal(e.Value, &stored)
 		}

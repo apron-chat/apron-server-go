@@ -346,7 +346,14 @@ func requestable(id string) bool { return accounts.Requestable(id) }
 // was never assigned, ignoring case, nor names a room; otherwise it assigns
 // the next unused guest_<n> (§3.2, accounts.IDs.Guest).
 func (s *Server) assignUserIDLocked(requested string) string {
-	return s.ids.Guest(requested, s.roomNamedLocked)
+	return s.ids.Guest(requested, s.idTakenLocked)
+}
+
+// idTakenLocked reports whether id may not be assigned to a new user, as
+// accounts.IDs asks besides the user_ids it reserves: it names a room
+// (roomNamedLocked), or a placeholder holds it, ignoring case.
+func (s *Server) idTakenLocked(id string) bool {
+	return s.roomNamedLocked(id) || s.placeholders[strings.ToLower(id)]
 }
 
 // roomNamedLocked reports whether id names a room, ignoring case, so a
@@ -498,6 +505,12 @@ func (s *Server) retireLocked(u *userState) {
 		s.rooms.ForgetRead(r, u.id)
 	}
 	s.setAvatarEmbedLocked(u, nil)
+	if u.Owner == users.ImportOwner {
+		// A placeholder an import made reserves its user_id once it is
+		// gone, as its imported messages are still its own.
+		s.ids.ClaimGranted(u.id, func(string) bool { return false })
+		delete(s.placeholders, strings.ToLower(u.id))
+	}
 	s.users.Delete(u.id)
 	s.users.Touch(u.id)
 	// Its requests kept for deduplication (§1.2) go with it: no retry of

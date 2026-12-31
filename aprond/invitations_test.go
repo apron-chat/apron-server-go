@@ -87,7 +87,7 @@ func TestAnInvitationMakesOneAccount(t *testing.T) {
 	}
 	// The reply came after the account and the used invitation were stored.
 	var storedUser, storedInvitation bool
-	_ = backing.Load(func(e store.Entry) error {
+	_ = backing.Load(context.Background(), func(e store.Entry) error {
 		storedUser = storedUser || (e.Kind == entryUser && e.ID == "owner")
 		storedInvitation = storedInvitation || e.Kind == invitations.EntryKind
 		return nil
@@ -175,7 +175,7 @@ func TestAnInviteTokenMakesAccounts(t *testing.T) {
 	// The reply came after the account, its token, and the use were stored.
 	var storedUser bool
 	var storedInvitation []byte
-	_ = backing.Load(func(e store.Entry) error {
+	_ = backing.Load(context.Background(), func(e store.Entry) error {
 		storedUser = storedUser || (e.Kind == entryUser && e.ID == "bob")
 		if e.Kind == invitations.EntryKind {
 			storedInvitation = e.Value

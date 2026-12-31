@@ -610,7 +610,7 @@ func TestPuppet(t *testing.T) {
 	if err := b.host.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_ = memory.Load(func(e store.Entry) error {
+	_ = memory.Load(context.Background(), func(e store.Entry) error {
 		if bytes.Contains(e.Value, []byte(token)) {
 			t.Errorf("the token is in the store as it is: %s %s", e.Kind, e.ID)
 		}

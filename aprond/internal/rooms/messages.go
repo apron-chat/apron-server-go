@@ -3,12 +3,13 @@ package rooms
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
@@ -78,25 +79,182 @@ func newMessage(id string, from roomlog.Author, owner string) *Message {
 // before its first snapshot, which stores it.
 func (t *Table[U, M]) NewMessage(id string, from roomlog.Author, owner string) M {
 	m := t.hold(newMessage(id, from, owner))
+	t.mu.Lock()
 	t.messages[id] = m
+	t.mu.Unlock()
 	return m
 }
 
-// Message returns the message named id, or the zero M.
-func (t *Table[U, M]) Message(id string) M { return t.messages[id] }
+// Message returns the message named id, or the zero M: the one the table
+// holds, or else the store's, which it loads.
+func (t *Table[U, M]) Message(id string) M {
+	var none M
+	if id == "" {
+		return none
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if m, ok := t.messages[id]; ok {
+		return m
+	}
+	if _, gone := t.gone[id]; gone {
+		return none
+	}
+	t.loadLocked([]string{id})
+	return t.messages[id]
+}
+
+// Preload loads the messages of these message_ids that the table does not
+// hold, at once, as Message would one at a time.
+func (t *Table[U, M]) Preload(ids []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var missing []string
+	for _, id := range ids {
+		if _, ok := t.messages[id]; ok || id == "" {
+			continue
+		}
+		if _, gone := t.gone[id]; !gone {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		t.loadLocked(missing)
+	}
+}
+
+// loadLocked loads these messages from the store, with their snapshots and
+// reaction sets, holding t.mu: one none of whose snapshots is kept cannot
+// be served, and is left out.
+func (t *Table[U, M]) loadLocked(ids []string) {
+	st := t.log.Store()
+	if st == nil {
+		return
+	}
+	rows, err := st.Messages(context.Background(), ids...)
+	if err != nil {
+		t.failed(err)
+		return
+	}
+	if len(rows) == 0 {
+		return
+	}
+	found := make([]string, len(rows))
+	for i, row := range rows {
+		found[i] = row.MessageID
+	}
+	byMessage := make(map[string][]*roomlog.Record, len(rows))
+	for _, record := range t.log.MessageRecords(found...) {
+		byMessage[record.About()] = append(byMessage[record.About()], record)
+	}
+	for _, row := range rows {
+		var s storedMessage
+		if err := json.Unmarshal(row.Value, &s); err != nil {
+			t.failed(fmt.Errorf("stored message %q: %w", row.MessageID, err))
+			continue
+		}
+		m := restoreMessage(row.MessageID, s)
+		var reactions []loggedReactions
+		for _, record := range byMessage[row.MessageID] {
+			switch record.Kind {
+			case roomlog.KindMessage:
+				m.records = append(m.records, record)
+			case roomlog.KindReactions:
+				var r roomlog.Reactions
+				if json.Unmarshal(record.Raw, &r) == nil {
+					reactions = append(reactions, loggedReactions{id: record.ID, sets: r.Reactions})
+				}
+			}
+		}
+		if len(m.records) == 0 {
+			continue
+		}
+		m.markRedacted()
+		m.applyReactions(reactions)
+		t.messages[row.MessageID] = t.hold(m)
+	}
+}
+
+// failed reports a read of the store that failed (OnError).
+func (t *Table[U, M]) failed(err error) {
+	if err != nil && t.OnError != nil {
+		t.OnError(err)
+	}
+}
 
 // VisibleMessage returns the message named id if u may see the room it is
 // in, or the zero M.
 func (t *Table[U, M]) VisibleMessage(id string, u U) M {
-	if m, ok := t.messages[id]; ok && t.rooms[m.Kept().room].VisibleTo(u) {
+	if m := t.Message(id); m != *new(M) && t.rooms[m.Kept().room].VisibleTo(u) {
 		return m
 	}
 	var none M
 	return none
 }
 
-// Messages lists the messages by message_id, in no order.
-func (t *Table[U, M]) Messages() iter.Seq2[string, M] { return maps.All(t.messages) }
+// HeldMessages lists the messages the table holds in memory, by message_id, in no
+// order: those loaded, and those changed that the store may not have yet.
+func (t *Table[U, M]) HeldMessages() []M {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Collect(maps.Values(t.messages))
+}
+
+// RemoteMessages returns the messages that have a remote ID of the link
+// at address (Remotes), in no order.
+func (t *Table[U, M]) RemoteMessages(address string) []M {
+	var ids []string
+	if st := t.log.Store(); st != nil {
+		got, err := st.RemoteMessages(context.Background(), address)
+		t.failed(err)
+		ids = got
+	}
+	for _, m := range t.HeldMessages() {
+		if slices.ContainsFunc(m.Kept().remotes, func(r Remote) bool { return r.Link == address }) {
+			ids = append(ids, m.Kept().id)
+		}
+	}
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	t.Preload(ids)
+	var messages []M
+	for _, id := range ids {
+		if m := t.Message(id); m != *new(M) && slices.ContainsFunc(m.Kept().remotes, func(r Remote) bool { return r.Link == address }) {
+			messages = append(messages, m)
+		}
+	}
+	return messages
+}
+
+// RemoteMessage returns the message that has the remote ID id, or the zero
+// M: of two, copies of one remote message in two rooms, the later.
+func (t *Table[U, M]) RemoteMessage(id RemoteID) M {
+	var ids []string
+	if st := t.log.Store(); st != nil {
+		got, err := st.Remote(context.Background(), store.Remote{Server: id.Link, RoomID: id.Room, MessageID: id.Message})
+		t.failed(err)
+		ids = got
+	}
+	has := func(m *Message) bool {
+		return slices.ContainsFunc(m.remotes, func(r Remote) bool { return r.RemoteID == id })
+	}
+	for _, m := range t.HeldMessages() {
+		if has(m.Kept()) {
+			ids = append(ids, m.Kept().id)
+		}
+	}
+	var found M
+	var foundID int64
+	for _, mid := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+		m := t.Message(mid)
+		if m == *new(M) || !has(m.Kept()) {
+			continue
+		}
+		if n, _ := strconv.ParseInt(mid, 10, 64); found == *new(M) || n > foundID {
+			found, foundID = m, n
+		}
+	}
+	return found
+}
 
 // ID is the message's message_id.
 func (m *Message) ID() string { return m.id }
@@ -320,11 +478,17 @@ type storedReaction struct {
 	Emojis []string       `json:"emojis"`
 }
 
-// MessageEntry is the store entry that keeps m.
-func MessageEntry(m *Message) store.Entry {
+// MessageRow is the message the store keeps of m: its state, and the
+// remote IDs the store finds it by.
+func MessageRow(m *Message) store.Message {
 	s := storedMessage{From: m.from, LogID: m.logID, Owner: m.owner, RoomID: m.room}
+	row := store.Message{MessageID: m.id, RoomID: m.room, LogID: apron.LogID(m.logID)}
 	for _, id := range m.remotes {
 		s.Remotes = append(s.Remotes, storedRemote{Link: id.Link, Room: id.Room, Message: id.Message, Part: id.Part, Kind: id.Kind})
+		remote := store.Remote{Server: id.Link, RoomID: id.Room, MessageID: id.Message}
+		if !slices.Contains(row.Remotes, remote) {
+			row.Remotes = append(row.Remotes, remote)
+		}
 	}
 	if len(m.reactions) > 0 {
 		s.Reactions = make(map[string]storedReaction, len(m.reactions))
@@ -332,8 +496,8 @@ func MessageEntry(m *Message) store.Entry {
 			s.Reactions[id] = storedReaction{From: set.From, Emojis: set.Emojis}
 		}
 	}
-	value, _ := apron.Marshal(s)
-	return store.Entry{Kind: MessageEntryKind, ID: m.id, Value: value}
+	row.Value, _ = apron.Marshal(s)
+	return row
 }
 
 // RestoreMessages rebuilds the messages from the store's message entries,
@@ -528,4 +692,50 @@ var deletedKey = []byte(`"deleted":true`)
 type loggedReactions struct {
 	id   int64
 	sets []roomlog.Reaction
+}
+
+// MigrateHistory reads the message entries and the records of a store
+// before format 5, which kept them as entries (RestoreMessages), and
+// returns what a store of format 5 keeps of them: every record, each
+// snapshot naming its message and the one before it (Record.Prev), and
+// each reactions record its message; and every message that kept a
+// snapshot. It returns too the log_ids of the records it cannot read. It
+// holds none of the messages after.
+func (t *Table[U, M]) MigrateHistory(entries map[string]jsontext.Value, records map[int64]*roomlog.Record) ([]store.Record, []store.Message, []int64, error) {
+	unreadable, err := t.RestoreMessages(entries, records)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	messages := make([]store.Message, 0, len(t.messages))
+	for _, id := range slices.Sorted(maps.Keys(t.messages)) {
+		m := t.messages[id].Kept()
+		for i, r := range m.records {
+			if i > 0 && r.Prev == 0 {
+				r.Prev = m.records[i-1].ID
+			}
+		}
+		messages = append(messages, MessageRow(m))
+	}
+	clear(t.messages)
+	rows := make([]store.Record, 0, len(records))
+	for _, id := range slices.Sorted(maps.Keys(records)) {
+		r := records[id]
+		var about struct {
+			MessageID string `json:"message_id"`
+		}
+		switch {
+		case r.Kind == roomlog.KindMessage && r.Message == "":
+			if json.Unmarshal(r.Raw, &about) == nil {
+				r.Message = about.MessageID
+			}
+		case r.Kind == roomlog.KindReactions:
+			if json.Unmarshal(r.Raw, &about) == nil {
+				r.ReactedTo = about.MessageID
+			}
+		}
+		rows = append(rows, roomlog.ToStore(r))
+	}
+	return rows, messages, unreadable, nil
 }

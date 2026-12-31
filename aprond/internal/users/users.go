@@ -569,3 +569,21 @@ func restoreIdentities(u *User, s Stored) (migrated bool, err error) {
 	}
 	return migrated, nil
 }
+
+// ImportOwner owns the accounts that an archive's import makes for its
+// users who have none here (archive.Import): placeholders, which
+// keep a user's name, avatar, and rooms, and which no credential proves,
+// nobody signs in as, and no extension acts as. It is a system identity
+// under the prefix PROTOCOL.md reserves (Appendix A.3), as an extension's
+// is, so that a placeholder is an account (User.Account), which a restore
+// keeps, rather than a guest, which it retires.
+const ImportOwner = "~import"
+
+// Imported is the store entry of a placeholder account named id that an
+// archive's import makes (ImportOwner), made at now.
+func Imported(id, name, avatar string, ext apron.Ext, bot bool, now time.Time) store.Entry {
+	u := New(name, now)
+	u.Avatar, u.Ext, u.Owner, u.Bot = avatar, ext, ImportOwner, bot
+	value, _ := apron.Marshal(storedOf(&u, "", now))
+	return store.Entry{Kind: EntryKind, ID: id, Value: value}
+}

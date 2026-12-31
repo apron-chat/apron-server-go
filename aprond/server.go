@@ -40,6 +40,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/services"
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
+	"github.com/apron-chat/apron-server-go/aprond/internal/storekeys"
 	"github.com/apron-chat/apron-server-go/aprond/internal/uploads"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
@@ -238,8 +239,12 @@ type Server struct {
 	// ids assigns user_ids, none twice (§3.3), and never one Config.Roles
 	// names to a new identity unless already used; roleHolders are the
 	// principals Config.Roles grants each role, lowercased.
-	ids         *accounts.IDs
-	roleHolders map[string][]Principal
+	ids *accounts.IDs
+	// placeholders are the user_ids of the placeholders an archive's
+	// import made (users.ImportOwner), lowercased, which hold their IDs
+	// while they exist but reserve none (idTakenLocked).
+	placeholders map[string]bool
+	roleHolders  map[string][]Principal
 	// embeds are the hosted embeds, their writes, and the finished uploads
 	// oldest first, for eviction beyond MaxUploadStorageBytes (embeds.go),
 	// which name new embeds and order the finished uploads across restarts.
@@ -277,7 +282,11 @@ type Server struct {
 	formatDue bool
 	upgraded  []store.Entry
 	retention RetentionStatus
-	sweeping  sync.WaitGroup
+	// retainedAt is, by room_id, the latest_log_id of a room when history
+	// retention last found it holding no more than Config.HistoryRecords
+	// records, which it counts again once the room has a later one.
+	retainedAt map[string]int64
+	sweeping   sync.WaitGroup
 	// pushes are the users' push registrations (push.go).
 	pushes   *push.Table
 	closed   bool
@@ -409,9 +418,6 @@ type Server struct {
 	// sealers seal and open extensions' secrets (Config.SecretKeys,
 	// secrets.go), the first sealing; set at Open.
 	sealers []sealer
-	// remoteIndex is the links' message index, from a remote message to
-	// the message here (index.go); the messages keep the other direction.
-	remoteIndex map[rooms.RemoteID]*messageState
 	// remoteIDs are the remote users' user_ids by their identity, their
 	// server and exact ID there (Link.User).
 	remoteIDs map[remoteKey]string
@@ -498,11 +504,12 @@ func Open(config Config) (*Server, error) {
 	if config.Store == nil {
 		config.Store = store.NewMemory()
 	}
-	log := roomlog.NewLog()
+	log := roomlog.NewLog(config.Store)
 	s := &Server{
 		config:      config,
 		log:         log,
 		rooms:       rooms.NewTable[*userState](log, holdMessage),
+		retainedAt:  make(map[string]int64),
 		clients:     make(map[*client]struct{}),
 		pushStats:   make(map[string]PushStats),
 		ids:         accounts.NewIDs(),
@@ -610,6 +617,11 @@ func Open(config Config) (*Server, error) {
 	}
 	s.files = uploads.Open(config.UploadDir, config.MaxUploadStorageBytes, s.logger)
 	s.faults.logger = s.logger
+	// A message whose push waits for its live text stays held, as the
+	// wait is the held message's (wakeNewLocked).
+	s.rooms.Pinned = func(m *messageState) bool { return m.pushHeld }
+	historyFailed := func(err error) { s.logger.Error("cannot read the stored history", "error", err) }
+	s.log.OnError, s.rooms.OnError = historyFailed, historyFailed
 	s.store = durable.Start(config.Store, s.logger, func(err error) {
 		s.faults.set("store", err.Error(), 0)
 		if config.OnStoreError != nil {
@@ -668,7 +680,11 @@ func Open(config Config) (*Server, error) {
 
 // defaultRoomID is the seeded room that requests without room_id address
 // (§3.5.1, §4.3) and that new guests join.
-const defaultRoomID = "general"
+const defaultRoomID = storekeys.DefaultRoomID
+
+// ErrImportUnfinished is the error of a server on a store that an import
+// did not finish writing (archive.Import).
+var ErrImportUnfinished = storekeys.ErrImportUnfinished
 
 // Handler returns the HTTP handler serving /ws, /healthz, the passkey related
 // origins, the write, file, live text, and emoji catalog endpoints, the

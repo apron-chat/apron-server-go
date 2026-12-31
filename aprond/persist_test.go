@@ -2,6 +2,7 @@ package aprond
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
@@ -129,10 +132,7 @@ func TestStateSurvivesRestart(t *testing.T) {
 			// Every change reached the store: after shutdown it holds exactly
 			// the state the server had.
 			app.mu.Lock()
-			want := make(map[string]string)
-			for _, entry := range app.dumpLocked() {
-				want[entry.Kind+"/"+entry.ID] = string(entry.Value)
-			}
+			want := flatBatch(app.dumpLocked())
 			app.mu.Unlock()
 
 			before := map[string]map[string]any{}
@@ -142,13 +142,7 @@ func TestStateSurvivesRestart(t *testing.T) {
 			stopping := time.Now().UnixMilli()
 			stop()
 			reopened := open(t, dbPath)
-			stored := make(map[string]string)
-			if err := reopened.Load(func(e store.Entry) error {
-				stored[e.Kind+"/"+e.ID] = string(e.Value)
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			stored := flatStore(t, reopened)
 			_ = reopened.Close()
 			// Shutdown closes the owner's connection, which shows them
 			// offline, so it adds their seen and stores them as no longer
@@ -230,7 +224,7 @@ func TestRestoreAfterACrash(t *testing.T) {
 	pending := postEmbeds(t, guest, "pending", map[string]any{"room_id": "general", "body": map[string]any{"text": "soon", "embeds": []any{map[string]any{"kind": "upload"}}}})
 	app.mu.Lock()
 	crashed := store.NewMemory()
-	if err := crashed.Apply(app.dumpLocked()); err != nil {
+	if err := crashed.Apply(context.Background(), app.dumpLocked()); err != nil {
 		t.Fatal(err)
 	}
 	app.mu.Unlock()
@@ -348,19 +342,50 @@ func TestRolesAndWelcome(t *testing.T) {
 	guest.expectError(t, "room_leave", "remove-admin", map[string]any{"room_id": "general", "user_id": adaID}, CodeDenied)
 }
 
-// dumpLocked renders the whole state as the entries a store holding it
-// would have, for checking that every change reaches the store.
-func (s *Server) dumpLocked() []store.Entry {
+// dumpLocked renders the whole state as what a store holding it would
+// have, for checking that every change reaches the store.
+func (s *Server) dumpLocked() store.Batch {
+	var batch store.Batch
+	for _, record := range logRecords(s) {
+		batch.Records = append(batch.Records, roomlog.ToStore(record))
+	}
+	for _, m := range allMessages(s) {
+		batch.Messages = append(batch.Messages, rooms.MessageRow(m.Message))
+	}
+	batch.Entries = s.dumpEntriesLocked()
+	return batch
+}
+
+// flatBatch is what a batch writes, by kind and ID: entries as their kind,
+// records as "record", messages as "message".
+func flatBatch(b store.Batch) map[string]string {
+	flat := make(map[string]string)
+	for _, e := range b.Entries {
+		flat[e.Kind+"/"+e.ID] = string(e.Value)
+	}
+	for _, r := range b.Records {
+		flat["record/"+formatID(int64(r.LogID))] = string(encodeJSON(r))
+	}
+	for _, m := range b.Messages {
+		slices.SortFunc(m.Remotes, func(a, b store.Remote) int {
+			return cmp.Or(cmp.Compare(a.Server, b.Server), cmp.Compare(a.RoomID, b.RoomID), cmp.Compare(a.MessageID, b.MessageID))
+		})
+		flat["message/"+m.MessageID] = string(encodeJSON(m))
+	}
+	return flat
+}
+
+// flatStore is what a store holds, as flatBatch has it.
+func flatStore(tb interface{ Fatal(...any) }, st store.Store) map[string]string {
+	return flatBatch(snapshotStore(tb, st).Dump())
+}
+
+// dumpEntriesLocked renders the state but for the history as the entries
+// a store holding it would have.
+func (s *Server) dumpEntriesLocked() []store.Entry {
 	var records []store.Entry
 	for _, r := range s.rooms.All() {
 		records = append(records, rooms.Entry(r))
-	}
-	logged, _ := s.log.After(0, 1<<30)
-	for _, record := range logged {
-		records = append(records, roomlog.Entry(record))
-	}
-	for _, m := range s.rooms.Messages() {
-		records = append(records, rooms.MessageEntry(m.Message))
 	}
 	records = append(records, s.storedVAPID.Snapshot()...)
 	records = append(records, s.webhookKeyEntries(true)...)
@@ -399,7 +424,7 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	poster := bs.guest()
 	storedLatest := func() string {
 		var latest string
-		_ = st.Load(func(e store.Entry) error {
+		_ = st.Load(context.Background(), func(e store.Entry) error {
 			if e.Kind == entryRoom && e.ID == defaultRoomID {
 				var room struct {
 					LatestID int64 `json:"latest_id"`
@@ -431,13 +456,10 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	}
 	// A server restored from records newer than its room's entry.
 	third := post()
-	snapshot := store.NewMemory()
-	var entries []store.Entry
-	_ = st.Load(func(e store.Entry) error { entries = append(entries, e); return nil })
+	snapshot := snapshotStore(t, st)
 	if storedLatest() == third {
 		t.Skip("the room's entry was stored before it could be seen lagging")
 	}
-	_ = snapshot.Apply(entries)
 	restored, err := openTest(Config{Store: snapshot})
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +468,8 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	// The restart retires the guest, whose leave is the latest record.
 	restored.mu.RLock()
 	log := restored.rooms.Get(defaultRoomID).Log()
-	latest, last := log.Latest(), log.Since(0, 1)
+	latest := log.Latest()
+	last, _ := log.Since(restored.log, 0, 1)
 	restored.mu.RUnlock()
 	if len(last) != 1 || latest != last[0].ID || formatID(latest) < third {
 		t.Fatalf("restored latest_log_id %d, want the latest record's, at least %s", latest, third)
@@ -471,21 +494,13 @@ func TestLargeRoomMembershipLags(t *testing.T) {
 	leaver.call(t, "room_leave", map[string]any{"room_id": defaultRoomID})
 	joiner.call(t, "room_join", map[string]any{"room_id": defaultRoomID})
 	// Once the records are stored, before the room's entry is.
-	var entries []store.Entry
+	var snapshot *store.Memory
 	for deadline := time.Now().Add(10 * time.Second); ; {
-		entries = entries[:0]
 		bs.s.mu.RLock()
 		latest := bs.s.rooms.Get(defaultRoomID).Log().Latest()
 		bs.s.mu.RUnlock()
-		stored := false
-		_ = st.Load(func(e store.Entry) error {
-			entries = append(entries, e)
-			if e.Kind == roomlog.EntryKind && e.ID == formatID(latest) {
-				stored = true
-			}
-			return nil
-		})
-		if stored {
+		snapshot = snapshotStore(t, st)
+		if got, _ := snapshot.Records(context.Background(), apron.LogID(latest)); len(got) == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -493,8 +508,6 @@ func TestLargeRoomMembershipLags(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	snapshot := store.NewMemory()
-	_ = snapshot.Apply(entries)
 	restored, err := openTest(Config{Store: snapshot})
 	if err != nil {
 		t.Fatal(err)

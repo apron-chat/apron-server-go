@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -15,10 +16,10 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/invitations"
 	"github.com/apron-chat/apron-server-go/aprond/internal/profile"
 	"github.com/apron-chat/apron-server-go/aprond/internal/push"
-	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/services"
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
+	"github.com/apron-chat/apron-server-go/aprond/internal/storekeys"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webpush"
 	"github.com/apron-chat/apron-server-go/store"
@@ -73,7 +74,8 @@ import (
 //	         belonged to their user) (push)
 //	ext/<n>  a key        a value Extension <n> keeps (Host.Store, kv)
 const (
-	entryMeta    = "meta"
+	entryMeta    = storekeys.Meta
+	entryImport  = storekeys.Import
 	entryRoom    = rooms.EntryKind
 	entryMessage = rooms.MessageEntryKind
 	entryUser    = users.EntryKind
@@ -122,40 +124,50 @@ func (s *Server) flushLocked() {
 	// A large room's entry, which lists every member, lags behind what
 	// changes with each message for a moment (rooms.EntryDelay), unless a
 	// fence waits for every change so far, or the store is closing.
+	batch := s.store.Next()
 	var roomEntries []store.Entry
+	var messages []store.Message
 	if s.store.Fenced() || s.closingStore || s.flushAll {
 		s.flushAll = false
-		roomEntries = s.rooms.Entries()
+		roomEntries, messages = s.rooms.Entries(batch)
 	} else {
-		roomEntries = s.rooms.EntriesDue(time.Now())
+		roomEntries, messages = s.rooms.EntriesDue(time.Now(), batch)
 		if due, lagging := s.rooms.Lagging(); lagging && s.roomEntryTimer == nil && !s.closed {
 			s.roomEntryTimer = time.AfterFunc(time.Until(due), s.flushRoomEntries)
 		}
 	}
-	batch := slices.Concat(
-		s.formatEntryLocked(),
-		s.ids.Entries(),
-		s.log.Entries(),
-		roomEntries,
-		s.users.Entries(avatarEmbedID),
-		s.pushes.Entries(),
-		s.extData.Entries(),
-		s.sessions.Entries(userID),
-		s.devices.Entries(userID),
-		s.services.Entries(userID),
-		s.invitations.Entries(),
-		s.emoji.Entries(),
-		s.embeds.Entries(avatarOwner),
-		s.storedVAPID.Entries(),
-		s.webhookKeyEntries(false),
-		s.profile.Entries(),
-		s.linkAliasEntries(),
-	)
+	writes := store.Batch{
+		Entries: slices.Concat(
+			s.formatEntryLocked(),
+			s.ids.Entries(),
+			roomEntries,
+			s.users.Entries(avatarEmbedID),
+			s.pushes.Entries(),
+			s.extData.Entries(),
+			s.sessions.Entries(userID),
+			s.devices.Entries(userID),
+			s.services.Entries(userID),
+			s.invitations.Entries(),
+			s.emoji.Entries(),
+			s.embeds.Entries(avatarOwner),
+			s.storedVAPID.Entries(),
+			s.webhookKeyEntries(false),
+			s.profile.Entries(),
+			s.linkAliasEntries(),
+		),
+		Records:  s.log.Entries(batch),
+		Messages: messages,
+	}
 	if meta := s.metaLocked(); meta != s.storedMeta {
 		s.storedMeta = meta
-		batch = append(batch, store.Entry{Kind: entryMeta, ID: "counters", Value: encodeJSON(meta)})
+		writes.Entries = append(writes.Entries, store.Entry{Kind: entryMeta, ID: "counters", Value: encodeJSON(meta)})
 	}
-	s.store.Queue(batch)
+	s.store.Queue(writes)
+	// What the store applied since the last batch is read from it again:
+	// the records and messages held for it until then are let go of.
+	applied := s.store.Applied()
+	s.log.Applied(applied)
+	s.rooms.Applied(applied)
 }
 
 // flushRoomEntries writes the entries of the large rooms that lag behind,
@@ -197,7 +209,7 @@ func (s *Server) closeStoreLocked() {
 // returns the upload files the restored embeds hold.
 func (s *Server) restoreLocked() (map[string]bool, error) {
 	entries := make(map[string]map[string]jsontext.Value)
-	err := s.config.Store.Load(func(e store.Entry) error {
+	err := s.config.Store.Load(context.Background(), func(e store.Entry) error {
 		if entries[e.Kind] == nil {
 			entries[e.Kind] = make(map[string]jsontext.Value)
 		}
@@ -206,6 +218,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if _, unfinished := entries[entryMeta][entryImport]; unfinished {
+		return nil, ErrImportUnfinished
 	}
 	if err := s.checkFormatLocked(entries); err != nil {
 		return nil, err
@@ -236,27 +251,15 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	}
 	s.ids.Restore(entries[accounts.UsedKind])
 
+	if err := s.migrateHistoryLocked(entries); err != nil {
+		return nil, err
+	}
 	if err := s.rooms.Restore(entries[rooms.EntryKind]); err != nil {
 		return nil, err
 	}
-	records, err := s.log.Restore(entries[roomlog.EntryKind], func(id string) *roomlog.Timeline {
-		if r := s.rooms.Get(id); r != nil {
-			return r.Log()
-		}
-		return nil
-	})
-	if err != nil {
+	if err := s.log.RestoreLast(); err != nil {
 		return nil, err
 	}
-
-	unreadable, err := s.rooms.RestoreMessages(entries[entryMessage], records)
-	if err != nil {
-		return nil, err
-	}
-	if len(unreadable) > 0 {
-		s.logger.Warn("records left out of their messages, as they cannot be read", "log_ids", unreadable)
-	}
-	s.restoreIndexLocked()
 
 	now := time.Now()
 	avatarEmbeds, err := s.users.Restore(entries[users.EntryKind], restoredUser, now)
@@ -334,6 +337,14 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	// if their last connections had just closed, and writes that had not
 	// finished fail.
 	for _, id := range s.users.IDs() {
+		if u := s.users.Get(id); u.Owner == users.ImportOwner {
+			// A placeholder holds its user_id while it exists, without
+			// reserving it (roomNamedLocked).
+			if s.placeholders == nil {
+				s.placeholders = make(map[string]bool)
+			}
+			s.placeholders[strings.ToLower(id)] = true
+		}
 		if u := s.users.Get(id); !u.Account() {
 			s.retireLocked(u)
 		} else if u.IsRemote() && u.Forgotten {
