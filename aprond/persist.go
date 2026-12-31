@@ -19,6 +19,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/services"
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
+	"github.com/apron-chat/apron-server-go/aprond/internal/storekeys"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webpush"
 	"github.com/apron-chat/apron-server-go/store"
@@ -73,7 +74,8 @@ import (
 //	         belonged to their user) (push)
 //	ext/<n>  a key        a value Extension <n> keeps (Host.Store, kv)
 const (
-	entryMeta    = "meta"
+	entryMeta    = storekeys.Meta
+	entryImport  = storekeys.Import
 	entryRoom    = rooms.EntryKind
 	entryMessage = rooms.MessageEntryKind
 	entryUser    = users.EntryKind

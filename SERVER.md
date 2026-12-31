@@ -576,8 +576,8 @@ are archives of the same layout: each imports the other's (aprond's
 store-restore test of an aprond export). `aprond store copy <store>`
 copies the store, entries, records, and messages, to another one that
 holds nothing, such as from `sqlite:old.db` to `sqlite:new.db`. An
-embedding program calls `aprond.ExportArchive`, `aprond.ImportArchive`,
-and `store.Copy`.
+embedding program calls `archive.Export` and `archive.Import`, of the
+`aprond/archive` package, and `store.Copy`.
 
 An export holds every room, as `not_joined`, with its members, at most
 10,000 of them in user ID order (`member_count` keeps their number, as a

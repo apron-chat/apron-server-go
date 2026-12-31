@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
+	"github.com/apron-chat/apron-server-go/aprond/internal/storekeys"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
@@ -74,14 +75,12 @@ import (
 // 4 did, writes them as the store's own, each snapshot naming the one
 // before it (prev_log_id), and deletes the entries, in one batch with the
 // format.
-const storeFormat = 5
+const storeFormat = storekeys.FormatVersion
 
 // entryFormat is the meta entry that says a store's format.
-const entryFormat = "format"
+const entryFormat = storekeys.Format
 
-type storedFormat struct {
-	Version int `json:"version"`
-}
+type storedFormat = storekeys.FormatEntry
 
 // storeUpgrades[i] brings the entries of a store of format version i+1
 // to version i+2, as they are loaded, before anything reads them, and

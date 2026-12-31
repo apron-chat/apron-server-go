@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/apron-chat/apron-server-go/aprond"
+	"github.com/apron-chat/apron-server-go/aprond/archive"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
@@ -92,7 +92,7 @@ func exportArchive(ctx context.Context, st store.Reader, path string, options Op
 		zw = gzip.NewWriter(buffered)
 		w = zw
 	}
-	report, err := aprond.ExportArchive(ctx, st, w, aprond.ExportOptions{Server: serverURL(options)})
+	report, err := archive.Export(ctx, st, w, archive.ExportOptions{Server: serverURL(options)})
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func serverURL(options Options) string {
 // when it is gzip's.
 func importArchive(ctx context.Context, st store.Store, path string, stdout io.Writer) error {
 	open := func() (io.ReadCloser, error) { return openArchive(path) }
-	report, err := aprond.ImportArchive(ctx, st, open, aprond.ImportOptions{})
+	report, err := archive.Import(ctx, st, open, archive.ImportOptions{})
 	if err != nil {
 		return err
 	}

@@ -571,7 +571,7 @@ func restoreIdentities(u *User, s Stored) (migrated bool, err error) {
 }
 
 // ImportOwner owns the accounts that an archive's import makes for its
-// users who have none here (aprond's ImportArchive): placeholders, which
+// users who have none here (archive.Import): placeholders, which
 // keep a user's name, avatar, and rooms, and which no credential proves,
 // nobody signs in as, and no extension acts as. It is a system identity
 // under the prefix PROTOCOL.md reserves (Appendix A.3), as an extension's

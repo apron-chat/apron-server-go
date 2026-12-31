@@ -1,4 +1,8 @@
-package aprond
+// Package archive exports a store's history to an archive, and imports
+// archives into a store (apron-web's ARCHIVE.md, version 1): the files the
+// apron/archive package reads and writes, which aprond and
+// apron-server-cloudflare both export and import.
+package archive
 
 import (
 	"bytes"
@@ -19,16 +23,17 @@ import (
 	"time"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/archive"
+	archivefmt "github.com/apron-chat/apron-server-go/apron/archive"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/roomlog"
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
+	"github.com/apron-chat/apron-server-go/aprond/internal/storekeys"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-// Archives. ExportArchive writes a store's history as one archive
-// (apron-web's ARCHIVE.md, version 1, package archive), and ImportArchive
+// Archives. Export writes a store's history as one archive
+// (apron-web's ARCHIVE.md, version 1, package archive), and Import
 // adds an archive's rooms to a store, so that a server's history moves to
 // another server, or another backend, as apron-server-cloudflare's backups
 // and restores move it: each reads the other's files. Both work on a store
@@ -92,18 +97,18 @@ type ExportReport struct {
 	Truncated []string
 }
 
-// ExportArchive writes the history st holds to w as one archive: every
+// Export writes the history st holds to w as one archive: every
 // room, the users their members and records name, and every record of
 // each room's history. st is a store of the format this aprond writes. To
 // export a store that a server has open and writes meanwhile, st is opened
 // with store.OpenReader, which reads one state of it.
-func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOptions) (ExportReport, error) {
+func Export(ctx context.Context, st store.Reader, w io.Writer, o ExportOptions) (ExportReport, error) {
 	var report ExportReport
 	entries, err := loadEntries(ctx, st)
 	if err != nil {
 		return report, err
 	}
-	if _, unfinished := entries[entryMeta][entryImport]; unfinished {
+	if _, unfinished := entries[storekeys.Meta][storekeys.Import]; unfinished {
 		return report, ErrImportUnfinished
 	}
 	if _, err := archiveFormat(entries); err != nil {
@@ -113,7 +118,7 @@ func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOp
 	if now.IsZero() {
 		now = time.Now()
 	}
-	aw, err := archive.NewWriter(w, archive.Header{Server: o.Server, ExportedAt: archive.FormatTime(now)})
+	aw, err := archivefmt.NewWriter(w, archivefmt.Header{Server: o.Server, ExportedAt: archivefmt.FormatTime(now)})
 	if err != nil {
 		return report, err
 	}
@@ -123,7 +128,7 @@ func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOp
 		kept rooms.Kept
 	}
 	var all []room
-	for id, raw := range entries[entryRoom] {
+	for id, raw := range entries[rooms.EntryKind] {
 		kept, err := rooms.KeptRoom(raw)
 		if err != nil {
 			return report, fmt.Errorf("room %q: %w", id, err)
@@ -166,7 +171,7 @@ func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOp
 		}
 		views = append(views, view)
 	}
-	if err := aw.Write(archive.Part{NotJoined: views, Users: usersOf(slices.Compact(slices.Sorted(slices.Values(members))))}); err != nil {
+	if err := aw.Write(archivefmt.Part{NotJoined: views, Users: usersOf(slices.Compact(slices.Sorted(slices.Values(members))))}); err != nil {
 		return report, err
 	}
 	report.Rooms = len(views)
@@ -195,7 +200,7 @@ func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOp
 			for len(records) > 0 {
 				n, line := recordsLine(records)
 				if named := usersOf(namedUsers(records[:n])); len(named) > 0 {
-					if err := aw.Write(archive.Part{Users: named}); err != nil {
+					if err := aw.Write(archivefmt.Part{Users: named}); err != nil {
 						return report, err
 					}
 				}
@@ -400,22 +405,22 @@ func loadEntries(ctx context.Context, st store.Reader) (map[string]map[string]js
 // aprond writes, and reports whether the store is new, holding nothing:
 // one of an older format is upgraded by starting aprond on it first.
 func archiveFormat(entries map[string]map[string]jsontext.Value) (fresh bool, err error) {
-	raw, ok := entries[entryMeta][entryFormat]
+	raw, ok := entries[storekeys.Meta][storekeys.Format]
 	if !ok {
 		if len(entries) == 0 {
 			return true, nil
 		}
 		return false, errors.New("the store is of an older format: start aprond on it once, which upgrades it")
 	}
-	var f storedFormat
+	var f storekeys.FormatEntry
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return false, fmt.Errorf("stored %s %q is no format version: %s", entryMeta, entryFormat, raw)
+		return false, fmt.Errorf("stored %s %q is no format version: %s", storekeys.Meta, storekeys.Format, raw)
 	}
 	switch {
-	case f.Version > storeFormat:
-		return false, fmt.Errorf("the store is format version %d, newer than this aprond's %d: run an aprond that knows it", f.Version, storeFormat)
-	case f.Version < storeFormat:
-		return false, fmt.Errorf("the store is format version %d: start aprond on it once, which upgrades it to %d", f.Version, storeFormat)
+	case f.Version > storekeys.FormatVersion:
+		return false, fmt.Errorf("the store is format version %d, newer than this aprond's %d: run an aprond that knows it", f.Version, storekeys.FormatVersion)
+	case f.Version < storekeys.FormatVersion:
+		return false, fmt.Errorf("the store is format version %d: start aprond on it once, which upgrades it to %d", f.Version, storekeys.FormatVersion)
 	}
 	return false, nil
 }
@@ -425,6 +430,8 @@ type ImportOptions struct {
 	// Now is when the placeholders an import makes are made; the zero Time
 	// is now.
 	Now time.Time
+	// BatchRecords is how many records it writes in one batch; 0 is 2000.
+	BatchRecords int
 }
 
 // ImportReport says what an import did, or would have done.
@@ -442,7 +449,7 @@ type ImportReport struct {
 	// their own user_ids or others (Renamed).
 	Matched, Placeholders int
 	// Invalid is how many lines and records of the archive it skipped as
-	// not valid (archive.Reader.Skipped).
+	// not valid (archivefmt.Reader.Skipped).
 	Invalid int
 	// Moved are the log_ids of the archive's records that it wrote at
 	// others, by their log_ids in the archive: those whose log_ids the
@@ -456,17 +463,12 @@ type ImportReport struct {
 	Resumed bool
 }
 
-// entryImport is the meta entry of an import that has not finished, which
-// holds its plan: what an import of the same archive goes on with, and
-// which keeps a server from starting on the store until one does.
-const entryImport = "import"
-
 // ErrImportUnfinished is the error of a server, or an export, on a store
 // that an import did not finish writing.
-var ErrImportUnfinished = errors.New("aprond: an import into the store did not finish: run aprond import again with the same archive, which finishes it")
+var ErrImportUnfinished = storekeys.ErrImportUnfinished
 
 // importPlan is what an import decided before it wrote, which it stores
-// first (entryImport), so that one of the same archive after it failed
+// first (storekeys.Import), so that one of the same archive after it failed
 // part of the way writes the same: the rooms it adds, which the store then
 // partly holds, and the log_ids the records that collided moved to, which
 // are taken then. What else it decided it decides the same again, as the
@@ -485,8 +487,9 @@ type importPlan struct {
 // record a millisecond, wrote ahead of the time.
 const importSkew = 24 * time.Hour
 
-// importBatchRecords is how many records an import writes in one batch.
-var importBatchRecords = 2000
+// importBatchRecords is how many records an import writes in one batch,
+// unless ImportOptions say.
+const importBatchRecords = 2000
 
 // indexed is what an import's first pass keeps of a record: what planning
 // needs, without its content.
@@ -508,7 +511,7 @@ type indexed struct {
 	duplicate bool
 }
 
-// ImportArchive adds the rooms of the archive that open opens, each time
+// Import adds the rooms of the archive that open opens, each time
 // it is called, to st, with their records, their messages, and accounts
 // for their users: placeholders for those who have none. open is called
 // twice, as the archive is read twice. st is a store that no server has
@@ -516,7 +519,7 @@ type indexed struct {
 // import writes, and would write over it. store.Open locks a store that
 // another process could open, so that one opened while a server has it
 // fails with store.ErrLocked.
-func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadCloser, error), o ImportOptions) (ImportReport, error) {
+func Import(ctx context.Context, st store.Store, open func() (io.ReadCloser, error), o ImportOptions) (ImportReport, error) {
 	var report ImportReport
 	entries, err := loadEntries(ctx, st)
 	if err != nil {
@@ -527,10 +530,10 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		return report, err
 	}
 	var plan *importPlan
-	if raw, ok := entries[entryMeta][entryImport]; ok {
+	if raw, ok := entries[storekeys.Meta][storekeys.Import]; ok {
 		plan = new(importPlan)
 		if err := json.Unmarshal(raw, plan); err != nil {
-			return report, fmt.Errorf("stored %s %q: %w", entryMeta, entryImport, err)
+			return report, fmt.Errorf("stored %s %q: %w", storekeys.Meta, storekeys.Import, err)
 		}
 		report.Resumed = true
 	}
@@ -558,7 +561,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		return s
 	}
 	hash := sha256.New()
-	err = readArchive(open, func(p archive.Part, line jsontext.Value) error {
+	err = readArchive(open, func(p archivefmt.Part, line jsontext.Value) error {
 		hash.Write(line)
 		hash.Write([]byte("\n"))
 		for _, view := range slices.Concat(p.Joined, p.NotJoined) {
@@ -596,7 +599,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	})
 
 	// The rooms.
-	held := entries[entryRoom]
+	held := entries[rooms.EntryKind]
 	var replaced []apron.LogID // the default room's creation, which the archive's replaces
 	var keptMembers []string
 	starts := make(map[string]apron.LogID)
@@ -834,9 +837,9 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		for _, from := range slices.Sorted(maps.Keys(m.logIDs)) {
 			plan.Moved = append(plan.Moved, [2]apron.LogID{from, m.logIDs[from]})
 		}
-		first := store.Batch{Entries: []store.Entry{{Kind: entryMeta, ID: entryImport, Value: encodeJSON(plan)}}}
+		first := store.Batch{Entries: []store.Entry{{Kind: storekeys.Meta, ID: storekeys.Import, Value: encodeJSON(plan)}}}
 		if fresh {
-			first.Entries = append(first.Entries, store.Entry{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})})
+			first.Entries = append(first.Entries, store.Entry{Kind: storekeys.Meta, ID: storekeys.Format, Value: encodeJSON(storekeys.FormatEntry{Version: storekeys.FormatVersion})})
 		}
 		if err := st.Apply(ctx, first); err != nil {
 			return report, err
@@ -856,7 +859,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	}
 	roomRecords := make(map[string]jsontext.Value) // the rooms' latest records, as logged
 	invalid := 0
-	err = readArchive(open, func(_ archive.Part, line jsontext.Value) error {
+	err = readArchive(open, func(_ archivefmt.Part, line jsontext.Value) error {
 		var failed error
 		err := eachRecord(line, newest, func(a archivedRecord) {
 			if failed != nil {
@@ -887,7 +890,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 				PrevLogID: m.logID(r.prev), Raw: m.remapRecord(a.raw),
 			})
 			report.Records++
-			if len(batch.Records) >= importBatchRecords {
+			if len(batch.Records) >= cmp.Or(o.BatchRecords, importBatchRecords) {
 				failed = flush()
 			}
 		}, &invalid)
@@ -932,7 +935,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 				members = append(members, member.UserID)
 			}
 		}
-		if len(replaced) > 0 && id == defaultRoomID {
+		if len(replaced) > 0 && id == storekeys.DefaultRoomID {
 			members = slices.Compact(slices.Sorted(slices.Values(append(members, keptMembers...))))
 		}
 		// The room's latest record, as logged; or as listed, when the
@@ -946,7 +949,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		}
 		batch.Entries = append(batch.Entries, rooms.ImportedRoom(record, int64(view.LogID), int64(m.logID(starts[archived])), members))
 	}
-	batch.Entries = append(batch.Entries, store.Entry{Kind: entryMeta, ID: entryImport})
+	batch.Entries = append(batch.Entries, store.Entry{Kind: storekeys.Meta, ID: storekeys.Import})
 	return report, flush()
 }
 
@@ -962,7 +965,7 @@ func logIDString(id apron.LogID) string {
 // default room with nothing logged past its creation, as a new server
 // seeds it, and returns its creation's log_id.
 func emptyDefaultRoom(ctx context.Context, h store.History, id string) (apron.LogID, bool) {
-	if id != defaultRoomID {
+	if id != storekeys.DefaultRoomID {
 		return 0, false
 	}
 	logged, err := h.History(ctx, store.HistoryParams{RoomIDs: []string{id}, Limit: 2, WithoutRaw: true})
@@ -974,13 +977,13 @@ func emptyDefaultRoom(ctx context.Context, h store.History, id string) (apron.Lo
 
 // readArchive reads the archive that open opens, calling part with each
 // part and its line, and counting what it skips as not valid.
-func readArchive(open func() (io.ReadCloser, error), part func(archive.Part, jsontext.Value) error, invalid *int) error {
+func readArchive(open func() (io.ReadCloser, error), part func(archivefmt.Part, jsontext.Value) error, invalid *int) error {
 	f, err := open()
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	r, err := archive.NewReader(f)
+	r, err := archivefmt.NewReader(f)
 	if err != nil {
 		return err
 	}
@@ -1015,7 +1018,7 @@ type archivedRecord struct {
 func eachRecord(line jsontext.Value, newest apron.LogID, f func(archivedRecord), invalid *int) error {
 	var arrays map[string]jsontext.Value
 	if json.Unmarshal(line, &arrays) != nil {
-		return nil // archive.Reader skipped it
+		return nil // archivefmt.Reader skipped it
 	}
 	for _, kind := range []store.Kind{store.KindRoom, store.KindMessage, store.KindReactions, store.KindMembership} {
 		var list []jsontext.Value
@@ -1087,4 +1090,14 @@ func canonicalSum(raw jsontext.Value) uint64 {
 	}
 	sum := sha256.Sum256(canonical)
 	return binary.BigEndian.Uint64(sum[:8])
+}
+
+// encodeJSON encodes value as frames are encoded (apron.Marshal), nil when
+// it cannot.
+func encodeJSON(value any) []byte {
+	payload, err := apron.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return payload
 }

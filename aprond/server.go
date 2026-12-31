@@ -40,6 +40,7 @@ import (
 	"github.com/apron-chat/apron-server-go/aprond/internal/rooms"
 	"github.com/apron-chat/apron-server-go/aprond/internal/services"
 	"github.com/apron-chat/apron-server-go/aprond/internal/sessions"
+	"github.com/apron-chat/apron-server-go/aprond/internal/storekeys"
 	"github.com/apron-chat/apron-server-go/aprond/internal/uploads"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/aprond/internal/webhook"
@@ -679,7 +680,11 @@ func Open(config Config) (*Server, error) {
 
 // defaultRoomID is the seeded room that requests without room_id address
 // (§3.5.1, §4.3) and that new guests join.
-const defaultRoomID = "general"
+const defaultRoomID = storekeys.DefaultRoomID
+
+// ErrImportUnfinished is the error of a server on a store that an import
+// did not finish writing (archive.Import).
+var ErrImportUnfinished = storekeys.ErrImportUnfinished
 
 // Handler returns the HTTP handler serving /ws, /healthz, the passkey related
 // origins, the write, file, live text, and emoji catalog endpoints, the

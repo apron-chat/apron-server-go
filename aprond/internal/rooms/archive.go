@@ -12,7 +12,7 @@ import (
 )
 
 // Kept is what a room's store entry keeps, as an export reads it from the
-// store (aprond's ExportArchive), without a running server.
+// store (archive.Export), without a running server.
 type Kept struct {
 	// Record is the room's latest room record, logged at RecordLogID.
 	Record      roomlog.RoomRecord
@@ -42,7 +42,7 @@ func KeptRoom(raw jsontext.Value) (Kept, error) {
 }
 
 // ImportedRoom is the store entry of a room that an archive brings
-// (aprond's ImportArchive): its latest room record, logged at recordLogID,
+// (archive.Import): its latest room record, logged at recordLogID,
 // its history starting at historyID, and its members as the archive lists
 // them, over which a restore applies the room's membership records from
 // historyID on (RestoreMembers), as it does those an entry lags behind.

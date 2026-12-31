@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"io"
@@ -20,7 +21,8 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/apron-chat/apron-server-go/apron"
-	"github.com/apron-chat/apron-server-go/apron/archive"
+	archivefmt "github.com/apron-chat/apron-server-go/apron/archive"
+	"github.com/apron-chat/apron-server-go/aprond/archive"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
 	"github.com/apron-chat/apron-server-go/store"
@@ -67,11 +69,11 @@ func archiveSource(t *testing.T) (store.Store, []string) {
 	return st, []string{"general", thread, ops}
 }
 
-// exported is the archive ExportArchive writes of st, at a fixed time.
+// exported is the archive archive.Export writes of st, at a fixed time.
 func exported(t *testing.T, st store.Store) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	if _, err := ExportArchive(context.Background(), st, &b, ExportOptions{Server: "wss://chat.example/ws", Now: time.UnixMilli(1e12)}); err != nil {
+	if _, err := archive.Export(context.Background(), st, &b, archive.ExportOptions{Server: "wss://chat.example/ws", Now: time.UnixMilli(1e12)}); err != nil {
 		t.Fatal(err)
 	}
 	return b.Bytes()
@@ -86,7 +88,7 @@ func opener(b []byte) func() (io.ReadCloser, error) {
 // history_log_id on, raw.
 func roomHistory(t *testing.T, st store.Store, ids []string) map[string][]string {
 	t.Helper()
-	entries, err := loadEntries(context.Background(), st)
+	entries, err := storedEntries(st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +116,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 		t.Fatalf("header: %s", first[:bytes.IndexByte(first, '\n')])
 	}
 	// Every line is an archive's part, which package archive reads back.
-	whole, err := archive.Read(bytes.NewReader(first))
+	whole, err := archivefmt.Read(bytes.NewReader(first))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +137,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := dst(t)
-			report, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{})
+			report, err := archive.Import(context.Background(), st, opener(first), archive.ImportOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +148,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 				t.Errorf("placeholders: %d, want the owner and the guest", report.Placeholders)
 			}
 			// Placeholders hold their user_ids without reserving them.
-			if entries, err := loadEntries(context.Background(), st); err != nil || len(entries[accounts.UsedKind]) != 0 {
+			if entries, err := storedEntries(st); err != nil || len(entries[accounts.UsedKind]) != 0 {
 				t.Errorf("user_ids reserved: %v, %v", entries[accounts.UsedKind], err)
 			}
 			if got, want := roomHistory(t, st, ids), roomHistory(t, src, ids); !reflect.DeepEqual(got, want) {
@@ -167,7 +169,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 			}
 			// Exported again from where it is imported, it is the same.
 			copied := store.NewMemory()
-			if _, err := ImportArchive(context.Background(), copied, opener(again), ImportOptions{}); err != nil {
+			if _, err := archive.Import(context.Background(), copied, opener(again), archive.ImportOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if third := exported(t, copied); !bytes.Equal(third, again) {
@@ -175,7 +177,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 			}
 
 			// Again, it finds the rooms here, and adds nothing.
-			report, err = ImportArchive(context.Background(), st, opener(first), ImportOptions{})
+			report, err = archive.Import(context.Background(), st, opener(first), archive.ImportOptions{})
 			if err != nil || len(report.Rooms) != 0 || len(report.Skipped) != 3 || report.Records != 0 {
 				t.Fatalf("import again: %+v, %v", report, err)
 			}
@@ -207,7 +209,7 @@ func TestArchiveImportCollision(t *testing.T) {
 	src, ids := archiveSource(t)
 	first := exported(t, src)
 	st := store.NewMemory()
-	if _, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{}); err != nil {
+	if _, err := archive.Import(context.Background(), st, opener(first), archive.ImportOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	before := roomHistory(t, st, ids)
@@ -216,7 +218,7 @@ func TestArchiveImportCollision(t *testing.T) {
 	// user whose ID cannot be an account here gets another.
 	other := bytes.ReplaceAll(first, []byte(`"general"`), []byte(`"general-2"`))
 	other = bytes.ReplaceAll(other, []byte(`"guest_2"`), []byte(`"~guest"`))
-	report, err := ImportArchive(context.Background(), st, opener(other), ImportOptions{})
+	report, err := archive.Import(context.Background(), st, opener(other), archive.ImportOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +292,7 @@ func TestArchiveSkipsInvalid(t *testing.T) {
 		`{"messages":[{"room_id":"general","log_id":"` + future.String() + `","message_id":"` + future.String() + `","from":{"user_id":"a"},"body":{"text":"x"}}]}` + "\n" +
 		strings.Join(lines[1:], "")
 	st := store.NewMemory()
-	report, err := ImportArchive(context.Background(), st, opener([]byte(broken)), ImportOptions{})
+	report, err := archive.Import(context.Background(), st, opener([]byte(broken)), archive.ImportOptions{})
 	if err != nil || report.Invalid < 4 || len(report.Rooms) != 3 {
 		t.Fatalf("report: %+v, %v", report, err)
 	}
@@ -322,18 +324,39 @@ func archiveRecords(t *testing.T, b []byte) []string {
 	t.Helper()
 	var all []string
 	for line := range bytes.Lines(b) {
-		if err := eachRecord(jsontext.Value(bytes.TrimSpace(line)), apron.MaxLogID, func(r archivedRecord) {
-			canonical := slices.Clone(r.raw)
-			if err := canonical.Canonicalize(); err != nil {
-				t.Fatal(err)
+		var arrays map[string]jsontext.Value
+		if json.Unmarshal(bytes.TrimSpace(line), &arrays) != nil {
+			continue
+		}
+		for _, key := range []string{"rooms", "messages", "reactions", "memberships"} {
+			var list []jsontext.Value
+			if json.Unmarshal(arrays[key], &list) != nil {
+				continue
 			}
-			all = append(all, string(canonical))
-		}, new(int)); err != nil {
-			t.Fatal(err)
+			for _, raw := range list {
+				canonical := slices.Clone(raw)
+				if err := canonical.Canonicalize(); err != nil {
+					t.Fatal(err)
+				}
+				all = append(all, string(canonical))
+			}
 		}
 	}
 	slices.Sort(all)
 	return slices.Compact(all)
+}
+
+// storedEntries are the entries st holds, by kind and ID.
+func storedEntries(st store.Reader) (map[string]map[string]jsontext.Value, error) {
+	entries := make(map[string]map[string]jsontext.Value)
+	err := st.Load(context.Background(), func(e store.Entry) error {
+		if entries[e.Kind] == nil {
+			entries[e.Kind] = make(map[string]jsontext.Value)
+		}
+		entries[e.Kind][e.ID] = jsontext.Value(e.Value)
+		return nil
+	})
+	return entries, err
 }
 
 func TestArchiveFixture(t *testing.T) {
@@ -351,7 +374,7 @@ func TestArchiveFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := store.NewMemory()
-	report, err := ImportArchive(context.Background(), st, opener(b), ImportOptions{})
+	report, err := archive.Import(context.Background(), st, opener(b), archive.ImportOptions{})
 	if err != nil || len(report.Rooms) != 3 || report.Invalid != 0 {
 		t.Fatalf("import: %+v, %v", report, err)
 	}
@@ -374,13 +397,13 @@ func TestArchiveFromCloudflare(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			whole, err := archive.Read(bytes.NewReader(b))
+			whole, err := archivefmt.Read(bytes.NewReader(b))
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := archiveRecords(t, b)
 			st := store.NewMemory()
-			report, err := ImportArchive(context.Background(), st, opener(b), ImportOptions{})
+			report, err := archive.Import(context.Background(), st, opener(b), archive.ImportOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -431,8 +454,7 @@ func (b *brokenStore) Apply(ctx context.Context, batch store.Batch) error {
 // finishes it: into a new server's store, whose general room it replaces,
 // and into one whose records some of the archive's collide with.
 func TestArchiveImportResumes(t *testing.T) {
-	defer func(n int) { importBatchRecords = n }(importBatchRecords)
-	importBatchRecords = 3
+	batches := archive.ImportOptions{BatchRecords: 3}
 	src, ids := archiveSource(t)
 	first := exported(t, src)
 	other := bytes.ReplaceAll(first, []byte(`"general"`), []byte(`"general-2"`))
@@ -449,7 +471,7 @@ func TestArchiveImportResumes(t *testing.T) {
 		}, first, ids},
 		"collisions": {func(t *testing.T) *store.Memory {
 			st := store.NewMemory()
-			if _, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{}); err != nil {
+			if _, err := archive.Import(context.Background(), st, opener(first), batches); err != nil {
 				t.Fatal(err)
 			}
 			return st
@@ -458,20 +480,20 @@ func TestArchiveImportResumes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// What an import that does not fail writes.
 			whole := tc.dst(t)
-			want, err := ImportArchive(context.Background(), whole, opener(tc.archive), ImportOptions{})
+			want, err := archive.Import(context.Background(), whole, opener(tc.archive), batches)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for failFrom := 2; ; failFrom++ {
 				st := tc.dst(t)
 				broken := &brokenStore{Memory: st, failFrom: failFrom}
-				if _, err := ImportArchive(context.Background(), broken, opener(tc.archive), ImportOptions{}); err == nil {
+				if _, err := archive.Import(context.Background(), broken, opener(tc.archive), batches); err == nil {
 					if failFrom < 4 {
 						t.Fatalf("an import of several batches succeeded failing from batch %d", failFrom)
 					}
 					break // it wrote every batch before failFrom
 				}
-				if _, err := ExportArchive(context.Background(), st, io.Discard, ExportOptions{}); !errors.Is(err, ErrImportUnfinished) {
+				if _, err := archive.Export(context.Background(), st, io.Discard, archive.ExportOptions{}); !errors.Is(err, ErrImportUnfinished) {
 					t.Fatalf("export of an unfinished import: %v", err)
 				}
 				config := DefaultConfig()
@@ -483,10 +505,10 @@ func TestArchiveImportResumes(t *testing.T) {
 					}
 					t.Fatalf("a server on an unfinished import: %v", err)
 				}
-				if _, err := ImportArchive(context.Background(), st, opener(other[:len(other)/2]), ImportOptions{}); !errors.Is(err, ErrImportUnfinished) {
+				if _, err := archive.Import(context.Background(), st, opener(other[:len(other)/2]), batches); !errors.Is(err, ErrImportUnfinished) {
 					t.Fatalf("import of another archive over an unfinished one: %v", err)
 				}
-				report, err := ImportArchive(context.Background(), st, opener(tc.archive), ImportOptions{})
+				report, err := archive.Import(context.Background(), st, opener(tc.archive), batches)
 				if err != nil || !report.Resumed || !slices.Equal(report.Rooms, want.Rooms) || !maps.Equal(report.Moved, want.Moved) {
 					t.Fatalf("failing from batch %d, the import again: %+v, %v; want %+v", failFrom, report, err, want)
 				}
