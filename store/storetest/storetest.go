@@ -180,6 +180,18 @@ func testHistory(t *testing.T, s store.Store) {
 	if g := ids(byID); !slices.Equal(g, []int64{12, 21}) {
 		t.Errorf("records = %v", g)
 	}
+	// What a query returns is the caller's: changing it changes nothing
+	// the store answers.
+	want := string(byID[0].Raw)
+	byID[0].Raw[0] ^= 0xff
+	byID[0].RoomIDs[0] = "changed"
+	again, err := s.Records(ctx, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != 1 || string(again[0].Raw) != want || again[0].RoomIDs[0] == "changed" {
+		t.Errorf("a record changed by its caller reads as %+v", again)
+	}
 	// A message's records, wherever they are.
 	of, err := s.MessageRecords(ctx, "12")
 	if err != nil {

@@ -166,8 +166,8 @@ type HistoryResult struct {
 // history answers, one that keeps only records too, such as a read-only
 // tier of older history below a server's store. Its methods may be called
 // from any goroutine, concurrently with Apply, and answer with what Apply
-// committed before they were called, or since. What they return may share
-// memory with the store, and callers do not modify it.
+// committed before they were called, or since. What they return is the
+// caller's, which it may keep and modify.
 type Log interface {
 	// History selects a slice of the log as §4.3.2 does.
 	History(ctx context.Context, p HistoryParams) (HistoryResult, error)
