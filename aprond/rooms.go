@@ -946,7 +946,12 @@ func (s *Server) history(c *client, p apron.HistoryParams, reply server.Reply[ap
 	locked = false
 	var matching []*roomlog.Record
 	if read != nil {
-		matching, result.More = read.Read()
+		var err error
+		if matching, result.More, err = read.Read(); err != nil {
+			// Never a part of the page that would pass for all of it.
+			_ = reply.Fail(err)
+			return nil
+		}
 	}
 	if len(matching) > 0 {
 		result.FirstLogID, result.LastLogID = apron.LogID(matching[0].ID), apron.LogID(matching[len(matching)-1].ID)

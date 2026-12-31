@@ -221,11 +221,11 @@ func (l *Log) Last() int64 { return l.last }
 func (l *Log) Changed() <-chan struct{} { return l.changed }
 
 // After returns at most n records after the log_id cursor, in order, and a
-// channel closed once a record is added.
-func (l *Log) After(cursor int64, n int) ([]*Record, <-chan struct{}) {
+// channel closed once a record is added; or the store's error.
+func (l *Log) After(cursor int64, n int) ([]*Record, <-chan struct{}, error) {
 	read, changed := l.PrepareAfter(cursor, n)
-	records, _ := read.Read()
-	return records, changed
+	records, _, err := read.Read()
+	return records, changed, err
 }
 
 // Forget takes records that no room's log holds any more (Timeline.Discard)
@@ -317,7 +317,7 @@ func matches(r *Record, p store.HistoryParams) bool {
 // History returns the slice of the log a query selects (store.History), in
 // log_id order, and whether more records match beyond it: what the store
 // answers, with the overlay laid over it.
-func (l *Log) History(p store.HistoryParams) ([]*Record, bool) { return l.Prepare(p).Read() }
+func (l *Log) History(p store.HistoryParams) ([]*Record, bool, error) { return l.Prepare(p).Read() }
 
 // HistoryRead is a read of the log that Prepare took what it needs of the
 // overlay for, holding the server's lock, and that Read finishes from the
@@ -359,7 +359,9 @@ func (l *Log) Prepare(p store.HistoryParams) *HistoryRead {
 
 // Read finishes the read from the store, which it may do without the
 // server's lock. The records of the overlay it answers with are copies.
-func (h *HistoryRead) Read() ([]*Record, bool) {
+// When the store fails, it answers with its error and no records, never a
+// part of the slice that would pass for all of it.
+func (h *HistoryRead) Read() ([]*Record, bool, error) {
 	l, p := h.l, h.p
 	q := p
 	q.MaxBytes = 0
@@ -370,7 +372,10 @@ func (h *HistoryRead) Read() ([]*Record, bool) {
 	if l.store != nil {
 		var err error
 		res, err = l.store.History(context.Background(), q)
-		l.failed(err)
+		if err != nil {
+			l.failed(err)
+			return nil, false, err
+		}
 	}
 	records := h.mine
 	var stored []*Record
@@ -396,7 +401,7 @@ func (h *HistoryRead) Read() ([]*Record, bool) {
 		}
 	}
 	records, trimmed := trimBytes(records, p.After.Set, p.MaxBytes)
-	return records, more || trimmed
+	return records, more || trimmed, nil
 }
 
 // PrepareAfter is After's Prepare: a read of at most n records after the
@@ -516,11 +521,16 @@ func (l *Log) Store() store.History { return l.store }
 // RestoreLast restores the log_id of the latest record from the store, and
 // resumes the sequence after it: records an import wrote may be later than
 // the sequence the store kept (RestoreSequence).
-func (l *Log) RestoreLast() {
-	if latest, _ := l.History(store.HistoryParams{AllRooms: true, Limit: 1, WithoutRaw: true}); len(latest) > 0 {
+func (l *Log) RestoreLast() error {
+	latest, _, err := l.History(store.HistoryParams{AllRooms: true, Limit: 1, WithoutRaw: true})
+	if len(latest) > 0 {
+		if apron.LogID(latest[0].ID) > apron.MaxLogID {
+			return fmt.Errorf("the store holds a record past 2^53, at %d", latest[0].ID)
+		}
 		l.last = max(l.last, latest[0].ID)
 		l.clock.Restore(apron.LogID(latest[0].ID))
 	}
+	return err
 }
 
 // Timeline is one room's log: where it starts, and its latest record. Its
@@ -561,16 +571,19 @@ func (t *Timeline) Retained() int64 { return t.retained }
 // before (§4.3.3), and returns the records before it that the room's log
 // held, without their Raw, which Forget takes out of the log once no room
 // holds them; with none before it, it does nothing. before never moves
-// back.
-func (t *Timeline) Discard(l *Log, before int64) []*Record {
+// back. When the store fails, nothing moves.
+func (t *Timeline) Discard(l *Log, before int64) ([]*Record, error) {
 	if before <= t.HistoryID() {
-		return nil
+		return nil, nil
 	}
-	records, _ := l.History(store.HistoryParams{
+	records, _, err := l.History(store.HistoryParams{
 		RoomIDs: t.only, After: apron.At(apron.LogID(t.HistoryID())), Before: apron.At(apron.LogID(before - 1)), WithoutRaw: true,
 	})
+	if err != nil {
+		return nil, err
+	}
 	t.retained = before
-	return records
+	return records, nil
 }
 
 // RestoreRetained sets where the room's retained history starts, as its
@@ -579,10 +592,12 @@ func (t *Timeline) RestoreRetained(retained int64) { t.retained = retained }
 
 // RestoreLatest sets the room's latest_log_id from the store, whose latest
 // record of the room may be past what its entry kept.
-func (t *Timeline) RestoreLatest(l *Log) {
-	if latest, _ := l.History(store.HistoryParams{RoomIDs: t.only, Limit: 1, WithoutRaw: true}); len(latest) > 0 {
+func (t *Timeline) RestoreLatest(l *Log) error {
+	latest, _, err := l.History(store.HistoryParams{RoomIDs: t.only, Limit: 1, WithoutRaw: true})
+	if len(latest) > 0 {
 		t.latest = max(t.latest, latest[0].ID)
 	}
+	return err
 }
 
 // Latest is the room's latest_log_id: its latest record's.
@@ -590,36 +605,37 @@ func (t *Timeline) Latest() int64 { return t.latest }
 
 // Since returns the room's records after the log_id since, from its
 // retained history on, at most the last limit of them, every one for 0.
-func (t *Timeline) Since(l *Log, since int64, limit int) []*Record {
-	records, _ := l.History(store.HistoryParams{RoomIDs: t.only, Floor: apron.LogID(max(since+1, t.HistoryID())), Limit: limit})
-	return records
+func (t *Timeline) Since(l *Log, since int64, limit int) ([]*Record, error) {
+	records, _, err := l.History(store.HistoryParams{RoomIDs: t.only, Floor: apron.LogID(max(since+1, t.HistoryID())), Limit: limit})
+	return records, err
 }
 
 // IDs returns the log_ids of the room's records from its retained history
 // on and before the log_id before, in order, at most limit of them from
 // the oldest, for counting them.
-func (t *Timeline) IDs(l *Log, before int64, limit int) []int64 {
+func (t *Timeline) IDs(l *Log, before int64, limit int) ([]int64, error) {
 	if before <= t.HistoryID() {
-		return nil
+		return nil, nil
 	}
-	records, _ := l.History(store.HistoryParams{
+	records, _, err := l.History(store.HistoryParams{
 		RoomIDs: t.only, After: apron.At(apron.LogID(t.HistoryID())), Before: apron.At(apron.LogID(before - 1)), Limit: limit, WithoutRaw: true,
 	})
 	ids := make([]int64, len(records))
 	for i, r := range records {
 		ids[i] = r.ID
 	}
-	return ids
+	return ids, err
 }
 
 // Newest returns the log_id of the room's nth newest record, and false
-// when it holds n or fewer records from its retained history on.
-func (t *Timeline) Newest(l *Log, n int) (int64, bool) {
-	records, more := l.History(store.HistoryParams{RoomIDs: t.only, Floor: apron.LogID(t.HistoryID()), Limit: n, WithoutRaw: true})
-	if !more || len(records) == 0 {
-		return 0, false
+// when it holds n or fewer records from its retained history on; or the
+// store's error.
+func (t *Timeline) Newest(l *Log, n int) (int64, bool, error) {
+	records, more, err := l.History(store.HistoryParams{RoomIDs: t.only, Floor: apron.LogID(t.HistoryID()), Limit: n, WithoutRaw: true})
+	if err != nil || !more || len(records) == 0 {
+		return 0, false, err
 	}
-	return records[0].ID, true
+	return records[0].ID, true, nil
 }
 
 // EntryKind is the kind of the store entries that held records, each

@@ -143,15 +143,23 @@ func (s *Server) retainLocked(now time.Time) int {
 	var discarded []*roomlog.Record
 	var moved []string
 	budget, backlog := s.config.pace.Budget, 0
+	// A read of the store that fails ends the pass where it is: what it
+	// discarded until then goes, and the next pass goes on (Log.OnError
+	// reports the failure).
+rooms:
 	for _, r := range s.rooms.All() {
 		log := r.Log()
 		var before int64
 		if n := s.config.HistoryRecords; n > 0 && log.Latest() > s.retainedAt[r.ID()] {
 			// The nth newest record stays; the room is looked at again
 			// once it has a record past those it held then.
-			if nth, ok := log.Newest(s.log, n); ok {
+			nth, ok, err := log.Newest(s.log, n)
+			switch {
+			case err != nil:
+				break rooms
+			case ok:
 				before = nth
-			} else {
+			default:
 				s.retainedAt[r.ID()] = log.Latest()
 			}
 		}
@@ -167,22 +175,37 @@ func (s *Server) retainLocked(now time.Time) int {
 			continue
 		}
 		if budget == 0 {
-			backlog += len(log.IDs(s.log, before, 0))
+			ids, err := log.IDs(s.log, before, 0)
+			if err != nil {
+				break rooms
+			}
+			backlog += len(ids)
 			continue
 		}
-		ids := log.IDs(s.log, before, budget+1)
+		ids, err := log.IDs(s.log, before, budget+1)
+		if err != nil {
+			break rooms
+		}
 		due := len(ids)
 		if due == 0 {
 			continue
 		}
 		if due > budget {
 			// The rest goes in the next pass.
-			backlog += len(log.IDs(s.log, before, 0)) - budget
+			all, err := log.IDs(s.log, before, 0)
+			if err != nil {
+				break rooms
+			}
+			backlog += len(all) - budget
 			before = ids[budget]
 			due = budget
 		}
 		budget -= due
-		if part := s.rooms.Retain(r, before); len(part) > 0 {
+		part, err := s.rooms.Retain(r, before)
+		if err != nil {
+			break rooms
+		}
+		if len(part) > 0 {
 			discarded = append(discarded, part...)
 			moved = append(moved, r.ID())
 		}

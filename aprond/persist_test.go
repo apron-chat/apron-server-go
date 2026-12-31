@@ -468,7 +468,8 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	// The restart retires the guest, whose leave is the latest record.
 	restored.mu.RLock()
 	log := restored.rooms.Get(defaultRoomID).Log()
-	latest, last := log.Latest(), log.Since(restored.log, 0, 1)
+	latest := log.Latest()
+	last, _ := log.Since(restored.log, 0, 1)
 	restored.mu.RUnlock()
 	if len(last) != 1 || latest != last[0].ID || formatID(latest) < third {
 		t.Fatalf("restored latest_log_id %d, want the latest record's, at least %s", latest, third)

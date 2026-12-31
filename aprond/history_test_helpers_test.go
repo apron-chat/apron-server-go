@@ -14,20 +14,20 @@ import (
 // logRecords returns every record of the server's log, in log_id order,
 // as history reads them: the store's, with those it may not have yet.
 func logRecords(s *Server) []*roomlog.Record {
-	records, _ := s.log.History(store.HistoryParams{AllRooms: true})
+	records, _, _ := s.log.History(store.HistoryParams{AllRooms: true})
 	return records
 }
 
 // roomRecords returns every record of r's log from its history_log_id on,
 // in log_id order.
 func roomRecords(s *Server, r *roomState) []*roomlog.Record {
-	records, _ := s.log.History(store.HistoryParams{RoomIDs: []string{r.ID()}, Floor: apron.LogID(r.Log().HistoryID())})
+	records, _, _ := s.log.History(store.HistoryParams{RoomIDs: []string{r.ID()}, Floor: apron.LogID(r.Log().HistoryID())})
 	return records
 }
 
 // latestRecord returns r's latest record, or nil.
 func latestRecord(s *Server, r *roomState) *roomlog.Record {
-	records := r.Log().Since(s.log, 0, 1)
+	records, _ := r.Log().Since(s.log, 0, 1)
 	if len(records) == 0 {
 		return nil
 	}

@@ -960,7 +960,9 @@ func (t *Table[U, M]) Restore(entries map[string]jsontext.Value) error {
 		}
 		// A large room's entry may lag behind its latest record
 		// (EntriesDue).
-		r.log.RestoreLatest(t.log)
+		if err := r.log.RestoreLatest(t.log); err != nil {
+			return fmt.Errorf("the latest record of room %q: %w", id, err)
+		}
 		t.rooms[id] = r
 		t.restoring[id] = s.Members
 		t.restoringLatest[id] = s.LatestID
@@ -993,10 +995,13 @@ func (t *Table[U, M]) RestoreMembers(member func(r *Room[U], id string) (U, bool
 		}
 		// The memberships after the entry's latest record are what it may
 		// lag behind.
-		memberships, _ := t.log.History(store.HistoryParams{
+		memberships, _, err := t.log.History(store.HistoryParams{
 			RoomIDs: []string{r.id}, After: apron.At(apron.LogID(max(r.log.HistoryID(), t.restoringLatest[r.id]))),
 			Kinds: []store.Kind{store.KindMembership},
 		})
+		if err != nil {
+			return fmt.Errorf("the memberships of room %q: %w", r.id, err)
+		}
 		for _, record := range memberships {
 			var m roomlog.Membership
 			if err := json.Unmarshal(record.Raw, &m); err != nil {
@@ -1038,12 +1043,13 @@ func restoredTimeline(id string, s stored) *roomlog.Timeline {
 // or to its latest record. When the part discarded holds memberships, one
 // membership record of every current member, each joined, is logged after
 // it, as it must be before such a part goes. It returns the records
-// discarded, which Forget takes out of the log once no room holds them.
-func (t *Table[U, M]) Retain(r *Room[U], before int64) []*roomlog.Record {
+// discarded, which Forget takes out of the log once no room holds them;
+// or, when the store fails, the error, and nothing moves.
+func (t *Table[U, M]) Retain(r *Room[U], before int64) ([]*roomlog.Record, error) {
 	before = min(before, r.log.Latest())
-	discarded := r.log.Discard(t.log, before)
-	if len(discarded) == 0 {
-		return nil
+	discarded, err := r.log.Discard(t.log, before)
+	if err != nil || len(discarded) == 0 {
+		return nil, err
 	}
 	t.Touch(r)
 	// A record of the members logged by an earlier Retain that the log
@@ -1059,7 +1065,7 @@ func (t *Table[U, M]) Retain(r *Room[U], before int64) []*roomlog.Record {
 		t.Append(record, r)
 		r.membersRecord = record.ID
 	}
-	return discarded
+	return discarded, nil
 }
 
 // Forget takes the records discarded from rooms' logs (Retain) that no

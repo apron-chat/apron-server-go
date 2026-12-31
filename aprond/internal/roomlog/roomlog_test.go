@@ -12,7 +12,7 @@ import (
 	"github.com/apron-chat/apron-server-go/store"
 )
 
-func ids(records []*Record) []int64 {
+func ids(records []*Record, _ ...error) []int64 {
 	if records == nil {
 		return []int64{}
 	}
@@ -70,7 +70,7 @@ func TestHistory(t *testing.T) {
 			{"floor", store.HistoryParams{RoomIDs: []string{"a"}, Floor: 4, Limit: 10}, []int64{4, 6}, false},
 			{"whole log", store.HistoryParams{AllRooms: true, Limit: 2}, []int64{5, 6}, true},
 		} {
-			page, more := l.History(tc.p)
+			page, more, _ := l.History(tc.p)
 			if got := ids(page); !slices.Equal(got, tc.want) || more != tc.more {
 				t.Errorf("applied %v, %s: page %v more %v, want %v %v", applied, tc.name, got, more, tc.want, tc.more)
 			}
@@ -84,13 +84,13 @@ func TestHistory(t *testing.T) {
 		if got := ids(a.Since(l, 0, 2)); !slices.Equal(got, []int64{4, 6}) {
 			t.Fatalf("Since(0, 2) = %v", got)
 		}
-		if got := a.IDs(l, 6, 0); !slices.Equal(got, []int64{1, 3, 4}) {
+		if got, _ := a.IDs(l, 6, 0); !slices.Equal(got, []int64{1, 3, 4}) {
 			t.Fatalf("IDs(6) = %v", got)
 		}
-		if nth, ok := a.Newest(l, 2); !ok || nth != 4 {
+		if nth, ok, _ := a.Newest(l, 2); !ok || nth != 4 {
 			t.Fatalf("Newest(2) = %d %v", nth, ok)
 		}
-		if _, ok := a.Newest(l, 4); ok {
+		if _, ok, _ := a.Newest(l, 4); ok {
 			t.Fatal("Newest(4) of 4 records")
 		}
 	}
@@ -139,7 +139,7 @@ func TestFeedAndEntries(t *testing.T) {
 	if l.Last() != 6 {
 		t.Fatalf("Last = %d", l.Last())
 	}
-	records, changed := l.After(2, 2)
+	records, changed, _ := l.After(2, 2)
 	if got := ids(records); !slices.Equal(got, []int64{3, 4}) {
 		t.Fatalf("After(2, 2) = %v", got)
 	}

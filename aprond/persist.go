@@ -251,7 +251,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	if err := s.rooms.Restore(entries[rooms.EntryKind]); err != nil {
 		return nil, err
 	}
-	s.log.RestoreLast()
+	if err := s.log.RestoreLast(); err != nil {
+		return nil, err
+	}
 
 	now := time.Now()
 	avatarEmbeds, err := s.users.Restore(entries[users.EntryKind], restoredUser, now)

@@ -34,7 +34,7 @@ func TestRecordsAreWireTypes(t *testing.T) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	kinds := map[roomlog.Kind]int{}
-	records, _ := s.log.After(0, 1<<30)
+	records, _, _ := s.log.After(0, 1<<30)
 	for _, record := range records {
 		kinds[record.Kind]++
 		var typed any

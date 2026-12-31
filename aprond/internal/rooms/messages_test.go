@@ -231,7 +231,8 @@ func TestManyReactionsLag(t *testing.T) {
 	}
 	want := m.Reactions()
 	records := map[int64]*roomlog.Record{}
-	for _, r := range general.Log().Since(table.log, 0, 0) {
+	since, _ := general.Log().Since(table.log, 0, 0)
+	for _, r := range since {
 		records[r.ID] = r
 	}
 	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": MessageRow(m).Value} {
