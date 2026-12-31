@@ -2,6 +2,7 @@ package rooms
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"slices"
 	"strings"
@@ -34,7 +35,7 @@ func st(t *Table[*user, *Message]) *store.Memory { return t.log.Store().(*store.
 func flush(t *Table[*user, *Message]) {
 	batch := int64(len(st(t).Dump().Entries) + 1)
 	entries, messages := t.Entries(batch)
-	_ = st(t).Apply(store.Batch{Entries: entries, Records: t.log.Entries(batch), Messages: messages})
+	_ = st(t).Apply(context.Background(), store.Batch{Entries: entries, Records: t.log.Entries(batch), Messages: messages})
 	t.log.Applied(batch)
 	t.Applied(batch)
 }
@@ -47,7 +48,7 @@ func reopen(t *Table[*user, *Message], member func(r *Room[*user], id string) (*
 	log.RestoreLast()
 	again := NewTable[*user](log, (*Message).Kept)
 	rooms := make(map[string]jsontext.Value)
-	_ = st(t).Load(func(e store.Entry) error {
+	_ = st(t).Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == EntryKind {
 			rooms[e.ID] = e.Value
 		}
@@ -397,7 +398,7 @@ func TestLargeRoomMembersRestored(t *testing.T) {
 	table.Leave(big, members[1], members[1].from())
 	join(t, table, big, members[1])
 	want := Entry(big).Value
-	_ = st(table).Apply(store.Batch{Records: table.log.Entries(1)})
+	_ = st(table).Apply(context.Background(), store.Batch{Records: table.log.Entries(1)})
 	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": want} {
 		restored := NewTable[*user](roomlog.NewLog(st(table)), (*Message).Kept)
 		if err := restored.Restore(map[string]jsontext.Value{"big": entry}); err != nil {

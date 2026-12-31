@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -258,7 +259,7 @@ func (s *Server) migrateHistoryLocked(entries map[string]map[string]jsontext.Val
 		delete(entries, kind)
 	}
 	writes.Entries = append(writes.Entries, s.formatEntryLocked()...)
-	if err := s.config.Store.Apply(writes); err != nil {
+	if err := s.config.Store.Apply(context.Background(), writes); err != nil {
 		return fmt.Errorf("upgrading the store's history to format version %d: %w", storeFormat, err)
 	}
 	s.logger.Info("upgraded the store's history", "records", len(rows), "messages", len(messages), "format", storeFormat)

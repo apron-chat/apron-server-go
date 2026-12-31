@@ -567,7 +567,7 @@ func TestForgetUsers(t *testing.T) {
 	if err := app.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = memory.Load(func(e store.Entry) error {
+	_ = memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryUser && (strings.HasSuffix(e.ID, "@irc.example:6697") || strings.HasSuffix(e.ID, "@relayed.example")) {
 			t.Errorf("stored %s %s", e.Kind, e.ID)
 		}
@@ -595,7 +595,7 @@ func TestRemoteUserIDsAreDeterministic(t *testing.T) {
 	ctx := testContext(t)
 	memory := store.NewMemory()
 	old := store.Entry{Kind: entryUser, ID: "foo_bar-2@irc.example:6697", Value: []byte(`{"owner":"~ext:irc","remote":{"server":"ircs://irc.example:6697","user_id":"foo]bar"}}`)}
-	if err := memory.Apply(store.Batch{Entries: []store.Entry{old}}); err != nil {
+	if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{old}}); err != nil {
 		t.Fatal(err)
 	}
 	hosts, links := map[string]*Host{}, map[string]*Link{}
@@ -641,7 +641,7 @@ func TestRemoteUserIDsAreDeterministic(t *testing.T) {
 func TestForgottenRemoteUserDeleted(t *testing.T) {
 	memory := store.NewMemory()
 	stub := store.Entry{Kind: entryUser, ID: "old@irc.example:6697", Value: []byte(`{"owner":"~ext:irc","remote":{"server":"ircs://irc.example:6697","user_id":"old"},"forgotten":true}`)}
-	if err := memory.Apply(store.Batch{Entries: []store.Entry{stub}}); err != nil {
+	if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{stub}}); err != nil {
 		t.Fatal(err)
 	}
 	hosts, links := map[string]*Host{}, map[string]*Link{}
@@ -655,7 +655,7 @@ func TestForgottenRemoteUserDeleted(t *testing.T) {
 	if err := app.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = memory.Load(func(e store.Entry) error {
+	_ = memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryUser && e.ID == stub.ID {
 			t.Error("the forgotten user is stored still")
 		}

@@ -1573,7 +1573,7 @@ func expectStored(t *testing.T, app *Server, path, userID string, want func(user
 	}
 	var stored users.Stored
 	found := false
-	err = s.Load(func(e store.Entry) error {
+	err = s.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind != entryUser || e.ID != userID {
 			return nil
 		}

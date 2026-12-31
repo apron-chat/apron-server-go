@@ -44,7 +44,7 @@ func twoRooms(applied bool) (*Log, *Timeline, *Timeline) {
 
 // apply writes what the log changed to st as batch 1, and lets go of it.
 func apply(l *Log, st *store.Memory) {
-	_ = st.Apply(store.Batch{Records: l.Entries(1)})
+	_ = st.Apply(context.Background(), store.Batch{Records: l.Entries(1)})
 	l.Applied(1)
 }
 
@@ -124,7 +124,7 @@ func TestOverlay(t *testing.T) {
 	if got := ids(a.Since(l, 0, 10)); !slices.Equal(got, []int64{3, 4, 6}) || l.Overlaid() != 2 {
 		t.Fatalf("a = %v, %d held", got, l.Overlaid())
 	}
-	_ = st.Apply(store.Batch{Records: records})
+	_ = st.Apply(context.Background(), store.Batch{Records: records})
 	l.Applied(2)
 	if got := ids(a.Since(l, 0, 10)); !slices.Equal(got, []int64{3, 4, 6}) || l.Overlaid() != 0 {
 		t.Fatalf("a = %v, %d held", got, l.Overlaid())

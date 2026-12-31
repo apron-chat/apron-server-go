@@ -32,7 +32,7 @@ func BenchmarkSQLiteApply(b *testing.B) {
 					batch.Records = append(batch.Records, Record{LogID: next, Kind: KindMessage, RoomIDs: []string{"general"}, MessageID: id, Raw: raw})
 					batch.Messages = append(batch.Messages, Message{MessageID: id, RoomID: "general", LogID: next, Value: value})
 				}
-				if err := st.Apply(batch); err != nil {
+				if err := st.Apply(context.Background(), batch); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -58,7 +58,7 @@ func BenchmarkSQLiteHistory(b *testing.B) {
 		for i := start; i < start+1000; i++ {
 			batch.Records = append(batch.Records, Record{LogID: apron.LogID(i + 1), Kind: KindMessage, RoomIDs: []string{"general"}, MessageID: fmt.Sprint(i + 1), Raw: raw})
 		}
-		if err := st.Apply(batch); err != nil {
+		if err := st.Apply(context.Background(), batch); err != nil {
 			b.Fatal(err)
 		}
 	}

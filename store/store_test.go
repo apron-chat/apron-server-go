@@ -55,10 +55,10 @@ func TestSQLiteLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Lock(); err != nil {
+	if err := a.Lock(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Lock(); err != nil {
+	if err := a.Lock(context.Background()); err != nil {
 		t.Fatalf("locking again: %v", err)
 	}
 	b, err := store.OpenSQLite(path)
@@ -66,13 +66,13 @@ func TestSQLiteLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	if err := b.Lock(); !errors.Is(err, store.ErrLocked) {
+	if err := b.Lock(context.Background()); !errors.Is(err, store.ErrLocked) {
 		t.Fatalf("lock while another holds it: %v", err)
 	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Lock(); err != nil {
+	if err := b.Lock(context.Background()); err != nil {
 		t.Fatalf("lock after the other closed: %v", err)
 	}
 }
@@ -85,7 +85,7 @@ func TestSQLiteSnapshot(t *testing.T) {
 	defer s.Close()
 	put := func(id string, logID apron.LogID) {
 		t.Helper()
-		err := s.Apply(store.Batch{
+		err := s.Apply(context.Background(), store.Batch{
 			Entries: []store.Entry{{Kind: "k", ID: id, Value: jsontext.Value(`1`)}},
 			Records: []store.Record{{LogID: logID, Kind: store.KindMessage, RoomIDs: []string{"general"}, MessageID: logID.String(), Raw: jsontext.Value(`{}`)}},
 		})
@@ -94,21 +94,21 @@ func TestSQLiteSnapshot(t *testing.T) {
 		}
 	}
 	put("a", 1)
-	snapshot, err := s.Snapshot()
+	snapshot, err := s.Snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	put("b", 2)
 	var ids []string
-	if err := snapshot.Load(func(e store.Entry) error { ids = append(ids, e.ID); return nil }); err != nil {
+	if err := snapshot.Load(context.Background(), func(e store.Entry) error { ids = append(ids, e.ID); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	result, err := snapshot.History(context.Background(), store.HistoryParams{RoomIDs: []string{"general"}, Limit: 10})
 	if err != nil || len(ids) != 1 || len(result.Records) != 1 {
 		t.Fatalf("snapshot reads entries %v and %d records, %v; want what was there before", ids, len(result.Records), err)
 	}
-	if err := snapshot.Apply(store.Batch{Entries: []store.Entry{{Kind: "k", ID: "c", Value: jsontext.Value(`1`)}}}); err == nil {
-		t.Fatal("a snapshot wrote")
+	if _, writes := snapshot.(store.Store); writes {
+		t.Fatal("a snapshot is a Store, which writes")
 	}
 	if err := snapshot.Close(); err != nil {
 		t.Fatal(err)

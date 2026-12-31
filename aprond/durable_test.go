@@ -23,14 +23,14 @@ type failingStore struct {
 	gate sync.Mutex
 }
 
-func (f *failingStore) Apply(batch store.Batch) error {
+func (f *failingStore) Apply(ctx context.Context, batch store.Batch) error {
 	f.gate.Lock()
 	defer f.gate.Unlock()
 	f.applied.Add(1)
 	if f.failing.Load() {
 		return errors.New("disk full")
 	}
-	return f.Memory.Apply(batch)
+	return f.Memory.Apply(ctx, batch)
 }
 
 func TestSyncWaitsForTheStore(t *testing.T) {
@@ -61,7 +61,7 @@ func TestSyncWaitsForTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var found bool
-	_ = backing.Load(func(e store.Entry) error {
+	_ = backing.Load(context.Background(), func(e store.Entry) error {
 		found = found || (e.Kind == "ext/durable" && e.ID == "k")
 		return nil
 	})

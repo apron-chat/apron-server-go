@@ -165,11 +165,13 @@ type HistoryResult struct {
 	More bool
 }
 
-// History is what a store answers about the history it holds. Its methods
-// may be called from any goroutine, concurrently with Apply, and answer
-// with what Apply committed before they were called, or since. What they
-// return may share memory with the store, and callers do not modify it.
-type History interface {
+// Log reads the log of records a store holds (§2.3): what any store of
+// history answers, one that keeps only records too, such as a read-only
+// tier of older history below a server's store. Its methods may be called
+// from any goroutine, concurrently with Apply, and answer with what Apply
+// committed before they were called, or since. What they return may share
+// memory with the store, and callers do not modify it.
+type Log interface {
 	// History selects a slice of the log as §4.3.2 does.
 	History(ctx context.Context, p HistoryParams) (HistoryResult, error)
 	// Records returns the records of these log_ids that are held, in
@@ -180,6 +182,13 @@ type History interface {
 	// their snapshots and reaction sets, in ascending log_id order: the
 	// walk back through prev_log_id and prev_room_id in one call.
 	MessageRecords(ctx context.Context, messageIDs ...string) ([]Record, error)
+}
+
+// MessageState reads what a store holds of messages beside their records:
+// each one's current state, which changes as the message does, and the
+// index of its remote IDs, which only the store a server writes keeps. Its
+// methods are called as Log's are.
+type MessageState interface {
 	// Messages returns the state of these messages that are held, in
 	// ascending message_id order.
 	Messages(ctx context.Context, messageIDs ...string) ([]Message, error)
@@ -195,38 +204,60 @@ type History interface {
 	RemoteMessages(ctx context.Context, server string) ([]string, error)
 }
 
+// History is what a store answers about the history it holds: its log, and
+// its messages' state.
+type History interface {
+	Log
+	MessageState
+}
+
+// Reader is a store as one that only reads it sees it: its state and its
+// history, until Close. A Snapshot is one.
+type Reader interface {
+	// Load calls visit for every stored entry of the state, in no
+	// particular order.
+	Load(ctx context.Context, visit func(Entry) error) error
+	History
+	// Close releases the store; it must not be used afterwards.
+	Close() error
+}
+
 // Store keeps a server's state and history across restarts. A server calls
 // Load once as it starts, then Apply from one goroutine, in order, and
 // Close as it shuts down; History's methods from any goroutine.
 type Store interface {
-	// Load calls visit for every stored entry of the state, in no
-	// particular order.
-	Load(visit func(Entry) error) error
-	// Apply writes a batch atomically.
-	Apply(Batch) error
-	History
-	// Close releases the store; it must not be used afterwards.
-	Close() error
+	Reader
+	// Apply writes a batch atomically: all of it, or, when it fails,
+	// none. Each write puts or deletes by key, an entry by its kind and
+	// ID, a record by its log_id, a message by its message_id, so a batch
+	// applied again writes the same: a writer that cannot tell whether a
+	// batch that failed was written, such as when a network store timed
+	// out, may apply it again.
+	Apply(ctx context.Context, b Batch) error
 }
 
 // Locker is a Store that other processes could open at once, which takes
 // a lock that they cannot while it holds it, until Close. A server takes
 // it as it starts, and a command that writes, such as an import, before
 // it writes: a server keeps its state in memory and writes it through, so
-// another writer would go unseen, and be written over.
+// another writer would go unseen, and be written over. A Store that wraps
+// another, such as to count its calls, forwards Lock to the one it wraps
+// when that one is a Locker, and is one itself, or the lock is lost.
 type Locker interface {
-	Lock() error
+	Lock(ctx context.Context) error
 }
 
 // ErrLocked is the error of Lock while another process holds the lock.
 var ErrLocked = errors.New("store: another process holds the store's lock, such as a running aprond")
 
 // Snapshotter is a Store that can be read as it is at one moment while
-// others write it: Snapshot returns a store, which does not write, that
-// reads it as it was when Snapshot returned, until Close. Reading many
-// pages, as an export or a copy does, reads one state.
+// others write it: Snapshot returns a Reader that reads it as it was when
+// Snapshot returned, until Close. Reading many pages, as an export or a
+// copy does, reads one state. A snapshot holds back what the store would
+// reclaim of what was written since, such as SQLite's checkpoints of its
+// write-ahead log, so it is closed once read.
 type Snapshotter interface {
-	Snapshot() (Store, error)
+	Snapshot(ctx context.Context) (Reader, error)
 }
 
 // Open opens a store named by a URL-like string:

@@ -96,17 +96,17 @@ type ExportReport struct {
 // each room's history. st is a store of the format this aprond writes. It
 // reads a snapshot of st when st is a store.Snapshotter, so a server may
 // have st open and write it meanwhile; otherwise none should.
-func ExportArchive(ctx context.Context, st store.Store, w io.Writer, o ExportOptions) (ExportReport, error) {
+func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOptions) (ExportReport, error) {
 	var report ExportReport
 	if snapshotter, ok := st.(store.Snapshotter); ok {
-		snapshot, err := snapshotter.Snapshot()
+		snapshot, err := snapshotter.Snapshot(ctx)
 		if err != nil {
 			return report, err
 		}
 		defer snapshot.Close()
 		st = snapshot
 	}
-	entries, err := loadEntries(st)
+	entries, err := loadEntries(ctx, st)
 	if err != nil {
 		return report, err
 	}
@@ -388,9 +388,9 @@ func recordUsers(raw jsontext.Value) []string {
 }
 
 // loadEntries loads a store's entries, by kind and ID.
-func loadEntries(st store.Store) (map[string]map[string]jsontext.Value, error) {
+func loadEntries(ctx context.Context, st store.Reader) (map[string]map[string]jsontext.Value, error) {
 	entries := make(map[string]map[string]jsontext.Value)
-	err := st.Load(func(e store.Entry) error {
+	err := st.Load(ctx, func(e store.Entry) error {
 		if entries[e.Kind] == nil {
 			entries[e.Kind] = make(map[string]jsontext.Value)
 		}
@@ -496,11 +496,11 @@ type indexed struct {
 func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadCloser, error), o ImportOptions) (ImportReport, error) {
 	var report ImportReport
 	if locker, ok := st.(store.Locker); ok {
-		if err := locker.Lock(); err != nil {
+		if err := locker.Lock(ctx); err != nil {
 			return report, err
 		}
 	}
-	entries, err := loadEntries(st)
+	entries, err := loadEntries(ctx, st)
 	if err != nil {
 		return report, err
 	}
@@ -791,7 +791,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		if batch.Empty() {
 			return nil
 		}
-		err := st.Apply(batch)
+		err := st.Apply(ctx, batch)
 		batch = store.Batch{}
 		return err
 	}

@@ -18,7 +18,7 @@ import (
 func storedFormatOf(t *testing.T, st store.Store) string {
 	t.Helper()
 	var format string
-	_ = st.Load(func(e store.Entry) error {
+	_ = st.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryMeta && e.ID == entryFormat {
 			format = string(e.Value)
 		}
@@ -46,7 +46,7 @@ func TestStoreFormat(t *testing.T) {
 
 	// The stored shapes of a server before format versions.
 	old := store.NewMemory()
-	_ = old.Apply(store.Batch{Entries: loadStoredLog(t)})
+	_ = old.Apply(context.Background(), store.Batch{Entries: loadStoredLog(t)})
 	if storedFormatOf(t, old) != "" {
 		t.Fatal("the fixture says a format")
 	}
@@ -63,7 +63,7 @@ func TestStoreFormat(t *testing.T) {
 
 	// A store of format 1 opens, and says format 5 once opened.
 	one := store.NewMemory()
-	_ = one.Apply(store.Batch{Entries: append(loadStoredLog(t), store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)})})
+	_ = one.Apply(context.Background(), store.Batch{Entries: append(loadStoredLog(t), store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)})})
 	s, err = openTest(Config{Store: one})
 	if err != nil {
 		t.Fatal(err)
@@ -76,12 +76,12 @@ func TestStoreFormat(t *testing.T) {
 	}
 
 	newer := store.NewMemory()
-	_ = newer.Apply(store.Batch{Entries: []store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":6}`)}}})
+	_ = newer.Apply(context.Background(), store.Batch{Entries: []store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":6}`)}}})
 	if _, err := openTest(Config{Store: newer}); err == nil || !strings.Contains(err.Error(), "format version 6, newer than this aprond's 5") {
 		t.Fatalf("a newer store opened: %v", err)
 	}
 	broken := store.NewMemory()
-	_ = broken.Apply(store.Batch{Entries: []store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`"one"`)}}})
+	_ = broken.Apply(context.Background(), store.Batch{Entries: []store.Entry{{Kind: entryMeta, ID: entryFormat, Value: []byte(`"one"`)}}})
 	if _, err := openTest(Config{Store: broken}); err == nil {
 		t.Fatal("a store with no format version opened")
 	}
@@ -108,7 +108,7 @@ func storedEntry(t *testing.T, st store.Store, kind, id string) string {
 		return string(legacyRecord(got[0]))
 	}
 	var value string
-	_ = st.Load(func(e store.Entry) error {
+	_ = st.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == kind && e.ID == id {
 			value = string(e.Value)
 		}
@@ -144,7 +144,7 @@ func TestStoreUpgradeOwners(t *testing.T) {
 	}
 	delete(fields, "owner")
 	fields["bot"] = "maker"
-	_ = memory.Apply(store.Batch{Entries: []store.Entry{
+	_ = memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{
 		{Kind: users.EntryKind, ID: "helper-bot", Value: encodeJSON(fields)},
 		{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":1}`)},
 	}})
@@ -204,7 +204,7 @@ func TestStoreUpgradeRemotes(t *testing.T) {
 	fields["remotes"] = [][3]string{{ircAddress, "#general", "p0"}, {ircAddress, "#other", "x"}, {ircAddress, "#general", "p1"}}
 	memory = legacyStore(memory)
 	config.Store = memory
-	_ = memory.Apply(store.Batch{Entries: []store.Entry{
+	_ = memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{
 		{Kind: entryMessage, ID: id.String(), Value: encodeJSON(fields)},
 		{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":2}`)},
 	}})
@@ -303,7 +303,7 @@ func TestStoreUpgradeRecords(t *testing.T) {
 	memory = legacyStore(memory)
 	config.Store = memory
 	prev := regexp.MustCompile(`,"prev":[0-9]+`)
-	_ = memory.Load(func(e store.Entry) error {
+	_ = memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == roomlog.EntryKind && prev.Match(e.Value) {
 			upgrade = append(upgrade, store.Entry{Kind: e.Kind, ID: e.ID, Value: prev.ReplaceAll(e.Value, nil)})
 		}
@@ -312,7 +312,7 @@ func TestStoreUpgradeRecords(t *testing.T) {
 	if len(upgrade) != len(want)+4 {
 		t.Fatalf("%d records name the previous snapshot, want 4", len(upgrade)-len(want))
 	}
-	_ = memory.Apply(store.Batch{Entries: append(upgrade, store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":3}`)})})
+	_ = memory.Apply(context.Background(), store.Batch{Entries: append(upgrade, store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":3}`)})})
 	for _, when := range []string{"once upgraded", "after a restart", "after its next edit"} {
 		app, err := openTest(config)
 		if err != nil {
@@ -378,7 +378,7 @@ func TestUnreadableMessageRecord(t *testing.T) {
 	if err := app.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = memory.Apply(store.Batch{Records: []store.Record{roomlog.ToStore(&roomlog.Record{ID: bad, Kind: roomlog.KindMessage, Raw: []byte(`"x"`), Rooms: []string{"general"}})}})
+	_ = memory.Apply(context.Background(), store.Batch{Records: []store.Record{roomlog.ToStore(&roomlog.Record{ID: bad, Kind: roomlog.KindMessage, Raw: []byte(`"x"`), Rooms: []string{"general"}})}})
 	app, err = openTest(config)
 	if err != nil {
 		t.Fatal(err)

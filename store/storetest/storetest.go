@@ -27,7 +27,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store, reopen func(t *testi
 
 func apply(t *testing.T, s store.Store, b store.Batch) {
 	t.Helper()
-	if err := s.Apply(b); err != nil {
+	if err := s.Apply(context.Background(), b); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,7 +35,7 @@ func apply(t *testing.T, s store.Store, b store.Batch) {
 func load(t *testing.T, s store.Store) map[string]string {
 	t.Helper()
 	got := make(map[string]string)
-	if err := s.Load(func(e store.Entry) error {
+	if err := s.Load(context.Background(), func(e store.Entry) error {
 		got[e.Kind+"/"+e.ID] = string(e.Value)
 		return nil
 	}); err != nil {

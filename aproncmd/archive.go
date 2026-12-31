@@ -178,8 +178,14 @@ func copyStore(ctx context.Context, src store.Store, name string, stdout io.Writ
 		return err
 	}
 	defer dst.Close()
+	// Locked before it is found empty, so that nothing writes it between.
+	if locker, ok := dst.(store.Locker); ok {
+		if err := locker.Lock(ctx); err != nil {
+			return err
+		}
+	}
 	empty := true
-	_ = dst.Load(func(store.Entry) error {
+	_ = dst.Load(ctx, func(store.Entry) error {
 		empty = false
 		return io.EOF
 	})

@@ -72,7 +72,7 @@ func TestCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if err := held.Lock(); err != nil {
+	if err := held.Lock(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := run(second, "import", fixture); !errors.Is(err, store.ErrLocked) {

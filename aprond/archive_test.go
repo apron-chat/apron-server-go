@@ -84,7 +84,7 @@ func opener(b []byte) func() (io.ReadCloser, error) {
 // history_log_id on, raw.
 func roomHistory(t *testing.T, st store.Store, ids []string) map[string][]string {
 	t.Helper()
-	entries, err := loadEntries(st)
+	entries, err := loadEntries(context.Background(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 				t.Errorf("placeholders: %d, want the owner and the guest", report.Placeholders)
 			}
 			// Placeholders hold their user_ids without reserving them.
-			if entries, err := loadEntries(st); err != nil || len(entries[accounts.UsedKind]) != 0 {
+			if entries, err := loadEntries(context.Background(), st); err != nil || len(entries[accounts.UsedKind]) != 0 {
 				t.Errorf("user_ids reserved: %v, %v", entries[accounts.UsedKind], err)
 			}
 			if got, want := roomHistory(t, st, ids), roomHistory(t, src, ids); !reflect.DeepEqual(got, want) {

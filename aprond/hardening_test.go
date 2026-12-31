@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -112,7 +113,7 @@ func TestPasskeyLoginStoresTheSignCounter(t *testing.T) {
 
 	storedCounter := func() uint32 {
 		var counter uint32
-		err := memory.Load(func(e store.Entry) error {
+		err := memory.Load(context.Background(), func(e store.Entry) error {
 			var stored users.Stored
 			if e.Kind != entryUser || json.Unmarshal(e.Value, &stored) != nil || stored.Records["webauthn"] == nil {
 				return nil

@@ -205,7 +205,9 @@ func (w *Writer) run() {
 		b = w.merge(b)
 		err := w.Err()
 		if err == nil && !b.writes.Empty() {
-			if applyErr := w.store.Apply(b.writes); applyErr != nil {
+			// A write is never cancelled: the writer drains its queue as
+			// the server stops.
+			if applyErr := w.store.Apply(context.Background(), b.writes); applyErr != nil {
 				err = fmt.Errorf("%w: %w", w.failedErr, applyErr)
 				w.err.Store(&err)
 				w.logger.Error("cannot write to the store; the server writes nothing more", "error", applyErr)

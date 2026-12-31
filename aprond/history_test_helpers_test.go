@@ -112,6 +112,6 @@ func legacyStore(st *store.Memory) *store.Memory {
 	legacy := store.NewMemory()
 	entries := legacyEntries(st)
 	entries = append(entries, store.Entry{Kind: entryMeta, ID: entryFormat, Value: []byte(`{"version":4}`)})
-	_ = legacy.Apply(store.Batch{Entries: entries})
+	_ = legacy.Apply(context.Background(), store.Batch{Entries: entries})
 	return legacy
 }

@@ -1,6 +1,7 @@
 package aprond
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -206,7 +207,7 @@ func (s *Server) closeStoreLocked() {
 // returns the upload files the restored embeds hold.
 func (s *Server) restoreLocked() (map[string]bool, error) {
 	entries := make(map[string]map[string]jsontext.Value)
-	err := s.config.Store.Load(func(e store.Entry) error {
+	err := s.config.Store.Load(context.Background(), func(e store.Entry) error {
 		if entries[e.Kind] == nil {
 			entries[e.Kind] = make(map[string]jsontext.Value)
 		}

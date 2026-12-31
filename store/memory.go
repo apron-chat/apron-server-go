@@ -41,7 +41,7 @@ func NewMemory() *Memory {
 }
 
 // Load implements Store.
-func (m *Memory) Load(visit func(Entry) error) error {
+func (m *Memory) Load(_ context.Context, visit func(Entry) error) error {
 	m.mu.RLock()
 	var all []Entry
 	for kind, entries := range m.entries {
@@ -59,7 +59,7 @@ func (m *Memory) Load(visit func(Entry) error) error {
 }
 
 // Apply implements Store.
-func (m *Memory) Apply(batch Batch) error {
+func (m *Memory) Apply(_ context.Context, batch Batch) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, entry := range batch.Entries {

@@ -22,9 +22,9 @@ type failing struct {
 	failAt  int
 }
 
-func (f *failing) Load(func(store.Entry) error) error { return nil }
-func (f *failing) Close() error                       { return nil }
-func (f *failing) Apply(batch store.Batch) error {
+func (f *failing) Load(context.Context, func(store.Entry) error) error { return nil }
+func (f *failing) Close() error                                        { return nil }
+func (f *failing) Apply(ctx context.Context, batch store.Batch) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failAt > 0 && len(f.applied)+1 >= f.failAt {
@@ -53,7 +53,7 @@ func TestFencesWaitForEarlierBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []string
-	_ = st.Load(func(e store.Entry) error { ids = append(ids, e.ID); return nil })
+	_ = st.Load(context.Background(), func(e store.Entry) error { ids = append(ids, e.ID); return nil })
 	if len(ids) != 2 {
 		t.Fatalf("stored %v, want a and b", ids)
 	}
@@ -130,12 +130,12 @@ type blocking struct {
 	once             sync.Once
 }
 
-func (b *blocking) Apply(batch store.Batch) error {
+func (b *blocking) Apply(ctx context.Context, batch store.Batch) error {
 	b.once.Do(func() {
 		close(b.started)
 		<-b.release
 	})
-	return b.failing.Apply(batch)
+	return b.failing.Apply(ctx, batch)
 }
 
 // The batches that wait while the store applies one are applied as one

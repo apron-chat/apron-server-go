@@ -400,7 +400,7 @@ type countingStore struct {
 	batches, entries, bytes atomic.Int64
 }
 
-func (c *countingStore) Apply(batch store.Batch) error {
+func (c *countingStore) Apply(ctx context.Context, batch store.Batch) error {
 	c.batches.Add(1)
 	c.entries.Add(int64(batchLen(batch)))
 	for _, e := range batch.Entries {
@@ -412,7 +412,7 @@ func (c *countingStore) Apply(batch store.Batch) error {
 	for _, m := range batch.Messages {
 		c.bytes.Add(int64(len(m.MessageID) + len(m.Value)))
 	}
-	return c.Store.Apply(batch)
+	return c.Store.Apply(ctx, batch)
 }
 
 // batchLen counts the writes of a batch: entries, records, and messages.
@@ -440,9 +440,9 @@ var text200 = strings.Repeat("lorem ipsum dolor sit amet consectetur adipiscing 
 // back, and no entry of the state.
 type discardStore struct{ *store.Memory }
 
-func (d discardStore) Apply(batch store.Batch) error {
+func (d discardStore) Apply(ctx context.Context, batch store.Batch) error {
 	batch.Entries = nil
-	return d.Memory.Apply(batch)
+	return d.Memory.Apply(ctx, batch)
 }
 
 // batchStore is a countingStore that keeps the largest batch it applied.
@@ -451,11 +451,11 @@ type batchStore struct {
 	max atomic.Int64
 }
 
-func (s *batchStore) Apply(batch store.Batch) error {
+func (s *batchStore) Apply(ctx context.Context, batch store.Batch) error {
 	if n := int64(batchLen(batch)); n > s.max.Load() {
 		s.max.Store(n)
 	}
-	return s.countingStore.Apply(batch)
+	return s.countingStore.Apply(ctx, batch)
 }
 
 // longHistory is a store that holds n messages in general, made once for

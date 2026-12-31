@@ -941,7 +941,7 @@ func TestPushUnread(t *testing.T) {
 func TestPushAndStatusSurviveRestart(t *testing.T) {
 	memory := store.NewMemory()
 	_, keys := testSubscription(t)
-	if err := memory.Apply(store.Batch{Entries: []store.Entry{
+	if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{
 		{Kind: entryUser, ID: "erin", Value: encodeJSON(users.Stored{Name: "Erin", Passkey: jsontext.Value(`{"handle":"aA=="}`)})},
 		{Kind: entryUser, ID: "finn", Value: []byte(`{"name":"Finn","passkey":{"handle":"aA=="},"status":"invisible"}`)},
 		{Kind: entryUser, ID: "gail", Value: []byte(`{"name":"Gail","passkey":{"handle":"aQ=="},"status":"away"}`)},
@@ -990,7 +990,7 @@ func TestPushAndStatusSurviveRestart(t *testing.T) {
 	}
 	app.mu.RUnlock()
 	var stored []string
-	_ = memory.Load(func(e store.Entry) error {
+	_ = memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryPush {
 			stored = append(stored, e.ID)
 		}
@@ -1067,12 +1067,12 @@ func TestPushesPerUserDay(t *testing.T) {
 func TestDisabledPushIgnoresStoredRegistrations(t *testing.T) {
 	memory := store.NewMemory()
 	url := "https://push.example/erin"
-	if err := memory.Apply(store.Batch{Entries: []store.Entry{
+	if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{
 		{Kind: entryUser, ID: "erin", Value: encodeJSON(users.Stored{Name: "Erin", Passkey: jsontext.Value(`{"handle":"aA=="}`)})},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.Apply(store.Batch{Entries: pushEntries(&pushRegistration{User: "erin", Kind: "webpush", URL: url, Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()})}); err != nil {
+	if err := memory.Apply(context.Background(), store.Batch{Entries: pushEntries(&pushRegistration{User: "erin", Kind: "webpush", URL: url, Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()})}); err != nil {
 		t.Fatal(err)
 	}
 	pushesOf := func(app *Server) int {
@@ -1318,12 +1318,12 @@ func TestShutdownStopsTimers(t *testing.T) {
 // upgrade to store format 4 (format.go), as from this store of format 1.
 func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	memory := store.NewMemory()
-	if err := memory.Apply(store.Batch{Entries: []store.Entry{
+	if err := memory.Apply(context.Background(), store.Batch{Entries: []store.Entry{
 		{Kind: entryUser, ID: "erin", Value: encodeJSON(users.Stored{Name: "Erin", Passkey: jsontext.Value(`{"handle":"aA=="}`)})},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.Apply(store.Batch{Entries: pushEntries(
+	if err := memory.Apply(context.Background(), store.Batch{Entries: pushEntries(
 		&pushRegistration{User: "erin", Kind: push.WebPush, URL: "https://push.example/erin", Keys: newTestKeys(), Triggers: defaultTriggers, Renewed: time.Now()},
 		&pushRegistration{User: "erin", Kind: "future", URL: "https://future.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
 		&pushRegistration{User: "erin", Kind: "relay", URL: "https://relay.example/erin", Triggers: defaultTriggers, Renewed: time.Now()},
@@ -1339,7 +1339,7 @@ func TestStoredRegistrationOfUnknownKind(t *testing.T) {
 	}
 	stop()
 	var stored []string
-	if err := memory.Load(func(e store.Entry) error {
+	if err := memory.Load(context.Background(), func(e store.Entry) error {
 		if e.Kind == entryPush {
 			stored = append(stored, e.ID)
 		}

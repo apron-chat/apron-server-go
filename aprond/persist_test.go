@@ -224,7 +224,7 @@ func TestRestoreAfterACrash(t *testing.T) {
 	pending := postEmbeds(t, guest, "pending", map[string]any{"room_id": "general", "body": map[string]any{"text": "soon", "embeds": []any{map[string]any{"kind": "upload"}}}})
 	app.mu.Lock()
 	crashed := store.NewMemory()
-	if err := crashed.Apply(app.dumpLocked()); err != nil {
+	if err := crashed.Apply(context.Background(), app.dumpLocked()); err != nil {
 		t.Fatal(err)
 	}
 	app.mu.Unlock()
@@ -424,7 +424,7 @@ func TestLargeRoomEntryLags(t *testing.T) {
 	poster := bs.guest()
 	storedLatest := func() string {
 		var latest string
-		_ = st.Load(func(e store.Entry) error {
+		_ = st.Load(context.Background(), func(e store.Entry) error {
 			if e.Kind == entryRoom && e.ID == defaultRoomID {
 				var room struct {
 					LatestID int64 `json:"latest_id"`

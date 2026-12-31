@@ -17,13 +17,13 @@ func ExampleOpen() {
 		log.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.Apply(store.Batch{
+	if err := s.Apply(context.Background(), store.Batch{
 		Entries: []store.Entry{{Kind: "note", ID: "1", Value: []byte(`"hello"`)}},
 		Records: []store.Record{{LogID: 7, Kind: store.KindMessage, RoomIDs: []string{"general"}, MessageID: "7", Raw: []byte(`{"log_id":"7"}`)}},
 	}); err != nil {
 		log.Fatal(err)
 	}
-	s.Load(func(e store.Entry) error {
+	s.Load(context.Background(), func(e store.Entry) error {
 		fmt.Printf("%s/%s = %s\n", e.Kind, e.ID, e.Value)
 		return nil
 	})

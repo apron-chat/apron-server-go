@@ -16,14 +16,14 @@ const copyPage = 5000
 // replaces; it leaves what dst holds beside it as it is. It reads a
 // snapshot of src when src is a Snapshotter, so src may be written
 // meanwhile, and takes dst's lock when dst is a Locker.
-func Copy(ctx context.Context, dst Store, src Store) error {
+func Copy(ctx context.Context, dst Store, src Reader) error {
 	if locker, ok := dst.(Locker); ok {
-		if err := locker.Lock(); err != nil {
+		if err := locker.Lock(ctx); err != nil {
 			return err
 		}
 	}
 	if snapshotter, ok := src.(Snapshotter); ok {
-		snapshot, err := snapshotter.Snapshot()
+		snapshot, err := snapshotter.Snapshot(ctx)
 		if err != nil {
 			return err
 		}
@@ -31,7 +31,7 @@ func Copy(ctx context.Context, dst Store, src Store) error {
 		src = snapshot
 	}
 	var first Batch
-	if err := src.Load(func(e Entry) error {
+	if err := src.Load(ctx, func(e Entry) error {
 		first.Entries = append(first.Entries, e)
 		return nil
 	}); err != nil {
@@ -42,7 +42,7 @@ func Copy(ctx context.Context, dst Store, src Store) error {
 		if pending.Empty() {
 			return nil
 		}
-		err := dst.Apply(pending)
+		err := dst.Apply(ctx, pending)
 		pending = Batch{}
 		return err
 	}

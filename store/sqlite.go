@@ -24,6 +24,13 @@ import (
 type SQLite struct {
 	path, dsn string
 	db, read  *sql.DB
+	// reader is what reads prepare their statements on: the read pool,
+	// or a snapshot's one connection, conn, which holds its transaction.
+	reader interface {
+		PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
+		QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	}
+	conn *sql.Conn
 	// snapshot is set on a store of Snapshot's, which reads in one
 	// transaction and does not write.
 	snapshot bool
@@ -117,7 +124,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	read.SetMaxOpenConns(readConnections)
 	read.SetMaxIdleConns(readConnections)
-	s := &SQLite{path: path, dsn: dsn, db: db, read: read}
+	s := &SQLite{path: path, dsn: dsn, db: db, read: read, reader: read}
 	prepare := func(stmt **sql.Stmt, query string) {
 		if err == nil {
 			*stmt, err = db.Prepare(query)
@@ -150,8 +157,12 @@ func OpenSQLite(path string) (*SQLite, error) {
 func (s *SQLite) Path() string { return s.path }
 
 // Load implements Store.
-func (s *SQLite) Load(visit func(Entry) error) error {
-	rows, err := s.db.Query(`SELECT kind, id, value FROM entries`)
+func (s *SQLite) Load(ctx context.Context, visit func(Entry) error) error {
+	reader := s.reader
+	if !s.snapshot {
+		reader = s.db // what Apply wrote last, on the same connection
+	}
+	rows, err := reader.QueryContext(ctx, `SELECT kind, id, value FROM entries`)
 	if err != nil {
 		return err
 	}
@@ -169,11 +180,11 @@ func (s *SQLite) Load(visit func(Entry) error) error {
 }
 
 // Apply implements Store, in one transaction.
-func (s *SQLite) Apply(batch Batch) error {
+func (s *SQLite) Apply(ctx context.Context, batch Batch) error {
 	if s.snapshot {
 		return errors.New("store: a snapshot is read-only")
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -282,7 +293,7 @@ func (s *SQLite) query(ctx context.Context, query string) (*sql.Stmt, error) {
 	if stmt, ok := s.queries.Load(query); ok {
 		return stmt.(*sql.Stmt), nil
 	}
-	stmt, err := s.read.PrepareContext(ctx, query)
+	stmt, err := s.reader.PrepareContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -623,7 +634,10 @@ func (s *SQLite) Close() error {
 	})
 	var err error
 	if s.snapshot {
-		_, err = s.db.Exec(`ROLLBACK`)
+		_, err = s.conn.ExecContext(context.Background(), `ROLLBACK`)
+		if connErr := s.conn.Close(); err == nil {
+			err = connErr
+		}
 	} else {
 		err = s.read.Close()
 	}
@@ -643,7 +657,7 @@ func (s *SQLite) Close() error {
 // the process ends: a crash leaves no lock behind. It fails with
 // ErrLocked while another process holds it. On a system without file
 // locks it does nothing.
-func (s *SQLite) Lock() error {
+func (s *SQLite) Lock(context.Context) error {
 	if s.lock != nil {
 		return nil
 	}
@@ -670,10 +684,12 @@ func (s *SQLite) Unlock() error {
 	return err
 }
 
-// Snapshot implements Snapshotter: a store that reads the database as it
-// is now, in one read transaction on a connection of its own, which
-// writes do not wait for. It does not write; Close ends the transaction.
-func (s *SQLite) Snapshot() (Store, error) {
+// Snapshot implements Snapshotter: a Reader of the database as it is now,
+// in one read transaction on a connection of its own, which writes do not
+// wait for. Close ends the transaction. While it is open, SQLite cannot
+// checkpoint its write-ahead log past it, which grows with what is written
+// meanwhile.
+func (s *SQLite) Snapshot(ctx context.Context) (Reader, error) {
 	if s.snapshot {
 		return nil, errors.New("store: a snapshot of a snapshot")
 	}
@@ -681,19 +697,25 @@ func (s *SQLite) Snapshot() (Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// One connection, kept open, holds the transaction.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-	db.SetConnMaxIdleTime(0)
-	var n int
-	if _, err = db.Exec(`BEGIN`); err == nil {
-		// A transaction reads from its first read on, in WAL mode.
-		err = db.QueryRow(`SELECT count(*) FROM entries`).Scan(&n)
-	}
+	// The transaction is the connection's, which the snapshot holds.
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{path: s.path, dsn: s.dsn, db: db, read: db, snapshot: true}, nil
+	var n int
+	if _, err = conn.ExecContext(ctx, `BEGIN`); err == nil {
+		// A transaction reads from its first read on, in WAL mode.
+		err = conn.QueryRowContext(ctx, `SELECT count(*) FROM entries`).Scan(&n)
+	}
+	if err != nil {
+		conn.Close()
+		db.Close()
+		return nil, err
+	}
+	return snapshot{&SQLite{path: s.path, dsn: s.dsn, db: db, reader: conn, conn: conn, snapshot: true}}, nil
 }
+
+// snapshot is a Reader of Snapshot's: the SQLite as no more than one, so
+// that it is not a Store.
+type snapshot struct{ Reader }
