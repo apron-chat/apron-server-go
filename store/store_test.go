@@ -51,34 +51,39 @@ func TestOpenUnknown(t *testing.T) {
 
 func TestSQLiteLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "aprond.db")
-	a, err := store.OpenSQLite(path)
+	a, err := store.Open("sqlite:" + path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Lock(context.Background()); err != nil {
-		t.Fatal(err)
+	if _, err := store.Open("sqlite:" + path); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("open while another has it: %v", err)
 	}
-	if err := a.Lock(context.Background()); err != nil {
-		t.Fatalf("locking again: %v", err)
-	}
-	b, err := store.OpenSQLite(path)
+	// A reader takes no lock.
+	r, err := store.OpenReader(context.Background(), "sqlite:"+path)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reader while another has it: %v", err)
 	}
-	defer b.Close()
-	if err := b.Lock(context.Background()); !errors.Is(err, store.ErrLocked) {
-		t.Fatalf("lock while another holds it: %v", err)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Lock(context.Background()); err != nil {
-		t.Fatalf("lock after the other closed: %v", err)
+	b, err := store.Open("sqlite:" + path)
+	if err != nil {
+		t.Fatalf("open after the other closed: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.OpenReader(context.Background(), "sqlite:"+filepath.Join(t.TempDir(), "missing.db")); err == nil {
+		t.Fatal("a reader of no database")
 	}
 }
 
-func TestSQLiteSnapshot(t *testing.T) {
-	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "aprond.db"))
+func TestSQLiteReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aprond.db")
+	s, err := store.OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +99,7 @@ func TestSQLiteSnapshot(t *testing.T) {
 		}
 	}
 	put("a", 1)
-	snapshot, err := s.Snapshot(context.Background())
+	snapshot, err := store.OpenReader(context.Background(), "sqlite:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}

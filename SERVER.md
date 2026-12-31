@@ -419,8 +419,12 @@ ID (`ext.remote`). A read the store fails is an error, never a part of a
 page that would pass for all of it: a `history` request replies with an
 error, a follower reads again, and a retention pass stops where it is.
 `Apply` writes a batch whole or not at all, by key, so one applied again
-writes the same. `store.Reader` is a store that only reads, as a snapshot
-is (`store.Snapshotter`):
+writes the same. What a read returns is the caller's. The server reads
+history without its lock: what it has written that the store has not yet
+applied, it keeps in a copy-on-write view, which a read takes before it
+asks the store. `store.Open` opens a store to write, locked so that one
+process at a time has it, and `store.OpenReader` one to read only, as it
+is at one moment, without the lock (`store.Reader`):
 
 - `sqlite:<path>` ([modernc.org/sqlite](https://modernc.org/sqlite), pure
   Go) keeps them in tables of a WAL-mode database file, indexed by room,
@@ -558,14 +562,14 @@ ending in `.gz` compresses it with gzip), and `aprond import <file>...`
 adds the rooms of archives to it, gzipped or not. An import needs a store
 that no server has open: aprond keeps its state in memory and writes it
 through, so it would not see what an import writes, and would write over
-it. A store that another process could open implements `store.Locker`,
-and aprond takes its lock as it starts, as an import does before it
-writes; `sqlite:` locks a file beside the database, `<path>.lock`, which
-the operating system releases when the process ends, so a crash leaves no
-lock behind. An import into the store of a running aprond fails
-(`store.ErrLocked`): stop aprond first. An export and a copy only read,
-from one snapshot of the store when it implements `store.Snapshotter`, as
-`sqlite:` does with one read transaction, so they run beside aprond. They move a history between
+it. `store.Open` locks a store that another process could open, as aprond
+and an import do: `sqlite:` locks a file beside the database,
+`<path>.lock`, which the operating system releases when the process ends,
+so a crash leaves no lock behind. An import into the store of a running
+aprond fails (`store.ErrLocked`): stop aprond first. An export and the
+source of a copy only read, opened with `store.OpenReader`, which reads one
+state of the store, as `sqlite:` does with one read transaction, so they
+run beside aprond. They move a history between
 servers, and between aprond and apron-server-cloudflare, whose backups
 are archives of the same layout: each imports the other's (aprond's
 `TestArchiveFromCloudflare`, and apron-server-cloudflare's

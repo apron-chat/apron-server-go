@@ -22,8 +22,8 @@ import (
 // by message, and by remote ID. Writes go through one connection; reads,
 // which do not block the writer, through a pool of their own.
 type SQLite struct {
-	path, dsn string
-	db, read  *sql.DB
+	path     string
+	db, read *sql.DB
 	// reader is what reads prepare their statements on: the read pool,
 	// or a snapshot's one connection, conn, which holds its transaction.
 	reader interface {
@@ -31,10 +31,10 @@ type SQLite struct {
 		QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	}
 	conn *sql.Conn
-	// snapshot is set on a store of Snapshot's, which reads in one
-	// transaction and does not write.
+	// snapshot is set on a reader of OpenSQLiteReader's, which reads in
+	// one transaction and does not write.
 	snapshot bool
-	// lock is the lock file Lock holds, released on Close.
+	// lock is the lock file OpenSQLite holds, released on Close.
 	lock *os.File
 	// The statements of Apply, prepared once on the writer's connection.
 	putEntry, delEntry                            *sql.Stmt
@@ -93,14 +93,42 @@ CREATE INDEX IF NOT EXISTS message_remotes_message_id ON message_remotes (messag
 // readConnections bounds the read pool's connections.
 const readConnections = 4
 
-// OpenSQLite opens or creates the database at path.
+// OpenSQLite opens or creates the database at path, to write: it holds an
+// exclusive lock on a file beside it, its path and .lock, until Close,
+// failing with ErrLocked while another process holds it. The operating
+// system releases the lock when the process ends, so a crash leaves none
+// behind. On a system without file locks it takes none.
 func OpenSQLite(path string) (*SQLite, error) {
 	if dir := filepath.Dir(path); dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(lock); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	s, err := openSQLite(path)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	s.lock = lock
+	return s, nil
+}
+
+// sqliteDSN is the data source name of the database at path.
+func sqliteDSN(path string) string {
+	return "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+}
+
+// openSQLite opens or creates the database at path, without its lock.
+func openSQLite(path string) (*SQLite, error) {
+	dsn := sqliteDSN(path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -124,7 +152,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 	}
 	read.SetMaxOpenConns(readConnections)
 	read.SetMaxIdleConns(readConnections)
-	s := &SQLite{path: path, dsn: dsn, db: db, read: read, reader: read}
+	s := &SQLite{path: path, db: db, read: read, reader: read}
 	prepare := func(stmt **sql.Stmt, query string) {
 		if err == nil {
 			*stmt, err = db.Prepare(query)
@@ -651,52 +679,20 @@ func (s *SQLite) Close() error {
 	return err
 }
 
-// Lock implements Locker with an exclusive lock on a file beside the
-// database, its path and .lock, which the operating system releases when
-// the process ends: a crash leaves no lock behind. It fails with
-// ErrLocked while another process holds it. On a system without file
-// locks it does nothing.
-func (s *SQLite) Lock(context.Context) error {
-	if s.lock != nil {
-		return nil
+// OpenSQLiteReader opens the database at path to read only, as it is now
+// (OpenReader): in one read transaction on a connection of its own, which
+// writes do not wait for. Close ends the transaction. While it is open,
+// SQLite cannot checkpoint its write-ahead log past it, which grows with
+// what is written meanwhile.
+func OpenSQLiteReader(ctx context.Context, path string) (Reader, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
 	}
-	f, err := os.OpenFile(s.path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := lockFile(f); err != nil {
-		f.Close()
-		return fmt.Errorf("%s: %w", s.path, err)
-	}
-	s.lock = f
-	return nil
-}
-
-// Unlock releases the lock Lock took, as the end of the process would,
-// such as for a test that stands for a crash while the store stays open.
-func (s *SQLite) Unlock() error {
-	if s.lock == nil {
-		return nil
-	}
-	err := s.lock.Close()
-	s.lock = nil
-	return err
-}
-
-// Snapshot implements Snapshotter: a Reader of the database as it is now,
-// in one read transaction on a connection of its own, which writes do not
-// wait for. Close ends the transaction. While it is open, SQLite cannot
-// checkpoint its write-ahead log past it, which grows with what is written
-// meanwhile.
-func (s *SQLite) Snapshot(ctx context.Context) (Reader, error) {
-	if s.snapshot {
-		return nil, errors.New("store: a snapshot of a snapshot")
-	}
-	db, err := sql.Open("sqlite", s.dsn+"&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", sqliteDSN(path)+"&_pragma=query_only(1)")
 	if err != nil {
 		return nil, err
 	}
-	// The transaction is the connection's, which the snapshot holds.
+	// The transaction is the connection's, which the reader holds.
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		db.Close()
@@ -710,11 +706,11 @@ func (s *SQLite) Snapshot(ctx context.Context) (Reader, error) {
 	if err != nil {
 		conn.Close()
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
-	return snapshot{&SQLite{path: s.path, dsn: s.dsn, db: db, reader: conn, conn: conn, snapshot: true}}, nil
+	return snapshot{&SQLite{path: path, db: db, reader: conn, conn: conn, snapshot: true}}, nil
 }
 
-// snapshot is a Reader of Snapshot's: the SQLite as no more than one, so
-// that it is not a Store.
+// snapshot is a Reader of OpenSQLiteReader's: the SQLite as no more than
+// one, so that it is not a Store.
 type snapshot struct{ Reader }

@@ -40,29 +40,35 @@ func runCommand(ctx context.Context, args []string, options Options, stdout io.W
 	if len(args) < 2 || args[0] == "export" && len(args) != 2 {
 		return true, usage()
 	}
-	st, err := store.Open(options.Store)
-	if err != nil {
-		return true, err
-	}
-	defer st.Close()
-	switch args[0] {
-	case "export":
-		return true, exportArchive(ctx, st, args[1], options, stdout)
-	case "import":
+	if args[0] == "import" {
+		// Written, so locked: it fails while aprond has the store open.
+		st, err := store.Open(options.Store)
+		if err != nil {
+			return true, err
+		}
+		defer st.Close()
 		for _, path := range args[1:] {
 			if err := importArchive(ctx, st, path, stdout); err != nil {
 				return true, fmt.Errorf("%s: %w", path, err)
 			}
 		}
 		return true, nil
-	default:
-		return true, copyStore(ctx, st, args[2], stdout)
 	}
+	// Only read, as it is at one moment: aprond may have it open.
+	st, err := store.OpenReader(ctx, options.Store)
+	if err != nil {
+		return true, err
+	}
+	defer st.Close()
+	if args[0] == "export" {
+		return true, exportArchive(ctx, st, args[1], options, stdout)
+	}
+	return true, copyStore(ctx, st, args[2], stdout)
 }
 
 // exportArchive writes the store's history to path, - for stdout,
 // compressed with gzip when path ends in .gz.
-func exportArchive(ctx context.Context, st store.Store, path string, options Options, stdout io.Writer) (err error) {
+func exportArchive(ctx context.Context, st store.Reader, path string, options Options, stdout io.Writer) (err error) {
 	var w io.Writer = stdout
 	var f *os.File
 	if path != "-" {
@@ -172,7 +178,7 @@ type readCloser struct {
 
 // copyStore copies the store to the one that name names, which must hold
 // nothing.
-func copyStore(ctx context.Context, src store.Store, name string, stdout io.Writer) error {
+func copyStore(ctx context.Context, src store.Reader, name string, stdout io.Writer) error {
 	if name == "memory" {
 		return errors.New("a copy to memory keeps nothing: name a store such as sqlite:other.db")
 	}
@@ -180,13 +186,8 @@ func copyStore(ctx context.Context, src store.Store, name string, stdout io.Writ
 	if err != nil {
 		return err
 	}
+	// Open, so locked, before it is found empty: nothing writes it between.
 	defer dst.Close()
-	// Locked before it is found empty, so that nothing writes it between.
-	if locker, ok := dst.(store.Locker); ok {
-		if err := locker.Lock(ctx); err != nil {
-			return err
-		}
-	}
 	empty := true
 	_ = dst.Load(ctx, func(store.Entry) error {
 		empty = false

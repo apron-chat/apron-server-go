@@ -65,16 +65,13 @@ func TestCommands(t *testing.T) {
 		t.Fatalf("copied history: %d records, %v", len(page.Records), err)
 	}
 
-	// While a server holds a store's lock, an import refuses, and an export
+	// While a server has a store open, an import refuses, and an export
 	// and a copy read a snapshot.
 	held, err := store.OpenSQLite(filepath.Join(dir, "second.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if err := held.Lock(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := run(second, "import", fixture); !errors.Is(err, store.ErrLocked) {
 		t.Fatalf("import into a store a server holds: %v", err)
 	}

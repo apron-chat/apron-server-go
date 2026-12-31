@@ -94,19 +94,11 @@ type ExportReport struct {
 
 // ExportArchive writes the history st holds to w as one archive: every
 // room, the users their members and records name, and every record of
-// each room's history. st is a store of the format this aprond writes. It
-// reads a snapshot of st when st is a store.Snapshotter, so a server may
-// have st open and write it meanwhile; otherwise none should.
+// each room's history. st is a store of the format this aprond writes. To
+// export a store that a server has open and writes meanwhile, st is opened
+// with store.OpenReader, which reads one state of it.
 func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOptions) (ExportReport, error) {
 	var report ExportReport
-	if snapshotter, ok := st.(store.Snapshotter); ok {
-		snapshot, err := snapshotter.Snapshot(ctx)
-		if err != nil {
-			return report, err
-		}
-		defer snapshot.Close()
-		st = snapshot
-	}
 	entries, err := loadEntries(ctx, st)
 	if err != nil {
 		return report, err
@@ -521,16 +513,11 @@ type indexed struct {
 // for their users: placeholders for those who have none. open is called
 // twice, as the archive is read twice. st is a store that no server has
 // open: a server keeps its state in memory, and would not see what the
-// import writes, and would write over it. So it first takes st's lock
-// when st is a store.Locker, failing with store.ErrLocked while a server
-// holds it, and holds it until st is closed.
+// import writes, and would write over it. store.Open locks a store that
+// another process could open, so that one opened while a server has it
+// fails with store.ErrLocked.
 func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadCloser, error), o ImportOptions) (ImportReport, error) {
 	var report ImportReport
-	if locker, ok := st.(store.Locker); ok {
-		if err := locker.Lock(ctx); err != nil {
-			return report, err
-		}
-	}
 	entries, err := loadEntries(ctx, st)
 	if err != nil {
 		return report, err

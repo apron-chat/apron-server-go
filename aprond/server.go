@@ -503,19 +503,6 @@ func Open(config Config) (*Server, error) {
 	if config.Store == nil {
 		config.Store = store.NewMemory()
 	}
-	// The server keeps its state in memory and writes it through: no other
-	// process may write the store meanwhile (store.Locker).
-	switch st := config.Store.(type) {
-	case store.Locker:
-		if err := st.Lock(context.Background()); err != nil {
-			return fail(err)
-		}
-	case *store.Memory:
-		// No other process can open it.
-	default:
-		// Such as one that wraps a Locker without forwarding Lock.
-		logger.Warn("the store takes no lock (store.Locker): nothing stops another process, such as an import, from writing it while the server runs", "store", fmt.Sprintf("%T", st))
-	}
 	log := roomlog.NewLog(config.Store)
 	s := &Server{
 		config:      config,

@@ -1567,7 +1567,7 @@ func expectStored(t *testing.T, app *Server, path, userID string, want func(user
 	if err := app.Sync(ctx); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
-	s, err := store.OpenSQLite(path)
+	s, err := store.OpenReader(ctx, "sqlite:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1658,11 +1658,19 @@ func TestSeenAfterCrash(t *testing.T) {
 		return u.Shown && u.Seen == 0 && u.Status != nil && *u.Status == ""
 	})
 	crashed := time.Now().UnixMilli()
-	// The crash ends its process, which releases the store's lock.
-	if err := app.config.Store.(*store.SQLite).Unlock(); err != nil {
+	// What the crash leaves is the store as it is, which a copy keeps,
+	// for another server to start on while this one goes on unseen.
+	path = filepath.Join(dir, "crashed.db")
+	crash, err := store.OpenReader(context.Background(), "sqlite:"+filepath.Join(dir, "aprond.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	restarted, httpServer, _ := startWithStore(t, open(), filepath.Join(dir, "uploads"))
+	copied := open()
+	if err := store.Copy(context.Background(), copied, crash); err != nil {
+		t.Fatal(err)
+	}
+	_ = crash.Close()
+	restarted, httpServer, _ := startWithStore(t, copied, filepath.Join(dir, "uploads"))
 	restored := time.Now().UnixMilli()
 	g := dialTestClient(t, httpServer)
 	g.drain(t)

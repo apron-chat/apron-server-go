@@ -13,23 +13,10 @@ const copyPage = 5000
 // Copy writes everything src holds into dst: its entries, records, and
 // messages, as batches of at most copyPage records or messages each, the
 // entries with the first. dst may hold some of it already, which Copy
-// replaces; it leaves what dst holds beside it as it is. It reads a
-// snapshot of src when src is a Snapshotter, so src may be written
-// meanwhile, and takes dst's lock when dst is a Locker.
+// replaces; it leaves what dst holds beside it as it is. To copy a store
+// that another process may write meanwhile, src is opened with OpenReader,
+// which reads one state of it.
 func Copy(ctx context.Context, dst Store, src Reader) error {
-	if locker, ok := dst.(Locker); ok {
-		if err := locker.Lock(ctx); err != nil {
-			return err
-		}
-	}
-	if snapshotter, ok := src.(Snapshotter); ok {
-		snapshot, err := snapshotter.Snapshot(ctx)
-		if err != nil {
-			return err
-		}
-		defer snapshot.Close()
-		src = snapshot
-	}
 	var first Batch
 	if err := src.Load(ctx, func(e Entry) error {
 		first.Entries = append(first.Entries, e)

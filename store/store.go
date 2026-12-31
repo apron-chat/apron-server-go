@@ -233,44 +233,59 @@ type Store interface {
 	Apply(ctx context.Context, b Batch) error
 }
 
-// Locker is a Store that other processes could open at once, which takes
-// a lock that they cannot while it holds it, until Close. A server takes
-// it as it starts, and a command that writes, such as an import, before
-// it writes: a server keeps its state in memory and writes it through, so
-// another writer would go unseen, and be written over. A Store that wraps
-// another, such as to count its calls, forwards Lock to the one it wraps
-// when that one is a Locker, and is one itself, or the lock is lost.
-type Locker interface {
-	Lock(ctx context.Context) error
-}
+// ErrLocked is the error of opening a store to write while another
+// process has it open to write, such as a running aprond.
+var ErrLocked = errors.New("store: another process has the store open to write, such as a running aprond")
 
-// ErrLocked is the error of Lock while another process holds the lock.
-var ErrLocked = errors.New("store: another process holds the store's lock, such as a running aprond")
-
-// Snapshotter is a Store that can be read as it is at one moment while
-// others write it: Snapshot returns a Reader that reads it as it was when
-// Snapshot returned, until Close. Reading many pages, as an export or a
-// copy does, reads one state. A snapshot holds back what the store would
-// reclaim of what was written since, such as SQLite's checkpoints of its
-// write-ahead log, so it is closed once read.
-type Snapshotter interface {
-	Snapshot(ctx context.Context) (Reader, error)
-}
-
-// Open opens a store named by a URL-like string:
+// Open opens a store to write, named by a URL-like string:
 //
 //	memory             entries kept only in this process
 //	sqlite:<path>      a SQLite database file, created if missing
+//
+// A store that another process could open is locked while it is open, so
+// that only one process writes it, failing with ErrLocked while another
+// has it: a server keeps its state in memory and writes it through, so
+// another writer would go unseen, and be written over.
 func Open(name string) (Store, error) {
-	scheme, path, _ := strings.Cut(name, ":")
+	scheme, path, err := parseName(name)
+	if err != nil {
+		return nil, err
+	}
+	if scheme == "memory" {
+		return NewMemory(), nil
+	}
+	return OpenSQLite(path)
+}
+
+// OpenReader opens a store named as Open's are, to read only, as it is at
+// one moment, while another process may write it: reading many pages, as
+// an export or a copy does, reads one state. It takes no lock and creates
+// nothing. A reader holds back what the store would reclaim of what is
+// written meanwhile, such as SQLite's checkpoints of its write-ahead log,
+// so it is closed once read. A memory store's reader is empty, as no other
+// process's memory is.
+func OpenReader(ctx context.Context, name string) (Reader, error) {
+	scheme, path, err := parseName(name)
+	if err != nil {
+		return nil, err
+	}
+	if scheme == "memory" {
+		return NewMemory(), nil
+	}
+	return OpenSQLiteReader(ctx, path)
+}
+
+// parseName splits a store's name into its scheme and path.
+func parseName(name string) (scheme, path string, err error) {
+	scheme, path, _ = strings.Cut(name, ":")
 	switch scheme {
 	case "memory":
-		return NewMemory(), nil
+		return scheme, "", nil
 	case "sqlite":
 		if path == "" {
-			return nil, errors.New("sqlite store needs a path, such as sqlite:aprond.db")
+			return "", "", errors.New("sqlite store needs a path, such as sqlite:aprond.db")
 		}
-		return OpenSQLite(strings.TrimPrefix(path, "//"))
+		return scheme, strings.TrimPrefix(path, "//"), nil
 	}
-	return nil, fmt.Errorf("unknown store %q; use memory or sqlite:<path>", name)
+	return "", "", fmt.Errorf("unknown store %q; use memory or sqlite:<path>", name)
 }
