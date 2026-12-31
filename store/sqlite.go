@@ -353,7 +353,10 @@ func (s *SQLite) History(ctx context.Context, p HistoryParams) (HistoryResult, e
 	}
 	var records []Record
 	var more bool
-	if len(p.RoomIDs) == 0 {
+	if !p.AllRooms && len(p.RoomIDs) == 0 {
+		return HistoryResult{}, nil
+	}
+	if p.AllRooms {
 		stmt, err := s.query(ctx, `SELECT `+columns+` FROM records WHERE log_id BETWEEN ? AND ?`+kindFilter("kind", p.Kinds)+` ORDER BY log_id `+order+` LIMIT ?`)
 		if err != nil {
 			return HistoryResult{}, err

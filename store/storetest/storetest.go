@@ -125,9 +125,10 @@ func testHistory(t *testing.T, s store.Store) {
 		want []int64
 		more bool
 	}{
-		{"whole log newest", store.HistoryParams{Limit: 3}, []int64{23, 24, 25}, true},
-		{"whole log oldest", store.HistoryParams{After: at(0), Limit: 3}, []int64{10, 11, 12}, true},
-		{"whole log all", store.HistoryParams{}, ids(records), false},
+		{"whole log newest", store.HistoryParams{AllRooms: true, Limit: 3}, []int64{23, 24, 25}, true},
+		{"whole log oldest", store.HistoryParams{AllRooms: true, After: at(0), Limit: 3}, []int64{10, 11, 12}, true},
+		{"whole log all", store.HistoryParams{AllRooms: true}, ids(records), false},
+		{"no rooms", store.HistoryParams{Limit: 3}, nil, false},
 		{"room a newest", store.HistoryParams{RoomIDs: []string{"a"}, Limit: 2}, []int64{19, 20}, true},
 		{"room b from after", store.HistoryParams{RoomIDs: []string{"b"}, After: at(0), Limit: 2}, []int64{20, 21}, true},
 		{"bounds inclusive", store.HistoryParams{RoomIDs: []string{"a"}, After: at(12), Before: at(14)}, []int64{12, 13, 14}, false},
@@ -138,10 +139,10 @@ func testHistory(t *testing.T, s store.Store) {
 		{"rooms merged exactly", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 16}, ids(records), false},
 		{"unknown room", store.HistoryParams{RoomIDs: []string{"c"}, Limit: 5}, []int64{}, false},
 		{"kinds", store.HistoryParams{RoomIDs: []string{"a"}, Kinds: []store.Kind{store.KindMembership}}, []int64{15}, false},
-		{"kinds whole log", store.HistoryParams{Kinds: []store.Kind{store.KindMembership}, Limit: 1}, []int64{15}, false},
+		{"kinds whole log", store.HistoryParams{AllRooms: true, Kinds: []store.Kind{store.KindMembership}, Limit: 1}, []int64{15}, false},
 		{"empty bounds", store.HistoryParams{RoomIDs: []string{"a"}, After: at(30)}, []int64{}, false},
 		{"floor backward", store.HistoryParams{RoomIDs: []string{"a"}, Floor: 18, Limit: 5}, []int64{18, 19, 20}, false},
-		{"floor forward", store.HistoryParams{After: at(0), Floor: 24, Limit: 5}, []int64{24, 25}, false},
+		{"floor forward", store.HistoryParams{AllRooms: true, After: at(0), Floor: 24, Limit: 5}, []int64{24, 25}, false},
 	}
 	for _, c := range cases {
 		got, err := s.History(ctx, c.p)
@@ -248,7 +249,7 @@ func testRewrites(t *testing.T, s store.Store) {
 	if g := ids(of); !slices.Equal(g, []int64{12}) {
 		t.Errorf("message records = %v", g)
 	}
-	whole, err := s.History(ctx, store.HistoryParams{})
+	whole, err := s.History(ctx, store.HistoryParams{AllRooms: true})
 	if err != nil {
 		t.Fatal(err)
 	}

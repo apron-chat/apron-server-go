@@ -183,7 +183,7 @@ func copyStore(ctx context.Context, src store.Store, name string, stdout io.Writ
 		empty = false
 		return io.EOF
 	})
-	if logged, err := dst.History(ctx, store.HistoryParams{Limit: 1, WithoutRaw: true}); err != nil {
+	if logged, err := dst.History(ctx, store.HistoryParams{AllRooms: true, Limit: 1, WithoutRaw: true}); err != nil {
 		return err
 	} else if len(logged.Records) > 0 {
 		empty = false

@@ -14,7 +14,7 @@ import (
 // logRecords returns every record of the server's log, in log_id order,
 // as history reads them: the store's, with those it may not have yet.
 func logRecords(s *Server) []*roomlog.Record {
-	records, _ := s.log.History(store.HistoryParams{})
+	records, _ := s.log.History(store.HistoryParams{AllRooms: true})
 	return records
 }
 

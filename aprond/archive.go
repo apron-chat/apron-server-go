@@ -457,6 +457,11 @@ type ImportReport struct {
 	Renamed map[string]string
 }
 
+// importSkew is how far past now the log_ids of an archive's records may
+// be: a server whose clock ran ahead, or that logged faster than one
+// record a millisecond, wrote ahead of the time.
+const importSkew = 24 * time.Hour
+
 // importBatchRecords is how many records an import writes in one batch.
 const importBatchRecords = 2000
 
@@ -507,6 +512,9 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// A record past now and importSkew is not valid: its log_id would
+	// hold this server's sequence there, or past what a log_id may be.
+	newest := min(apron.MaxLogID, apron.LogIDAt(now.Add(importSkew)))
 	var h store.History = st
 
 	// The first pass: the listings, the users, and an index of the
@@ -530,7 +538,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		for _, u := range p.Users {
 			profiles[u.UserID] = u
 		}
-		return eachRecord(line, func(r archivedRecord) {
+		return eachRecord(line, newest, func(r archivedRecord) {
 			named := make([]string, len(r.users))
 			for i, id := range r.users {
 				named[i] = in(id)
@@ -791,7 +799,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	invalid := 0
 	err = readArchive(open, func(_ archive.Part, line jsontext.Value) error {
 		var failed error
-		err := eachRecord(line, func(a archivedRecord) {
+		err := eachRecord(line, newest, func(a archivedRecord) {
 			if failed != nil {
 				return
 			}
@@ -922,7 +930,7 @@ func readArchive(open func() (io.ReadCloser, error), part func(archive.Part, jso
 	for {
 		p, err := r.Next()
 		if err == io.EOF {
-			*invalid = max(*invalid, r.Skipped())
+			*invalid += r.Skipped()
 			return nil
 		}
 		if err != nil {
@@ -946,8 +954,8 @@ type archivedRecord struct {
 }
 
 // eachRecord calls f with each valid record of a part's line, counting
-// those that are not.
-func eachRecord(line jsontext.Value, f func(archivedRecord), invalid *int) error {
+// those that are not, and those whose log_ids are past newest.
+func eachRecord(line jsontext.Value, newest apron.LogID, f func(archivedRecord), invalid *int) error {
 	var arrays map[string]jsontext.Value
 	if json.Unmarshal(line, &arrays) != nil {
 		return nil // archive.Reader skipped it
@@ -959,7 +967,7 @@ func eachRecord(line jsontext.Value, f func(archivedRecord), invalid *int) error
 		}
 		for _, raw := range list {
 			r, ok := readRecord(kind, raw)
-			if !ok {
+			if !ok || r.id > newest {
 				*invalid++
 				continue
 			}

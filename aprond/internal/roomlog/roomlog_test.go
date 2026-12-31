@@ -68,7 +68,7 @@ func TestHistory(t *testing.T) {
 			{"bytes keep one", store.HistoryParams{RoomIDs: []string{"a", "b"}, Limit: 10, MaxBytes: 1}, []int64{6}, true},
 			{"bytes from after", store.HistoryParams{RoomIDs: []string{"a", "b"}, After: apron.At(0), Limit: 10, MaxBytes: 1}, []int64{1}, true},
 			{"floor", store.HistoryParams{RoomIDs: []string{"a"}, Floor: 4, Limit: 10}, []int64{4, 6}, false},
-			{"whole log", store.HistoryParams{Limit: 2}, []int64{5, 6}, true},
+			{"whole log", store.HistoryParams{AllRooms: true, Limit: 2}, []int64{5, 6}, true},
 		} {
 			page, more := l.History(tc.p)
 			if got := ids(page); !slices.Equal(got, tc.want) || more != tc.more {

@@ -115,3 +115,12 @@ func TestSQLiteSnapshot(t *testing.T) {
 	}
 	put("c", 3)
 }
+
+// The kinds' values are stored: they never change.
+func TestKindValues(t *testing.T) {
+	for kind, want := range map[store.Kind]int{store.KindRoom: 0, store.KindMessage: 1, store.KindReactions: 2, store.KindMembership: 3} {
+		if int(kind) != want {
+			t.Errorf("kind %d, stored as %d", want, kind)
+		}
+	}
+}

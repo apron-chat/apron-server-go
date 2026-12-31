@@ -48,7 +48,7 @@ func Copy(ctx context.Context, dst Store, src Store) error {
 	}
 	after := apron.At(0)
 	for {
-		page, err := src.History(ctx, HistoryParams{After: after, Limit: copyPage})
+		page, err := src.History(ctx, HistoryParams{AllRooms: true, After: after, Limit: copyPage})
 		if err != nil {
 			return err
 		}

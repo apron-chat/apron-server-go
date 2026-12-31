@@ -192,7 +192,7 @@ func (m *Memory) History(_ context.Context, p HistoryParams) (HistoryResult, err
 	defer m.mu.RUnlock()
 	lower, upper := bounds(p)
 	var lists [][]apron.LogID
-	if len(p.RoomIDs) == 0 {
+	if p.AllRooms {
 		lists = [][]apron.LogID{within(m.log, lower, upper)}
 	} else {
 		for _, id := range p.RoomIDs {

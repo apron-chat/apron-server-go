@@ -40,14 +40,14 @@ type Entry struct {
 }
 
 // Kind is the kind of a record (§2.3), which a history query may select
-// by. Its values are stored.
+// by. Its values are stored, so each is written out and never changes.
 type Kind int
 
 const (
-	KindRoom Kind = iota
-	KindMessage
-	KindReactions
-	KindMembership
+	KindRoom       Kind = 0
+	KindMessage    Kind = 1
+	KindReactions  Kind = 2
+	KindMembership Kind = 3
 )
 
 // Record is a logged record (§2.3), the complete protocol object as it was
@@ -123,9 +123,13 @@ func (b *Batch) Append(other Batch) {
 // them, followed by what only the server asks for.
 type HistoryParams struct {
 	// RoomIDs are the rooms whose logs are read, merged as one log, in
-	// which a record of two of them, a move, comes once. Empty: the
-	// server's whole log (§2), every record of every room.
+	// which a record of two of them, a move, comes once. Empty, the query
+	// selects nothing, unless AllRooms.
 	RoomIDs []string
+	// AllRooms reads the server's whole log (§2), every record of every
+	// room, private ones too, in place of RoomIDs: a flag of its own, so
+	// that a list of rooms that came out empty never reads it.
+	AllRooms bool
 	// After and Before are inclusive log_id bounds (§4.3.2), either of
 	// which may be left out.
 	After, Before apron.Bound

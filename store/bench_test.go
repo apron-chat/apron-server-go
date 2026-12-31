@@ -66,7 +66,7 @@ func BenchmarkSQLiteHistory(b *testing.B) {
 	for name, p := range map[string]HistoryParams{
 		"room/newest": {RoomIDs: []string{"general"}, Limit: 100},
 		"room/oldest": {RoomIDs: []string{"general"}, After: apron.At(0), Limit: 100},
-		"log/newest":  {Limit: 100},
+		"log/newest":  {AllRooms: true, Limit: 100},
 	} {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()

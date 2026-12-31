@@ -505,6 +505,12 @@ func (s *Server) retireLocked(u *userState) {
 		s.rooms.ForgetRead(r, u.id)
 	}
 	s.setAvatarEmbedLocked(u, nil)
+	if u.Owner == users.ImportOwner {
+		// A placeholder an import made reserves its user_id once it is
+		// gone, as its imported messages are still its own.
+		s.ids.ClaimGranted(u.id, func(string) bool { return false })
+		delete(s.placeholders, strings.ToLower(u.id))
+	}
 	s.users.Delete(u.id)
 	s.users.Touch(u.id)
 	// Its requests kept for deduplication (§1.2) go with it: no retry of

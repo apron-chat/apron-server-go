@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -214,14 +213,15 @@ func (m *idMap) remapListing(view apron.RoomView) apron.RoomView {
 	return view
 }
 
-// nextFree is the first log_id from from on that taken does not report.
+// nextFree is the first log_id from from on that taken does not report,
+// below apron.MaxLogID.
 func nextFree(taken func(apron.LogID) bool, from apron.LogID) (apron.LogID, error) {
 	for id := from; ; id++ {
 		if !taken(id) {
 			return id, nil
 		}
-		if id == math.MaxInt64 {
-			return 0, fmt.Errorf("no free log_id from %d", from)
+		if id >= apron.MaxLogID {
+			return 0, fmt.Errorf("no free log_id from %d below 2^53", from)
 		}
 	}
 }

@@ -303,7 +303,7 @@ func matches(r *Record, p store.HistoryParams) bool {
 	if len(p.Kinds) > 0 && !slices.Contains(p.Kinds, store.Kind(r.Kind)) {
 		return false
 	}
-	if len(p.RoomIDs) == 0 {
+	if p.AllRooms {
 		return true
 	}
 	for _, id := range r.Rooms {
@@ -403,7 +403,7 @@ func (h *HistoryRead) Read() ([]*Record, bool) {
 // log_id cursor, in order, which Read finishes without the server's lock,
 // and a channel closed once a record is added.
 func (l *Log) PrepareAfter(cursor int64, n int) (*HistoryRead, <-chan struct{}) {
-	return l.Prepare(store.HistoryParams{After: apron.At(apron.LogID(cursor + 1)), Limit: n}), l.changed
+	return l.Prepare(store.HistoryParams{AllRooms: true, After: apron.At(apron.LogID(cursor + 1)), Limit: n}), l.changed
 }
 
 // trimBytes ends a slice of records once they reach maxBytes, from the end
@@ -517,7 +517,7 @@ func (l *Log) Store() store.History { return l.store }
 // resumes the sequence after it: records an import wrote may be later than
 // the sequence the store kept (RestoreSequence).
 func (l *Log) RestoreLast() {
-	if latest, _ := l.History(store.HistoryParams{Limit: 1, WithoutRaw: true}); len(latest) > 0 {
+	if latest, _ := l.History(store.HistoryParams{AllRooms: true, Limit: 1, WithoutRaw: true}); len(latest) > 0 {
 		l.last = max(l.last, latest[0].ID)
 		l.clock.Restore(apron.LogID(latest[0].ID))
 	}

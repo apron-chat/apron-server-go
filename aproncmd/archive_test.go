@@ -59,7 +59,7 @@ func TestCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := st.History(ctx, store.HistoryParams{})
+	page, err := st.History(ctx, store.HistoryParams{AllRooms: true})
 	_ = st.Close()
 	if err != nil || len(page.Records) == 0 {
 		t.Fatalf("copied history: %d records, %v", len(page.Records), err)

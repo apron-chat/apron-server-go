@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/apron-chat/apron-server-go/apron"
 	"github.com/apron-chat/apron-server-go/apron/archive"
 	"github.com/apron-chat/apron-server-go/aprond/internal/accounts"
 	"github.com/apron-chat/apron-server-go/aprond/internal/users"
@@ -278,12 +279,33 @@ func TestArchiveSkipsInvalid(t *testing.T) {
 	src, _ := archiveSource(t)
 	first := exported(t, src)
 	lines := strings.SplitAfter(string(first), "\n")
-	// A line that is not JSON, and a record without its log_id.
-	broken := lines[0] + "not json\n" + `{"messages":[{"room_id":"general","message_id":"x","from":{"user_id":"a"}}]}` + "\n" + strings.Join(lines[1:], "")
+	// A line that is not JSON, a record without its log_id, one past what
+	// a log_id may be, and one far past now.
+	future := apron.LogIDAt(time.Now().Add(48 * time.Hour))
+	broken := lines[0] + "not json\n" +
+		`{"messages":[{"room_id":"general","message_id":"x","from":{"user_id":"a"}}]}` + "\n" +
+		`{"messages":[{"room_id":"general","log_id":"9007199254740993","message_id":"9007199254740993","from":{"user_id":"a"},"body":{"text":"x"}}]}` + "\n" +
+		`{"messages":[{"room_id":"general","log_id":"` + future.String() + `","message_id":"` + future.String() + `","from":{"user_id":"a"},"body":{"text":"x"}}]}` + "\n" +
+		strings.Join(lines[1:], "")
 	st := store.NewMemory()
 	report, err := ImportArchive(context.Background(), st, opener([]byte(broken)), ImportOptions{})
-	if err != nil || report.Invalid < 2 || len(report.Rooms) != 3 {
+	if err != nil || report.Invalid < 4 || len(report.Rooms) != 3 {
 		t.Fatalf("report: %+v, %v", report, err)
+	}
+	// A server starts on what it imported.
+	app, _, _ := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+
+	// A placeholder that is gone reserves its user_id: its imported
+	// messages are still its own.
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	placeholder := app.users.Get("guest_1")
+	if placeholder == nil || placeholder.Owner != users.ImportOwner || !app.idTakenLocked("GUEST_1") {
+		t.Fatalf("placeholder %+v", placeholder)
+	}
+	app.retireLocked(placeholder)
+	if !app.idTakenLocked("guest_1") && app.ids.Claim("guest_1", app.idTakenLocked) {
+		t.Fatal("the user_id of a placeholder that is gone was assigned again")
 	}
 }
 
@@ -298,7 +320,7 @@ func archiveRecords(t *testing.T, b []byte) []string {
 	t.Helper()
 	var all []string
 	for line := range bytes.Lines(b) {
-		if err := eachRecord(jsontext.Value(bytes.TrimSpace(line)), func(r archivedRecord) {
+		if err := eachRecord(jsontext.Value(bytes.TrimSpace(line)), apron.MaxLogID, func(r archivedRecord) {
 			canonical := slices.Clone(r.raw)
 			if err := canonical.Canonicalize(); err != nil {
 				t.Fatal(err)
