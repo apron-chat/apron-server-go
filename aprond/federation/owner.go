@@ -292,8 +292,9 @@ func (f *Federation) revoke(ctx context.Context, call *aprond.CommandCall, addre
 // link's need: a new invite, or /remote connect, makes them again as p's
 // link writes as them, or the mirror applies p's records as them. The
 // mirror rooms of p's that did not stop take their members from p's list
-// again, at the next connection that p takes (relist). It returns how
-// many it forgot.
+// again, at the next connection that p takes (relist). Each start runs
+// it too (Init), for a crash that came between the end and it. It returns
+// how many it forgot.
 func (f *Federation) retire(ctx context.Context, p *peer) (int, error) {
 	f.mu.Lock()
 	account, m, link := p.account, p.mirror, p.link
