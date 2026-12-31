@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -109,6 +110,9 @@ func ExportArchive(ctx context.Context, st store.Reader, w io.Writer, o ExportOp
 	entries, err := loadEntries(ctx, st)
 	if err != nil {
 		return report, err
+	}
+	if _, unfinished := entries[entryMeta][entryImport]; unfinished {
+		return report, ErrImportUnfinished
 	}
 	if _, err := archiveFormat(entries); err != nil {
 		return report, err
@@ -455,6 +459,33 @@ type ImportReport struct {
 	// user_ids, whose own cannot be accounts here.
 	Moved   map[apron.LogID]apron.LogID
 	Renamed map[string]string
+	// Resumed is set when the import went on with one of the same archive
+	// that did not finish (importPlan).
+	Resumed bool
+}
+
+// entryImport is the meta entry of an import that has not finished, which
+// holds its plan: what an import of the same archive goes on with, and
+// which keeps a server from starting on the store until one does.
+const entryImport = "import"
+
+// ErrImportUnfinished is the error of a server, or an export, on a store
+// that an import did not finish writing.
+var ErrImportUnfinished = errors.New("aprond: an import into the store did not finish: run aprond import again with the same archive, which finishes it")
+
+// importPlan is what an import decided before it wrote, which it stores
+// first (entryImport), so that one of the same archive after it failed
+// part of the way writes the same: the rooms it adds, which the store then
+// partly holds, and the log_ids the records that collided moved to, which
+// are taken then. What else it decided it decides the same again, as the
+// store's entries change only in its last batch.
+type importPlan struct {
+	// Archive is the hash of the archive's lines, SHA-256 in hex.
+	Archive     string           `json:"archive"`
+	Rooms       []string         `json:"rooms"`
+	Replaced    []apron.LogID    `json:"replaced,omitempty"`
+	KeptMembers []string         `json:"kept_members,omitempty"`
+	Moved       [][2]apron.LogID `json:"moved,omitempty"`
 }
 
 // importSkew is how far past now the log_ids of an archive's records may
@@ -463,7 +494,7 @@ type ImportReport struct {
 const importSkew = 24 * time.Hour
 
 // importBatchRecords is how many records an import writes in one batch.
-const importBatchRecords = 2000
+var importBatchRecords = 2000
 
 // indexed is what an import's first pass keeps of a record: what planning
 // needs, without its content.
@@ -508,6 +539,14 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	if err != nil {
 		return report, err
 	}
+	var plan *importPlan
+	if raw, ok := entries[entryMeta][entryImport]; ok {
+		plan = new(importPlan)
+		if err := json.Unmarshal(raw, plan); err != nil {
+			return report, fmt.Errorf("stored %s %q: %w", entryMeta, entryImport, err)
+		}
+		report.Resumed = true
+	}
 	now := o.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -531,7 +570,10 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		intern[s] = s
 		return s
 	}
+	hash := sha256.New()
 	err = readArchive(open, func(p archive.Part, line jsontext.Value) error {
+		hash.Write(line)
+		hash.Write([]byte("\n"))
 		for _, view := range slices.Concat(p.Joined, p.NotJoined) {
 			listings[view.RoomID] = view
 		}
@@ -551,6 +593,10 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 	}, &report.Invalid)
 	if err != nil {
 		return report, err
+	}
+	archiveSum := hex.EncodeToString(hash.Sum(nil))
+	if plan != nil && plan.Archive != archiveSum {
+		return report, fmt.Errorf("%w; this is another archive", ErrImportUnfinished)
 	}
 	slices.SortStableFunc(index, func(a, b indexed) int { return cmp.Compare(a.id, b.id) })
 	// A record an archive holds twice, as a move both its rooms' logs
@@ -584,11 +630,11 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 				}
 			}
 		}
-		if start == 0 {
+		if start == 0 || plan != nil && !slices.Contains(plan.Rooms, id) {
 			report.Skipped = append(report.Skipped, id)
 			continue
 		}
-		if held[id] != nil {
+		if held[id] != nil && plan == nil {
 			creation, ok := emptyDefaultRoom(ctx, h, id)
 			if !ok {
 				report.Skipped = append(report.Skipped, id)
@@ -601,6 +647,9 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		}
 		starts[id] = start
 		report.Rooms = append(report.Rooms, id)
+	}
+	if plan != nil {
+		replaced, keptMembers = plan.Replaced, plan.KeptMembers
 	}
 	imported := func(room string, id apron.LogID) bool {
 		start, ok := starts[room]
@@ -694,7 +743,13 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		}
 	}
 	m := &idMap{users: make(map[string]string)}
-	for round := 0; ; round++ {
+	if plan != nil {
+		m.logIDs = make(map[apron.LogID]apron.LogID, len(plan.Moved))
+		for _, move := range plan.Moved {
+			m.logIDs[move[0]] = move[1]
+		}
+	}
+	for round := 0; plan == nil; round++ {
 		if round == 32 {
 			return report, errors.New("cannot find free log_ids for the archive's records that collide")
 		}
@@ -781,6 +836,23 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		}
 		for _, row := range rows {
 			delete(byID, row.MessageID)
+		}
+	}
+
+	// The plan goes first, with the format of a store that held nothing:
+	// an import that fails from here on is finished by another of the
+	// same archive, and a server does not start on the store before.
+	if plan == nil {
+		plan = &importPlan{Archive: archiveSum, Rooms: report.Rooms, Replaced: replaced, KeptMembers: keptMembers}
+		for _, from := range slices.Sorted(maps.Keys(m.logIDs)) {
+			plan.Moved = append(plan.Moved, [2]apron.LogID{from, m.logIDs[from]})
+		}
+		first := store.Batch{Entries: []store.Entry{{Kind: entryMeta, ID: entryImport, Value: encodeJSON(plan)}}}
+		if fresh {
+			first.Entries = append(first.Entries, store.Entry{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})})
+		}
+		if err := st.Apply(ctx, first); err != nil {
+			return report, err
 		}
 	}
 
@@ -887,9 +959,7 @@ func ImportArchive(ctx context.Context, st store.Store, open func() (io.ReadClos
 		}
 		batch.Entries = append(batch.Entries, rooms.ImportedRoom(record, int64(view.LogID), int64(m.logID(starts[archived])), members))
 	}
-	if fresh {
-		batch.Entries = append(batch.Entries, store.Entry{Kind: entryMeta, ID: entryFormat, Value: encodeJSON(storedFormat{Version: storeFormat})})
-	}
+	batch.Entries = append(batch.Entries, store.Entry{Kind: entryMeta, ID: entryImport})
 	return report, flush()
 }
 

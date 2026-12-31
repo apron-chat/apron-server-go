@@ -128,6 +128,9 @@ func importArchive(ctx context.Context, st store.Store, path string, stdout io.W
 	if err != nil {
 		return err
 	}
+	if report.Resumed {
+		fmt.Fprintf(stdout, "%s: finishing the import of it that did not finish\n", path)
+	}
 	fmt.Fprintf(stdout, "%s: added %d rooms %v, %d records (%d held already, %d moved to free log_ids), %d messages; %d users have accounts here, %d placeholders made (%d renamed)",
 		path, len(report.Rooms), report.Rooms, report.Records, report.Duplicates, len(report.Moved), report.Messages, report.Matched, report.Placeholders, len(report.Renamed))
 	if len(report.Skipped) > 0 {

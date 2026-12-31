@@ -217,6 +217,9 @@ func (s *Server) restoreLocked() (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, unfinished := entries[entryMeta][entryImport]; unfinished {
+		return nil, ErrImportUnfinished
+	}
 	if err := s.checkFormatLocked(entries); err != nil {
 		return nil, err
 	}

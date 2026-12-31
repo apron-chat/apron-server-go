@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"flag"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -405,6 +407,96 @@ func TestArchiveFromCloudflare(t *testing.T) {
 				if n == 0 {
 					t.Errorf("room %s: no history served", id)
 				}
+			}
+		})
+	}
+}
+
+// brokenStore is a memory store whose Apply fails from its nth call on.
+type brokenStore struct {
+	*store.Memory
+	calls, failFrom int
+}
+
+func (b *brokenStore) Apply(ctx context.Context, batch store.Batch) error {
+	b.calls++
+	if b.failFrom > 0 && b.calls >= b.failFrom {
+		return errors.New("the disk is full")
+	}
+	return b.Memory.Apply(ctx, batch)
+}
+
+// An import that fails part of the way leaves a store no server starts
+// on, and that no export reads, until an import of the same archive
+// finishes it: into a new server's store, whose general room it replaces,
+// and into one whose records some of the archive's collide with.
+func TestArchiveImportResumes(t *testing.T) {
+	defer func(n int) { importBatchRecords = n }(importBatchRecords)
+	importBatchRecords = 3
+	src, ids := archiveSource(t)
+	first := exported(t, src)
+	other := bytes.ReplaceAll(first, []byte(`"general"`), []byte(`"general-2"`))
+	for name, tc := range map[string]struct {
+		dst     func(t *testing.T) *store.Memory
+		archive []byte
+		rooms   []string
+	}{
+		"new server": {func(t *testing.T) *store.Memory {
+			st := store.NewMemory()
+			_, _, stop := startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
+			stop()
+			return st
+		}, first, ids},
+		"collisions": {func(t *testing.T) *store.Memory {
+			st := store.NewMemory()
+			if _, err := ImportArchive(context.Background(), st, opener(first), ImportOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}, other, []string{"general-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// What an import that does not fail writes.
+			whole := tc.dst(t)
+			want, err := ImportArchive(context.Background(), whole, opener(tc.archive), ImportOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for failFrom := 2; ; failFrom++ {
+				st := tc.dst(t)
+				broken := &brokenStore{Memory: st, failFrom: failFrom}
+				if _, err := ImportArchive(context.Background(), broken, opener(tc.archive), ImportOptions{}); err == nil {
+					if failFrom < 4 {
+						t.Fatalf("an import of several batches succeeded failing from batch %d", failFrom)
+					}
+					break // it wrote every batch before failFrom
+				}
+				if _, err := ExportArchive(context.Background(), st, io.Discard, ExportOptions{}); !errors.Is(err, ErrImportUnfinished) {
+					t.Fatalf("export of an unfinished import: %v", err)
+				}
+				config := DefaultConfig()
+				config.WebAuthn = testWebAuthn(t)
+				config.Store, config.UploadDir, config.Extensions = st, filepath.Join(t.TempDir(), "uploads"), defaults()
+				if app, err := openTest(config); !errors.Is(err, ErrImportUnfinished) {
+					if app != nil {
+						_ = app.Shutdown(context.Background())
+					}
+					t.Fatalf("a server on an unfinished import: %v", err)
+				}
+				if _, err := ImportArchive(context.Background(), st, opener(other[:len(other)/2]), ImportOptions{}); !errors.Is(err, ErrImportUnfinished) {
+					t.Fatalf("import of another archive over an unfinished one: %v", err)
+				}
+				report, err := ImportArchive(context.Background(), st, opener(tc.archive), ImportOptions{})
+				if err != nil || !report.Resumed || !slices.Equal(report.Rooms, want.Rooms) || !maps.Equal(report.Moved, want.Moved) {
+					t.Fatalf("failing from batch %d, the import again: %+v, %v; want %+v", failFrom, report, err, want)
+				}
+				if got, want := roomHistory(t, st, tc.rooms), roomHistory(t, whole, tc.rooms); !reflect.DeepEqual(got, want) {
+					t.Fatalf("failing from batch %d, history after the import again:\n%v\nwant\n%v", failFrom, got, want)
+				}
+				if got, want := exported(t, st), exported(t, whole); !bytes.Equal(got, want) {
+					t.Fatalf("failing from batch %d, export:\n%s\nwant\n%s", failFrom, got, want)
+				}
+				startWithStore(t, st, filepath.Join(t.TempDir(), "uploads"))
 			}
 		})
 	}

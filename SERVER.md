@@ -408,11 +408,19 @@ again.
 
 The store (`store.Store`) holds the state as opaque entries by kind and
 ID, and the history as records and messages of its own, which it answers
-history's questions about (`store.History`): a slice of one or more rooms'
-logs, or of the whole log, shaped as the protocol's `history` request is
-(PROTOCOL.md §4.3); records by `log_id`; a message's records, its
-snapshots and reaction sets; a message's state; and the messages that
-have a remote ID (`ext.remote`):
+history's questions about (`store.History`). They come in two parts, so
+that a store of records alone, such as a read-only tier of older history,
+answers only the first. `store.Log` reads the log: a slice of one or more
+rooms' logs, or of the whole log with `AllRooms`, shaped as the protocol's
+`history` request is (PROTOCOL.md §4.3); records by `log_id`; and a
+message's records, its snapshots and reaction sets. `store.MessageState`
+reads what changes: a message's state, and the messages that have a remote
+ID (`ext.remote`). A read the store fails is an error, never a part of a
+page that would pass for all of it: a `history` request replies with an
+error, a follower reads again, and a retention pass stops where it is.
+`Apply` writes a batch whole or not at all, by key, so one applied again
+writes the same. `store.Reader` is a store that only reads, as a snapshot
+is (`store.Snapshotter`):
 
 - `sqlite:<path>` ([modernc.org/sqlite](https://modernc.org/sqlite), pure
   Go) keeps them in tables of a WAL-mode database file, indexed by room,
@@ -604,9 +612,18 @@ An import reads the archive twice, first to plan and then to write:
   placeholder of another, `imported-` and the ID, as
   apron-server-cloudflare's (`ImportReport.Renamed`), and every record and
   listing that names the user names it.
-- The records are written in batches, then the rooms, users, and messages
-  in a last one, so that an import that failed part of the way may run
-  again: what it wrote is duplicates then.
+- The import's plan is written first, as a meta entry (`import`): a hash
+  of the archive, the rooms it adds, the default room it replaces, and
+  where the records that collided move. Then the records are written in
+  batches, and the rooms, users, and messages in a last one, which takes
+  the plan away. An import that failed part of the way leaves the plan:
+  aprond does not start on the store, nor does an export read it
+  (`ErrImportUnfinished`), until an import of the same archive goes on
+  with the plan, as what it wrote would change what it decides, and writes
+  the same; one of another archive is refused.
+- A record whose `log_id` is past 2^53, or more than a day past now, is not
+  valid: it would hold the server's sequence of `log_id`s there, or stop
+  it from starting.
 
 ## Connections and liveness
 
