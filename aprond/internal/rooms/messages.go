@@ -29,7 +29,7 @@ type Message struct {
 	room  string
 	logID int64
 	// reactions is nil until the first reaction: most messages have none.
-	reactions map[string]roomlog.Reaction
+	reactions map[string]reactionSet
 	// records are every logged snapshot, for redaction; the last is current.
 	records []*roomlog.Record
 	// remotes are the IDs the message has on remote networks, in the
@@ -173,11 +173,25 @@ func (m *Message) SameEmojis(id string, emojis []string) bool {
 	return len(kept) == len(emojis) && !slices.ContainsFunc(emojis, func(e string) bool { return !slices.Contains(kept, e) })
 }
 
-// Reactions lists every non-empty reaction set, ordered by user_id.
+// reactionSet is a user's reaction set on a message, and first, the
+// log_id of the record that began it: the one that made it non-empty,
+// which later changes to it keep. A set a store before first was kept
+// restores with 0, as older than any other.
+type reactionSet struct {
+	roomlog.Reaction
+	first int64
+}
+
+// Reactions lists every non-empty reaction set, in the order their users
+// began them, then by user_id: so that a client that reads them in order,
+// as the one record of a move (§4.7), sees the emoji of each set in about
+// the order they first appeared on the message.
 func (m *Message) Reactions() []roomlog.Reaction {
-	reactions := make([]roomlog.Reaction, 0, len(m.reactions))
-	for _, id := range slices.Sorted(maps.Keys(m.reactions)) {
-		set := m.reactions[id]
+	sets := slices.SortedFunc(maps.Values(m.reactions), func(a, b reactionSet) int {
+		return cmp.Or(cmp.Compare(a.first, b.first), cmp.Compare(a.From.UserID, b.From.UserID))
+	})
+	reactions := make([]roomlog.Reaction, 0, len(sets))
+	for _, set := range sets {
 		reactions = append(reactions, roomlog.Reaction{From: set.From, Emojis: slices.Clone(set.Emojis)})
 	}
 	return reactions
@@ -187,21 +201,26 @@ func (m *Message) Reactions() []roomlog.Reaction {
 // when emojis is empty, and logs the change as a reactions record in the
 // message's room, which it returns with the room.
 func (t *Table[U, M]) React(m *Message, from roomlog.Author, emojis []string) (*roomlog.Record, *Room[U]) {
+	record, r := t.LogReactions(m, []roomlog.Reaction{{From: from, Emojis: slices.Clone(emojis)}})
 	if len(emojis) == 0 {
 		delete(m.reactions, from.UserID)
 	} else {
-		m.react(roomlog.Reaction{From: from, Emojis: emojis})
+		m.react(roomlog.Reaction{From: from, Emojis: emojis}, record.ID)
 	}
 	t.touchMessageLater(m)
-	return t.LogReactions(m, []roomlog.Reaction{{From: from, Emojis: slices.Clone(emojis)}})
+	return record, r
 }
 
-// react keeps set as its user's.
-func (m *Message) react(set roomlog.Reaction) {
+// react keeps set as its user's, logged at logID: the set's beginning
+// unless the user has a set already, whose beginning it keeps.
+func (m *Message) react(set roomlog.Reaction, logID int64) {
 	if m.reactions == nil {
-		m.reactions = make(map[string]roomlog.Reaction)
+		m.reactions = make(map[string]reactionSet)
 	}
-	m.reactions[set.From.UserID] = set
+	if kept, ok := m.reactions[set.From.UserID]; ok {
+		logID = kept.first
+	}
+	m.reactions[set.From.UserID] = reactionSet{Reaction: set, first: logID}
 }
 
 // LaterReactions is the count of reaction sets from which a message's
@@ -318,6 +337,9 @@ type storedRemote struct {
 type storedReaction struct {
 	From   roomlog.Author `json:"from"`
 	Emojis []string       `json:"emojis"`
+	// First is the log_id that began the set (reactionSet), which a store
+	// before it does not keep.
+	First int64 `json:"first,omitzero"`
 }
 
 // MessageEntry is the store entry that keeps m.
@@ -329,7 +351,7 @@ func MessageEntry(m *Message) store.Entry {
 	if len(m.reactions) > 0 {
 		s.Reactions = make(map[string]storedReaction, len(m.reactions))
 		for id, set := range m.reactions {
-			s.Reactions[id] = storedReaction{From: set.From, Emojis: set.Emojis}
+			s.Reactions[id] = storedReaction{From: set.From, Emojis: set.Emojis, First: set.first}
 		}
 	}
 	value, _ := apron.Marshal(s)
@@ -452,7 +474,7 @@ func restoreMessage(id string, s storedMessage) *Message {
 		m.remotes = append(m.remotes, Remote{RemoteID: RemoteID{Link: id.Link, Room: id.Room, Message: id.Message}, Part: id.Part, Kind: id.Kind})
 	}
 	for _, set := range s.Reactions {
-		m.react(roomlog.Reaction{From: set.From, Emojis: set.Emojis})
+		m.react(roomlog.Reaction{From: set.From, Emojis: set.Emojis}, set.First)
 	}
 	return m
 }
@@ -500,7 +522,7 @@ func (m *Message) applyReactions(reactions []loggedReactions) {
 			if len(set.Emojis) == 0 {
 				delete(m.reactions, set.From.UserID)
 			} else {
-				m.react(set)
+				m.react(set, logged.id)
 			}
 		}
 	}

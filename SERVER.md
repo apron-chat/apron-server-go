@@ -1485,7 +1485,10 @@ exist. The move snapshot is logged in and delivered to both rooms, so it
 appears in both rooms' history, and carries `prev_room_id` naming the source
 room, where earlier snapshots stay. If the message has reactions, a
 `reactions` record carrying every non-empty set is then logged in the
-destination room, before the result.
+destination room, before the result. It lists the sets in the order their
+users began them (a set cleared and begun again counts from then), so that a
+client that reads only the destination sees the emoji in about the order they
+first appeared (PROTOCOL.md §4.7).
 
 ## Embeds, uploads, and live text
 

@@ -161,6 +161,66 @@ func TestReactions(t *testing.T) {
 	}
 }
 
+// Reactions lists the sets in the order their users began them, which a
+// change to a set keeps and clearing it ends, not by user_id; and so does
+// a message restored from its entry, or from an entry that lags behind its
+// records.
+func TestReactionsOrder(t *testing.T) {
+	table := newTable()
+	ada, bob, cay := &user{id: "ada"}, &user{id: "bob"}, &user{id: "cay"}
+	general := table.Create("general", nil, false, "", roomlog.RoomRecord{})
+	m := table.NewMessage("1", ada.from(), "ada")
+	snapshot(table, m, general.ID(), "hi")
+	order := func(m *Message) []string {
+		var ids []string
+		for _, set := range m.Reactions() {
+			ids = append(ids, set.From.UserID)
+		}
+		return ids
+	}
+	table.React(m, bob.from(), []string{"🎉"})
+	table.React(m, ada.from(), []string{"👍"})
+	stale := MessageEntry(m)
+	table.React(m, bob.from(), []string{"🎉", "👍"})
+	table.React(m, cay.from(), []string{"❤️"})
+	if got := order(m); !slices.Equal(got, []string{"bob", "ada", "cay"}) {
+		t.Fatalf("order %v, want bob, ada, cay", got)
+	}
+	table.React(m, bob.from(), nil)
+	table.React(m, bob.from(), []string{"🎉"})
+	want := []string{"ada", "cay", "bob"}
+	if got := order(m); !slices.Equal(got, want) {
+		t.Fatalf("after bob cleared his set and began another: %v, want %v", got, want)
+	}
+	records := map[int64]*roomlog.Record{}
+	for _, r := range general.Log().Since(0, 1<<30) {
+		records[r.ID] = r
+	}
+	for name, entry := range map[string]jsontext.Value{"lagging": stale.Value, "current": MessageEntry(m).Value} {
+		restored := newTable()
+		if _, err := restored.RestoreMessages(map[string]jsontext.Value{"1": entry}, records); err != nil {
+			t.Fatal(err)
+		}
+		if got := order(restored.Message("1")); !slices.Equal(got, want) {
+			t.Errorf("restored from the %s entry: %v, want %v", name, got, want)
+		}
+	}
+	// An entry of a store before sets kept their beginning restores its
+	// sets as older than any other, by user_id.
+	old := newTable()
+	old.Create("general", nil, false, "", roomlog.RoomRecord{})
+	entry := jsontext.Value(`{"from":{"user_id":"ada"},"log_id":` + roomlog.FormatID(m.Records()[0].ID) + `,"owner":"ada","room_id":"general",` +
+		`"reactions":{"cay":{"from":{"user_id":"cay"},"emojis":["❤️"]},"bob":{"from":{"user_id":"bob"},"emojis":["🎉"]}}}`)
+	if _, err := old.RestoreMessages(map[string]jsontext.Value{"1": entry}, map[int64]*roomlog.Record{m.Records()[0].ID: m.Records()[0]}); err != nil {
+		t.Fatal(err)
+	}
+	restored := old.Message("1")
+	old.React(restored, ada.from(), []string{"👍"})
+	if got := order(restored); !slices.Equal(got, []string{"bob", "cay", "ada"}) {
+		t.Errorf("from an older store: %v, want bob, cay, ada", got)
+	}
+}
+
 // A message's IDs on remote networks are stored with it, in order, and
 // restored.
 func TestRemoteIDs(t *testing.T) {

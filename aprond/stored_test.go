@@ -46,6 +46,10 @@ func loadStoredLog(t *testing.T) []store.Entry {
 // stores before format 4 kept.
 var recordsField = regexp.MustCompile(`,"records":\[[0-9,]*\]`)
 
+// firstField is a reaction set's first in a message entry, its log_id
+// renamed (normalizeLogIDs).
+var firstField = regexp.MustCompile(`,"first":#[0-9]+`)
+
 // prevLogID is the prev_log_id of a snapshot in its record's entry.
 var prevLogID = regexp.MustCompile(`^\{"kind":1,.*"prev_log_id":"([0-9]+)"`)
 
@@ -149,6 +153,11 @@ func TestStoredLogIsUnchanged(t *testing.T) {
 		return nil
 	})
 	got := normalizeLogIDs(entries)
+	for key, value := range got {
+		// A reaction set's first (the record that began it), which the
+		// entries were stored before; an added field needs no new format.
+		got[key] = firstField.ReplaceAllString(value, "")
+	}
 	for key, value := range want {
 		if got[key] != value {
 			t.Errorf("%s is stored as\n%s\nwant\n%s", key, got[key], value)

@@ -772,6 +772,45 @@ func TestMoveAppearsInBothRoomsAndCarriesReactions(t *testing.T) {
 	author.expectQuiet(t)
 }
 
+// The reactions record a move logs lists the sets in the order their
+// users began them, so that a client reading only the destination sees
+// the emoji in about the order they first appeared (§4.7); and a second
+// move keeps it.
+func TestMoveKeepsReactionOrder(t *testing.T) {
+	_, httpServer := newTestServer(t, DefaultConfig())
+	clients := dialGroup(t, httpServer, 2)
+	author, reactor := clients[0], clients[1]
+	body := map[string]any{"text": "move me"}
+	id, _ := save(t, author, "create", map[string]any{"body": body})
+	reactor.notification(t, "message")
+	thread, _ := saveRoom(t, author, "thread", map[string]any{"parent_room_id": "general", "description": "move me"})
+	roomUpdated(t, reactor, "updated")
+	joinRoom(t, reactor, thread)
+	expectMembership(t, author, thread, reactor.userID, true)
+	react(t, reactor, "react-b", id, "🎉")
+	author.notification(t, "reactions")
+	react(t, author, "react-a", id, "👍")
+	reactor.notification(t, "reactions")
+	react(t, reactor, "react-b-more", id, "🎉", "🚀")
+	author.notification(t, "reactions")
+
+	want := []any{
+		map[string]any{"from": map[string]any{"user_id": reactor.userID}, "emojis": []any{"🎉", "🚀"}},
+		map[string]any{"from": map[string]any{"user_id": author.userID}, "emojis": []any{"👍"}},
+	}
+	for i, room := range []string{thread, "general"} {
+		before, _ := author.request(t, "message", fmt.Sprintf("move-%d", i), map[string]any{"message_id": id, "room_id": room, "body": body})
+		reactor.notification(t, "message")
+		reactor.notification(t, "reactions")
+		if len(before) != 2 {
+			t.Fatalf("move %d frames: %#v", i, before)
+		}
+		if carried := notificationParams(t, before[1], "reactions"); !reflect.DeepEqual(carried["reactions"], want) {
+			t.Fatalf("move %d carried %#v, want %#v", i, carried["reactions"], want)
+		}
+	}
+}
+
 func TestReactions(t *testing.T) {
 	_, httpServer := newTestServer(t, DefaultConfig())
 	c := dialTestClient(t, httpServer)
